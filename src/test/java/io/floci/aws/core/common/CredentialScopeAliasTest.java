@@ -19,8 +19,8 @@ import static org.mockito.Mockito.when;
 /**
  * A service may accept more than one signing scope (S3 also answers requests signed for
  * {@code s3express}), but IAM action rules, ARN building and condition keys are keyed by the
- * canonical name. An unnormalised alias resolves to no action, which the enforcement filter
- * treats as ALLOW — so the alias must map back to the canonical scope before enforcement runs.
+ * namespace the generated table gives. A signing scope that is an IAM namespace keeps it;
+ * the route serving the request still selects its authorizing action before enforcement runs.
  */
 @QuarkusTest
 class CredentialScopeAliasTest {
@@ -32,16 +32,14 @@ class CredentialScopeAliasTest {
     IamActionRegistry actionRegistry;
 
     @Test
-    void s3ExpressAliasNormalisesToS3() {
-        assertEquals("s3", catalog.canonicalCredentialScope("s3express"));
+    void s3ExpressKeepsItsOwnAuthorizationNamespace() {
+        assertEquals("s3express", catalog.canonicalCredentialScope("s3express"));
     }
 
     @Test
-    void iotJobsDataAliasNormalisesToIot() {
-        // The IoT Jobs Data Plane signs as iot-jobs-data, but its policy actions live under the
-        // iot: namespace (iot:DescribeJobExecution and peers in the Service Authorization
-        // Reference), so enforcement has to resolve it there rather than invent iot-jobs-data:.
-        assertEquals("iot", catalog.canonicalCredentialScope("iot-jobs-data"));
+    void iotJobsDataUsesItsGeneratedDataPlaneNamespace() {
+        // Commands authorized under iot are selected per operation; the data plane keeps its own namespace.
+        assertEquals("iotjobsdata", catalog.canonicalCredentialScope("iot-jobs-data"));
     }
 
 
@@ -98,8 +96,22 @@ class CredentialScopeAliasTest {
                 .filter(scope -> !scope.equals(catalog.canonicalCredentialScope(scope)))
                 .collect(Collectors.toMap(scope -> scope, catalog::canonicalCredentialScope));
 
-        assertEquals(Map.of("s3express", "s3", "iot-jobs-data", "iot", "awsssoportal", "sso",
-                "monitoring", "cloudwatch", "appconfigdata", "appconfig", "payment-cryptography-data", "payment-cryptography"), rewritten);
+        assertEquals(Map.ofEntries(
+                Map.entry("api.pricing", "pricing"),
+                Map.entry("appconfigdata", "appconfig"),
+                Map.entry("awsssoportal", "sso"),
+                Map.entry("bedrock-runtime", "bedrock"),
+                Map.entry("cloudcontrolapi", "cloudformation"),
+                Map.entry("docdb", "rds"),
+                Map.entry("email", "ses"),
+                Map.entry("iot-jobs-data", "iotjobsdata"),
+                Map.entry("iotdata", "iot"),
+                Map.entry("monitoring", "cloudwatch"),
+                Map.entry("mwaa", "airflow"),
+                Map.entry("neptune", "rds"),
+                Map.entry("payment-cryptography-data", "payment-cryptography"),
+                Map.entry("runtime.sagemaker", "sagemaker"),
+                Map.entry("tagging", "tag")), rewritten);
     }
 
     @Test
@@ -113,8 +125,8 @@ class CredentialScopeAliasTest {
     }
 
     @Test
-    void rawAliasResolvesNoActionWithoutNormalisation() {
-        assertEquals(null, actionRegistry.resolve("s3express", getObjectRequest()));
+    void directoryBucketSigningScopeStillResolvesTheServedS3Action() {
+        assertEquals("s3:GetObject", actionRegistry.resolve("s3express", getObjectRequest()));
     }
 
     private static ContainerRequestContext getObjectRequest() {

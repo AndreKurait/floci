@@ -16,6 +16,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kms.keytype.KmsKeyType;
 import io.floci.aws.services.kms.keytype.KmsKeyTypes;
 import io.floci.aws.services.kms.model.KmsAlias;
@@ -43,6 +44,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.LinkedHashMap;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.services.kms.model.KmsMessageType.RAW;
@@ -72,6 +74,7 @@ public class KmsService implements ResourceProvider {
     private final SecureRandom secureRandom;
     private final KmsKeyTypes keyTypes;
     private final boolean blockAwsManagedKeyGrants;
+    private final Predicate<String> principalExists;
     // Guards the check-generate-put sequence in ensureBackingKeyMaterial so two concurrent
     // first uses of the same legacy key cannot each mint a different backing key.
     // Hold from resolving a stored key through publishing its changes. Rotation publishes a
@@ -85,23 +88,31 @@ public class KmsService implements ResourceProvider {
 
     /** As the injected constructor, with AWS-compatible managed-key grant behavior. */
     public KmsService(StorageFactory storageFactory, RegionResolver regionResolver) {
-        this(storageFactory, regionResolver, true);
+        this(storageFactory, regionResolver, true, arn -> false);
+    }
+
+    public KmsService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config) {
+        this(storageFactory, regionResolver, config.services().kms().blockAwsManagedKeyGrants(), arn -> false);
+    }
+
+    public KmsService(StorageFactory storageFactory, RegionResolver regionResolver, IamService iamService) {
+        this(storageFactory, regionResolver, true,
+                arn -> iamService.matchHeldPrincipalArn(arn) == IamService.PrincipalArnMatch.EXACT);
     }
 
     @Inject
-    public KmsService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config) {
-        this(storageFactory, regionResolver, config.services().kms().blockAwsManagedKeyGrants());
+    public KmsService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config,
+                       IamService iamService) {
+        this(storageFactory, regionResolver, config.services().kms().blockAwsManagedKeyGrants(),
+                arn -> iamService.matchHeldPrincipalArn(arn) == IamService.PrincipalArnMatch.EXACT);
     }
 
     private KmsService(StorageFactory storageFactory, RegionResolver regionResolver,
-                       boolean blockAwsManagedKeyGrants) {
-        this(storageFactory.create("kms", "kms-keys.json",
-                        new TypeReference<>() {}),
-                storageFactory.create("kms", "kms-aliases.json",
-                        new TypeReference<>() {}),
-                storageFactory.create("kms", "kms-grants.json",
-                        new TypeReference<>() {}),
-                regionResolver, new SecureRandom(), blockAwsManagedKeyGrants);
+                        boolean blockAwsManagedKeyGrants, Predicate<String> principalExists) {
+        this(storageFactory.create("kms", "kms-keys.json", new TypeReference<>() {}),
+                storageFactory.create("kms", "kms-aliases.json", new TypeReference<>() {}),
+                storageFactory.create("kms", "kms-grants.json", new TypeReference<>() {}),
+                regionResolver, new SecureRandom(), blockAwsManagedKeyGrants, principalExists);
     }
 
     KmsService(StorageBackend<String, KmsKey> keyStore,
@@ -114,17 +125,29 @@ public class KmsService implements ResourceProvider {
     KmsService(StorageBackend<String, KmsKey> keyStore,
                StorageBackend<String, KmsAlias> aliasStore,
                StorageBackend<String, KmsGrant> grantStore,
-               RegionResolver regionResolver,
-               SecureRandom secureRandom) {
-        this(keyStore, aliasStore, grantStore, regionResolver, secureRandom, true);
+               RegionResolver regionResolver, SecureRandom secureRandom) {
+        this(keyStore, aliasStore, grantStore, regionResolver, secureRandom, true, arn -> false);
     }
 
     KmsService(StorageBackend<String, KmsKey> keyStore,
                StorageBackend<String, KmsAlias> aliasStore,
                StorageBackend<String, KmsGrant> grantStore,
-               RegionResolver regionResolver,
-               SecureRandom secureRandom,
-               boolean blockAwsManagedKeyGrants) {
+               RegionResolver regionResolver, SecureRandom secureRandom, boolean blockAwsManagedKeyGrants) {
+        this(keyStore, aliasStore, grantStore, regionResolver, secureRandom, blockAwsManagedKeyGrants, arn -> false);
+    }
+
+    KmsService(StorageBackend<String, KmsKey> keyStore,
+               StorageBackend<String, KmsAlias> aliasStore,
+               StorageBackend<String, KmsGrant> grantStore,
+               RegionResolver regionResolver, SecureRandom secureRandom, Predicate<String> principalExists) {
+        this(keyStore, aliasStore, grantStore, regionResolver, secureRandom, true, principalExists);
+    }
+
+    KmsService(StorageBackend<String, KmsKey> keyStore,
+               StorageBackend<String, KmsAlias> aliasStore,
+               StorageBackend<String, KmsGrant> grantStore,
+               RegionResolver regionResolver, SecureRandom secureRandom, boolean blockAwsManagedKeyGrants,
+               Predicate<String> principalExists) {
         this.keyStore = keyStore;
         this.aliasStore = aliasStore;
         this.grantStore = grantStore;
@@ -132,6 +155,7 @@ public class KmsService implements ResourceProvider {
         this.secureRandom = secureRandom;
         this.keyTypes = new KmsKeyTypes(secureRandom);
         this.blockAwsManagedKeyGrants = blockAwsManagedKeyGrants;
+        this.principalExists = principalExists;
     }
 
     public byte[] generateRandom(int numberOfBytes) {
@@ -185,6 +209,7 @@ public class KmsService implements ResourceProvider {
 
     public KmsKey createKey(String description, String keyUsage, String keySpec, String policy,
                             Map<String, String> tags, String origin, boolean multiRegion, String region) {
+        KmsPolicyPrincipals.requireExisting(policy, principalExists);
         String keyId = resolveKeyId(tags, multiRegion);
         if (keyStore.get(region + "::" + keyId).isPresent()) {
             throw new AwsException("AlreadyExistsException", "Key already exists", 400);
@@ -349,6 +374,7 @@ public class KmsService implements ResourceProvider {
 
     public KmsKey replicateKey(String keyId, String description, String policy,
                                Map<String, String> tags, String replicaRegion, String primaryRegion) {
+        KmsPolicyPrincipals.requireExisting(policy, principalExists);
         if (replicaRegion == null || replicaRegion.isBlank()) {
             throw new AwsException("ValidationException", "ReplicaRegion is required.", 400);
         }
@@ -900,6 +926,7 @@ public class KmsService implements ResourceProvider {
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey key = resolveKey(keyId, storedKeyId, region);
             requireCustomerManaged(key, "kms:PutKeyPolicy");
+            KmsPolicyPrincipals.requireExisting(policy, principalExists);
             key.setPolicy(policy);
             keyStore.put(region + "::" + key.getKeyId(), key);
             LOG.infov("Updated key policy for KMS key: {0} in {1}", key.getKeyId(), region);

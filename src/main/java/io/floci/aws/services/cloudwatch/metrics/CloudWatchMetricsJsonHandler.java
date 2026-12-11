@@ -413,6 +413,8 @@ public class CloudWatchMetricsJsonHandler {
         alarm.setThreshold(JsonNodes.asDouble(request.path("Threshold"), 0));
         alarm.setComparisonOperator(JsonNodes.asText(request.path("ComparisonOperator"), null));
         alarm.setTreatMissingData(JsonNodes.asText(request.path("TreatMissingData"), null));
+        alarm.setEvaluateLowSampleCountPercentile(
+                JsonNodes.asText(request.path("EvaluateLowSampleCountPercentile"), null));
         alarm.setDimensions(parseDimensionsJson(request.path("Dimensions")));
 
         JsonNode criteria = request.path("EvaluationCriteria").path("PromQLCriteria");

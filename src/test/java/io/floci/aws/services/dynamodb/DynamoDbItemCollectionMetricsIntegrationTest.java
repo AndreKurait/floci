@@ -1,11 +1,15 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -14,9 +18,12 @@ import java.util.UUID;
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static org.hamcrest.Matchers.anEmptyMap;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 class DynamoDbItemCollectionMetricsIntegrationTest {
@@ -26,6 +33,10 @@ class DynamoDbItemCollectionMetricsIntegrationTest {
     private static String lsiArn;
     private static String plain;
     private static String numbers;
+    private static String binaries;
+
+    @Inject
+    DynamoDbJsonHandler handler;
 
     @BeforeAll
     static void configureContentTypes() {
@@ -41,9 +52,11 @@ class DynamoDbItemCollectionMetricsIntegrationTest {
         lsi = "icm-lsi-" + suffix;
         plain = "icm-plain-" + suffix;
         numbers = "icm-num-" + suffix;
+        binaries = "icm-bin-" + suffix;
         lsiArn = create(lsi, "S", true);
         create(plain, "S", false);
         create(numbers, "N", true);
+        create(binaries, "B", true);
     }
 
     @AfterAll
@@ -120,6 +133,18 @@ class DynamoDbItemCollectionMetricsIntegrationTest {
         return "{\"TransactItems\":[" + String.join(",", actions) + "]" + member + tokenMember + "}";
     }
 
+    private static String keyOf(String pk, String sk) {
+        return "{\"pk\":" + pk + ",\"sk\":" + s(sk) + "}";
+    }
+
+    private static String sized(String table, String members) {
+        return "{\"TableName\":\"" + table + "\"," + members + ",\"ReturnItemCollectionMetrics\":\"SIZE\"}";
+    }
+
+    private static String setV() {
+        return ",\"UpdateExpression\":\"SET v = :v\",\"ExpressionAttributeValues\":{\":v\":" + n("1") + "}";
+    }
+
     private static String entries(String key, String pkType) {
         return "ItemCollectionMetrics['" + key + "'].ItemCollectionKey.pk." + pkType;
     }
@@ -180,6 +205,40 @@ class DynamoDbItemCollectionMetricsIntegrationTest {
     }
 
     @Test
+    void batchWriteReportsOneEntryForABinaryPartitionSharedByDistinctItems() {
+        ddb("BatchWriteItem", batch("SIZE", writes(binaries,
+                put("{\"B\":\"YQ==\"}", "1"), put("{\"B\":\"YQ==\"}", "2"),
+                put("{\"B\":\"Yg==\"}", "1"))))
+                .statusCode(200)
+                .body(entries(binaries, "B"), contains("YQ==", "Yg=="));
+    }
+
+    @Test
+    void transactWriteDeduplicatesBinaryPartitionKeysByTheirBytes() {
+        ddb("TransactWriteItems", transact("SIZE", null,
+                txPut(binaries, "{\"B\":\"YQ==\"}", "t1"), txPut(binaries, "{\"B\":\"YQ\"}", "t2"),
+                txDelete(binaries, "{\"B\":\"Yg==\"}", "t1")))
+                .statusCode(200)
+                .body(entries(binaries, "B"), contains("YQ==", "Yg=="));
+    }
+
+    @Test
+    void internalTransactionsRejectUnpaddedBinaryKeysBeforeAnyWrite() throws Exception {
+        JsonNode request = JacksonConfig.jsonMapper().readTree(transact("SIZE", null,
+                txPut(binaries, "{\"B\":\"YQ==\"}", "internal1"),
+                txPut(binaries, "{\"B\":\"YQ\"}", "internal2"),
+                txDelete(binaries, "{\"B\":\"Yg==\"}", "internal3")));
+        AwsException error = assertThrows(AwsException.class,
+                () -> handler.handle("TransactWriteItems", request, "us-east-1"));
+        assertEquals("SerializationException", error.getErrorCode());
+        for (String sortKey : List.of("internal1", "internal2")) {
+            ddb("GetItem", "{\"TableName\":\"" + binaries + "\",\"ConsistentRead\":true,"
+                    + "\"Key\":{\"pk\":{\"B\":\"YQ==\"},\"sk\":{\"S\":\"" + sortKey + "\"}}}")
+                    .statusCode(200).body("Item", nullValue());
+        }
+    }
+
+    @Test
     void transactWriteReportsPutUpdateAndDeleteButNotConditionCheck() {
         ddb("TransactWriteItems", transact("SIZE", null,
                 txPut(lsi, s("t1"), "1"), txUpdate(lsi, s("t2"), "1"), txDelete(lsi, s("t3"), "1"),
@@ -228,5 +287,31 @@ class DynamoDbItemCollectionMetricsIntegrationTest {
         ddb("TransactWriteItems", transact(null, null, txPut(lsi, s("x2"), "1")))
                 .statusCode(200)
                 .body("ItemCollectionMetrics", nullValue());
+    }
+
+    @Test
+    void singleItemWritesLeaveOutMetricsOnTablesWithoutLocalIndexes() {
+        ddb("PutItem", sized(plain, "\"Item\":" + keyOf(s("y1"), "1")))
+                .statusCode(200)
+                .body("ItemCollectionMetrics", nullValue());
+        ddb("UpdateItem", sized(plain, "\"Key\":" + keyOf(s("y1"), "1") + setV()))
+                .statusCode(200)
+                .body("ItemCollectionMetrics", nullValue());
+        ddb("DeleteItem", sized(plain, "\"Key\":" + keyOf(s("y1"), "1")))
+                .statusCode(200)
+                .body("ItemCollectionMetrics", nullValue());
+    }
+
+    @Test
+    void singleItemWritesNormalizeNumberKeys() {
+        ddb("PutItem", sized(numbers, "\"Item\":" + keyOf(n("5.10"), "1")))
+                .statusCode(200)
+                .body("ItemCollectionMetrics.ItemCollectionKey.pk.N", equalTo("5.1"));
+        ddb("UpdateItem", sized(numbers, "\"Key\":" + keyOf(n("4E2"), "1") + setV()))
+                .statusCode(200)
+                .body("ItemCollectionMetrics.ItemCollectionKey.pk.N", equalTo("400"));
+        ddb("DeleteItem", sized(numbers, "\"Key\":" + keyOf(n("1.50"), "1")))
+                .statusCode(200)
+                .body("ItemCollectionMetrics.ItemCollectionKey.pk.N", equalTo("1.5"));
     }
 }

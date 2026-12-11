@@ -46,6 +46,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -500,11 +501,38 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                            String type, String ipAddressType,
                                            List<String> subnets, List<String> securityGroups,
                                            Map<String, String> initialTags) {
+        return createLoadBalancer(region, name, scheme, type, ipAddressType, subnets, securityGroups,
+                initialTags, false);
+    }
+
+    /**
+     * CreateLoadBalancer as a client sends it. AWS documents the call as idempotent: a request
+     * naming an existing load balancer with the same type, scheme, IP address type, subnets,
+     * security groups and tags succeeds and returns that load balancer, so an SDK or Terraform
+     * retry after a lost response does not fail. A request that changes any of them gets
+     * DuplicateLoadBalancerName with the message AWS gives for different settings. Internal callers keep {@link #createLoadBalancer}, which always
+     * refuses a taken name, because CloudFormation tells a balancer it created from one it found
+     * by that error.
+     */
+    public LoadBalancer createLoadBalancerRequest(String region, String name, String scheme,
+                                                  String type, String ipAddressType,
+                                                  List<String> subnets, List<String> securityGroups,
+                                                  Map<String, String> initialTags) {
+        return createLoadBalancer(region, name, scheme, type, ipAddressType, subnets, securityGroups,
+                initialTags, true);
+    }
+
+    private LoadBalancer createLoadBalancer(String region, String name, String scheme,
+                                            String type, String ipAddressType,
+                                            List<String> subnets, List<String> securityGroups,
+                                            Map<String, String> initialTags, boolean returnMatching) {
         if (type != null && !LOAD_BALANCER_TYPES.contains(type)) {
             throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(type, "type", LOAD_BALANCER_TYPES));
         }
+        AtomicBoolean existed = new AtomicBoolean();
         LoadBalancer balancer = ec2Service.supplyWithSubnetReferencesHeld(region, () -> createLoadBalancerWithSubnetsHeld(
-                region, name, scheme, type, ipAddressType, subnets, securityGroups, initialTags));
+                region, name, scheme, type, ipAddressType, subnets, securityGroups, initialTags,
+                returnMatching, existed));
         if (vpcNetworks != null) {
             synchronized (balancer) {
                 if (loadBalancers.getOrDefault(region, Map.of()).get(balancer.getLoadBalancerArn()) != balancer) {
@@ -528,33 +556,34 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 }
             }
         }
-        serveNodes(region, balancer.getLoadBalancerArn(), Set.of());
+        if (!existed.get()) {
+            serveNodes(region, balancer.getLoadBalancerArn(), Set.of());
+        }
         return balancer;
     }
 
     private LoadBalancer createLoadBalancerWithSubnetsHeld(String region, String name, String scheme,
                                                            String type, String ipAddressType,
                                                            List<String> subnets, List<String> securityGroups,
-                                                           Map<String, String> initialTags) {
+                                                           Map<String, String> initialTags,
+                                                           boolean returnMatching, AtomicBoolean existed) {
         validateName(name, "load balancer");
         String lbType = type != null ? type : "application";
         String lbScheme = scheme != null ? scheme : "internet-facing";
         String ipType = ipAddressType != null ? ipAddressType : "ipv4";
         Map<String, LoadBalancer> regionLbs = loadBalancers.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
         LoadBalancer existing = regionLbs.values().stream()
-                .filter(lb -> lb.getLoadBalancerName().equals(name)).findFirst().orElse(null);
+                .filter(lb -> lb.getLoadBalancerName().equals(name))
+                .findFirst()
+                .orElse(null);
         if (existing != null) {
-            // CreateLoadBalancer is idempotent for the same settings. Returning the stored
-            // resource also preserves its listeners, attributes, creation time and DNS name.
-            if (lbType.equals(existing.getType()) && lbScheme.equals(existing.getScheme())
-                    && ipType.equals(existing.getIpAddressType())
-                    && new HashSet<>(subnets != null ? subnets : List.of()).equals(
-                            existing.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId)
-                                    .collect(Collectors.toSet()))
-                    && new HashSet<>(securityGroups != null ? securityGroups : List.of()).equals(
-                            new HashSet<>(existing.getSecurityGroups()))
-                    && initialTags.equals(tags.getOrDefault(existing.getLoadBalancerArn(), Map.of()))) {
-                return existing;
+            if (returnMatching) {
+                if (sameCreateSettings(existing, lbType, lbScheme, ipType, subnets, securityGroups, initialTags)) {
+                    existed.set(true);
+                    return existing;
+                }
+                throw new AwsException("DuplicateLoadBalancerName",
+                        "A load balancer with the same name '" + name + "' exists, but with different settings", 400);
             }
             throw new AwsException("DuplicateLoadBalancerName",
                     "A load balancer with name '" + name + "' already exists.", 400);
@@ -591,6 +620,27 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         emulatorOriginsChanged(lb);
         return lb;
+    }
+
+    private boolean sameCreateSettings(LoadBalancer existing, String type, String scheme,
+                                       String ipAddressType, List<String> subnets,
+                                       List<String> securityGroups, Map<String, String> requestedTags) {
+        Set<String> existingSubnets = existing.getAvailabilityZones() == null ? Set.of()
+                : existing.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId)
+                        .collect(Collectors.toSet());
+        Set<String> existingGroups = existing.getSecurityGroups() == null ? Set.of()
+                : new HashSet<>(existing.getSecurityGroups());
+        List<String> requestedSubnets = subnets == null ? List.of() : subnets;
+        if (new HashSet<>(requestedSubnets).size() != requestedSubnets.size()) {
+            return false;
+        }
+        return type.equals(existing.getType())
+                && scheme.equals(existing.getScheme())
+                && ipAddressType.equals(existing.getIpAddressType())
+                && existingSubnets.equals(new HashSet<>(requestedSubnets))
+                && existingGroups.equals(securityGroups == null ? Set.of() : new HashSet<>(securityGroups))
+                && tags.getOrDefault(existing.getLoadBalancerArn(), Map.of())
+                        .equals(requestedTags == null ? Map.of() : requestedTags);
     }
 
     /**

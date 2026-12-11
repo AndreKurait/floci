@@ -535,7 +535,7 @@ launches nodes on AWS. Floci checks every 10 seconds.
   pods spread over zones get a node in each. `ScheduleAnyway` constraints, those on another key (`kubernetes.io/
   hostname` among them), `minDomains`, `matchLabelKeys` and the node affinity and taint policies aren't modelled.
 - **Instance.** One node a pool and pass (one a zone for pods that spread over zones), of the smallest type in the instance type catalog with at least 2 vCPUs
-  that fits all of the pool's waiting pods and the DaemonSet pods that would run on it (by their node selector,
+  whose architecture has a recommended image with a registering kubelet, and that fits all of the pool's waiting pods and the DaemonSet pods that would run on it (by their node selector,
   required node affinity and tolerations, against its labels and region), or else the largest of them. A node still joining has room for its
   DaemonSet pods taken too. AWS picked a 2-vCPU `c6a.large` for a pod of
   100m CPU. It is launched in a subnet of the pool's NodeClass, in the zone the pods ask for if they do, with its
@@ -557,9 +557,12 @@ launches nodes on AWS. Floci checks every 10 seconds.
   an Auto Mode node does: a guest shares the Docker host's kernel, so its kubelet sees the host's CPUs and memory,
   and the node's `NodeConfig` reserves the difference as `systemReserved` (Floci's own setting, read from the Docker
   host, less what nodeadm's CPU tiers take from the host's cores beyond the type's own; none when the host is no
-  bigger than the type), with nodeadm's usual reservations on top. Otherwise the instance joins with the Ready node Floci registers and keeps Ready for
-  every joined instance (see [Node metadata](#node-metadata-and-aws-outcome-alignment)), and pods are scheduled to
-  it but don't start.
+  bigger than the type), with nodeadm's usual reservations on top. When the recommended AMI has no worker
+  image whose kubelet registers a node, Auto Mode does not launch it for a pending pod. An Auto Mode instance
+  already joined without a kubelet gets a synthetic Ready node that is cordoned and tainted
+  `io.floci.eks/no-kubelet:NoSchedule` and offers zero allocatable pod slots, so the scheduler cannot put pods on it even if they tolerate every taint. Other joined
+  instances without a kubelet keep the synthetic registration described in
+  [Node metadata](#node-metadata-and-aws-outcome-alignment).
 - **Node.** The instance joins the cluster through its EKS bootstrap user data (a nodeadm `NodeConfig`), as any
   instance does. Its `apiServerEndpoint` is the API server's address in the cluster's VPC (the cluster node's
   address in its subnet, port 6443), as an EKS private endpoint answers inside the VPC: the endpoint
@@ -653,7 +656,16 @@ smaller type, as its catalog has no prices, and moves a node's pods only within 
 
 While a cluster has the load balancing capability on (`kubernetesNetworkConfig.elasticLoadBalancing.enabled`), a
 Service of type `LoadBalancer` whose `loadBalancerClass` is `eks.amazonaws.com/nlb` gets a Network Load Balancer in
-the cluster's subnets, as [on AWS](https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html):
+one cluster subnet per Availability Zone. Role tags take precedence: `kubernetes.io/role/elb` selects public subnets
+and `kubernetes.io/role/internal-elb` selects private subnets (tag value `1` or empty). If no cluster subnet has the
+role tag for the load balancer's scheme, selection falls back to its route table: a route to an internet gateway
+makes the subnet public; subnets with an applicable table and no such route are private. A subnet uses its explicitly
+associated route table or the VPC main table.
+The [AWS guide](https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html) describes role tags.
+
+Subnet selection happens when a load balancer is created. Existing NLBs retain their subnets after an upgrade. A new
+or recreated Service stays pending if no eligible subnet is found, and Floci retries selection on later reconciliation
+passes after its tags or routes change.
 
 ```yaml
 apiVersion: v1
@@ -726,12 +738,11 @@ spec:
 - **Load balancer.** Named `k8s-<namespace>-<name>-<hash>`, with the scheme and subnets (`subnets.ids`) of the class's
   `IngressClassParams`, else the `alb.ingress.kubernetes.io/scheme` annotation and one cluster subnet per Availability
   Zone tagged `kubernetes.io/role/elb` for an internet-facing ALB or `kubernetes.io/role/internal-elb` for an internal
-  ALB (tag value `1` or empty). As in
-  ELBv2, it needs two subnets in two Availability Zones; an Ingress that can't have one is logged and the others are
-  served. An Ingress whose class names `IngressClassParams` that aren't there is logged and its load balancer left as
-  it is, as the Load Balancer Controller fails it: the annotations don't stand in for the class's settings.
-  Existing clusters that relied on untagged subnets for automatic ALB placement need the appropriate role tags, or
-  explicit `IngressClassParams.subnets.ids`.
+  ALB (tag value `1` or empty). When no cluster subnet carries that scheme's role tag, it uses the same route-table
+  fallback as Services. As in ELBv2, it needs two subnets in two Availability Zones; an Ingress that can't have one is
+  logged and the others are served. An Ingress whose class names `IngressClassParams` that aren't there is logged and
+  its load balancer left as it is, as the Load Balancer Controller fails it: the annotations don't stand in for the
+  class's settings.
 - **Listener and rules.** An HTTP listener on port 80, whose default answers a fixed 404 (`text/plain`), or forwards
   to the Ingress's `defaultBackend`. Each path of each rule becomes a listener rule, in order: a `Prefix` path `/` is
   the path pattern `/*`, as AWS makes it, another `Prefix` path `/p` is `/p` and `/p/*`, and an `Exact` path is itself;
@@ -840,16 +851,16 @@ real nodes run them:
 |---------|----------------------------|-----------|
 | An active managed node group | No | Run on the node, which stands for the group's nodes |
 | Auto Mode compute on, a node image whose kubelet registers its node for every architecture its NodePools launch for user pods | Yes | Get Auto Mode nodes and run there, as on EKS |
-| Auto Mode compute on, any such architecture whose node Floci registers | No | Run on the node, which stands for Auto Mode's nodes |
+| Auto Mode compute on, any such architecture without a registering kubelet | No | Pods without a pool selector may run on the cluster node; pool-selected pods launch only for worker-capable architectures, or stay `Pending` |
 | Neither (no node) | No, unless `FLOCI_SERVICES_EKS_CONTROL_PLANE_RUNS_PODS_WITHOUT_NODES=false` | Run on the node; with the setting `false`, stay `Pending`, as on EKS |
 
 - A NodePool launches for user pods unless its taints keep pods off (`NoSchedule` or `NoExecute`): the built-in
   `system` pool's `CriticalAddonsOnly` taint keeps them off, so with the built-in pools only `general-purpose`'s
   `amd64` counts. A pool's architectures are those its `kubernetes.io/arch` requirement allows, both without one.
-- For each of them, Auto Mode launches the recommended Amazon Linux 2023 image of the cluster's Kubernetes version
-  from the [image catalog](ec2.md); the node refuses user pods only when every one of those images has
-  `kubeletRegistersNode`, as pods on a node Floci registers itself are scheduled there but never start. With Floci's
-  own catalog, whose images are all registered by Floci, the node keeps running them.
+- Auto Mode considers only instance types whose architecture has a recommended Amazon Linux 2023 image of the cluster's Kubernetes version
+  in the [image catalog](ec2.md) with `kubeletRegistersNode: true`. A pod restricted to workerless architectures
+  stays `Pending` when it selects an Auto Mode pool. Floci's bundled catalog has no worker-capable EKS image,
+  so Auto Mode launches no workers from it. The cluster node remains available for pods without a pool selector.
 - Cluster-critical pods tolerate the taint and keep running there: k3s's CoreDNS and metrics-server, and Floci's Auto
   Mode EBS provisioner.
 - A Fargate profile doesn't count as a node: Floci keeps Fargate profiles as metadata only.
@@ -941,9 +952,11 @@ when it resolves names through Floci's embedded DNS, as the containers Floci lau
 - **When Floci can't tell the caller's VPC**, the caller gets the published endpoint:
   - a workload no VPC source claims: a Lambda function, a CodeBuild or Batch job in the VPC, or an instance whose
     start isn't confirmed yet;
-  - every caller when the address its request arrives from is a relay's: with TLS on (`floci.tls.enabled`), whose
-    front end passes no client address on; Floci running natively on Linux bound to loopback, which containers reach
-    through its bridge gateway relay; and Docker Desktop, whose containers reach the host through its gateway.
+  - every caller when the address its request arrives from is a relay's: Floci running natively on Linux bound to
+    loopback, which containers reach through its bridge gateway relay; and Docker Desktop, whose containers reach the
+    host through its gateway.
+- **With TLS on** (`floci.tls.enabled`), the caller is the client that connected to Floci's TLS proxy, so the rules
+  above apply as they do without TLS.
 - **Changing access**: `UpdateClusterConfig` (or a stack update or its rollback) that turns private access on or off
   makes the name resolve, or stop resolving, at once, and the running node answer on port 443, or stop, within moments
   (a caller in the VPC is given the private endpoint from the update on, so its first requests may come before the node

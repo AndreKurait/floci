@@ -11,6 +11,7 @@ import io.floci.aws.services.lambda.LambdaConcurrencyLimiter;
 import io.floci.aws.services.lambda.LambdaFunctionStore;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.LambdaTargetResolver;
+import io.floci.aws.services.lambda.ProvisionedAllocationRetiringException;
 import io.floci.aws.services.lambda.ProvisionedConcurrencyPool;
 import io.floci.aws.services.lambda.WarmPool;
 import io.floci.aws.services.lambda.model.LambdaAlias;
@@ -18,6 +19,7 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.testing.TestTime;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -38,14 +40,17 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -68,6 +73,19 @@ class LambdaVersionAliasCfnProvisionerTest {
     private final LambdaVersionAliasCfnProvisioner timed = new LambdaVersionAliasCfnProvisioner(
             lambda, concurrency, deployments, time::nanoTime, time::sleepAdvancing);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+
+    @BeforeEach
+    void provisionedAllocationsBecomeReady() {
+        when(concurrency.get(any(), any(), any(), any())).thenReturn(provisionedStatus("READY", null));
+        when(concurrency.put(any(), any(), any(), anyInt(), any())).thenReturn(provisionedStatus("READY", null));
+        when(lambda.getAlias(any(), any(), any())).thenThrow(
+                new AwsException("ResourceNotFoundException", "Alias not found", 404));
+    }
+
+    private static ProvisionedConcurrencyPool.Status provisionedStatus(String status, String reason) {
+        return new ProvisionedConcurrencyPool.Status(2, "READY".equals(status) ? 2 : 0, 0, status, reason,
+                "2026-12-10T00:00:00Z");
+    }
 
     private ProvisionContext ctx() {
         return new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1", "000000000000", "my-stack");
@@ -164,7 +182,7 @@ class LambdaVersionAliasCfnProvisionerTest {
         prior.setDescription("previous");
         prior.setRoutingConfig(Map.of("1", 0.25));
         LambdaAlias updated = alias("3");
-        when(lambda.getAlias("us-east-1", "my-fn", "production")).thenReturn(prior, updated);
+        doReturn(prior, updated).when(lambda).getAlias("us-east-1", "my-fn", "production");
         when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(updated);
         when(concurrency.get("us-east-1", "my-fn", "production", "000000000000"))
                 .thenReturn(capacity("READY", 2, null));
@@ -193,7 +211,7 @@ class LambdaVersionAliasCfnProvisionerTest {
     @Test
     void failedRestorationRetainsTheDeploymentAndSnapshotForRollbackRetry() {
         LambdaAlias prior = alias("2");
-        when(lambda.getAlias("us-east-1", "my-fn", "production")).thenReturn(prior, alias("3"));
+        doReturn(prior, alias("3")).when(lambda).getAlias("us-east-1", "my-fn", "production");
         noProvisionedConcurrency();
         JsonNode policy = updatePolicy("new-group");
         JsonNode priorPolicy = updatePolicy("previous-group");
@@ -236,7 +254,7 @@ class LambdaVersionAliasCfnProvisionerTest {
     @Test
     void aliasWithoutProvisionedConcurrencyCanUpdateAndRollBack() {
         noProvisionedConcurrency();
-        when(lambda.getAlias("us-east-1", "my-fn", "production")).thenReturn(alias("2"), alias("3"));
+        doReturn(alias("2"), alias("3")).when(lambda).getAlias("us-east-1", "my-fn", "production");
         when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
         StackResource resource = resource("AWS::Lambda::Alias", "Alias");
         resource.setPhysicalId(ALIAS_ARN);
@@ -374,7 +392,7 @@ class LambdaVersionAliasCfnProvisionerTest {
         ProvisionContext create = ctx();
         ProvisionContext update = new ProvisionContext(create.engine(), create.region(), create.accountId(),
                 create.stackName(), ALIAS_ARN, event -> {}, prior);
-        when(lambda.getAlias("us-east-1", "my-fn", "production")).thenReturn(alias("3"));
+        doReturn(alias("3")).when(lambda).getAlias("us-east-1", "my-fn", "production");
         when(concurrency.get("us-east-1", "my-fn", "production", "000000000000"))
                 .thenReturn(capacity("READY", 2, null));
         when(lambda.updateAlias(eq("us-east-1"), eq("my-fn"), eq("production"), eq("3"), isNull(), eq(Map.of())))
@@ -637,5 +655,225 @@ class LambdaVersionAliasCfnProvisionerTest {
         LambdaAlias stored = real.getAlias("us-east-1", "my-fn", "production");
         assertEquals("1", stored.getFunctionVersion());
         assertEquals(Map.of("2", 0.1), stored.getRoutingConfig());
+    }
+
+    // --- ProvisionedConcurrencyConfig ---
+
+    private static final String WITH_PROVISIONED = """
+            {"FunctionName":"my-fn","Name":"production","FunctionVersion":"3",
+             "ProvisionedConcurrencyConfig":{"ProvisionedConcurrentExecutions":"2"}}
+            """;
+    private static final String WITHOUT_PROVISIONED = """
+            {"FunctionName":"my-fn","Name":"production","FunctionVersion":"3"}
+            """;
+
+    @Test
+    void declaredProvisionedConcurrencyIsAllocatedOnTheAlias() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+
+        provisioner.provision(r, mapper.readTree(WITH_PROVISIONED), ctx());
+
+        verify(concurrency).put("us-east-1", "my-fn", "production", 2, "000000000000");
+        assertEquals(ALIAS_ARN, r.getPhysicalId());
+    }
+
+    @Test
+    void provisionedConcurrencyWithoutExecutionsFails() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        String properties = WITH_PROVISIONED.replace("\"ProvisionedConcurrentExecutions\":\"2\"", "");
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(r, mapper.readTree(properties), ctx()));
+        verifyNoInteractions(lambda);
+    }
+
+    @Test
+    void provisionedConcurrencyThatIsNotAnObjectFailsBeforeTheAliasIsWritten() throws Exception {
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        String properties = WITHOUT_PROVISIONED.replace("\"3\"}", "\"3\",\"ProvisionedConcurrencyConfig\":\"2\"}");
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(r, mapper.readTree(properties), ctx()));
+        verifyNoInteractions(lambda);
+    }
+
+    @Test
+    void droppedProvisionedConcurrencyIsDeletedBeforeTheAliasMoves() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists: production", 409));
+        when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("4"));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        r.setPhysicalId(ALIAS_ARN);
+
+        provisioner.provision(r, mapper.readTree(WITHOUT_PROVISIONED.replace("\"3\"", "\"4\"")),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", ALIAS_ARN, WITH_PROVISIONED));
+
+        InOrder order = inOrder(concurrency, lambda);
+        order.verify(concurrency).delete("us-east-1", "my-fn", "production", "000000000000");
+        order.verify(lambda).updateAlias(eq("us-east-1"), eq("my-fn"), eq("production"), eq("4"), isNull(), any());
+    }
+
+    @Test
+    void aRefusedAllocationDeletesTheAliasItCreatedAndKeepsTheRefusal() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        AwsException refusal = new AwsException("InvalidParameterValueException", "capacity", 400);
+        doThrow(refusal).when(concurrency).put(any(), any(), any(), anyInt(), anyString());
+        doThrow(new AwsException("ServiceException", "cleanup failed", 500))
+                .when(lambda).deleteAlias("us-east-1", "my-fn", "production");
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, mapper.readTree(WITH_PROVISIONED), ctx()));
+
+        assertEquals(refusal, thrown);
+        assertEquals(1, thrown.getSuppressed().length);
+        verify(lambda).deleteAlias("us-east-1", "my-fn", "production");
+    }
+
+    @Test
+    void provisionedConcurrencyDroppedFromTheTemplateIsDeletedOnUpdate() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists: production", 409));
+        when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        r.setPhysicalId(ALIAS_ARN);
+
+        provisioner.provision(r, mapper.readTree(WITHOUT_PROVISIONED),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", ALIAS_ARN, WITH_PROVISIONED));
+
+        verify(concurrency).delete("us-east-1", "my-fn", "production", "000000000000");
+        verify(concurrency, never()).put(any(), any(), any(), anyInt(), anyString());
+    }
+
+    @Test
+    void aliasThatNeverDeclaredProvisionedConcurrencyLeavesItAlone() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists: production", 409));
+        when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        r.setPhysicalId(ALIAS_ARN);
+
+        provisioner.provision(r, mapper.readTree(WITHOUT_PROVISIONED),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", ALIAS_ARN, WITHOUT_PROVISIONED));
+
+        verify(concurrency, never()).put(any(), any(), any(), anyInt(), anyString());
+        verify(concurrency, never()).delete(any(), any(), any(), anyString());
+    }
+
+    @Test
+    void unchangedProvisionedConcurrencyIsNotPutAgainWhenTheAliasMoves() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists: production", 409));
+        when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("4"));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        r.setPhysicalId(ALIAS_ARN);
+
+        provisioner.provision(r, mapper.readTree(WITH_PROVISIONED.replace("\"3\"", "\"4\"")),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", ALIAS_ARN, WITH_PROVISIONED));
+
+        verify(concurrency, never()).put(any(), any(), any(), anyInt(), anyString());
+        verify(concurrency, never()).delete(any(), any(), any(), anyString());
+        verify(concurrency).get("us-east-1", "my-fn", "production", "000000000000");
+    }
+
+    @Test
+    void aliasMovedOntoAVersionWhoseAllocationFailsFailsTheUpdate() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists: production", 409));
+        when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("4"));
+        when(concurrency.get("us-east-1", "my-fn", "production", "000000000000"))
+                .thenReturn(provisionedStatus("IN_PROGRESS", null),
+                        provisionedStatus("FAILED", "Init failed for version 4"));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        r.setPhysicalId(ALIAS_ARN);
+
+        RuntimeException thrown = assertThrows(RuntimeException.class,
+                () -> new LambdaVersionAliasCfnProvisioner(lambda, concurrency, deployments, Duration.ofSeconds(5), Duration.ofMillis(1))
+                        .provision(r, mapper.readTree(WITH_PROVISIONED.replace("\"3\"", "\"4\"")),
+                                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", ALIAS_ARN,
+                                        WITH_PROVISIONED)));
+
+        assertTrue(thrown.getMessage().contains("Init failed for version 4"), thrown.getMessage());
+        verify(concurrency, never()).put(any(), any(), any(), anyInt(), anyString());
+        verify(lambda, never()).deleteAlias(any(), any(), any());
+    }
+
+    @Test
+    void putWaitsWhileThePreviousAllocationIsStillStopping() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        doThrow(new ProvisionedAllocationRetiringException())
+                .doReturn(provisionedStatus("IN_PROGRESS", null))
+                .when(concurrency).put("us-east-1", "my-fn", "production", 2, "000000000000");
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+
+        provisioner.provision(r, mapper.readTree(WITH_PROVISIONED), ctx());
+
+        verify(concurrency, times(2)).put("us-east-1", "my-fn", "production", 2, "000000000000");
+        assertEquals(ALIAS_ARN, r.getPhysicalId());
+    }
+
+    @Test
+    void renamedAliasGetsItsUnchangedProvisionedConcurrency() throws Exception {
+        LambdaAlias renamed = alias("3");
+        renamed.setName("live");
+        renamed.setAliasArn("arn:aws:lambda:us-east-1:000000000000:function:my-fn:live");
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(renamed);
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        r.setPhysicalId(ALIAS_ARN);
+
+        provisioner.provision(r, mapper.readTree(WITH_PROVISIONED.replace("\"production\"", "\"live\"")),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", ALIAS_ARN, WITH_PROVISIONED));
+
+        verify(concurrency).put("us-east-1", "my-fn", "live", 2, "000000000000");
+    }
+
+    @Test
+    void aliasCompletesOnlyOnceItsAllocationIsReady() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        when(concurrency.put(any(), any(), any(), anyInt(), anyString()))
+                .thenReturn(provisionedStatus("IN_PROGRESS", null));
+        when(concurrency.get("us-east-1", "my-fn", "production", "000000000000"))
+                .thenReturn(provisionedStatus("IN_PROGRESS", null), provisionedStatus("READY", null));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+
+        new LambdaVersionAliasCfnProvisioner(lambda, concurrency, deployments, Duration.ofSeconds(5), Duration.ofMillis(1))
+                .provision(r, mapper.readTree(WITH_PROVISIONED), ctx());
+
+        verify(concurrency, times(2)).get("us-east-1", "my-fn", "production", "000000000000");
+        assertEquals(ALIAS_ARN, r.getPhysicalId());
+    }
+
+    @Test
+    void aFailedAllocationFailsTheAliasWithTheInitializationError() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        when(concurrency.put(any(), any(), any(), anyInt(), anyString()))
+                .thenReturn(provisionedStatus("IN_PROGRESS", null));
+        when(concurrency.get("us-east-1", "my-fn", "production", "000000000000"))
+                .thenReturn(provisionedStatus("FAILED", "Runtime exited with error: exit status 1"));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+
+        RuntimeException thrown = assertThrows(RuntimeException.class,
+                () -> provisioner.provision(r, mapper.readTree(WITH_PROVISIONED), ctx()));
+
+        assertTrue(thrown.getMessage().contains("Runtime exited with error: exit status 1"), thrown.getMessage());
+        verify(lambda).deleteAlias("us-east-1", "my-fn", "production");
+    }
+
+    @Test
+    void anAllocationThatNeverBecomesReadyFailsTheAlias() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        when(concurrency.put(any(), any(), any(), anyInt(), anyString()))
+                .thenReturn(provisionedStatus("IN_PROGRESS", null));
+        when(concurrency.get(any(), any(), any(), anyString())).thenReturn(provisionedStatus("IN_PROGRESS", null));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+
+        RuntimeException thrown = assertThrows(RuntimeException.class,
+                () -> new LambdaVersionAliasCfnProvisioner(lambda, concurrency, deployments, Duration.ofMillis(20), Duration.ofMillis(1))
+                        .provision(r, mapper.readTree(WITH_PROVISIONED), ctx()));
+
+        assertTrue(thrown.getMessage().contains("READY"), thrown.getMessage());
+        verify(lambda).deleteAlias("us-east-1", "my-fn", "production");
     }
 }

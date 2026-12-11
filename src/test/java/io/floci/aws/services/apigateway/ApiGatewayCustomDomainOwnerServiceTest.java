@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -108,12 +109,38 @@ class ApiGatewayCustomDomainOwnerServiceTest {
     }
 
     @Test
+    void findsTheDomainAHostNamesWithAPortAndInAnyLetterCase() {
+        putDomain(OWNER, REGION);
+        ApiGatewayService.CustomDomainRoute route = new ApiGatewayService.CustomDomainRoute(OWNER, REGION, DOMAIN);
+
+        assertEquals(route, service.findDomainByHost(DOMAIN));
+        assertEquals(route, service.findDomainByHost(DOMAIN + ":4566"));
+        assertEquals(route, service.findDomainByHost(DOMAIN.toUpperCase(Locale.ROOT)));
+        assertEquals(route, service.findDomainByHost(DOMAIN + ".regional.local:443"));
+        assertEquals(route, service.findDomainByHost(DOMAIN + ".Regional.LOCAL"));
+        assertEquals(route, service.findDomainByRegionalHostname(DOMAIN + ".REGIONAL.local"));
+        assertNull(service.findDomainByHost("other.example.test:4566"));
+    }
+
+    @Test
+    void prefersTheDomainWhoseLetterCaseTheHostMatches() {
+        putDomain(OWNER, REGION, "Api.example.test");
+        putDomain(OWNER, REGION, "api.example.test");
+
+        assertEquals(new ApiGatewayService.CustomDomainRoute(OWNER, REGION, "Api.example.test"),
+                service.findDomainByHost("Api.example.test"));
+        assertEquals(new ApiGatewayService.CustomDomainRoute(OWNER, REGION, "api.example.test"),
+                service.findDomainByHost("api.example.test:4566"));
+    }
+
+    @Test
     void leavesUnknownHostsUnclaimed() {
         putDomain(OWNER, REGION);
 
         assertNull(service.findDomainByName("other.example.test"));
         assertNull(service.findDomainByRegionalHostname("other.example.test.regional.local"));
         assertNull(service.findDomainByRegionalHostname(DOMAIN));
+        assertNull(service.findDomainByRegionalHostname(".regional.local"));
     }
 
     @Test
@@ -146,12 +173,16 @@ class ApiGatewayCustomDomainOwnerServiceTest {
 
     @SuppressWarnings("unchecked")
     private void putDomain(String account, String region) {
+        putDomain(account, region, DOMAIN);
+    }
+
+    private void putDomain(String account, String region, String name) {
         CustomDomain domain = new CustomDomain();
-        domain.setDomainName(DOMAIN);
+        domain.setDomainName(name);
         domain.setEndpointConfigurationType("REGIONAL");
-        domain.setRegionalDomainName(DOMAIN + ".regional.local");
+        domain.setRegionalDomainName(name + ".regional.local");
         domain.setRegionalHostedZoneId("owner-zone");
-        domains().putForAccount(account, region + "::" + DOMAIN, domain);
+        domains().putForAccount(account, region + "::" + name, domain);
     }
 
     @SuppressWarnings("unchecked")

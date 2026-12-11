@@ -6,6 +6,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 public enum CloudWatchLogsResourceType implements ArnResourcePrefix {
     LOG_GROUP("log-group:"),
     LOG_STREAM("log-stream:"),
+    QUERY_RESULT("query-result:"),
     DESTINATION("destination:"),
     DELIVERY_SOURCE("delivery-source:"),
     DELIVERY_DESTINATION("delivery-destination:"),

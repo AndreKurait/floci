@@ -245,8 +245,8 @@ public class S3AccessLogFilter implements ContainerRequestFilter, ContainerRespo
     }
 
     /**
-     * Hands the filter the objects a {@code DeleteObjects} request deleted, which a quiet answer does not list: one
-     * record each goes to the bucket's log.
+     * Hands the filters the objects a {@code DeleteObjects} request deleted, which a quiet answer does not list: one
+     * record each goes to the bucket's log, and one {@code DeleteObject} event each to CloudTrail.
      */
     static void deletedObjects(CurrentVertxRequest currentVertxRequest, List<S3Service.DeleteResult> deleted) {
         RoutingContext current = currentVertxRequest == null ? null : currentVertxRequest.getCurrent();
@@ -305,6 +305,47 @@ public class S3AccessLogFilter implements ContainerRequestFilter, ContainerRespo
             return rawKey(wire.path(), bucket, virtualHost);
         }
         return encodedKey(request.getUriInfo().getPathParameters().getFirst("key"));
+    }
+
+    // The source of a copy, read from x-amz-copy-source as CopyObject reads it.
+    private void recordCopySource(ContainerRequestContext request, S3AccessLogRecord record) {
+        String header = request.getHeaderString("x-amz-copy-source");
+        if (header == null || header.isBlank()) {
+            return;
+        }
+        S3Controller.CopySourceRef source;
+        try {
+            source = S3Controller.parseCopySource(header);
+        } catch (AwsException e) {
+            LOG.debugv("No copy source in the server access log for header {0}: {1}", header, e.getMessage());
+            return;
+        }
+        s3Service.accessLog(source.bucket()).ifPresent(log -> logs.record(log,
+                record.inBucket(AwsCanonicalUserId.forAccount(log.accountId()), source.bucket(),
+                        S3AccessLogOperations.COPY_OBJECT_GET, encodedKey(source.objectKey()), source.versionId())));
+    }
+
+    /** The objects the current {@code DeleteObjects} request deleted, as the controller handed them over. */
+    static List<S3Service.DeleteResult> deletedObjects(CurrentVertxRequest currentVertxRequest) {
+        RoutingContext current = currentVertxRequest == null ? null : currentVertxRequest.getCurrent();
+        if (current == null || !(current.get(DELETED) instanceof List<?> deleted)) {
+            return List.of();
+        }
+        List<S3Service.DeleteResult> results = new ArrayList<>();
+        for (Object object : deleted) {
+            if (object instanceof S3Service.DeleteResult result) {
+                results.add(result);
+            }
+        }
+        return results;
+    }
+
+    // One record for each object the request deleted.
+    private void recordDeletedObjects(S3AccessLogs.Log log, S3AccessLogRecord record) {
+        for (S3Service.DeleteResult result : deletedObjects(currentVertxRequest)) {
+            logs.record(log, record.forObject(S3AccessLogOperations.BATCH_DELETE_OBJECT,
+                    encodedKey(result.key()), result.versionId()));
+        }
     }
 
     // A key as a request path carries it: URL-encoded, its slashes kept.

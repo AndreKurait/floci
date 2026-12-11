@@ -1008,6 +1008,7 @@ public class CloudWatchMetricsQueryHandler {
         a.setThreshold(parseDouble(params.getFirst("Threshold"), 0));
         a.setComparisonOperator(params.getFirst("ComparisonOperator"));
         a.setTreatMissingData(params.getFirst("TreatMissingData"));
+        a.setEvaluateLowSampleCountPercentile(params.getFirst("EvaluateLowSampleCountPercentile"));
 
         a.setDimensions(parseDimensionFilters(params));
 

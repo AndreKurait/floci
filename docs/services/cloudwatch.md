@@ -1125,7 +1125,8 @@ Keep a compatible reader for storage written while this option was enabled.
 
 Floci computes weighted nearest-rank percentiles from nonnegative scalar samples and statistic
 sets whose minimum and maximum are equal and whose sum agrees with the sample count.
-It does not expand repeated samples in memory. Periods containing negative values or statistic
+It does not expand repeated samples in memory. Zero-weight records are excluded from the percentile
+distribution, including its endpoints. Periods containing negative observed values or statistic
 sets with an unrecoverable distribution have no percentile datapoint. Exact AWS interpolation
 and precision have not been qualified.
 
@@ -1138,8 +1139,10 @@ open, and Floci takes these readings: a period holding exactly the floor is eval
 `p100` have no floor; and the state is held when any of the datapoints that would decide it is
 below the floor. A period with no samples at all is missing data and is still governed by
 `TreatMissingData`. The setting has no effect on metric math (`Metrics`) alarms.
-Other extended statistics, such as trimmed means, and the console API's `ExtendedStatistics`
-request shape remain unsupported.
+A percentile SNS notification uses `StatisticType` `ExtendedStatistic` and names the percentile in
+`ExtendedStatistic`, omitting `Statistic`.
+Other extended statistics, such as `tm99` or `PR(:300)`, are stored and returned on alarms but
+are not evaluated. The console API's `ExtendedStatistics` request shape remains unsupported.
 
 ### PromQL alarms {#promql-alarms}
 

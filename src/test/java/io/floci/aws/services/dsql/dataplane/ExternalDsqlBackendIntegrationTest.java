@@ -1,14 +1,12 @@
 package io.floci.aws.services.dsql.dataplane;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.auth.IamAuthTokenAuthorizer;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dsql.DsqlPrincipals;
 import io.floci.aws.services.dsql.ExternalPostgresServer;
 import io.floci.aws.services.dsql.model.DsqlCluster;
-import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.ResourcePolicyProvider;
-import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -307,10 +305,8 @@ class ExternalDsqlBackendIntegrationTest {
         ExternalDsqlBackend backend = new ExternalDsqlBackend(config());
         DsqlCluster cluster = cluster(id);
         DsqlDatabases.Backend started = backend.start(cluster);
-        @SuppressWarnings("unchecked")
-        Instance<ResourcePolicyProvider> resourcePolicyProviders = mock(Instance.class);
         DsqlEndpoint endpoint = new DsqlEndpoint(mock(DsqlTlsCertificates.class), mock(IamService.class),
-                mock(IamPolicyEvaluator.class), resourcePolicyProviders, mock(DsqlPrincipals.class),
+                mock(IamAuthTokenAuthorizer.class), mock(DsqlPrincipals.class),
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), Clock.systemUTC());
         try (Connection other = postgres.connect(database); Statement statement = other.createStatement()) {
             // A session that has ended, which both logins purge.

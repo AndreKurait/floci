@@ -468,7 +468,7 @@ NAMESPACES = ("access-analyzer", "account", "acm", "acm-pca", "appconfig", "appl
               "sagemaker", "transcribe", "transfer", "ec2-instance-connect", "s3", "bedrock", "apigateway", "kms",
               "dynamodb", "iam", "rds-data", "batch", "appsync", "backup",
               "kafka", "airflow", "detective", "rum", "app-integrations", "connect", "bedrock-agentcore", "iot",
-              "aws-marketplace", "signin", "sso-oauth", "elasticbeanstalk")
+              "aws-marketplace", "signin", "sso-oauth", "elasticbeanstalk", "iotjobsdata")
 
 # Stored MemoryDB parameter-group names are lowercase. Explicit ARNs retain their exact identity.
 LOWERCASE_VARIABLES = {"memorydb": {"parametergroup": ["ParameterGroupName"]}}
@@ -847,6 +847,8 @@ NOT_COVERED: dict[str, str] = {
                   "answers instance/<name>_<id>, an id the service mints after the name; reading it needs that format "
                   "corrected",
     "execute-api": _REST,
+    "s3express": "not read: Floci serves no directory bucket, and a request signed for S3 Express One Zone is checked on "
+                 "S3's routes, as the `s3` action its route maps it to",
     "servicecatalog": "not read yet: CreatePortfolioShare, UpdatePortfolioShare and DeletePortfolioShare give in "
                       "AccountId the account a portfolio is shared with, which the rule reads as the portfolio's; a "
                       "portfolio or product imported from another account keeps its owner's account in its ARN while "
@@ -933,13 +935,15 @@ CREATING_RE = re.compile(r"^(Create|Run|Allocate|Register|Put|Import|Copy|Reques
 SUBJECT_RE = re.compile(r"^[A-Z][a-z]+")
 # The protocols whose requests RequestResources reads: form parameters or a JSON or CBOR body.
 READ_PROTOCOLS = {"json", "query", "ec2", "smithy-rpc-v2-cbor", "rest-json"}
-# Protocols whose requests are read for the members a request carries in its path and query alone: RequestResources
-# reads those the same way whatever the protocol, while a REST-XML body is not one it reads.
+# Protocols whose requests are read for the members a request carries in its path, query and headers alone:
+# RequestResources reads those the same way whatever the protocol, while a REST-XML body is not one it reads.
 LOCATED_ONLY_PROTOCOLS = {"rest-xml"}
 BODY_LOCATIONS = (None, "")
-# Where a REST request carries a member outside its body, as the file writes it: a label of its path, `{Name}`, or a
-# parameter of its query, `?name`. A label may hold a hyphen, as API Gateway v2's `/v2/tags/{resource-arn}` does.
-LOCATED_RE = re.compile(r"^(\{[A-Za-z0-9_-]+\}|\?[A-Za-z0-9_.-]+)$")
+# Where a REST request carries a member outside its body, as the file writes it: a label of its path, `{Name}`, a
+# parameter of its query, `?name`, or a header, `^Name` (SageMaker Runtime's InvokeEndpoint names the inference
+# component it invokes in `X-Amzn-SageMaker-Inference-Component`). A label may hold a hyphen, as API Gateway v2's
+# `/v2/tags/{resource-arn}` does.
+LOCATED_RE = re.compile(r"^(\{[A-Za-z0-9_-]+\}|\?[A-Za-z0-9_.-]+|\^[A-Za-z0-9-]+)$")
 
 
 @functools.lru_cache(maxsize=1 << 18)
@@ -995,20 +999,32 @@ def action_mapping(documents: list[dict]) -> dict[str, dict[str, str]]:
 def checked_actions(documents: list[dict]) -> dict[str, dict]:
     """Each operation of each namespace, as `<namespace>:<Operation>`, with the action Floci checks it
     as, that action's resource types (null when the namespace has no action of that name) and the
-    operation's SDK clients."""
+    operation's SDK clients. An operation the reference authorizes as its own name under another namespace is that
+    namespace's (`authorized_actions`): the Jobs data plane's StartCommandExecution, listed under `iotjobsdata`, is
+    `iot:StartCommandExecution`, read from the `iot-jobs-data` client's requests. Listed under both, as OpenSearch
+    Service's `opensearch` operations are under `es`, it is one operation of both namespaces' clients."""
     mapped = action_mapping(documents)
+    actions = {document["Name"]: {action["Name"].lower(): action for action in document.get("Actions", [])}
+               for document in documents}
     found = {}
     for document in documents:
-        namespace = document["Name"]
-        actions = {action["Name"].lower(): action for action in document.get("Actions", [])}
+        listed_under = document["Name"]
         for operation in document.get("Operations", []):
             name = operation["Name"]
-            action_name = mapped.get(namespace, {}).get(name, f"{namespace}:{name}").split(":", 1)[1]
-            action = actions.get(action_name.lower())
+            namespace, action_name = mapped.get(listed_under, {}).get(name, f"{listed_under}:{name}").split(":", 1)
+            if namespace != listed_under and action_name != name:
+                raise ValueError(f"{listed_under}:{name} is authorized as {namespace}:{action_name}, another name in "
+                                 f"another namespace")
+            action = actions.get(namespace, {}).get(action_name.lower())
+            clients = sorted({sdk["Name"] for sdk in operation.get("SDK", []) if sdk.get("Package") == "Boto3"})
+            entry = found.get(f"{namespace}:{name}")
+            if entry is not None:
+                found[f"{namespace}:{name}"] = {**entry, "clients": sorted(set(entry["clients"]) | set(clients))}
+                continue
             found[f"{namespace}:{name}"] = {
                 "action": f"{namespace}:{action['Name']}" if action else f"{namespace}:{action_name}",
                 "types": None if action is None else [resource["Name"] for resource in action.get("Resources") or []],
-                "clients": sorted({sdk["Name"] for sdk in operation.get("SDK", []) if sdk.get("Package") == "Boto3"}),
+                "clients": clients,
             }
     return found
 
@@ -2553,9 +2569,9 @@ def _group_depths(pattern: str) -> Iterator[tuple[int, str, int]]:
 
 
 def located_members(models: dict[str, dict], operation: str) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
-    """The members of a REST request that its path or its query carries, holding a string, by name, with where:
-    `{Label}` for a label of its path, `?name` for a parameter of its query. The reader lays them over the request's
-    body under their names, so a resource reads them as it reads a member of the body.
+    """The members of a REST request that its path, its query or its headers carry, holding a string, by name, with
+    where: `{Label}` for a label of its path, `?name` for a parameter of its query, `^Name` for a header. The reader
+    lays them over the request's body under their names, so a resource reads them as it reads a member of the body.
 
     A member every client of the operation locates alike is in the first map; one its clients locate apart, or some
     locate and another's read body carries, is in the second, under each client locating it, whose vendored route tells
@@ -2598,12 +2614,14 @@ def located_members(models: dict[str, dict], operation: str) -> tuple[dict[str, 
 
 
 def _located(member: dict) -> str | None:
-    """Where a REST request carries a member outside its body, as `located_members` writes it; None for its body or a
-    header."""
+    """Where a REST request carries a member outside its body, as `located_members` writes it; None for its body or
+    the map of headers a prefix names (`headers`)."""
     if member.get("location") == "uri":
         return "{" + member.get("locationName", "") + "}"
     if member.get("location") == "querystring":
         return "?" + member.get("locationName", "")
+    if member.get("location") == "header":
+        return "^" + member.get("locationName", "")
     return None
 
 
@@ -7449,8 +7467,8 @@ def validate(document: dict) -> list[str]:
         if not isinstance(located, dict) or not located and "located" in entry or not all(
                 isinstance(member, str) and PATH_RE.match(member) and isinstance(where, str) and LOCATED_RE.match(where)
                 for member, where in located.items()):
-            problems.append(f"{operation} does not give each member it locates a label of its path or a parameter of "
-                            f"its query")
+            problems.append(f"{operation} does not give each member it locates a label of its path, a parameter of "
+                            f"its query or a header")
         apart = entry.get("locatedApart", {})
         if not isinstance(apart, dict) or not apart and "locatedApart" in entry or not all(
                 client_of(client) in REST_CLIENTS and re.fullmatch(r"[a-z0-9][a-z0-9-]*(@\d{4}-\d{2}-\d{2})?", client)
@@ -7459,7 +7477,7 @@ def validate(document: dict) -> list[str]:
                     and LOCATED_RE.match(where) for member, where in found.items())
                 for client, found in apart.items()):
             problems.append(f"{operation} does not give each member it locates apart, under a client whose routes are "
-                            f"vendored, a label of its path or a parameter of its query")
+                            f"vendored, a label of its path, a parameter of its query or a header")
         unread = entry.get("unread", [])
         if not isinstance(unread, list) or not unread and "unread" in entry or not all(
                 isinstance(member, str) and BODY_PATH_RE.match(member) for member in unread):

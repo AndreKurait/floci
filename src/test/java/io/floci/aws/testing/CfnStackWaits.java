@@ -101,16 +101,26 @@ public final class CfnStackWaits {
     }
 
     public static StackState awaitStatus(String stackName, String expectedStatus, String authorization) {
+        return awaitStatus(stackName, expectedStatus, authorization, TIMEOUT);
+    }
+
+    /** Like {@link #awaitStatus(String, String)}, with a caller-supplied timeout. */
+    public static StackState awaitStatusWithin(String stackName, String expectedStatus, Duration timeout) {
+        return awaitStatus(stackName, expectedStatus, null, timeout);
+    }
+
+    private static StackState awaitStatus(String stackName, String expectedStatus, String authorization,
+                                          Duration limit) {
         AtomicReference<StackState> last = new AtomicReference<>(new StackState(null, ""));
         try {
             return await("Stack " + stackName + " to reach " + expectedStatus)
-                    .atMost(TIMEOUT).pollDelay(Duration.ZERO).pollInterval(POLL).until(() -> {
+                    .atMost(limit).pollDelay(Duration.ZERO).pollInterval(POLL).until(() -> {
                         last.set(describe(stackName, authorization));
                         return last.get();
                     }, state -> hasExpectedStatus(stackName, expectedStatus, state));
-        } catch (ConditionTimeoutException timeout) {
-            return fail("Stack " + stackName + " did not reach " + expectedStatus + " within ten seconds, last: "
-                    + last.get());
+        } catch (ConditionTimeoutException expired) {
+            return fail("Stack " + stackName + " did not reach " + expectedStatus + " within "
+                    + (TIMEOUT.equals(limit) ? "ten seconds" : limit) + ", last: " + last.get());
         }
     }
 

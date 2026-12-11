@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
 import io.floci.aws.core.common.CertificateReferenceResolver;
@@ -84,7 +85,7 @@ class ElbV2ReservedPortTest {
         when(proxy.reservesPort(anyInt())).thenAnswer(inv ->
                 tlsEnabled && awsHttpsPort > 0 && (int) inv.getArgument(0) == awsHttpsPort);
 
-        ElbV2DataPlane dataPlane = new ElbV2DataPlane();
+        ElbV2DataPlane dataPlane = new ElbV2DataPlane(new ProxyPeerAddresses());
         dataPlane.config = config;
         dataPlane.tlsProxyServer = proxy;
         return dataPlane;
@@ -154,7 +155,7 @@ class ElbV2ReservedPortTest {
         Vertx vertx = mock(Vertx.class);
         when(vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(server);
 
-        ElbV2DataPlane dataPlane = new ElbV2DataPlane();
+        ElbV2DataPlane dataPlane = new ElbV2DataPlane(new ProxyPeerAddresses());
         dataPlane.config = config;
         dataPlane.tlsProxyServer = proxy;
         dataPlane.vertx = vertx;
@@ -177,7 +178,7 @@ class ElbV2ReservedPortTest {
         final HttpServer local = mock(HttpServer.class);
         final HttpServer public443 = mock(HttpServer.class);
         final Vertx vertx = mock(Vertx.class);
-        final ElbV2DataPlane dataPlane = new ElbV2DataPlane();
+        final ElbV2DataPlane dataPlane = new ElbV2DataPlane(new ProxyPeerAddresses());
         final Listener listener = new Listener();
         final Rule hostRule = fixedRule("api");
 

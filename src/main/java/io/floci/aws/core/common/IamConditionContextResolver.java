@@ -86,6 +86,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -728,19 +729,34 @@ public class IamConditionContextResolver {
      */
     private static List<String> resourceTagPrefixes(String namespace, String resource,
                                                     Map<String, List<String>> types) {
+        String type = fittedType(namespace, resource, types.keySet());
+        return type == null ? List.of() : types.get(type);
+    }
+
+    /**
+     * The resource type of {@code namespace} whose ARN format {@code resource} fits, the longest format where several
+     * do (a type whose ARN extends another's is its own); null when it fits none.
+     */
+    public static String resourceType(String namespace, String resource) {
+        return namespace == null || resource == null ? null : fittedType(namespace, resource,
+                RequestResourceMembers.table().formats().getOrDefault(namespace, Map.of()).keySet());
+    }
+
+    /** The type among {@code types} of {@code namespace} whose ARN format {@code resource} fits, the longest. */
+    private static String fittedType(String namespace, String resource, Collection<String> types) {
         Map<String, RequestResourceMembers.ArnFormat> formats = RequestResourceMembers.table().formats()
                 .getOrDefault(namespace, Map.of());
         RequestResourceMembers.ArnFormat fitted = null;
-        List<String> prefixes = List.of();
-        for (Map.Entry<String, List<String>> type : types.entrySet()) {
-            RequestResourceMembers.ArnFormat format = formats.get(type.getKey());
+        String fittedType = null;
+        for (String type : types) {
+            RequestResourceMembers.ArnFormat format = formats.get(type);
             if (format != null && format.pattern().matcher(resource).matches()
                     && (fitted == null || format.format().length() > fitted.format().length())) {
                 fitted = format;
-                prefixes = type.getValue();
+                fittedType = type;
             }
         }
-        return prefixes;
+        return fittedType;
     }
 
     /** All registered readers for the namespace's resource types. */
@@ -1450,24 +1466,35 @@ public class IamConditionContextResolver {
      * (a Query form, an XML, JSON or CBOR body), from the table in {@code request-condition-keys.json}; null when it
      * carries none, or is sent in a protocol no reader here reads yet. A namespace botocore models in
      * smithy-rpc-v2-cbor can take awsJson and Query beside it, as CloudWatch does, so its request is read in the one
-     * it arrives in. A member left out, or given a JSON null, names nothing, so an update takes no value from what the
-     * resource already has. A member of the query string ({@code ?name}) is read from it in any protocol, and one of
+     * it arrives in. A member left out, or given a JSON null, names nothing unless its service supplies an execution
+     * default through {@link RequestConditionSpelling#requestBody}; an update takes no value from what the resource
+     * already has. A member of the query string ({@code ?name}) is read from it in any protocol, one of
      * the URI's path ({@code /label}, EKS's DisassociateAccessPolicy {@code policyArn}) from the label of the route
-     * the request matches ({@link IamActionRegistry#pathLabels}), decoded. A key holding a variable is read from a JSON
-     * or CBOR body alone, under the name each entry or element its member steps through fills it with
-     * ({@link #filledValues}).
+     * the request matches ({@link IamActionRegistry#pathLabels}), decoded, and one in a header ({@code ^Name},
+     * SageMaker Runtime's {@code X-Amzn-SageMaker-Target-Model}) from that header, in any protocol. A key holding a
+     * variable is read from a JSON or CBOR body alone, under the name each entry or element its member steps through
+     * fills it with ({@link #filledValues}). An operation AWS authorizes under another action's name is read from the
+     * members the table gives it apart, where it does ({@link RequestConditionKeys#entry}): Converse's guardrail, in
+     * its body. A request a documented route takes ({@link #readNoMembers}) gives a member only where
+     * its route locates it, so S3 Tables' Iceberg routes give {@code s3tables:namespace} the path's
+     * {@code {namespace}}, never a query parameter the caller adds.
      */
     private Map<String, List<String>> requestMemberConditions(String credentialScope, String action,
                                                               ContainerRequestContext ctx) {
-        List<String> keys = RequestConditionKeys.requestKeys(action);
+        String entry = RequestConditionKeys.entry(action,
+                ctx.getProperty(IamEnforcementFilter.RESOLVED_OPERATION_PROPERTY) instanceof String operation
+                        ? operation : null);
+        List<String> keys = RequestConditionKeys.requestKeys(entry);
         if (keys.isEmpty()) {
             return null;
         }
         String namespace = action.substring(0, action.indexOf(':'));
-        String protocol = RequestConditionKeys.protocol(action);
-        List<String> bodyMembers = keys.stream().flatMap(key -> RequestConditionKeys.members(action, key).stream())
+        String protocol = RequestConditionKeys.protocol(entry);
+        RequestConditionSpelling spelling = requestConditionSpelling(namespace);
+        List<String> bodyMembers = keys.stream().flatMap(key -> RequestConditionKeys.members(entry, key).stream())
                 .flatMap(member -> placedMembers(member).stream())
-                .filter(member -> !member.startsWith("?") && !member.startsWith("/")).toList();
+                .filter(member -> !member.startsWith("?") && !member.startsWith("/") && !member.startsWith("^"))
+                .toList();
         Function<String, List<String>> body;
         Function<String, Map<String, List<String>>> filled = NOTHING_FILLED;
         boolean cbor = "smithy-rpc-v2-cbor".equals(protocol);
@@ -1483,27 +1510,47 @@ public class IamConditionContextResolver {
             }
             body = member -> read.getOrDefault(member, List.of());
         } else if ("json".equals(protocol) || "rest-json".equals(protocol) || cbor) {
-            JsonNode json = bodyMembers.isEmpty() ? null : PassedRoles.jsonBody(ctx);
+            JsonNode sent = bodyMembers.isEmpty() ? null : PassedRoles.jsonBody(ctx);
+            JsonNode json = sent == null || spelling == null ? sent : spelling.requestBody(sent);
             if (json == null && !bodyMembers.isEmpty()) {
                 return null;
             }
             body = member -> json == null ? List.of()
-                    : memberValues(json, member, "boolean".equals(RequestConditionKeys.type(action, member)));
+                    : memberValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)));
             filled = member -> json == null ? Map.of()
-                    : filledValues(json, member, "boolean".equals(RequestConditionKeys.type(action, member)));
+                    : filledValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)));
         } else {
             return null;
         }
         MultivaluedMap<String, String> query = ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters();
-        Map<String, String> labels = keys.stream().flatMap(key -> RequestConditionKeys.members(action, key).stream())
+        Map<String, String> routed = carriesNoMembers(ctx) ? RequestResources.routeLocatedValues(action, ctx,
+                IamActionRegistry.pathLabels(credentialScope, ctx)) : null;
+        Map<String, String> labels = routed == null && keys.stream()
+                .flatMap(key -> RequestConditionKeys.members(entry, key).stream())
                 .anyMatch(member -> member.startsWith("/")) ? IamActionRegistry.pathLabels(credentialScope, ctx)
                 : Map.of();
-        Function<String, List<String>> values = member -> member.startsWith("?")
-                ? (query == null ? List.of() : query.getOrDefault(member.substring(1), List.of()))
-                : member.startsWith("/") ? Optional.ofNullable(labels.get(member.substring(1))).map(List::of)
-                .orElse(List.of()) : body.apply(member);
-        return requestConditions(action, member -> formattedValues(member, values), filled,
-                requestConditionSpelling(namespace));
+        // A member naming none of the resources the request is checked on gives no key a value (a GetTable's name
+        // beside the tableArn it is checked on).
+        Set<String> unselected = RequestResources.unselected(action, ctx,
+                () -> IamActionRegistry.pathLabels(credentialScope, ctx));
+        Function<String, List<String>> values = member -> {
+            String name = member.startsWith("?") || member.startsWith("/") || member.startsWith("^")
+                    ? member.substring(1) : member;
+            if (unselected.contains(name)) {
+                return List.of();
+            }
+            if (routed != null) {
+                String value = routed.get(name);
+                return value == null ? List.of() : List.of(value);
+            }
+            return member.startsWith("?") ? (query == null ? List.of() : query.getOrDefault(name, List.of()))
+                    : member.startsWith("/") ? Optional.ofNullable(labels.get(name)).map(List::of).orElse(List.of())
+                    : member.startsWith("^") ? Optional.ofNullable(RequestResources.headerValue(ctx, name))
+                            .map(List::of).orElse(List.of())
+                    : body.apply(member);
+        };
+        return requestConditions(entry, member -> formattedValues(entry, member, values), filled,
+                spelling);
     }
 
     /**
@@ -1548,21 +1595,29 @@ public class IamConditionContextResolver {
     /**
      * The values of a member of the table as {@code values} reads each member: its own, or, for a format of members,
      * the format with each member's place holding its value, when each holds one; none when one holds none or several.
+     * A place holding a value the table leaves out for it ({@link RequestConditionKeys#omitted}) is left out with the
+     * text before it: a guardrail's ARN alone for its {@code DRAFT} version, its ARN, {@code :} and the version for a
+     * numeric one.
      */
-    private static List<String> formattedValues(String member, Function<String, List<String>> values) {
+    private static List<String> formattedValues(String entry, String member,
+                                                Function<String, List<String>> values) {
         if (member.indexOf('{') < 0) {
             return values.apply(member);
         }
         StringBuilder formatted = new StringBuilder();
         Matcher place = MEMBER_PLACE.matcher(member);
+        int after = 0;
         while (place.find()) {
             List<String> value = values.apply(place.group(1));
             if (value.size() != 1) {
                 return List.of();
             }
-            place.appendReplacement(formatted, Matcher.quoteReplacement(value.getFirst()));
+            if (!RequestConditionKeys.omitted(entry, place.group(1)).contains(value.getFirst())) {
+                formatted.append(member, after, place.start()).append(value.getFirst());
+            }
+            after = place.end();
         }
-        place.appendTail(formatted);
+        formatted.append(member, after, member.length());
         return List.of(formatted.toString());
     }
 
@@ -2726,9 +2781,14 @@ public class IamConditionContextResolver {
      * carries no members, whose entity is left to its handler.
      */
     static byte[] bufferEntity(ContainerRequestContext ctx) {
-        if (carriesNoMembers(ctx)) {
-            return null;
-        }
+        return carriesNoMembers(ctx) ? null : sentEntity(ctx);
+    }
+
+    /**
+     * Reads the entity fully and puts an equivalent stream back for downstream readers, whatever the request's members
+     * are read as: a route a page documents may locate a member at a position of its body ({@code body.<path>}).
+     */
+    static byte[] sentEntity(ContainerRequestContext ctx) {
         InputStream in = ctx.getEntityStream();
         if (in == null) {
             return null;

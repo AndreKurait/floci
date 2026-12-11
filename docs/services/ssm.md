@@ -207,7 +207,7 @@ their names with `InvalidDocumentName`.
 
 | AWS-managed document | Type | Behaviour |
 |---|---|---|
-| `AWS-UpdateSSMAgent` | `Command` | The document State Manager associates to update the agent. Floci has no agent to update, so the document is available and associable but never runs. |
+| `AWS-UpdateSSMAgent` | `Command` | Available by name or its AWS-managed document ARN for associations. Floci serves the document and association to target agents; a connected agent can retrieve and execute the update. Floci does not perform the agent update on the server. |
 
 With IAM enforcement on, creating an Automation runbook whose content names its `assumeRole` as a role ARN also needs
 `iam:PassRole` on that role for `ssm.amazonaws.com`, as AWS checks it at creation. The content is read as JSON, or as

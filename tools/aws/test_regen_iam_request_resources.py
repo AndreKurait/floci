@@ -305,6 +305,24 @@ def test_a_rest_xml_request_is_read_for_its_path_and_query_members_alone():
         assert r.located_members(models, "GetThing") == ({"Id": "{Id}", "Marker": "?Marker"}, {}), protocol
 
 
+def test_a_member_in_a_header_is_located_by_the_headers_name():
+    # SageMaker Runtime's InvokeEndpoint names the inference component it invokes in a header; a map of the headers a
+    # prefix names (S3's x-amz-meta-) is no one member's value.
+    shapes = {"String": {"type": "string"}, "Map": {"type": "map", "key": {"shape": "String"},
+                                                     "value": {"shape": "String"}},
+              "In": {"type": "structure", "members": {
+                  "EndpointName": {"shape": "String", "location": "uri", "locationName": "EndpointName"},
+                  "InferenceComponentName": {"shape": "String", "location": "header",
+                                             "locationName": "X-Amzn-SageMaker-Inference-Component"},
+                  "Metadata": {"shape": "Map", "location": "headers", "locationName": "x-amz-meta-"}}}}
+    models = {"svc": {"metadata": {"apiVersion": "2017-05-13", "protocol": "rest-json"},
+                      "operations": {"InvokeEndpoint": {"input": {"shape": "In"}}}, "shapes": shapes}}
+    assert r.located_members(models, "InvokeEndpoint") == ({
+        "EndpointName": "{EndpointName}",
+        "InferenceComponentName": "^X-Amzn-SageMaker-Inference-Component"}, {})
+    assert r.LOCATED_RE.match("^X-Amzn-SageMaker-Inference-Component")
+
+
 def test_an_arn_inside_a_structure_or_a_lists_structures_is_read_by_its_path():
     shapes = {"String": {"type": "string"}, "Strings": {"type": "list", "member": {"shape": "String"}},
               "Priority": {"type": "structure", "members": {"RuleArn": {"shape": "String"}, "Priority": {"shape": "String"},
@@ -2361,6 +2379,26 @@ def test_a_rest_models_operations_the_reference_lists_for_no_client_take_their_o
     assert found["svc:DescribeThing"] == {"action": "svc:DescribeThing", "types": ["thing"], "clients": ["svc-v2"]}
     # An operation whose action the reference does not have is left out, not given no types.
     assert "svc:Gone" not in found
+
+
+def test_an_operation_authorized_as_its_own_name_in_another_namespace_is_that_namespaces_on_its_types(isolated):
+    # The Jobs data plane's StartCommandExecution, listed under iotjobsdata, is iot:StartCommandExecution, which acts
+    # on iot's commands and things; the iot-jobs-data client sends it.
+    control = reference("iot", {"StartCommandExecution": ["command", "thing"]},
+                        {"command": "arn:${Partition}:iot:${Region}:${Account}:command/${CommandId}",
+                         "thing": "arn:${Partition}:iot:${Region}:${Account}:thing/${ThingName}"})
+    control["Operations"] = []
+    jobs = reference("iotjobsdata", {"DescribeJobExecution": ["thing"], "StartCommandExecution": []},
+                     {"thing": "arn:${Partition}:iot:${Region}:${Account}:thing/${ThingName}"})
+    jobs["Actions"] = [action for action in jobs["Actions"] if action["Name"] == "DescribeJobExecution"]
+    for operation in jobs["Operations"]:
+        operation["SDK"][0]["Name"] = "iot-jobs-data"
+    jobs["Operations"][1]["AuthorizedActions"] = [{"Service": "iot", "Name": "StartCommandExecution"}]
+    found = r.checked_actions([control, jobs])
+    assert found["iot:StartCommandExecution"] == {"action": "iot:StartCommandExecution", "types": ["command", "thing"],
+                                                  "clients": ["iot-jobs-data"]}
+    assert "iotjobsdata:StartCommandExecution" not in found
+    assert found["iotjobsdata:DescribeJobExecution"]["action"] == "iotjobsdata:DescribeJobExecution"
 
 
 def test_a_namespace_reads_the_operations_of_the_rest_models_floci_routes_under_it(isolated, tmp_path):
@@ -5711,6 +5749,21 @@ def test_the_member_the_api_reference_says_names_what_inference_actions_deny_nam
     with pytest.raises(ValueError, match="checked as bedrock:InvokeAgent"):
         r.with_specified_resources("bedrock:Converse", "bedrock:InvokeAgent", [project], types, formats,
                                    [SPECIFIED_MODEL], models)
+
+
+def test_the_table_reads_invoke_model_s_project_and_model_as_converse_s():
+    # InvokeModel's page says what Converse's does of its project and its modelId, and InvokeModel carries its project
+    # in a header: so it is checked on the project the header names, the account's default one when it names none,
+    # and the model its modelId names, not the account's marketplace/model-endpoint/all-access.
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    for operation, converse in (("bedrock:InvokeModel", "bedrock:Converse"),
+                                ("bedrock:InvokeModelWithResponseStream", "bedrock:ConverseStream")):
+        entry = operations[operation]
+        assert entry["located"]["projectIdentifier"] == "^X-Amzn-Bedrock-ProjectIdentifier"
+        assert [{key: value for key, value in resource.items() if key != "apis"}
+                for resource in entry["resources"]] == [
+            {key: value for key, value in resource.items() if key != "apis"}
+            for resource in operations[converse]["resources"]], operation
 
 
 ACCELERATOR = "arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}"

@@ -2,27 +2,24 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
-import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.restassured.RestAssured.given;
-import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * A stack being deleted moves from the live map to the retained-deleted one. Handing it over in
@@ -92,7 +89,7 @@ class CloudFormationDeletedStackListingRaceTest {
             List<String> stillRunning = new ArrayList<>();
             try {
                 deleteStack(stackName);
-                awaitDeleted(stackId);
+                CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
             } finally {
                 // In a finally so a failing delete stops the pollers on its way out rather than
                 // leaving them spinning, which would bury the failure that caused it.
@@ -149,21 +146,5 @@ class CloudFormationDeletedStackListingRaceTest {
             .post("/")
         .then()
             .statusCode(200);
-    }
-
-    private void awaitDeleted(String stackId) throws InterruptedException {
-        try {
-            await().pollInSameThread().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO)
-                    .pollInterval(Duration.ofMillis(2)).until(() -> given()
-                        .contentType("application/x-www-form-urlencoded")
-                        .formParam("Action", "DescribeStacks")
-                        .formParam("StackName", stackId)
-                    .when()
-                        .post("/")
-                    .then()
-                        .extract().asString().contains("<StackStatus>DELETE_COMPLETE</StackStatus>"));
-        } catch (ConditionTimeoutException timeout) {
-            fail("stack " + stackId + " never reached DELETE_COMPLETE");
-        }
     }
 }

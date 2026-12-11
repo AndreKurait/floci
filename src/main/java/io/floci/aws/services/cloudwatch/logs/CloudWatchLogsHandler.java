@@ -719,7 +719,7 @@ public class CloudWatchLogsHandler {
         // explicitly rather than letting extractLogGroupNameFromArn (which only recognizes
         // :log-group:) pass it through unchanged and turn it into a misleading
         // ResourceNotFoundException naming a log group the caller never specified.
-        if (!hasName && value.contains(":query-result:")) {
+        if (!hasName && value.contains(":" + CloudWatchLogsResourceType.QUERY_RESULT.prefix())) {
             throw new AwsException("InvalidParameterException",
                     "resourceIdentifier of the query-result form is not supported.", 400);
         }

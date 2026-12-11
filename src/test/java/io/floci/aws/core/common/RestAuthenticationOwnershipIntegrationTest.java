@@ -57,7 +57,17 @@ class RestAuthenticationOwnershipIntegrationTest {
     void ownedManagementRoutesRefuseUnsignedRequestsBeforeBusinessValidation(String path) {
         Response response = given().get(endpoint.resolve(path));
         assertEquals(403, response.statusCode(), path + ": " + response.asString());
-        assertTrue(response.asString().contains("MissingAuthenticationToken"), response.asString());
+        if (response.contentType().contains("xml")) {
+            assertEquals("MissingAuthenticationToken", response.xmlPath().getString("ErrorResponse.Error.Code"));
+        } else {
+            Map<String, Object> body = response.jsonPath().getMap("$");
+            if (body.containsKey("__type")) {
+                assertEquals("MissingAuthenticationTokenException", body.get("__type"));
+            } else {
+                assertEquals("MissingAuthenticationTokenException", response.header("x-amzn-ErrorType"));
+                assertEquals(Map.of("message", "Missing Authentication Token"), body);
+            }
+        }
     }
 
     @ParameterizedTest
@@ -140,7 +150,8 @@ class RestAuthenticationOwnershipIntegrationTest {
                                 + "</PublicAccessBlockConfiguration>")
                         .put(endpoint.resolve("v20180820/configuration/publicAccessBlock"));
                 assertEquals(403, response.statusCode(), response.asString());
-                assertEquals("MissingAuthenticationToken", response.xmlPath().getString("ErrorResponse.Error.Code"));
+                assertEquals("AccessDenied", response.xmlPath().getString("ErrorResponse.Error.Code"));
+                assertEquals("Access Denied", response.xmlPath().getString("ErrorResponse.Error.Message"));
                 assertTrue(response.asString().contains(AwsNamespaces.S3_CONTROL), response.asString());
                 assertTrue(client.getPublicAccessBlock(request -> request.accountId(account))
                         .publicAccessBlockConfiguration().blockPublicAcls());
@@ -175,6 +186,15 @@ class RestAuthenticationOwnershipIntegrationTest {
         Response response = given().get(endpoint.resolve("things/absent/jobs/absent"));
         assertEquals(404, response.statusCode(), response.asString());
         assertFalse(response.asString().contains("MissingAuthenticationToken"), response.asString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Basic invalid", "Bearer invalid"})
+    void iotJobDataMethodsRetainAlternativeAuthenticationWhileManagementRejectsIt(String authorization) {
+        given().header("Authorization", authorization).get(endpoint.resolve("things")).then().statusCode(400);
+        Response response = given().header("Authorization", authorization)
+                .get(endpoint.resolve("things/absent/jobs/absent"));
+        assertEquals(404, response.statusCode(), response.asString());
     }
 
     private LambdaClient lambda(String key, String secret) {

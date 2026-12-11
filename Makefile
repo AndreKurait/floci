@@ -721,6 +721,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/fetch_sts_session_tags.py tools/aws/test_fetch_sts_session_tags.py \
 	tools/aws/sources/sts-oidc-claim-keys.json tools/aws/fetch_sts_oidc_claim_keys.py \
 	tools/aws/test_fetch_sts_oidc_claim_keys.py \
+	tools/aws/sources/sts-web-identity-session-claims.json tools/aws/fetch_sts_web_identity_session_claims.py \
+	tools/aws/test_fetch_sts_web_identity_session_claims.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \
 	tools/aws/test_fetch_secretsmanager_required_permissions.py \
 	tools/aws/sources/lambda-response-permissions.json tools/aws/fetch_lambda_response_permissions.py \
@@ -731,7 +733,11 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/fetch_verifiedpermissions_required_actions.py \
 	tools/aws/test_fetch_verifiedpermissions_required_actions.py \
 	tools/aws/sources/cloudwatch-promql-permissions.json tools/aws/fetch_cloudwatch_promql_permissions.py \
-	tools/aws/test_fetch_cloudwatch_promql_permissions.py
+	tools/aws/test_fetch_cloudwatch_promql_permissions.py \
+	tools/aws/sources/lambda-function-url-permissions.json tools/aws/fetch_lambda_function_url_permissions.py \
+	tools/aws/test_fetch_lambda_function_url_permissions.py \
+	tools/aws/sources/iam-auth-token-permissions.json tools/aws/fetch_iam_auth_token_permissions.py \
+	tools/aws/test_fetch_iam_auth_token_permissions.py
 IAM_PASSED_ROLES_PATHS := src/main/resources/aws/iam-passed-roles.json $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/test_regen_iam_passed_roles.py tools/aws/sources/eks-roles.json tools/aws/fetch_eks_roles.py \
 	tools/aws/test_fetch_eks_roles.py tools/aws/sources/emr-roles.json tools/aws/fetch_emr_roles.py \
@@ -793,10 +799,22 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/lambda-condition-keys.json tools/aws/fetch_lambda_conditions.py \
 	tools/aws/test_fetch_lambda_conditions.py tools/aws/sources/ec2-instance-connect-tunnel-parameters.json \
 	tools/aws/fetch_eic_tunnel_parameters.py tools/aws/test_fetch_eic_tunnel_parameters.py \
+	tools/aws/sources/s3tables-condition-keys.json tools/aws/fetch_s3tables_conditions.py \
+	tools/aws/test_fetch_s3tables_conditions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
+	tools/aws/sources/bedrock-guardrail-condition-keys.json tools/aws/fetch_bedrock_guardrail_conditions.py \
+	tools/aws/test_fetch_bedrock_guardrail_conditions.py \
+	tools/aws/sources/lambda-function-url-permissions.json tools/aws/fetch_lambda_function_url_permissions.py \
+	tools/aws/test_fetch_lambda_function_url_permissions.py \
 	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/iam-condition-keys.json \
-	src/main/resources/aws/dynamodb-condition-keys.json
+	src/main/resources/aws/dynamodb-condition-keys.json src/main/resources/aws/iam-authorized-actions.json
 DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/regen_rest_routes.py \
-	tools/aws/test_regen_rest_routes.py tools/aws/regen_partitions.py tools/aws/regen_query_services.py
+	tools/aws/test_regen_rest_routes.py tools/aws/regen_partitions.py tools/aws/regen_query_services.py \
+	tools/aws/sources/s3tables-iceberg-rest-members.json tools/aws/fetch_s3tables_iceberg_rest_members.py \
+	tools/aws/test_fetch_s3tables_iceberg_rest_members.py tools/aws/fetch_eks_conditions.py \
+	tools/aws/sources/s3tables-iceberg-rest-translations.json tools/aws/fetch_s3tables_iceberg_rest_translations.py \
+	tools/aws/test_fetch_s3tables_iceberg_rest_translations.py tools/aws/sources/glue-iceberg-rest-translations.json \
+	tools/aws/fetch_glue_iceberg_rest_translations.py tools/aws/test_fetch_glue_iceberg_rest_translations.py \
+	tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py
 IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json \
 	tools/aws/regen_iam_request_resources.py $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/test_regen_iam_request_resources.py tools/aws/sources/athena-glue-ddl-permissions.json \
@@ -1006,7 +1024,8 @@ iam-authorized-actions-verify: ## CI gate (online): every vendored operation mus
 	fi
 
 iam-authorized-actions-test: ## Run the IAM authorized-action generator's unit tests
-	$(PYTHON) -m pytest tools/aws/test_regen_iam_authorized_actions.py -q
+	$(PYTHON) -m pytest tools/aws/test_regen_iam_authorized_actions.py tools/aws/test_fetch_lambda_function_url_permissions.py \
+		tools/aws/test_fetch_iam_auth_token_permissions.py -q
 
 iam-passed-roles-sync: ## Regenerate src/main/resources/aws/iam-passed-roles.json from AWS and botocore (commit the result)
 	$(PYTHON) tools/aws/regen_iam_passed_roles.py
@@ -1226,7 +1245,12 @@ documented-routes-sync: ## Read the REST routes AWS documents for endpoints boto
 legacy-routes-sync: ## Read the legacy REST routes again from the botocore release each model's are read from (commit the result)
 	$(PYTHON) tools/aws/regen_rest_routes.py --fetch-legacy
 documented-routes-verify: ## CI gate (online): the vendored documented and legacy REST routes must still be what their sources give
-	$(PYTHON) tools/aws/regen_rest_routes.py --verify
+	@status=0; \
+	$(PYTHON) tools/aws/fetch_s3tables_iceberg_rest_members.py --verify || status=1; \
+	$(PYTHON) tools/aws/fetch_s3tables_iceberg_rest_translations.py --verify || status=1; \
+	$(PYTHON) tools/aws/fetch_glue_iceberg_rest_translations.py --verify || status=1; \
+	$(PYTHON) tools/aws/regen_rest_routes.py --verify || status=1; \
+	exit $$status
 
 cloudtrail-s3-data-events-sync: ## Regenerate src/main/resources/aws/cloudtrail-s3-data-events.json (online; commit the result)
 	$(PYTHON) tools/aws/regen_cloudtrail_s3_data_events.py
