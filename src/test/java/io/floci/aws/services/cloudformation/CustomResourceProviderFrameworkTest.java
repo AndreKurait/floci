@@ -31,15 +31,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/**
- * Hermetic coverage for the CDK Provider-framework (two-phase async) custom-resource path. The
- * backing {@code framework.onEvent} Lambda is mocked so that — like the real framework — it returns
- * WITHOUT PUTting and the ResponseURL callback lands asynchronously (as the waiter state machine's
- * {@code framework.isComplete} / {@code framework.onTimeout} would drive it). No Docker / Step
- * Functions involved: this isolates the provisioner's detect-and-wait logic. The idle budgets are the
- * production ones (three minutes for the framework, ten seconds for a plain handler) on a timeline the
- * test controls, so no test waits for real time.
- */
+/** Tests custom-resource callback deadlines through the dispatcher with a virtual clock. */
 class CustomResourceProviderFrameworkTest {
 
     private static final String SERVICE_TOKEN =
@@ -52,14 +44,13 @@ class CustomResourceProviderFrameworkTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final TestTime time = TestTime.create();
     private LambdaService lambdaService;
-    private ProviderFrameworkDetector detector;
     private CustomResourceResponseStore store;
     private CfnResourceDispatcher provisioner;
 
     @BeforeEach
     void setUp() {
         lambdaService = mock(LambdaService.class);
-        detector = new ProviderFrameworkDetector(lambdaService);
+        ProviderFrameworkDetector detector = new ProviderFrameworkDetector(lambdaService);
         store = new CustomResourceResponseStore(detector, time::nanoTime, TimelineResponse::new);
         ContainerReachableEndpoint endpoint = mock(ContainerReachableEndpoint.class);
         when(endpoint.baseUrlWithTls(true)).thenReturn("https://floci:4566");
@@ -107,7 +98,6 @@ class CustomResourceProviderFrameworkTest {
         when(lambdaService.getFunction(eq("us-east-1"), eq(SERVICE_TOKEN))).thenReturn(fn);
     }
 
-    /** onEvent returns without PUTting; the PUT lands {@code delay} later on the timeline, as the waiter's would. */
     private void stubDeferredPut(String status, String physicalId, Map<String, String> data, Duration delay) {
         when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
                 .thenAnswer(inv -> {
@@ -130,14 +120,13 @@ class CustomResourceProviderFrameworkTest {
                 });
     }
 
-    /** The handler returns without PUTting and nothing ever calls back. */
     private void stubNoPut() {
         when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
                 .thenReturn(new InvokeResult(200, null, "null".getBytes(), null, "req-1"));
     }
 
-    private StackResource provisionCreateAccounts() {
-        return provisioner.provision("CreateAccounts", "Custom::CreateOrganizationAccounts",
+    private StackResource provisionExample() {
+        return provisioner.provision("Example", "Custom::Example",
                 props(), engine(), "us-east-1", "000000000000", "my-stack");
     }
 
@@ -151,13 +140,13 @@ class CustomResourceProviderFrameworkTest {
     void frameworkOnEventAwaitsAsyncPutAndPropagatesData() {
         stubFrameworkOnEvent();
         Duration justInsideTheBudget = ASYNC_BUDGET.minusNanos(1);
-        stubDeferredPut("SUCCESS", "account-provisioned", Map.of("AccountId", "111122223333"), justInsideTheBudget);
+        stubDeferredPut("SUCCESS", "example-id", Map.of("Result", "ready"), justInsideTheBudget);
 
-        StackResource r = provisionCreateAccounts();
+        StackResource r = provisionExample();
 
         assertEquals("CREATE_COMPLETE", r.getStatus());
-        assertEquals("account-provisioned", r.getPhysicalId());
-        assertEquals("111122223333", r.getAttributes().get("AccountId"));
+        assertEquals("example-id", r.getPhysicalId());
+        assertEquals("ready", r.getAttributes().get("Result"));
         assertEquals(TestTime.DEFAULT_START.plus(justInsideTheBudget), time.now());
     }
 
@@ -175,8 +164,7 @@ class CustomResourceProviderFrameworkTest {
                     return new InvokeResult(200, null, "null".getBytes(), null, "req-1");
                 });
 
-        StackResource r = provisioner.provision("MoveAccounts", "Custom::MoveAccounts",
-                props(), engine(), "us-east-1", "000000000000", "my-stack");
+        StackResource r = provisionExample();
 
         assertEquals("CREATE_COMPLETE", r.getStatus());
         assertEquals("moved", r.getPhysicalId());
@@ -187,7 +175,7 @@ class CustomResourceProviderFrameworkTest {
         stubFrameworkOnEvent();
         stubNoPut();
 
-        StackResource r = provisionCreateAccounts();
+        StackResource r = provisionExample();
 
         assertEquals("CREATE_FAILED", r.getStatus());
         assertTrue(r.getStatusReason().contains("Timed out"),
@@ -200,9 +188,9 @@ class CustomResourceProviderFrameworkTest {
     @Test
     void asyncPutThatWouldArriveJustAfterTheBudgetIsNotWaitedFor() {
         stubFrameworkOnEvent();
-        stubDeferredPut("SUCCESS", "account-provisioned", null, ASYNC_BUDGET.plusNanos(1));
+        stubDeferredPut("SUCCESS", "example-id", null, ASYNC_BUDGET.plusNanos(1));
 
-        StackResource r = provisionCreateAccounts();
+        StackResource r = provisionExample();
 
         assertEquals("CREATE_FAILED", r.getStatus());
         assertTrue(r.getStatusReason().contains("No custom-resource activity for PT3M"),
@@ -216,7 +204,7 @@ class CustomResourceProviderFrameworkTest {
         stubOnEventOnly();
         stubNoPut();
 
-        StackResource r = provisionCreateAccounts();
+        StackResource r = provisionExample();
 
         assertEquals("CREATE_FAILED", r.getStatus());
         assertTrue(r.getStatusReason().contains("No custom-resource activity for PT10S"),
@@ -230,7 +218,7 @@ class CustomResourceProviderFrameworkTest {
         Duration justInsideTheBudget = SYNCHRONOUS_BUDGET.minusNanos(1);
         stubDeferredPut("SUCCESS", "late-but-alive", null, justInsideTheBudget);
 
-        StackResource r = provisionCreateAccounts();
+        StackResource r = provisionExample();
 
         assertEquals("CREATE_COMPLETE", r.getStatus());
         assertEquals("late-but-alive", r.getPhysicalId());
@@ -242,7 +230,7 @@ class CustomResourceProviderFrameworkTest {
         stubFrameworkOnEvent();
         stubDeferredPut("FAILED", null, null, Duration.ofMinutes(2));
 
-        StackResource r = provisionCreateAccounts();
+        StackResource r = provisionExample();
 
         assertEquals("CREATE_FAILED", r.getStatus());
         assertTrue(r.getStatusReason().contains("onTimeout"),
@@ -250,10 +238,7 @@ class CustomResourceProviderFrameworkTest {
         assertEquals(TestTime.DEFAULT_START.plus(Duration.ofMinutes(2)), time.now());
     }
 
-    /**
-     * A response future whose timed wait passes on the test's timeline: it runs whatever the timeline has
-     * scheduled before the wait's deadline, in order, and stops at the response or at the deadline.
-     */
+    /** Advances virtual time until the callback completes or its idle budget expires. */
     private final class TimelineResponse extends CompletableFuture<JsonNode> {
         @Override
         public JsonNode get(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException,

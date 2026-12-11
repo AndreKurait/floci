@@ -37,9 +37,6 @@ class CloudFormationDeletedStackByNameIntegrationTest {
         cfn("DescribeStackEvents", stackName, null).then().statusCode(400)
                 .body(containsString("<Code>ValidationError</Code>"))
                 .body(containsString("<Message>Stack [" + stackName + "] does not exist</Message>"));
-        cfn("DescribeStacks", stackName, null).then().statusCode(400)
-                .body(containsString("<Code>ValidationError</Code>"))
-                .body(containsString("<Message>Stack with id " + stackName + " does not exist</Message>"));
     }
 
     /**
@@ -78,6 +75,7 @@ class CloudFormationDeletedStackByNameIntegrationTest {
                 "DescribeStacksResponse.DescribeStacksResult.Stacks.member.StackStatus"));
 
         cfn("DeleteStack", stackName, null).then().statusCode(200);
+        awaitGone(stackName);
     }
 
     @Test
@@ -100,8 +98,10 @@ class CloudFormationDeletedStackByNameIntegrationTest {
 
     /** Deletion runs on an executor; wait until the name no longer resolves. */
     private static void awaitGone(String stackName) {
-        CfnStackWaits.awaitState(Duration.ofSeconds(30), () -> cfn("DescribeStacks", stackName, null).statusCode(),
-                status -> status == 400,
-                status -> "stack " + stackName + " still resolves by name after its delete");
+        Response response = CfnStackWaits.lastStateWithin(Duration.ofSeconds(30),
+                () -> cfn("DescribeStacks", stackName, null), probe -> probe.statusCode() != 200);
+        response.then().statusCode(400)
+                .body(containsString("<Code>ValidationError</Code>"))
+                .body(containsString("<Message>Stack with id " + stackName + " does not exist</Message>"));
     }
 }

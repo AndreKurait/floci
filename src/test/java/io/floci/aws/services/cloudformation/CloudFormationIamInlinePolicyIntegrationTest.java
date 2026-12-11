@@ -7,11 +7,11 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 
-import java.time.Duration;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -217,13 +217,7 @@ class CloudFormationIamInlinePolicyIntegrationTest {
         updateStack(stackName, inlinePolicyForExistingRole(policyName, newRole, "s3:PutObject"));
         assertStackStatus(stackName, "UPDATE_COMPLETE");
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", IAM_AUTH)
-            .formParam("Action", "GetRolePolicy")
-            .formParam("RoleName", oldRole)
-            .formParam("PolicyName", policyName)
-        .when().post("/").then().statusCode(404).body(containsString("NoSuchEntity"));
+        assertRolePolicyMissing(oldRole, policyName);
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -235,7 +229,7 @@ class CloudFormationIamInlinePolicyIntegrationTest {
     }
 
     @Test
-    void failedUpdatePreservesPriorInlinePolicyForStackDeletion() throws InterruptedException {
+    void failedUpdatePreservesPriorInlinePolicyForStackDeletion() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-iam-inline-failed-update-" + suffix;
         String policyName = "inline-failed-update-policy-" + suffix;
@@ -269,22 +263,10 @@ class CloudFormationIamInlinePolicyIntegrationTest {
             .formParam("PolicyName", policyName)
         .when().post("/").then().statusCode(200).body(containsString("s3:GetObject"));
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", IAM_AUTH)
-            .formParam("Action", "GetRolePolicy")
-            .formParam("RoleName", newRole)
-            .formParam("PolicyName", policyName)
-        .when().post("/").then().statusCode(404).body(containsString("NoSuchEntity"));
+        assertRolePolicyMissing(newRole, policyName);
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when().post("/").then().statusCode(200);
-
-        awaitInlinePolicyGone(oldRole, policyName);
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+        assertRolePolicyMissing(oldRole, policyName);
     }
 
     @Test
@@ -670,13 +652,7 @@ class CloudFormationIamInlinePolicyIntegrationTest {
         assertTrue(events.contains(missingRole) && events.contains("cannot be found"),
                 "failure reason should identify the missing role: " + events);
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", IAM_AUTH)
-            .formParam("Action", "GetRolePolicy")
-            .formParam("RoleName", existingRole)
-            .formParam("PolicyName", policyName)
-        .when().post("/").then().statusCode(404).body(containsString("NoSuchEntity"));
+        assertRolePolicyMissing(existingRole, policyName);
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -751,7 +727,7 @@ class CloudFormationIamInlinePolicyIntegrationTest {
     }
 
     @Test
-    void deletingStackDetachesInlinePolicyFromSurvivingRole() throws InterruptedException {
+    void deletingStackDetachesInlinePolicyFromSurvivingRole() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String roleName = "ext-role-" + suffix;
         String policyName = "InlinePolicy" + suffix;
@@ -799,57 +775,28 @@ class CloudFormationIamInlinePolicyIntegrationTest {
             .formParam("PolicyName", policyName)
         .when().post("/").then().statusCode(200).body(containsString("s3:GetObject"));
 
-        // Deleting the stack must detach the inline policy from the surviving role (async delete).
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when().post("/").then().statusCode(200);
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
 
-        awaitInlinePolicyGone(roleName, policyName);
-
-        // The role still exists ...
+        // The role was created outside the stack.
         given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", IAM_AUTH)
             .formParam("Action", "GetRole")
             .formParam("RoleName", roleName)
-        .when().post("/").then().statusCode(200).body(containsString(roleName));
+        .when().post("/").then().statusCode(200)
+            .body("GetRoleResponse.GetRoleResult.Role.RoleName", equalTo(roleName));
 
-        // ... but its inline policy is gone (NoSuchEntity, HTTP 404).
+        assertRolePolicyMissing(roleName, policyName);
+    }
+
+    private static void assertRolePolicyMissing(String roleName, String policyName) {
         given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", IAM_AUTH)
             .formParam("Action", "GetRolePolicy")
             .formParam("RoleName", roleName)
             .formParam("PolicyName", policyName)
-        .when().post("/").then().statusCode(404).body(containsString("NoSuchEntity"));
-    }
-
-    /** DeleteStack runs asynchronously; poll until the inline policy has been detached (404) or time out. */
-    private static void awaitInlinePolicyGone(String roleName, String policyName) throws InterruptedException {
-        CfnStackWaits.awaitState(Duration.ofSeconds(5), () -> given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", IAM_AUTH)
-                .formParam("Action", "GetRolePolicy")
-                .formParam("RoleName", roleName)
-                .formParam("PolicyName", policyName)
-            .when().post("/").then().extract().statusCode(),
-                status -> status == 404,
-                status -> "Timed out waiting for inline policy " + policyName
-                        + " to be detached from role " + roleName);
-    }
-
-    private static void awaitManagedPolicyGone(String policyArn) throws InterruptedException {
-        CfnStackWaits.awaitState(Duration.ofSeconds(5), () -> given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", IAM_AUTH)
-                .formParam("Action", "GetPolicy")
-                .formParam("PolicyArn", policyArn)
-            .when().post("/").then().extract().statusCode(),
-                status -> status == 404,
-                status -> "Timed out waiting for managed policy " + policyArn + " to be deleted");
+        .when().post("/").then().statusCode(404).body("ErrorResponse.Error.Code", equalTo("NoSuchEntity"));
     }
 
     private static void assertFailedResource(String stackName, String logicalId,

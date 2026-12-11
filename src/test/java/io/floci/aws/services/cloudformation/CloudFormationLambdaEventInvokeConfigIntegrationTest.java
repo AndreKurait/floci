@@ -9,10 +9,10 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.time.Duration;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
@@ -217,7 +217,7 @@ class CloudFormationLambdaEventInvokeConfigIntegrationTest {
     }
 
     @Test
-    void anOutOfRangeSettingFailsTheResource() throws InterruptedException {
+    void anOutOfRangeSettingFailsTheResource() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String functionStack = "cfn-event-invoke-bad-fn-" + suffix;
         String stack = "cfn-event-invoke-bad-" + suffix;
@@ -226,9 +226,9 @@ class CloudFormationLambdaEventInvokeConfigIntegrationTest {
 
         cloudFormation(stack, "CreateStack", CONFIG_TEMPLATE.formatted(fn, DLQ_ARN, ""), Map.of("Retries", "3"));
 
-        String failed = awaitStackStatus(stack, "ROLLBACK_COMPLETE");
-        assertTrue(failed.contains("MaximumRetryAttempts"),
-                "the status reason names the property: " + failed);
+        CfnStackWaits.awaitStatus(stack, "ROLLBACK_COMPLETE", CFN_AUTH);
+        String reason = CfnStackWaits.failedResourceReason(stack, CFN_AUTH);
+        assertThat(reason, containsString("MaximumRetryAttempts"));
         getConfig(fn, "$LATEST").then().statusCode(404);
 
         cloudFormation(stack, "DeleteStack", null, Map.of());
@@ -295,19 +295,6 @@ class CloudFormationLambdaEventInvokeConfigIntegrationTest {
                 .anyMatch(event -> status.equals(event.get("ResourceStatus"))
                         && physicalId.equals(event.get("PhysicalResourceId")));
         assertTrue(found, "no " + status + " event for " + physicalId + " in " + eventsXml);
-    }
-
-    /** A failed create rolls back asynchronously; returns the events once the status is reached. */
-    private static String awaitStackStatus(String stack, String expectedStatus) throws InterruptedException {
-        CfnStackWaits.awaitState(Duration.ofSeconds(5), () -> given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", CFN_AUTH)
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stack)
-            .when().post("/").then().extract().asString(),
-                body -> body.contains("<StackStatus>" + expectedStatus + "</StackStatus>"),
-                body -> "stack " + stack + " did not reach " + expectedStatus + " within the timeout");
-        return describeEvents(stack);
     }
 
     private static String outputValue(String xml, String key) {
