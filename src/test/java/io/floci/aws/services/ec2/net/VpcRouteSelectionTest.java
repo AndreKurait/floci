@@ -13,6 +13,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -42,6 +43,57 @@ class VpcRouteSelectionTest {
         blocked.setState("blackhole");
         assertSame(blocked, selected(List.of(table("vpc-own", null, internet, blocked))));
         assertFalse(VpcRouteSelection.internet(blocked, "vpc-own", List.of(gateway("igw-deleted", "vpc-own"))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"active", "blackhole"})
+    void metadataOnlyTransitGatewayRoutesDoNotShadowInternetRoutes(String state) {
+        Route internet = route("0.0.0.0/0", "igw-main");
+        Route transit = transitRoute(state);
+        RouteTable table = table("vpc-own", null, internet, transit);
+
+        Route selected = selected(List.of(table));
+
+        assertSame(internet, selected);
+        assertTrue(VpcRouteSelection.internet(selected, "vpc-own", List.of(gateway("igw-main", "vpc-own"))));
+        assertTrue(table.getRoutes().contains(transit));
+        assertEquals("tgw-metadata", transit.getTransitGatewayId());
+        assertEquals(state, transit.getState());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"active", "blackhole"})
+    void metadataOnlyTransitGatewayRoutesDoNotShadowNatRoutes(String state) {
+        Route internet = natRoute();
+        Route transit = transitRoute(state);
+        RouteTable table = table("vpc-own", null, internet, transit);
+        NatGateway gateway = nat();
+
+        Route selected = selected(List.of(table));
+
+        assertSame(internet, selected);
+        assertSame(gateway, VpcRouteSelection.nat(selected, "vpc-own", List.of(gateway)).orElseThrow());
+        assertTrue(table.getRoutes().contains(transit));
+    }
+
+    @Test
+    void metadataOnlyTransitGatewayPrefixListsDoNotTriggerNativeLookups() {
+        Route internet = route("0.0.0.0/0", "igw-main");
+        Route transit = transitRoute("active");
+        transit.setDestinationCidrBlock(null);
+        transit.setDestinationPrefixListId("pl-metadata");
+        RouteTable table = table("vpc-own", null, internet, transit);
+        AtomicInteger lookups = new AtomicInteger();
+
+        List<VpcRouteSelection.Entry> entries = VpcRouteSelection.entries(
+                "vpc-own", "subnet-own", List.of(table), prefix -> {
+                    lookups.incrementAndGet();
+                    return List.of("198.51.100.7/32");
+                });
+
+        assertEquals(0, lookups.get());
+        assertSame(internet, VpcRouteSelection.to("198.51.100.7", entries).orElseThrow());
+        assertTrue(table.getRoutes().contains(transit));
     }
 
     @Test
@@ -123,6 +175,13 @@ class VpcRouteSelectionTest {
     private Route natRoute() {
         Route route = route("0.0.0.0/0", null);
         route.setNatGatewayId("nat-own");
+        return route;
+    }
+
+    private Route transitRoute(String state) {
+        Route route = route("198.51.100.7/32", null);
+        route.setTransitGatewayId("tgw-metadata");
+        route.setState(state);
         return route;
     }
 

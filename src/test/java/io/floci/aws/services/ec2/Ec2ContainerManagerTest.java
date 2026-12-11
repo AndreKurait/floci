@@ -885,6 +885,91 @@ class Ec2ContainerManagerTest {
                 Ec2ContainerManager.metadataProxyInstallCommand())), Duration.ofSeconds(2));
     }
 
+    /** A minimal guest has no init to start sshd again after its container restarts, as the AMI's would on EC2. */
+    @Test
+    void startStartsSshdAgainInAMinimalGuest() throws Exception {
+        List<String[]> execs = startStoppedInstance("i-ssh-minimal", null).execs();
+
+        awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd,
+                Ec2ContainerManager.sshdInstallProbeCommand())), Duration.ofSeconds(3));
+    }
+
+    /** In a host-recovery burst every setup slot can be busy; a restarted guest waits its turn rather than going without sshd. */
+    @Test
+    void startWaitsForASetupSlotWhenEveryOneIsBusy() throws Exception {
+        StartedInstance started = startStoppedInstance("i-ssh-busy", null, 16);
+        List<String[]> execs = started.execs();
+
+        awaitUntil(() -> started.manager().guestSetupSlots().hasQueuedThreads(), Duration.ofSeconds(3));
+        assertFalse(execs.stream().anyMatch(cmd -> Arrays.equals(cmd, Ec2ContainerManager.sshdInstallProbeCommand())),
+                "the setup ran without a slot");
+        started.manager().guestSetupSlots().release(16);
+        awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd,
+                Ec2ContainerManager.sshdInstallProbeCommand())), Duration.ofSeconds(3));
+        awaitUntil(() -> started.manager().freeGuestSetupSlots() == 16, Duration.ofSeconds(3));
+    }
+
+    /** A systemd guest starts sshd from the image's own unit; a second one would race it for port 22. */
+    @Test
+    void startLeavesSshdToTheInitOfASystemdGuest() throws Exception {
+        StartedInstance started = startStoppedInstance("i-ssh-systemd",
+                Ec2ContainerManager.SYSTEMD_INIT_COMMAND.toArray(String[]::new));
+        List<String[]> execs = started.execs();
+
+        // The IMDS setup runs first on the same thread; the slot is released only once the sshd decision is made.
+        awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd,
+                Ec2ContainerManager.metadataProxyInstallCommand())), Duration.ofSeconds(3));
+        awaitUntil(() -> started.manager().freeGuestSetupSlots() == 16, Duration.ofSeconds(3));
+        assertFalse(execs.stream().anyMatch(cmd -> Arrays.equals(cmd, Ec2ContainerManager.sshdInstallProbeCommand())),
+                "sshd was started outside the systemd guest's own unit");
+    }
+
+    /** A systemd container created before the shared-mount wrapper runs /sbin/init directly; its unit owns sshd too. */
+    @Test
+    void aSystemdCommandIsRecognisedInItsCurrentAndItsEarlierForm() {
+        assertTrue(Ec2ContainerManager.isSystemdInitCommand(Ec2ContainerManager.SYSTEMD_INIT_COMMAND));
+        assertTrue(Ec2ContainerManager.isSystemdInitCommand(List.of("/sbin/init",
+                "systemd.mask=getty@.service", "systemd.mask=console-getty.service")));
+        assertFalse(Ec2ContainerManager.isSystemdInitCommand(List.of("tail", "-f", "/dev/null")));
+        assertFalse(Ec2ContainerManager.isSystemdInitCommand(List.of()));
+    }
+
+    private record StartedInstance(Ec2ContainerManager manager, List<String[]> execs, Instance instance,
+                                   DockerClient dockerClient, Ec2MetadataServer metadataServer) {
+    }
+
+    private static StartedInstance startStoppedInstance(String instanceId, String[] containerCmd) throws Exception {
+        return startStoppedInstance(instanceId, containerCmd, 0);
+    }
+
+    private static StartedInstance startStoppedInstance(String instanceId, String[] containerCmd, int slotsHeld)
+            throws Exception {
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.isContainerRunning(TEST_CONTAINER_ID)).thenReturn(true);
+        DockerClient dockerClient = mock(DockerClient.class);
+        List<String[]> execs = recordExecs(dockerClient);
+        when(dockerClient.startContainerCmd(TEST_CONTAINER_ID))
+                .thenReturn(mock(StartContainerCmd.class, RETURNS_SELF));
+        InspectContainerResponse response = vpcAttachedInspectResponse("10.0.1.10", "172.17.0.9");
+        ContainerConfig containerConfig = mock(ContainerConfig.class);
+        when(containerConfig.getCmd()).thenReturn(containerCmd);
+        when(response.getConfig()).thenReturn(containerConfig);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(response);
+        Ec2MetadataServer metadataServer = mock(Ec2MetadataServer.class);
+        Ec2ContainerManager manager = managerWith(lifecycleManager, dockerClient, metadataServer);
+
+        Instance instance = new Instance();
+        instance.setInstanceId(instanceId);
+        instance.setDockerContainerId(TEST_CONTAINER_ID);
+        instance.setContainerBridgeIp("10.0.1.10");
+        manager.guestSetupSlots().acquire(slotsHeld);
+        manager.start(instance);
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(5));
+        return new StartedInstance(manager, execs, instance, dockerClient, metadataServer);
+    }
+
     @Test
     void startSetsTheImdsEndpointUpOnlyAfterTheInstanceIsRunning() throws Exception {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
@@ -2338,6 +2423,46 @@ class Ec2ContainerManagerTest {
         exitWatches.getLast().onNext(exitStatus(130));
 
         assertEquals(1, shutDown.size(), "only the exit after the reboot is the guest's");
+    }
+
+    /** A reboot restarts the container, which ends the sshd the launch started; it is started again. */
+    @Test
+    void aRebootStartsSshdAgainInAMinimalGuest() throws Exception {
+        LaunchHarness harness = launchHarness();
+        List<ResultCallback<WaitResponse>> exitWatches = stubExitWatches(harness);
+        when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID))
+                .thenReturn(mock(RestartContainerCmd.class, RETURNS_SELF));
+        Instance instance = launchRunningInstance(harness, "i-reboot-sshd", exitWatches);
+        awaitUntil(() -> sshdStarts(harness.executedCommands()) == 1, Duration.ofSeconds(5));
+
+        harness.manager.reboot(instance);
+
+        awaitUntil(() -> sshdStarts(harness.executedCommands()) == 2, Duration.ofSeconds(5));
+    }
+
+    /** A reboot gives the container a new namespace without its link-local IMDS address; the endpoint comes back. */
+    @Test
+    void aRebootSetsTheImdsEndpointUpAgain() throws Exception {
+        StartedInstance started = startStoppedInstance("i-reboot-imds", null);
+        when(started.dockerClient().restartContainerCmd(TEST_CONTAINER_ID))
+                .thenReturn(mock(RestartContainerCmd.class, RETURNS_SELF));
+        Instance instance = started.instance();
+        awaitUntil(() -> imdsSetups(started.execs()) == 1, Duration.ofSeconds(5));
+
+        started.manager().reboot(instance);
+
+        awaitUntil(() -> imdsSetups(started.execs()) == 2, Duration.ofSeconds(5));
+        verify(started.metadataServer(), timeout(2000).times(2))
+                .registerContainer("10.0.1.10", "i-reboot-imds", instance);
+    }
+
+    private static long imdsSetups(List<String[]> commands) {
+        return commands.stream()
+                .filter(cmd -> Arrays.equals(cmd, Ec2ContainerManager.metadataProxyInstallCommand())).count();
+    }
+
+    private static long sshdStarts(List<String[]> commands) {
+        return commands.stream().filter(cmd -> Arrays.equals(cmd, new String[]{"/usr/sbin/sshd"})).count();
     }
 
     /** The namespace that held the instance's routes goes before the container restarts, and a new one comes up. */
@@ -4355,7 +4480,8 @@ class Ec2ContainerManagerTest {
             assertEquals(failRestart ? 0 : 1, callbacks.get());
             assertEquals(failRestart ? null : "172.18.0.99", published.get());
             if (failRestart) {
-                verify(harness.dockerClient, never()).inspectContainerCmd(TEST_CONTAINER_ID);
+                verify(harness.metadataServer, never()).registerContainer(anyString(), anyString(), any(Instance.class));
+                verify(harness.metadataServer, never()).reconcileContainerAddresses(anySet(), any(Instance.class));
             } else {
                 verify(harness.metadataServer).registerContainer("172.18.0.99", "i-reboot", guest);
                 verify(harness.metadataServer).reconcileContainerAddresses(Set.of("172.18.0.99"), guest);
@@ -5230,6 +5356,40 @@ class Ec2ContainerManagerTest {
         awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
     }
 
+    @Test
+    void gpuInstanceFailsInsteadOfRunningAsMetadataOnlyWhenNoDockerDaemonIsReachable() throws Exception {
+        LaunchHarness harness = launchHarness();
+        enableGpus(harness);
+        stubDockerPing(harness.dockerClient(), false);
+
+        Instance instance = instance("i-gpu-nodocker");
+        instance.setInstanceType("g5.xlarge");
+
+        harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        // Running without a container would be a GPU request answered without the GPU.
+        assertEquals("terminated", instance.getState().getName());
+        verify(harness.lifecycleManager(), never()).create(any(ContainerSpec.class));
+    }
+
+    @Test
+    void gpuInstanceFailsWhenDockerDisappearsMidLaunch() throws Exception {
+        LaunchHarness harness = launchHarness();
+        enableGpus(harness);
+        PingCmd ping = mock(PingCmd.class);
+        when(harness.dockerClient().pingCmd()).thenReturn(ping);
+        doNothing().doThrow(new RuntimeException("No such file or directory")).when(ping).exec();
+        when(harness.lifecycleManager().create(any(ContainerSpec.class)))
+                .thenThrow(new RuntimeException("No such file or directory"));
+
+        Instance instance = instance("i-gpu-dockergone");
+        instance.setInstanceType("g5.xlarge");
+
+        harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> "terminated".equals(instance.getState().getName()), Duration.ofSeconds(2));
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void theTeardownHookRunsOnceTheContainerIsGone(boolean alreadyAbsent) throws Exception {
@@ -5576,6 +5736,30 @@ class Ec2ContainerManagerTest {
         assertEquals("running", instance.getState().getName());
         verify(harness.builder, never()).withMemoryMb(anyInt());
         verify(harness.builder, never()).withCpuUnits(anyInt());
+    }
+
+    @Test
+    void launchGpuInstanceTypeRequestsItsGpusOnTheContainer() throws Exception {
+        Ec2ContainerManager.containerBridgeIpAttempts = 1;
+        Ec2ContainerManager.containerBridgeIpPollMillis = 1;
+        LaunchHarness harness = launchHarness();
+        enableGpus(harness);
+
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
+        InspectContainerResponse inspectResponse = inspectResponse("172.18.0.12");
+        when(inspect.exec()).thenReturn(inspectResponse);
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+
+        Instance instance = instance("i-gpu");
+        instance.setInstanceType("g5.12xlarge");
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+
+        // The request is part of the container, so StartInstances and RebootInstances, which start
+        // the same container again, keep it.
+        verify(harness.builder).withGpuCount(4);
     }
 
     @Test
@@ -6155,6 +6339,14 @@ class Ec2ContainerManagerTest {
     }
 
     /** Stubs the daemon reachability probe every launch makes before touching Docker. */
+    private static void enableGpus(LaunchHarness harness) {
+        EmulatorConfig.GpuConfig gpu = mock(EmulatorConfig.GpuConfig.class);
+        when(gpu.enabled()).thenReturn(true);
+        when(gpu.mode()).thenReturn(EmulatorConfig.GpuRequestMode.COUNT);
+        when(gpu.devices()).thenReturn(Optional.empty());
+        when(harness.config().services().ec2().gpu()).thenReturn(gpu);
+    }
+
     private static void stubDockerPing(DockerClient dockerClient, boolean reachable) {
         PingCmd ping = mock(PingCmd.class);
         when(dockerClient.pingCmd()).thenReturn(ping);
@@ -6559,6 +6751,7 @@ class Ec2ContainerManagerTest {
     void startOfAProtectedInstanceMigratesTheImdsEndpointInItsHelper() throws Exception {
         // The helper and its old TCP/80 listener survive a workload stop and an emulator upgrade.
         DockerClient dockerClient = mock(DockerClient.class);
+        List<String[]> workloadExecs = recordExecs(dockerClient, TEST_CONTAINER_ID);
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, "helper-1", 0, "", "");
         List<List<String>> expected = List.of(List.of(Ec2MetadataProxy.ec2NamespaceInstallCommand()),
                 List.of(Ec2MetadataProxy.ec2NamespaceStartCommand("floci-imds-host", 9169, true)));
@@ -6571,12 +6764,17 @@ class Ec2ContainerManagerTest {
 
         awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(5));
         assertEquals(expected, commands);
-        verify(dockerClient, never()).execCreateCmd(TEST_CONTAINER_ID);
+        awaitUntil(() -> !workloadExecs.isEmpty(), Duration.ofSeconds(5));
+        assertTrue(workloadExecs.stream().allMatch(command ->
+                Arrays.equals(command, Ec2ContainerManager.sshdInstallProbeCommand())
+                        || Arrays.equals(command, new String[]{"/usr/sbin/sshd"})),
+                "the workload may repair sshd, but must never host the helper's IMDS setup");
     }
 
     @Test
     void protectedRestartKeepsTheMetadataTargetOnTheHelpersVpcNetwork() throws Exception {
         DockerClient docker = mock(DockerClient.class);
+        List<String[]> workloadExecs = recordExecs(docker, TEST_CONTAINER_ID);
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "helper-1", 0, "", "");
         String network = "floci-vpc-4566-us-west-2-vpc-1";
         Instance instance = startProtectedInstance(mock(Ec2MetadataServer.class), metadataHelperLabels(), docker,
@@ -6599,13 +6797,18 @@ class Ec2ContainerManagerTest {
         assertEquals(List.of(List.of(Ec2MetadataProxy.ec2NamespaceInstallCommand()),
                 List.of(Ec2MetadataProxy.ec2NamespaceStartCommand("10.0.0.2", 9169, true))),
                 commands.stream().limit(2).toList());
-        verify(docker, never()).execCreateCmd(TEST_CONTAINER_ID);
+        awaitUntil(() -> !workloadExecs.isEmpty(), Duration.ofSeconds(5));
+        assertTrue(workloadExecs.stream().allMatch(command ->
+                Arrays.equals(command, Ec2ContainerManager.sshdInstallProbeCommand())
+                        || Arrays.equals(command, new String[]{"/usr/sbin/sshd"})),
+                "the workload may repair sshd, but must never host the helper's IMDS setup");
     }
 
     @ParameterizedTest
     @CsvSource({"enabled", "disabled"})
     void metadataNamespaceRoutingCompletesBeforeRestart(String endpoint) throws Exception {
         DockerClient docker = mock(DockerClient.class);
+        List<String[]> workloadExecs = recordExecs(docker, TEST_CONTAINER_ID);
         Ec2MetadataServer metadata = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "helper-1", 0, "", "");
         AtomicReference<Instance> expected = new AtomicReference<>();
@@ -6623,7 +6826,11 @@ class Ec2ContainerManagerTest {
 
         awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(5));
         assertEquals("172.17.0.7", instance.getContainerBridgeIp());
-        verify(docker, never()).execCreateCmd(TEST_CONTAINER_ID);
+        awaitUntil(() -> !workloadExecs.isEmpty(), Duration.ofSeconds(5));
+        assertTrue(workloadExecs.stream().allMatch(command ->
+                Arrays.equals(command, Ec2ContainerManager.sshdInstallProbeCommand())
+                        || Arrays.equals(command, new String[]{"/usr/sbin/sshd"})),
+                "the workload may repair sshd, but must never host the helper's IMDS setup");
     }
 
     @ParameterizedTest

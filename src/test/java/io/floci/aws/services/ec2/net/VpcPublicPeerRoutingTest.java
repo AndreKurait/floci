@@ -137,6 +137,25 @@ class VpcPublicPeerRoutingTest {
         assertTrue(latest("second").contains("ct original proto-dst 443 snat to 172.18.0.3"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"active", "blackhole"})
+    void metadataOnlyTransitGatewayRoutesDoNotWithdrawPublicTranslation(String state) {
+        prepareSharedUpstream();
+        admit("first", 2, true);
+        Route transit = route("192.0.2.1/32", null, state);
+        transit.setTransitGatewayId("tgw-metadata");
+        routes.add(0, transit);
+
+        manager.reconcile();
+
+        String script = latest("first");
+        assertTrue(script.contains("ip daddr 192.0.2.1 tcp dport 443 dnat to 172.18.0.20:8443"));
+        assertTrue(script.contains("egress ip daddr 192.0.2.1 oifname \"eth2\" counter accept"));
+        assertFalse(script.contains("egress ip daddr 192.0.2.1 counter drop"));
+        assertTrue(routes.contains(transit));
+        assertEquals(state, transit.getState());
+    }
+
     @Test
     void apiBlackholeWithdrawsTranslationAndRestoringTheRouteReinstatesIt() {
         prepareSharedUpstream();
