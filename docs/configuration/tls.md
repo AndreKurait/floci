@@ -109,6 +109,19 @@ payload is limited to 64 KiB and its buffered wire prefix to 128 KiB. Fragmented
 TLS records are supported. Removing or replacing a listener removes its route
 without taking down the API proxy.
 
+The proxy records the accepted client's socket address, or the address decoded from an owned
+managed bridge connection, in an in-process registry
+before forwarding bytes to a loopback backend. Internal consumers can resolve it using the
+backend's exact remote and local address/port tuple. Unregistered connections retain their
+observed peer. On an ordinary close, entries remain until buffered traffic has drained through
+both pipes. Forwarding failures and proxy shutdown remove them immediately; delayed cleanup
+cannot remove a newer connection using the same tuple. Forwarding
+headers do not populate this registry. SNI pins hold only the selected route; the ELBv2
+data plane resolves the accepted client from this same registry for forwarding and access logs.
+A request's source address resolves through it too, so CloudTrail's `sourceIPAddress`, S3 server
+access logs and the EKS private endpoint's caller lookup see the client the proxy accepted rather
+than loopback. IAM source-address conditions use the same canonical request source address.
+
 ## Local CA and Server Certificate
 
 When `FLOCI_TLS_ENABLED=true` and no custom certificate is provided, Floci keeps a local root CA at `{persistent-path}/tls/floci-root-ca.crt` (key `floci-root-ca.key`, owner-only). It records the complete configured and learned SAN inventory in `floci-server.crt` and serves matching certificates from the managed `floci-server.p12` SNI bundle. See [Managed TLS certificates](../tls-certificate-bundles.md) for the bundle, key reuse and renewal behavior. The generated certificates:

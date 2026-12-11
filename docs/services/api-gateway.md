@@ -493,6 +493,11 @@ already has one is a `ConflictException`. A `PRIVATE` endpoint type is refused: 
 domains are not emulated. Mutual TLS, ownership verification certificates, routing modes and
 endpoint access modes are accepted and ignored.
 
+An ACM certificate a domain names in `certificateArn` or `regionalCertificateArn` is in use while
+the domain exists: ACM lists the domain under `InUseBy` and `DeleteCertificate` returns
+`ResourceInUseException` until the domain is deleted or switched to another certificate. See
+[ACM](acm.md).
+
 With TLS enabled, `CreateDomainName` also adds the domain to Floci's server certificate, so
 `https://<domain>` verifies against the ACM chain without a restart. The name must sit under a
 local suffix such as `localhost.floci.io`; see [TLS](../configuration/tls.md).
@@ -1429,6 +1434,13 @@ DELETE /execute-api/{apiId}/{stageName}/@connections/{connectionId}  — Disconn
   - `ws://{apiId}.execute-api.{region}.localhost:4566/{stage}` — region-bearing, mirroring AWS's `wss://{api-id}.execute-api.{region}.amazonaws.com/{stage}`
   - `ws://{apiId}.execute-api.localhost.floci.io:4566/{stage}` — Floci's built-in execute-api domain (regionless; the region is resolved by an apiId lookup)
   - `ws://localhost:4566/ws/{apiId}/{stage}` — the explicit path form
+  - `ws://{domain}:4566/{apiMappingKey}`: an API Gateway custom domain (`create-domain-name`) whose API mapping
+    (`create-api-mapping`) names the WebSocket API's stage, by the domain's name or its regional hostname
+    (`{domain}.regional.local`), as AWS serves `wss://{domain}/{apiMappingKey}`. Events of a connection made this
+    way still give the execute-api host as `requestContext.domainName`. An upgrade to a path no mapping of a WebSocket
+    domain covers is refused with `403 {"message":"Forbidden"}`, as AWS refuses it. The mapping is found in the domain owner's
+    account, but a WebSocket API is served from the default account however it is reached, so an upgrade through a
+    domain another account owns is refused with `403` unless the default account has that API.
 
   The `@connections` management API is likewise reachable on the execute-api host (`http://{apiId}.execute-api.{region}.localhost:4566/{stage}/@connections/{connectionId}`).
 - **Mapping templates**: in a request template of an `AWS` or `HTTP` integration, `$input` is the message as the client sent it (base64 for a binary frame, empty on `$connect` and `$disconnect`). In a response template it is the integration's reply. In both, `$context` holds the route's request context: `connectionId`, `routeKey`, `eventType`, `apiId`, `stage`, `requestId`, `extendedRequestId`, `connectedAt`, `requestTime`, `requestTimeEpoch`, `domainName`, `identity.sourceIp` and `identity.userAgent`. `$context.messageId` is not set, and `$context.authorizer` is set on `$connect` only.

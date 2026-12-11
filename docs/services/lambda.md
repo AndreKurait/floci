@@ -212,6 +212,25 @@ part in authorizing calls to the function:
   authorized against the function as its name gives it, as the Service Reference lists the function
   alone for those actions.
 - A statement conditioned on `InvokedViaFunctionUrl` does not admit a direct `Invoke`.
+- A function URL checks its caller before it invokes the function, as Lambda's guide to function URL
+  access control says. Under `AWS_IAM` the request has to be signed for `lambda`, and the caller,
+  the one `Credential` the signature names, needs `lambda:InvokeFunctionUrl` and
+  `lambda:InvokeFunction` on the function the URL invokes (the alias, for an alias's URL), from its
+  identity policy or the function policy within one account, and from both across accounts. An
+  account's root key is that account's root here too: another account's root needs the function
+  policy to allow it. Under `NONE` no credential counts, so an `Authorization` header reaches the
+  function as it came, and the function policy has to grant both actions to `*`, as `AddPermission`
+  with `FunctionUrlAuthType` `NONE` and with `InvokedViaFunctionUrl` writes them. The invocation
+  carries `lambda:FunctionUrlAuthType`, the URL's auth type, and `lambda:FunctionArn` for
+  `lambda:InvokeFunctionUrl`, and `lambda:InvokedViaFunctionUrl`, `true`, for
+  `lambda:InvokeFunction`. A refused invocation is answered with `403`, `x-amzn-ErrorType:
+  AccessDeniedException` and `{"Message": "Forbidden. For troubleshooting Function URL authorization
+  issues, see: https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html"}`. A CORS preflight the
+  URL answers itself invokes nothing and is not checked; this was not measured on AWS.
+  `CreateFunctionUrlConfig` and `UpdateFunctionUrlConfig` carry the `AuthType` they set as
+  `lambda:FunctionUrlAuthType`, so a policy can allow or deny configuring URLs of one auth type, as
+  the guide's examples do. `CreateFunctionUrlConfig` requires `AuthType`, as the Lambda API models
+  it, and a null `AuthType` on `UpdateFunctionUrlConfig` keeps the URL's.
 - An API Gateway REST API whose `AWS_PROXY` or `AWS` integration names the function invokes it on
   its own behalf. The function policy has to allow `lambda:InvokeFunction` to
   `apigateway.amazonaws.com`, as `AddPermission --principal apigateway.amazonaws.com` writes it,
@@ -774,6 +793,15 @@ and region. Name, full ARN and partial ARN references use the same configuration
 An alias and its resolved published version cannot both have configurations. Different
 aliases of the same provisioned version also conflict; other versions remain independent.
 `LastModified` uses Lambda's UTC `+0000` form.
+
+An `AWS::Lambda::Alias` in a CloudFormation or SAM template that declares
+`ProvisionedConcurrencyConfig` puts that allocation on the alias when the stack creates or
+updates it, and an update that removes the property deletes the allocation. As in
+CloudFormation, the resource completes once the allocation is `READY`. It fails with the
+initialization error when the allocation turns `FAILED`, when it is not `READY` within ten
+minutes, and when Put would, for example on the ephemeral executor or beyond the local
+warm-pool capacity.
+`ProvisionedConcurrencyConfig` on `AWS::Lambda::Version` is still ignored.
 
 Each environment runs the real function initialization. `READY` requires the runtime and
 every discovered extension to send their first Runtime API `Next` request. Provisioning
