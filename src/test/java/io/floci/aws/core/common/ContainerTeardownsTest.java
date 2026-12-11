@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -25,6 +26,8 @@ import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -39,6 +42,34 @@ import static org.mockito.Mockito.when;
 class ContainerTeardownsTest {
 
     private static final Logger LOG = Logger.getLogger(ContainerTeardownsTest.class);
+
+    @Test
+    void resetStopsIndependentContainersConcurrentlyAndReportsFailures() throws Exception {
+        CountDownLatch started = new CountDownLatch(2);
+        CountDownLatch release = new CountDownLatch(1);
+        IllegalStateException failedStop = new IllegalStateException("Docker removal failed");
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<?> reset = executor.submit(() -> ContainerTeardowns.stopForReset(List.of(1, 2), id -> {
+                started.countDown();
+                try {
+                    assertTrue(release.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(interrupted);
+                }
+                if (id == 1) {
+                    throw failedStop;
+                }
+            }));
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+            } finally {
+                release.countDown();
+            }
+            ExecutionException failure = assertThrows(ExecutionException.class, () -> reset.get(5, TimeUnit.SECONDS));
+            assertSame(failedStop, failure.getCause().getSuppressed()[0]);
+        }
+    }
 
     @Test
     void preparesEveryServiceBeforeTheFirstDrain() {
