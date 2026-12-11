@@ -279,7 +279,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             try {
                 reconcileProvisionedConcurrency(functionName, aliasName, provisionedCount, ctx, ownsAlias, props);
             } catch (RuntimeException failure) {
-                if (ownsAlias && !ctx.isUpdate()) {
+                if (ownsAlias && !ctx.isUpdate() && !ctx.retainFailedResources()) {
                     deleteCreatedAlias(ctx.region(), functionName, aliasName, failure);
                 }
                 throw failure;

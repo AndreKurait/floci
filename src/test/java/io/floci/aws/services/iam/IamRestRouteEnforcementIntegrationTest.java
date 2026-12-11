@@ -3627,8 +3627,8 @@ class IamRestRouteEnforcementIntegrationTest {
         policy(user, allow("iot:StartCommandExecution", commandArn) + ","
                 + allow("iot:StartCommandExecution", thingArn));
         // Allowed on both, the request reaches the data plane, which has no such command.
-        as(user, "iot-jobs-data").body(body).post("/command-executions").then().statusCode(400)
-                .body(containsString("was not found"));
+        as(user, "iot-jobs-data").body(body).post("/command-executions").then().log().ifValidationFails()
+                .statusCode(400).body(containsString("was not found"));
     }
 
     @Test

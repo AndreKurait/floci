@@ -335,7 +335,7 @@ public class ResourceArnBuilder {
         if (credentialScope == null) {
             return List.of("*");
         }
-        if (operation != null && !operation.startsWith(credentialScope + ":")) {
+        if (operation != null && !servedUnder(credentialScope, operation)) {
             return List.of("*");
         }
         // These selectors require service semantics that a member-to-ARN template cannot infer.
@@ -433,7 +433,7 @@ public class ResourceArnBuilder {
             String id = ctx.getUriInfo().getPathParameters().getFirst("configurationId");
             return List.of(AmazonMqConfigurationService.configurationArn(new Scope(partition, accountId, region), id));
         }
-        if (operation != null && operation.startsWith(credentialScope + ":") && RequestResources.reads(operation)) {
+        if (servedUnder(credentialScope, operation) && RequestResources.reads(operation)) {
             return namedResources(credentialScope, operation, ctx, region, accountId, partition);
         }
         if ("batch".equals(credentialScope) && BatchSchedulingPolicyTarget.operation(operation)) {

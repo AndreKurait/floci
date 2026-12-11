@@ -75,8 +75,10 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
                 .thenReturn(status(2, 0, "FAILED", "runtime initialization failed"));
         StackResource resource = resource();
 
+        ProvisionContext retained = context();
+        when(retained.engine().retainFailedResources()).thenReturn(true);
         AwsException failure = assertThrows(AwsException.class,
-                () -> provisioner.provision(resource, properties(), context()));
+                () -> provisioner.provision(resource, properties(), retained));
 
         assertEquals("InternalFailure", failure.getErrorCode());
         assertTrue(failure.getMessage().contains("runtime initialization failed"));
@@ -84,6 +86,7 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
         assertEquals(ARN, resource.getAttributes().get("AliasArn"));
         assertEquals("true", resource.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
         verify(pool, never()).get(anyString(), anyString(), anyString(), anyString());
+        verify(lambda, never()).deleteAlias(anyString(), anyString(), anyString());
     }
 
     @ParameterizedTest

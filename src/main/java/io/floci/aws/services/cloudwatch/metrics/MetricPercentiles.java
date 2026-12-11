@@ -80,11 +80,10 @@ final class MetricPercentiles {
         if (percentiles.isEmpty()) {
             return Map.of();
         }
-        List<MetricDatum> observed = samples.stream().filter(sample -> sample.getSampleCount() != 0).toList();
-        if (observed.isEmpty() || observed.stream().anyMatch(sample -> !recoverable(sample))) {
+        if (samples.isEmpty() || samples.stream().anyMatch(sample -> !recoverable(sample))) {
             return Map.of();
         }
-        List<MetricDatum> ordered = observed.stream()
+        List<MetricDatum> ordered = samples.stream()
                 .sorted(Comparator.comparingDouble(MetricDatum::getMinimum)).toList();
         double count = ordered.stream().mapToDouble(MetricDatum::getSampleCount).sum();
         if (!Double.isFinite(count)) {
@@ -124,7 +123,7 @@ final class MetricPercentiles {
         double value = sample.getMinimum();
         double expectedSum = value * sample.getSampleCount();
         return Double.isFinite(value) && value >= 0 && value == sample.getMaximum()
-                && Double.isFinite(sample.getSampleCount()) && sample.getSampleCount() > 0
+                && Double.isFinite(sample.getSampleCount()) && sample.getSampleCount() >= 0
                 && Double.isFinite(expectedSum) && Double.isFinite(sample.getSum())
                 && Math.abs(sample.getSum() - expectedSum) <= 1e-9 * Math.max(Math.abs(sample.getSum()), Math.abs(expectedSum));
     }

@@ -15,6 +15,9 @@
     "account:GetRegionOptStatus": [
       "account:TargetRegion"
     ],
+    "acm-pca:BatchCreateCertificateAuthorityReplica": [
+      "acm-pca:ReplicaRegion"
+    ],
     "acm-pca:CreateCertificateAuthorityReplica": [
       "acm-pca:ReplicaRegion"
     ],
@@ -2631,6 +2634,11 @@
     "account:GetRegionOptStatus": {
       "account:TargetRegion": [
         "RegionName"
+      ]
+    },
+    "acm-pca:BatchCreateCertificateAuthorityReplica": {
+      "acm-pca:ReplicaRegion": [
+        "Replicas.*.ReplicaRegion"
       ]
     },
     "acm-pca:CreateCertificateAuthorityReplica": {
@@ -5652,6 +5660,9 @@
     "account:GetRegionOptStatus": {
       "RegionName": "RegionName"
     },
+    "acm-pca:BatchCreateCertificateAuthorityReplica": {
+      "Replicas.*.ReplicaRegion": "AwsRegion"
+    },
     "acm-pca:CreateCertificateAuthorityReplica": {
       "ReplicaRegion": "AwsRegion"
     },
@@ -7159,6 +7170,9 @@
     },
     "account:GetRegionOptStatus": {
       "RegionName": "string"
+    },
+    "acm-pca:BatchCreateCertificateAuthorityReplica": {
+      "Replicas.*.ReplicaRegion": "string"
     },
     "acm-pca:CreateCertificateAuthorityReplica": {
       "ReplicaRegion": "string"
@@ -8684,6 +8698,7 @@
     "account:DisableRegion": "rest-json",
     "account:EnableRegion": "rest-json",
     "account:GetRegionOptStatus": "rest-json",
+    "acm-pca:BatchCreateCertificateAuthorityReplica": "smithy-rpc-v2-cbor",
     "acm-pca:CreateCertificateAuthorityReplica": "smithy-rpc-v2-cbor",
     "acm-pca:IssueCertificate": "smithy-rpc-v2-cbor",
     "acm:RequestCertificate": "json",

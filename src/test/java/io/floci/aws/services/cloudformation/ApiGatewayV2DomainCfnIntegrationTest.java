@@ -14,6 +14,8 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -332,8 +334,9 @@ class ApiGatewayV2DomainCfnIntegrationTest {
         CfnStackWaits.awaitStackDeleted(stack);
     }
 
-    @Test
-    void retainKeepsTheDomainARenameDisplaced() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void retainKeepsTheDomainARenameDisplaced(boolean retainCertificate) {
         String stack = "apigwv2-domain-retain";
         String domain = "api.retain." + ZONE;
         String renamed = "gateway.retain." + ZONE;
@@ -341,11 +344,13 @@ class ApiGatewayV2DomainCfnIntegrationTest {
         // (DeleteCertificate: ResourceInUseException), so on AWS the stack delete would end DELETE_FAILED unless the
         // certificate is retained too.
         String template = TEMPLATE.replace("\"Type\": \"AWS::ApiGatewayV2::DomainName\",",
-                "\"Type\": \"AWS::ApiGatewayV2::DomainName\", \"UpdateReplacePolicy\": \"Retain\",")
-            .replace("\"Type\": \"AWS::CertificateManager::Certificate\",",
-                "\"Type\": \"AWS::CertificateManager::Certificate\", \"DeletionPolicy\": \"Retain\",");
+                "\"Type\": \"AWS::ApiGatewayV2::DomainName\", \"UpdateReplacePolicy\": \"Retain\",");
+        if (retainCertificate) {
+            template = template.replace("\"Type\": \"AWS::CertificateManager::Certificate\",",
+                    "\"Type\": \"AWS::CertificateManager::Certificate\", \"DeletionPolicy\": \"Retain\",");
+        }
         cloudFormation(stack, "CreateStack", template, parameters(domain, "v1", "$default", "first", "created"));
-        describeStacks(stack, "CREATE_COMPLETE");
+        String certificateArn = outputValue(describeStacks(stack, "CREATE_COMPLETE"), "CertArn");
 
         cloudFormation(stack, "UpdateStack", template, parameters(renamed, "v1", "$default", "first", "created"));
 
@@ -354,17 +359,29 @@ class ApiGatewayV2DomainCfnIntegrationTest {
         getMappings(domain).statusCode(200).body("items.size()", equalTo(0));
         getDomain(renamed).statusCode(200);
 
-        // The retained domain still serves the stack's certificate, so ACM refuses to delete it.
         cloudFormation(stack, "DeleteStack", null, Map.of());
-        CfnStackWaits.StackState failed = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
-        assertEquals("DELETE_FAILED", failed.status(), failed.reason());
-        assertThat(failed.reason(), containsString("[Cert]"));
+        if (retainCertificate) {
+            CfnStackWaits.awaitStackDeleted(stack);
+        } else {
+            CfnStackWaits.StackState failed = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
+            assertEquals("DELETE_FAILED", failed.status(), failed.reason());
+            assertThat(failed.reason(), containsString("[Cert]"));
+        }
         getDomain(renamed).statusCode(404);
         getDomain(domain).statusCode(200);
+        awsAction("CertificateManager", "DescribeCertificate", "{\"CertificateArn\": \"" + certificateArn + "\"}")
+            .then().statusCode(200);
 
         given().when().delete("/v2/domainnames/" + domain).then().statusCode(204);
-        cloudFormation(stack, "DeleteStack", null, Map.of());
-        CfnStackWaits.awaitStackDeleted(stack);
+        if (retainCertificate) {
+            awsAction("CertificateManager", "DeleteCertificate", "{\"CertificateArn\": \"" + certificateArn + "\"}")
+                .then().statusCode(200);
+        } else {
+            cloudFormation(stack, "DeleteStack", null, Map.of());
+            CfnStackWaits.awaitStackDeleted(stack);
+        }
+        awsAction("CertificateManager", "DescribeCertificate", "{\"CertificateArn\": \"" + certificateArn + "\"}")
+            .then().statusCode(404);
     }
 
     @Test

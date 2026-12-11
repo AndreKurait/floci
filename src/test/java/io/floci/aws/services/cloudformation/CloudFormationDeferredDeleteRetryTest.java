@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -39,7 +38,7 @@ class CloudFormationDeferredDeleteRetryTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void retryCannotReplaceTheFutureOwnedByADeferredDelete(boolean deleteFails) throws Exception {
-        Stack stack = new Stack();
+        Stack stack = spy(new Stack());
         stack.setStackName("deferred-retry");
         stack.setStackId("arn:aws:cloudformation:us-east-1:000000000000:stack/deferred-retry/id");
         stack.setAccountId(ACCOUNT);
@@ -61,8 +60,8 @@ class CloudFormationDeferredDeleteRetryTest {
         if (deleteFails) {
             doThrow(new IllegalStateException("owned delete failure")).when(dispatcher).delete(any(StackResource.class), eq(REGION));
         }
-        CloudFormationService service = spy(CloudFormationServiceFixture.create(
-                dispatcher, mock(S3Service.class), Clock.systemUTC(), storage));
+        CloudFormationService service = CloudFormationServiceFixture.create(
+                dispatcher, mock(S3Service.class), Clock.systemUTC(), storage);
         service.loadPersistedState();
         CountDownLatch terminal = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -71,7 +70,7 @@ class CloudFormationDeferredDeleteRetryTest {
             terminal.countDown();
             assertTrue(release.await(10, TimeUnit.SECONDS), "rollback completion was not released");
             return null;
-        }).when(service).resumeUpdateRollback(eq(stack), any(), eq(false), anyString());
+        }).when(stack).setStatus("UPDATE_ROLLBACK_FAILED");
         Future<?> rollback = null;
         Future<?> deletion = null;
         try {

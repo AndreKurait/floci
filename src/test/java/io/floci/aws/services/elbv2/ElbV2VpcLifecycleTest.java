@@ -167,7 +167,7 @@ class ElbV2VpcLifecycleTest {
     }
 
     private LoadBalancer create() {
-        return service.createLoadBalancer(REGION, "native-alb", "internal", "application", "ipv4",
+        return service.createLoadBalancerRequest(REGION, "native-alb", "internal", "application", "ipv4",
                 List.of("subnet-a", "subnet-b"), List.of("sg-original"), Map.of());
     }
 
@@ -222,10 +222,21 @@ class ElbV2VpcLifecycleTest {
 
 
     @Test
-    void changedCreateStillFailsBeforeRuntimeReconciliation() {
+    void internalCreateStillRejectsAnExistingNameBeforeReconciliation() {
         LoadBalancer first = create();
         AwsException error = assertThrows(AwsException.class,
                 () -> service.createLoadBalancer(REGION, "native-alb", "internal", "application", "ipv4",
+                        List.of("subnet-a", "subnet-b"), List.of("sg-original"), Map.of()));
+        assertEquals("DuplicateLoadBalancerName", error.getErrorCode());
+        assertEquals("active", first.getState());
+        verify(networks, times(1)).reconcile(eq(first), any());
+    }
+
+    @Test
+    void changedCreateStillFailsBeforeRuntimeReconciliation() {
+        LoadBalancer first = create();
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.createLoadBalancerRequest(REGION, "native-alb", "internal", "application", "ipv4",
                         List.of("subnet-a", "subnet-b"), List.of("sg-other"), Map.of()));
         assertEquals("DuplicateLoadBalancerName", error.getErrorCode());
         verify(networks, times(1)).reconcile(eq(first), any());
