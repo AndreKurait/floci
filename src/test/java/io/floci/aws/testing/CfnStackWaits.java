@@ -22,6 +22,7 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -287,6 +288,14 @@ public final class CfnStackWaits {
         return child == null ? "" : child.value();
     }
 
+    /** Deletes an authenticated stack by name, waits for the name to disappear, and checks the retained stack by ID. */
+    public static void deleteStackAndVerifyStatus(String stackName, String stackId, String authorization) {
+        deleteStack(stackName, authorization);
+        XmlPath retained = CfnRequests.describe(stackId, authorization);
+        assertThat(retained.getString("DescribeStacksResponse.DescribeStacksResult.Stacks.member.StackStatus"),
+                equalTo("DELETE_COMPLETE"));
+    }
+
     public static void deleteStack(String stackName) {
         deleteStack(stackName, null);
     }
@@ -323,32 +332,42 @@ public final class CfnStackWaits {
     }
 
     /**
-     * Waits until DescribeStacks answers 400, which is how a missing stack is reported. Fails on
-     * DELETE_FAILED or after ten seconds.
+     * Waits until DescribeStacks reports ValidationError for this missing stack. Fails on
+     * other errors, DELETE_FAILED or after ten seconds.
      */
     public static void awaitStackDeleted(String stackName) {
         awaitStackDeleted(stackName, null);
     }
 
     public static void awaitStackDeleted(String stackName, String authorization) {
-        AtomicReference<String> body = new AtomicReference<>("");
+        awaitStackDeleted(stackName, authorization, Duration.ofSeconds(10));
+    }
+
+    static void awaitStackDeleted(String stackName, String authorization, Duration deadline) {
+        AtomicReference<String> lastResponse = new AtomicReference<>("No completed DescribeStacks response");
+        Response response;
         try {
-            await("Stack " + stackName + " to be deleted")
-                    .atMost(TIMEOUT).pollDelay(Duration.ZERO).pollInterval(POLL).until(() -> {
+            response = await("DescribeStacks to stop resolving " + stackName)
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50)).atMost(deadline)
+                    .until(() -> {
                         RequestSpecification request = given()
-                            .contentType("application/x-www-form-urlencoded")
-                            .formParam("Action", "DescribeStacks")
-                            .formParam("StackName", stackName);
+                                .contentType("application/x-www-form-urlencoded")
+                                .formParam("Action", "DescribeStacks")
+                                .formParam("StackName", stackName);
                         if (authorization != null) {
                             request.header("Authorization", authorization);
                         }
-                        Response response = request.when().post("/");
-                        body.set(response.asString());
-                        assertThat(body.get(), not(containsString("<StackStatus>DELETE_FAILED</StackStatus>")));
-                        return response.statusCode() == 400;
-                    });
+                        Response probe = request.when().post("/");
+                        lastResponse.set(probe.asString());
+                        assertThat(probe.asString(), not(containsString("<StackStatus>DELETE_FAILED</StackStatus>")));
+                        return probe;
+                    }, probe -> probe.statusCode() != 200);
         } catch (ConditionTimeoutException timeout) {
-            fail("Stack " + stackName + " was not deleted within ten seconds: " + body.get());
+            throw new AssertionError("Stack " + stackName + " was not deleted: " + lastResponse.get(), timeout);
         }
+        response.then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message",
+                        equalTo("Stack with id " + stackName + " does not exist"));
     }
 }

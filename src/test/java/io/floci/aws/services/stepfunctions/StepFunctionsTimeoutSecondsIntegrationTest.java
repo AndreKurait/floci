@@ -4,18 +4,26 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.StepFunctionsExecutions.describeExecution;
 import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -39,6 +47,9 @@ class StepFunctionsTimeoutSecondsIntegrationTest {
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
     private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
+
+    @Inject
+    StepFunctionsService states;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -155,17 +166,86 @@ class StepFunctionsTimeoutSecondsIntegrationTest {
     }
 
     @Test
-    void taskTimeoutSecondsBoundsTheWholeWaitForTheTaskToken() throws Exception {
+    void taskTimeoutSecondsBoundsTheWorkerWaitAfterPickup() throws Exception {
         String activityArn = createActivity("timeout-seconds-total");
         String smArn = createStateMachine("task-timeout-seconds", activityTask(activityArn, 1, 0));
 
-        Response failed = waitForTerminalState(startExecution(smArn, "{}"));
+        String execArn = startExecution(smArn, "{}");
+        getActivityTask(activityArn);
+        Response failed = waitForTerminalState(execArn);
 
         assertEquals("FAILED", failed.jsonPath().getString("status"));
         assertEquals("States.Timeout", failed.jsonPath().getString("error"));
         JsonNode body = mapper.readTree(failed.body().asString());
         assertFalse(body.has("cause"),
                 "a task that ran out of time carries no cause key: " + body);
+    }
+
+    @Test
+    void activityRemainsScheduledUntilAWorkerReceivesTheTask() throws Exception {
+        String activityArn = createActivity("activity-clock-pickup");
+        String smArn = createStateMachine("activity-clock-pickup", activityTask(activityArn, 2, 1));
+        String execArn = startExecution(smArn, "{}");
+
+        JsonNode scheduled = waitForEvent(execArn, "ActivityScheduled");
+        assertEquals(List.of("ExecutionStarted", "TaskStateEntered", "ActivityScheduled"),
+                eventTypes(scheduled), "history when scheduled was " + scheduled);
+        Response waiting = describeExecution(execArn);
+        assertEquals("RUNNING", waiting.jsonPath().getString("status"), waiting.body().asString());
+        JsonNode beforePickup = mapper.readTree(getExecutionHistory(execArn).body().asString()).path("events");
+        assertEquals(List.of("ExecutionStarted", "TaskStateEntered", "ActivityScheduled"),
+                eventTypes(beforePickup), "history before pickup was " + beforePickup);
+
+        String taskToken = getActivityTask(activityArn);
+        sendTaskSuccess(taskToken, "{\"answered\":true}");
+        Response succeeded = waitForTerminalState(execArn);
+        assertEquals("SUCCEEDED", succeeded.jsonPath().getString("status"), succeeded.body().asString());
+        JsonNode afterPickup = mapper.readTree(getExecutionHistory(execArn).body().asString()).path("events");
+        assertTrue(eventTypes(afterPickup).contains("ActivityStarted"), "history was " + afterPickup);
+    }
+
+    @Test
+    void stoppingAnUnclaimedActivityRetiresItsToken() throws Exception {
+        String activityArn = createActivity("activity-stop-unclaimed");
+        String smArn = createStateMachine("activity-stop-unclaimed", activityTask(activityArn, 60, 1));
+        String execArn = startExecution(smArn, "{}");
+        waitForEvent(execArn, "ActivityScheduled");
+
+        given()
+                .header("X-Amz-Target", "AWSStepFunctions.StopExecution")
+                .contentType(SFN_CONTENT_TYPE)
+                .body("{\"executionArn\": %s}".formatted(quote(execArn)))
+                .when()
+                .post("/")
+                .then()
+                .statusCode(200);
+
+        Response stopped = describeExecution(execArn);
+        assertEquals("ABORTED", stopped.jsonPath().getString("status"), stopped.body().asString());
+
+        // StopExecution may beat registration on the execution thread. That late token must be
+        // rejected before it can enter the Activity queue.
+        String lateToken = "late-" + System.nanoTime();
+        CompletableFuture<JsonNode> late = states.registerPendingToken(lateToken, "000000000000",
+                activityArn, execArn);
+        ExecutionException rejected = assertThrows(ExecutionException.class,
+                () -> late.get(1, TimeUnit.SECONDS));
+        assertTrue(rejected.getCause() instanceof AslExecutor.ExecutionAbortedException);
+        states.enqueueActivityTask(activityArn, lateToken, "{\"generation\":0}");
+
+        String nextExecArn = startExecution(smArn, "{\"generation\":2}");
+        waitForEvent(nextExecArn, "ActivityScheduled");
+        Response nextTask = given()
+                .header("X-Amz-Target", "AWSStepFunctions.GetActivityTask")
+                .contentType(SFN_CONTENT_TYPE)
+                .body("{\"activityArn\": %s, \"workerName\": \"after-stop\"}".formatted(quote(activityArn)))
+                .when()
+                .post("/");
+        nextTask.then().statusCode(200);
+        assertEquals("{\"generation\":2}", nextTask.jsonPath().getString("input"),
+                "a worker must receive the live task, not the stopped execution's token");
+        sendTaskSuccess(nextTask.jsonPath().getString("taskToken"), "{}");
+        assertEquals("SUCCEEDED", waitForTerminalState(nextExecArn).jsonPath().getString("status"));
     }
 
     @Test
@@ -303,6 +383,14 @@ class StepFunctionsTimeoutSecondsIntegrationTest {
                         """.formatted(execArn))
                 .when()
                 .post("/");
+    }
+
+    private static JsonNode waitForEvent(String execArn, String type) throws Exception {
+        return await("execution " + execArn + " to record " + type)
+                .atMost(Duration.ofSeconds(10))
+                .pollInterval(Duration.ofMillis(100))
+                .until(() -> mapper.readTree(getExecutionHistory(execArn).body().asString()).path("events"),
+                        events -> eventTypes(events).contains(type));
     }
 
     private static String quote(String raw) {

@@ -157,6 +157,7 @@ class StepFunctionsTimeoutSecondsTest {
                 """.formatted(activityArn));
 
         String execArn = sfn.startExecution(smArn, "{}");
+        sfn.getActivityTask(activityArn);
         sfn.waits().awaitWaiting(1);
         JsonNode timedOut = advanceToTheBound(execArn, Duration.ofSeconds(3));
 
@@ -164,6 +165,36 @@ class StepFunctionsTimeoutSecondsTest {
         JsonNode events = sfn.executionHistory(execArn);
         assertEquals(List.of("ExecutionStarted", "TaskStateEntered", "ActivityScheduled",
                 "ActivityStarted", "ExecutionTimedOut"), StepFunctionsTimeline.eventTypes(events),
+                "history was " + events);
+    }
+
+    @Test
+    void stateMachineTimeoutSecondsCutsAnUnclaimedActivityWait() {
+        // The workflow budget also applies before a worker receives the activity.
+        String activityArn = sfn.createActivity("top-level-unclaimed-activity");
+        String smArn = sfn.createStateMachine("top-level-unclaimed-activity", """
+                {
+                    "StartAt": "Await",
+                    "TimeoutSeconds": 3,
+                    "States": {
+                        "Await": {
+                            "Type": "Task",
+                            "Resource": "%s",
+                            "TimeoutSeconds": 60,
+                            "End": true
+                        }
+                    }
+                }
+                """.formatted(activityArn));
+
+        String execArn = sfn.startExecution(smArn, "{}");
+        sfn.waits().awaitWaiting(1);
+        JsonNode timedOut = advanceToTheBound(execArn, Duration.ofSeconds(3));
+
+        assertEquals("TIMED_OUT", timedOut.path("status").asText(), timedOut.toString());
+        JsonNode events = sfn.executionHistory(execArn);
+        assertEquals(List.of("ExecutionStarted", "TaskStateEntered", "ActivityScheduled",
+                "ExecutionTimedOut"), StepFunctionsTimeline.eventTypes(events),
                 "history was " + events);
     }
 
@@ -282,6 +313,7 @@ class StepFunctionsTimeoutSecondsTest {
         String smArn = sfn.createStateMachine("task-timeout-seconds", activityTask(activityArn, 3, 0));
 
         String execArn = sfn.startExecution(smArn, "{}");
+        sfn.getActivityTask(activityArn);
         sfn.waits().awaitWaiting(1);
         JsonNode failed = advanceToTheBound(execArn, Duration.ofSeconds(3));
 

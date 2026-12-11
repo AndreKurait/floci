@@ -4,6 +4,8 @@ import io.floci.aws.services.stepfunctions.model.ExecutionStatusSubscription;
 import io.floci.aws.testing.TestTime;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -27,6 +29,7 @@ final class TimelineWaits implements BoundedWaits, AslExecutor.NestedWaiter {
     private final TestTime time;
     private final Object monitor = new Object();
     private int waiting;
+    private final List<Future<?>> futureWaits = new ArrayList<>();
 
     TimelineWaits(TestTime time) {
         this.time = time;
@@ -39,11 +42,11 @@ final class TimelineWaits implements BoundedWaits, AslExecutor.NestedWaiter {
             return time.get(future, Duration.ZERO);
         }
         return time.within(Duration.ofNanos(timeoutNanos), () -> {
-            count(1);
+            count(1, future);
             try {
                 return future.get();
             } finally {
-                count(-1);
+                count(-1, future);
             }
         });
     }
@@ -98,11 +101,13 @@ final class TimelineWaits implements BoundedWaits, AslExecutor.NestedWaiter {
     /**
      * Blocks until exactly {@code count} threads are inside one of these waits, each with its expiry
      * already on the timeline, so the advance that follows cannot run ahead of a worker.
+     * A completed future is leaving its old wait; wait for its worker to enter the next one
+     * before allowing time to advance past the next deadline calculation.
      */
     void awaitWaiting(int count) {
         long deadline = System.nanoTime() + SETTLE_TIMEOUT.toNanos();
         synchronized (monitor) {
-            while (waiting != count) {
+            while (waiting != count || futureWaits.stream().anyMatch(Future::isDone)) {
                 long remaining = deadline - System.nanoTime();
                 if (remaining <= 0) {
                     throw new AssertionError("expected " + count + " thread(s) in a bounded wait, found "
@@ -119,7 +124,18 @@ final class TimelineWaits implements BoundedWaits, AslExecutor.NestedWaiter {
     }
 
     private void count(int delta) {
+        count(delta, null);
+    }
+
+    private void count(int delta, Future<?> future) {
         synchronized (monitor) {
+            if (future != null) {
+                if (delta > 0) {
+                    futureWaits.add(future);
+                } else {
+                    futureWaits.remove(future);
+                }
+            }
             waiting += delta;
             monitor.notifyAll();
         }

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
@@ -18,9 +19,11 @@ import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.ResourceType;
 import software.amazon.awssdk.services.ec2.model.Tag;
 import software.amazon.awssdk.services.ec2.model.VpcEndpointType;
+import software.amazon.awssdk.services.iam.IamClient;
 
 import java.net.URI;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -35,7 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code StringEquals aws:ResourceTag/OpenSearchManaged = "true"}. Each endpoint is checked with its
  * own stored tags, so the grant reaches a tagged endpoint and no other.
  *
- * <p>The principal holds the AWS managed policy itself, attached by ARN, under signed IAM enforcement.
+ * <p>The principal holds a customer-managed copy of the current AWS managed policy document under
+ * signed IAM enforcement. Service-linked policies cannot be manually attached to a regular user.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -55,7 +59,7 @@ class Ec2VpcEndpointResourceTagIamIntegrationTest {
     @Test
     void theServiceLinkedRoleDeletesOnlyTheEndpointsTaggedOpenSearchManaged() throws Exception {
         Ec2Client admin = client(SignedIamUsers.createUser(endpoint, "vpce-admin-", "admin", ADMIN));
-        Ec2Client service = serviceLinkedRoleClient();
+        Ec2Client service = servicePolicyClient();
         String vpc = admin.createVpc(request -> request.cidrBlock("10.57.0.0/16")).vpc().vpcId();
         cleanup.register(() -> admin.deleteVpc(request -> request.vpcId(vpc)));
 
@@ -77,7 +81,7 @@ class Ec2VpcEndpointResourceTagIamIntegrationTest {
     @Test
     void theSameTagScopesModifyVpcEndpoint() throws Exception {
         Ec2Client admin = client(SignedIamUsers.createUser(endpoint, "vpce-admin-", "admin", ADMIN));
-        Ec2Client service = serviceLinkedRoleClient();
+        Ec2Client service = servicePolicyClient();
         String vpc = admin.createVpc(request -> request.cidrBlock("10.58.0.0/16")).vpc().vpcId();
         cleanup.register(() -> admin.deleteVpc(request -> request.vpcId(vpc)));
         String managed = gatewayEndpoint(admin, vpc, Map.of("OpenSearchManaged", "true"));
@@ -125,24 +129,32 @@ class Ec2VpcEndpointResourceTagIamIntegrationTest {
                 .then().statusCode(status).body("__type", equalTo(code));
     }
 
-    /**
-     * A client for a principal holding exactly AmazonOpenSearchServiceRolePolicy, the AWS managed
-     * document attached by ARN. The detach is registered last so it runs before the user is deleted.
-     */
-    private Ec2Client serviceLinkedRoleClient() throws Exception {
-        SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "vpce-slr-");
-        Ec2Client client = client(user);
-        SignedIamUsers.iam(endpoint, "AttachUserPolicy", Map.of("UserName", user.name(), "PolicyArn", SLR_POLICY))
-                .then().statusCode(200);
-        cleanup.register(() -> {
-            try {
-                SignedIamUsers.iam(endpoint, "DetachUserPolicy",
-                        Map.of("UserName", user.name(), "PolicyArn", SLR_POLICY)).then().statusCode(200);
-            } catch (Exception error) {
-                throw new IllegalStateException("Cannot detach the test user's policy", error);
-            }
-        });
-        return client;
+    private Ec2Client servicePolicyClient() throws Exception {
+        try (IamClient iam = iamClient()) {
+            String version = iam.getPolicy(request -> request.policyArn(SLR_POLICY)).policy().defaultVersionId();
+            String document = iam.getPolicyVersion(request -> request.policyArn(SLR_POLICY).versionId(version))
+                    .policyVersion().document();
+            SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "vpce-policy-");
+            Ec2Client client = client(user);
+            String policy = iam.createPolicy(request -> request.policyName("vpce-policy-" + UUID.randomUUID())
+                    .policyDocument(document)).policy().arn();
+            cleanup.register(() -> {
+                try (IamClient cleanupIam = iamClient()) {
+                    cleanupIam.deletePolicy(request -> request.policyArn(policy));
+                }
+            });
+            iam.attachUserPolicy(request -> request.userName(user.name()).policyArn(policy));
+            cleanup.register(() -> {
+                try (IamClient cleanupIam = iamClient()) {
+                    cleanupIam.detachUserPolicy(request -> request.userName(user.name()).policyArn(policy));
+                }
+            });
+            return client;
+        }
+    }
+
+    private IamClient iamClient() {
+        return AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1, endpoint);
     }
 
     private Ec2Client client(SignedIamUsers.User user) {
