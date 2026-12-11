@@ -147,6 +147,7 @@ starts EcsImagePullDockerIntegrationTest && [ -n "$REGISTRY_IMAGE" ] && pull "$R
 PYTHON_ALPINE_IMAGE="$(test_image PYTHON_ALPINE)"
 starts ContainerCaBundleDockerIntegrationTest EcsCredentialsProxyDockerNightlyIntegrationTest SageMakerDockerNightlyIntegrationTest \
        SecurityGroupFirewallDockerNightlyIntegrationTest \
+    EmulatorSuffixPublicZoneDockerNightlyIntegrationTest \
     && [ -n "$PYTHON_ALPINE_IMAGE" ] && pull "$PYTHON_ALPINE_IMAGE"
 # Firewall fixtures also start lightweight network clients in this pinned Alpine image.
 starts SecurityGroupFirewallDockerNightlyIntegrationTest && pull alpine:3.21
@@ -159,9 +160,9 @@ if starts EcsPrivateDnsGuestDockerNightlyIntegrationTest EcsSharedPrivateDnsGues
     pull alpine:3.21
 fi
 # VPC route scripts run from the network helper, built from alpine:3.21 locally, in a busybox container's namespace;
-# a VPC peering router runs the network helper too.
+# a VPC peering or transit gateway router runs the network helper too.
 if starts Ec2InstanceRoutesDockerNightlyIntegrationTest EksVpcRouteProgrammingDockerNightlyIntegrationTest \
-        VpcPeeringDockerNightlyIntegrationTest; then
+        VpcPeeringDockerNightlyIntegrationTest TransitGatewayDockerNightlyIntegrationTest; then
     [ -n "$BUSYBOX_IMAGE" ] && pull "$BUSYBOX_IMAGE"
     pull alpine:3.21
 fi
@@ -297,6 +298,7 @@ starts RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest \
 # These DSQL fixtures start the configured PostgreSQL sidecar; unit-only shards do not.
 DSQL_IMAGE="$(awk '/^    dsql:/ { in_dsql=1; next } in_dsql && /^    [a-z]/ { exit } in_dsql && /^      image:/ { gsub(/"/, "", $2); print $2; exit }' src/main/resources/application.yml)"
 starts DsqlDataPlaneIntegrationTest DsqlClusterPolicyIntegrationTest DsqlTransactionAgeIntegrationTest \
+    EmulatorSuffixPublicZoneDockerNightlyIntegrationTest \
     && [ -n "$DSQL_IMAGE" ] && pull "$DSQL_IMAGE"
 # CodeArtifact's real registry fixtures each use one configured sidecar image.
 # Keep unrelated unit-test shards from pulling registries they do not use.

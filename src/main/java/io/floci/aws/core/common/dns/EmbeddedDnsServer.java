@@ -925,11 +925,11 @@ public class EmbeddedDnsServer {
      * These explicit pins are authoritative over stored records and resolver forwarding rules.
      *
      * <p>
-     * Stored public authority answers take precedence over broad emulator suffix spoofing.
-     * Other names the emulator itself owns come first, whatever the rules say. Route 53 Resolver does
-     * the same for the AWS-internal domains it autodefines system rules for, so that a rule for a
-     * broad domain (or for "." itself) cannot send the platform's own names off to a resolver that
-     * knows nothing about them.
+     * Stored public authority answers take precedence over broad emulator suffix spoofing, except
+     * for the address queries described below. Other names the emulator itself owns come first,
+     * whatever the rules say. Route 53 Resolver does the same for the AWS-internal domains it
+     * autodefines system rules for, so that a rule for a broad domain (or for "." itself) cannot
+     * send the platform's own names off to a resolver that knows nothing about them.
      *
      * <p>The one exception is an AWS endpoint name that a private zone associated with the querying
      * VPC covers: on AWS that zone answers the VPC ahead of public resolution, which emulator spoofing
@@ -937,10 +937,13 @@ public class EmbeddedDnsServer {
      *
      * <p>A forwarding rule associated with the querying VPC is then applied before Floci resolves
      * the name from a record source, because a Resolver rule takes precedence over a private
-     * hosted zone that matches the same name. An address query under an emulator suffix that the
-     * stored zone refuses, such as an alias to a target Floci does not serve, is then answered as
-     * the emulator's own name, unless the packet has a shape the zone refuses on its own: more
-     * than one question, a class other than IN, or a non-standard opcode or flag.
+     * hosted zone that matches the same name. For a standard address query under an emulator
+     * suffix, what one of Floci's own sources answers, such as an RDS endpoint served in its VPC,
+     * comes before a public zone's answer, whichever order CDI lists the sources in, and a name only
+     * a public zone answers is answered as the emulator's own name, whatever the zone holds there,
+     * as AWS answers its own endpoint names whatever public zone an account names like them. The
+     * zone keeps the answer to other query types, and to a packet with a shape it refuses on its
+     * own: more than one question, a class other than IN, or a non-standard opcode or flag.
      */
     QueryPlan planQuery(String name, String clientAddress, String myIp, int type) {
         return planQuery(name, clientAddress, myIp, type, true);
@@ -965,11 +968,13 @@ public class EmbeddedDnsServer {
             return QueryPlan.answering(control.orElseThrow());
         }
         DnsClientVpcSource.ClientVpc origin = clientOrigin.vpc();
-        Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, myIp, origin);
         boolean awsEndpointName = isAwsEndpointName(name);
         boolean routedApi = publicAwsApi && origin != null && awsEndpointName;
         boolean externalPeer = publicAwsApi && origin == null && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
         boolean authoritative = hasAuthoritativeSuffix(name);
+        boolean emulatorAddress = standardQuery && matchesSuffix(name) && (type == 1 || type == 28)
+                && !externalPeer && !authoritative;
+        Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, myIp, origin, emulatorAddress);
         Optional<DnsAnswer> emulatorName = externalPeer || authoritative ? Optional.empty() : resolveEmulatorName(name,
                 routedApi ? routedApiAddress(name, origin, clientAddress) : myIp, type);
         if (emulatorName.isPresent() && stored.isEmpty()) {
@@ -987,8 +992,7 @@ public class EmbeddedDnsServer {
         if (rule.isPresent() && rule.orElseThrow().forwards()) {
             return QueryPlan.forwardingTo(rule.orElseThrow().targets());
         }
-        if (standardQuery && matchesSuffix(name) && (type == 1 || type == 28)
-                && emulatorName.isPresent() && stored.filter(answer -> answer.responseCode() == 5).isPresent()) {
+        if (emulatorAddress && stored.filter(DnsAnswer::isPublicAuthorityAnswer).isPresent()) {
             return QueryPlan.answering(emulatorName.orElseThrow());
         }
         Optional<DnsAnswer> resource = stored.or(() -> resolveFromRecordSources(name, type, false, myIp, origin));
@@ -1119,42 +1123,71 @@ public class EmbeddedDnsServer {
 
     private Optional<DnsAnswer> resolveFromRecordSources(
             String name, int type, boolean authoritative, String listenerAddress) {
-        return resolveFromRecordSources(name, type, authoritative, listenerAddress, null);
+        return resolveFromRecordSources(name, type, authoritative, listenerAddress, null, false);
+    }
+
+    /**
+     * With {@code ownAnswersFirst}, every answer of a public zone comes after every answer of Floci's own sources, an
+     * empty one included, as it does for a standard address query under an emulator suffix.
+     */
+    private Optional<DnsAnswer> resolveFromRecordSources(String name, int type, boolean authoritative,
+                                                         String listenerAddress, DnsClientVpcSource.ClientVpc origin) {
+        return resolveFromRecordSources(name, type, authoritative, listenerAddress, origin, false);
     }
 
     private Optional<DnsAnswer> resolveFromRecordSources(String name, int type, boolean authoritative,
-                                                         String listenerAddress, DnsClientVpcSource.ClientVpc origin) {
+                                                         String listenerAddress, DnsClientVpcSource.ClientVpc origin,
+                                                         boolean ownAnswersFirst) {
         return firstAnswer(name, source -> authoritative
-                ? source.resolveAuthoritative(name, type, listenerAddress, origin) : source.resolve(name, type, origin));
+                ? source.resolveAuthoritative(name, type, listenerAddress, origin) : source.resolve(name, type, origin),
+                ownAnswersFirst);
     }
 
     private Optional<DnsAnswer> firstAnswer(String name, Function<DnsRecordSource, Optional<DnsAnswer>> query) {
+        return firstAnswer(name, query, false);
+    }
+
+    private Optional<DnsAnswer> firstAnswer(String name, Function<DnsRecordSource, Optional<DnsAnswer>> query,
+                                          boolean ownAnswersFirst) {
         if (recordSources == null) {
             return Optional.empty();
         }
         // Two sources can own the same zone (a Cloud Map namespace and the Route 53 zone behind it),
         // and bean order is unspecified. An empty answer (NXDOMAIN, or NODATA for a name holding only
-        // other types) only speaks for that source, so it must not win over another source's records;
-        // it is returned only if no source has any, an existing name preferred over NXDOMAIN.
-        Optional<DnsAnswer> empty = Optional.empty();
+        // other types) only speaks for that source, so it ranks after another source's records, an
+        // existing name before NXDOMAIN. With ownAnswersFirst, every answer of a public zone ranks
+        // after every answer of Floci's own sources instead, so an empty answer of theirs, such as
+        // RDS's for a stopped instance, wins over the zone's records.
+        Optional<DnsAnswer> best = Optional.empty();
+        int bestPrecedence = Integer.MAX_VALUE;
         for (DnsRecordSource source : recordSources) {
             try {
                 Optional<DnsAnswer> answer = query.apply(source);
                 if (answer != null && answer.isPresent()) {
-                    if (answer.get().isEmpty()) {
-                        if (empty.isEmpty() || (!empty.get().nameExists() && answer.get().nameExists())) {
-                            empty = answer;
-                        }
-                        continue;
+                    int precedence = precedence(answer.get(), ownAnswersFirst);
+                    if (precedence == 0) {
+                        return answer;
                     }
-                    return answer;
+                    if (precedence < bestPrecedence) {
+                        best = answer;
+                        bestPrecedence = precedence;
+                    }
                 }
             } catch (Exception e) {
                 LOG.debugv("DNS record source {0} failed to resolve {1}: {2}",
                         source.getClass().getSimpleName(), name, e.getMessage());
             }
         }
-        return empty;
+        return best;
+    }
+
+    /**
+     * Lowest first: records, an existing name without them, NXDOMAIN; with {@code ownAnswersFirst}, a public zone's
+     * answers follow all three, in the same order.
+     */
+    private static int precedence(DnsAnswer answer, boolean ownAnswersFirst) {
+        int precedence = !answer.isEmpty() ? 0 : answer.nameExists() ? 1 : 2;
+        return ownAnswersFirst && answer.isPublicAuthorityAnswer() ? precedence + 3 : precedence;
     }
 
     byte[] buildEmptyResponse(byte[] query, short txId, int questionOffset, int questionEnd, int responseCode) {

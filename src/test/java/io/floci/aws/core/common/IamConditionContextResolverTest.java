@@ -224,6 +224,55 @@ class IamConditionContextResolverTest {
                 resolver.resolve("acm-pca", "acm-pca:IssueCertificate", request));
     }
 
+    @Test
+    void privateCaBatchReplicaRegionsAreReadFromEveryReplica() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"ReplicaRegion":"us-east-2","Replicas":[
+                  {"ReplicaRegion":"us-west-2"},{"ReplicaRegion":"eu-west-1"},
+                  {},null,{"ReplicaRegion":null},{"replicaRegion":"ap-south-1"}]}
+                """));
+        assertEquals(Map.of("acm-pca:ReplicaRegion", List.of("us-west-2", "eu-west-1")),
+                resolver.resolve("acm-pca", "acm-pca:BatchCreateCertificateAuthorityReplica", request));
+        assertEquals(Map.of("acm-pca:ReplicaRegion", List.of("us-east-2")),
+                resolver.resolve("acm-pca", "acm-pca:CreateCertificateAuthorityReplica", request));
+        for (String body : List.of("{}", "{\"Replicas\":[]}",
+                "{\"ReplicaRegion\":\"us-west-2\",\"Replicas\":[{},null,{\"ReplicaRegion\":null}]}")) {
+            when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json(body));
+            assertNull(resolver.resolve("acm-pca", "acm-pca:BatchCreateCertificateAuthorityReplica", request), body);
+        }
+    }
+
+    @Test
+    void privateCaBatchReplicaPolicyRequiresEveryRegionToBeAllowed() {
+        String action = "acm-pca:BatchCreateCertificateAuthorityReplica";
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Action":"acm-pca:BatchCreateCertificateAuthorityReplica","Resource":"*",
+                  "Condition":{"ForAllValues:StringEquals":{
+                    "acm-pca:ReplicaRegion":["us-west-2","eu-west-1"]},
+                    "Null":{"acm-pca:ReplicaRegion":"false"}}}]}
+                """;
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"Replicas":[{"ReplicaRegion":"us-west-2"},{"ReplicaRegion":"eu-west-1"}]}
+                """));
+        assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(List.of(policy), action, "*",
+                resolver.resolve("acm-pca", action, request)));
+        for (String body : List.of(
+                """
+                {"Replicas":[{"ReplicaRegion":"us-west-2"},{"ReplicaRegion":"ap-south-1"}]}
+                """,
+                """
+                {"Replicas":[{"ReplicaRegion":"ap-south-1"},{"ReplicaRegion":"us-west-2"}]}
+                """,
+                "{}", "{\"Replicas\":[]}")) {
+            when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json(body));
+            assertEquals(Decision.DENY, evaluator.simulateCustomPolicy(List.of(policy), action, "*",
+                    resolver.resolve("acm-pca", action, request)), body);
+        }
+    }
+
     private void assertPrivateCaTemplate(String region, String body, String partition) {
         requestContext.setRegion(region);
         EmulatorConfig.PartitionsConfig partitions = mock(EmulatorConfig.PartitionsConfig.class);

@@ -102,6 +102,7 @@ class CloudMapDnsPacketIntegrationTest {
             assertEquals(1, ByteBuffer.wrap(response).getShort(6));
             assertArrayEquals(new byte[]{(byte) 203, 0, 113, 9},
                     Arrays.copyOfRange(response, response.length - 4, response.length));
+            DnsTestQuery.assertAddress(response, "203.0.113.9", name);
         }
     }
 
