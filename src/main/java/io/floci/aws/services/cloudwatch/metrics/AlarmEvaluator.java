@@ -14,6 +14,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -35,6 +36,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import java.util.regex.Pattern;
 
 /**
  * Evaluates single-metric and supported metric-math CloudWatch alarms, transitions their
@@ -70,6 +72,8 @@ public class AlarmEvaluator {
 
     /** How often the evaluator runs. */
     private static final long TICK_MILLIS = 10_000;
+    /** A percentile ExtendedStatistic, p0 to p100 with up to ten decimal places. */
+    private static final Pattern PERCENTILE = Pattern.compile("p(\\d{1,2}(\\.\\d{1,10})?|100(\\.0{1,10})?)");
     /** How many accounts' PromQL alarms run at once. */
     private static final int PROMQL_THREADS = 4;
     /**
@@ -368,11 +372,11 @@ public class AlarmEvaluator {
                 || alarm.getExtendedStatistic() == null || !alarm.getMetrics().isEmpty()) {
             return false;
         }
-        double floor = MetricPercentiles.minimumSamples(alarm.getExtendedStatistic());
+        BigDecimal floor = MetricPercentiles.minimumSamplesDecimal(alarm.getExtendedStatistic());
         int from = Math.max(0, realSampleCounts.size() - evaluationPeriods);
         for (Double count : realSampleCounts.subList(from, realSampleCounts.size())) {
             // Null cannot occur on the single-metric path; guarded so a future caller cannot unbox it.
-            if (count != null && count < floor) {
+            if (count != null && BigDecimal.valueOf(count).compareTo(floor) < 0) {
                 return true;
             }
         }
@@ -585,6 +589,16 @@ public class AlarmEvaluator {
         }
     }
 
+    /** The percentile an alarm's {@code pNN} ExtendedStatistic names, or null when it has none. */
+    private static BigDecimal percentileOf(MetricAlarm alarm) {
+        String statistic = alarm.getExtendedStatistic();
+        if ((alarm.getStatistic() != null && !alarm.getStatistic().isBlank())
+                || statistic == null || !PERCENTILE.matcher(statistic).matches()) {
+            return null;
+        }
+        return new BigDecimal(statistic.substring(1));
+    }
+
     private static boolean isEvaluable(MetricAlarm alarm) {
         return alarm.getRegion() != null
                 && !CloudWatchMetricsService.hasMetricsInsightsQuery(alarm)
@@ -594,7 +608,8 @@ public class AlarmEvaluator {
                     || (alarm.getNamespace() != null && !alarm.getNamespace().isBlank()
                         && alarm.getMetricName() != null && !alarm.getMetricName().isBlank()
                         && alarm.getPeriod() != null && alarm.getPeriod() > 0
-                        && (alarm.getStatistic() != null || alarm.getExtendedStatistic() != null)));
+                        && ((alarm.getStatistic() != null && !alarm.getStatistic().isBlank())
+                            || percentileOf(alarm) != null)));
     }
 
     private static boolean breaches(double value, String comparisonOperator, double threshold) {

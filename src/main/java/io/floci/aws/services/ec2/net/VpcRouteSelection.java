@@ -32,6 +32,9 @@ public final class VpcRouteSelection {
                                      Function<String, List<String>> prefixLists) {
         List<Entry> result = new ArrayList<>();
         for (Route route : subnetRoutes(vpc, subnet, tables)) {
+            if (route.getTransitGatewayId() != null) {
+                continue;
+            }
             if (route.getDestinationCidrBlock() != null) {
                 result.add(new Entry(cidr(route.getDestinationCidrBlock()), route));
             } else if (route.getDestinationPrefixListId() != null) {

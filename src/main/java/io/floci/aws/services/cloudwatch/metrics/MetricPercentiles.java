@@ -48,13 +48,17 @@ final class MetricPercentiles {
      * in decimal so that p90 needs exactly 100 samples rather than 100.00000000000001.
      */
     static double minimumSamples(String statistic) {
+        return minimumSamplesDecimal(statistic).doubleValue();
+    }
+
+    static BigDecimal minimumSamplesDecimal(String statistic) {
         percentile(statistic);
         BigDecimal value = new BigDecimal(statistic.substring(1));
         if (value.signum() == 0 || value.compareTo(HUNDRED) == 0) {
-            return 0;
+            return BigDecimal.ZERO;
         }
         BigDecimal denominator = value.compareTo(FIFTY) >= 0 ? HUNDRED.subtract(value) : value;
-        return TEN_IN_PERCENT_UNITS.divide(denominator, MathContext.DECIMAL64).doubleValue();
+        return TEN_IN_PERCENT_UNITS.divide(denominator, MathContext.DECIMAL64);
     }
 
     static List<String> selection(List<String> statistics, List<String> extended) {
@@ -73,10 +77,15 @@ final class MetricPercentiles {
     }
 
     static Map<String, Double> calculate(List<MetricDatum> samples, List<String> percentiles) {
-        if (percentiles.isEmpty() || samples.isEmpty() || samples.stream().anyMatch(sample -> !recoverable(sample))) {
+        if (percentiles.isEmpty()) {
             return Map.of();
         }
-        List<MetricDatum> ordered = samples.stream().sorted(Comparator.comparingDouble(MetricDatum::getMinimum)).toList();
+        List<MetricDatum> observed = samples.stream().filter(sample -> sample.getSampleCount() != 0).toList();
+        if (observed.isEmpty() || observed.stream().anyMatch(sample -> !recoverable(sample))) {
+            return Map.of();
+        }
+        List<MetricDatum> ordered = observed.stream()
+                .sorted(Comparator.comparingDouble(MetricDatum::getMinimum)).toList();
         double count = ordered.stream().mapToDouble(MetricDatum::getSampleCount).sum();
         if (!Double.isFinite(count)) {
             return Map.of();
@@ -95,12 +104,13 @@ final class MetricPercentiles {
             if (count == 0) {
                 continue;
             }
-            double rank = percentile / 100 * count;
-            double seen = 0;
+            BigDecimal rank = new BigDecimal(statistic.substring(1)).multiply(BigDecimal.valueOf(count))
+                    .divide(HUNDRED, MathContext.DECIMAL64);
+            BigDecimal seen = BigDecimal.ZERO;
             double value = ordered.getLast().getMinimum();
             for (MetricDatum sample : ordered) {
-                seen += sample.getSampleCount();
-                if (seen >= rank) {
+                seen = seen.add(BigDecimal.valueOf(sample.getSampleCount()));
+                if (seen.compareTo(rank) >= 0) {
                     value = sample.getMinimum();
                     break;
                 }
@@ -114,8 +124,8 @@ final class MetricPercentiles {
         double value = sample.getMinimum();
         double expectedSum = value * sample.getSampleCount();
         return Double.isFinite(value) && value >= 0 && value == sample.getMaximum()
-                && Double.isFinite(sample.getSampleCount()) && sample.getSampleCount() >= 0
+                && Double.isFinite(sample.getSampleCount()) && sample.getSampleCount() > 0
                 && Double.isFinite(expectedSum) && Double.isFinite(sample.getSum())
-                && Math.abs(sample.getSum() - expectedSum) <= Math.ulp(expectedSum) * 4;
+                && Math.abs(sample.getSum() - expectedSum) <= 1e-9 * Math.max(Math.abs(sample.getSum()), Math.abs(expectedSum));
     }
 }

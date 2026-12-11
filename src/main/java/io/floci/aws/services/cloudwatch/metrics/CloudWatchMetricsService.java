@@ -44,6 +44,7 @@ import tools.jackson.databind.node.NullNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Clock;
 import java.time.Duration;
@@ -527,6 +528,56 @@ public class CloudWatchMetricsService implements Resettable {
         List<String> percentiles = statistics == null ? List.of()
                 : statistics.stream().filter(stat -> stat != null && stat.startsWith("p")).toList();
         percentiles.forEach(MetricPercentiles::percentile);
+        Map<Long, List<MetricDatum>> buckets = periodBuckets(namespace, metricName, dimensions,
+                startTime, endTime, periodSeconds, unit, region);
+
+        List<Datapoint> result = new ArrayList<>();
+        for (Map.Entry<Long, List<MetricDatum>> entry : buckets.entrySet()) {
+            List<MetricDatum> group = entry.getValue();
+            Map<String, Double> extended = MetricPercentiles.calculate(group, percentiles);
+            if (!percentiles.isEmpty() && percentiles.size() == statistics.size() && extended.isEmpty()) {
+                continue;
+            }
+            double sc = group.stream().mapToDouble(MetricDatum::getSampleCount).sum();
+            double sum = group.stream().mapToDouble(MetricDatum::getSum).sum();
+            double min = group.stream().mapToDouble(MetricDatum::getMinimum).min().orElse(0);
+            double max = group.stream().mapToDouble(MetricDatum::getMaximum).max().orElse(0);
+            double avg = sc > 0 ? sum / sc : 0;
+            String resolvedUnit = group.stream()
+                    .map(MetricDatum::getUnit)
+                    .filter(u -> u != null && !u.isBlank())
+                    .findFirst().orElse("None");
+            result.add(new Datapoint(
+                    Instant.ofEpochSecond(entry.getKey()),
+                    sc, sum, avg, min, max, resolvedUnit, extended
+            ));
+        }
+        result.sort(Comparator.comparing(Datapoint::timestamp));
+        return result;
+    }
+
+    /** One period's percentile and the number of samples it was taken over. */
+    public record PercentileDatapoint(Instant timestamp, double value, double sampleCount) {}
+
+    /** Percentiles share the same recoverable-sample calculation as GetMetricStatistics. */
+    public List<PercentileDatapoint> getMetricPercentiles(String namespace, String metricName,
+                                                          List<Dimension> dimensions,
+                                                          Instant startTime, Instant endTime,
+                                                          int periodSeconds, BigDecimal percentile,
+                                                          String unit, String region) {
+        String statistic = "p" + percentile.toPlainString();
+        return getMetricStatistics(namespace, metricName, dimensions, startTime, endTime,
+                periodSeconds, List.of(statistic), unit, region).stream()
+                .filter(point -> point.extendedStatistics().containsKey(statistic))
+                .map(point -> new PercentileDatapoint(point.timestamp(),
+                        point.extendedStatistics().get(statistic), point.sampleCount()))
+                .toList();
+    }
+
+    private Map<Long, List<MetricDatum>> periodBuckets(String namespace, String metricName,
+                                                       List<Dimension> dimensions,
+                                                       Instant startTime, Instant endTime,
+                                                       int periodSeconds, String unit, String region) {
         String dimKey = dimensions != null ? buildDimKey(dimensions) : "";
         String prefix = region + "::" + namespace + "::" + metricName + "::" + dimKey + "::";
 
@@ -554,29 +605,7 @@ public class CloudWatchMetricsService implements Resettable {
             buckets.computeIfAbsent(bucket, k -> new ArrayList<>()).add(d);
         }
 
-        List<Datapoint> result = new ArrayList<>();
-        for (Map.Entry<Long, List<MetricDatum>> entry : buckets.entrySet()) {
-            List<MetricDatum> group = entry.getValue();
-            Map<String, Double> extended = MetricPercentiles.calculate(group, percentiles);
-            if (!percentiles.isEmpty() && percentiles.size() == statistics.size() && extended.isEmpty()) {
-                continue;
-            }
-            double sc = group.stream().mapToDouble(MetricDatum::getSampleCount).sum();
-            double sum = group.stream().mapToDouble(MetricDatum::getSum).sum();
-            double min = group.stream().mapToDouble(MetricDatum::getMinimum).min().orElse(0);
-            double max = group.stream().mapToDouble(MetricDatum::getMaximum).max().orElse(0);
-            double avg = sc > 0 ? sum / sc : 0;
-            String resolvedUnit = group.stream()
-                    .map(MetricDatum::getUnit)
-                    .filter(u -> u != null && !u.isBlank())
-                    .findFirst().orElse("None");
-            result.add(new Datapoint(
-                    Instant.ofEpochSecond(entry.getKey()),
-                    sc, sum, avg, min, max, resolvedUnit, extended
-            ));
-        }
-        result.sort(Comparator.comparing(Datapoint::timestamp));
-        return result;
+        return buckets;
     }
 
     private List<MetricDatum> indexedDatapoints(String prefix, long startEpoch, long endExclusive) {
@@ -819,7 +848,9 @@ public class CloudWatchMetricsService implements Resettable {
                 throw CloudWatchMetricsException.invalidParameterCombination(
                         "ExtendedStatistic cannot be combined with Statistic or Metrics.");
             }
-            MetricPercentiles.percentile(alarm.getExtendedStatistic());
+            if (alarm.getExtendedStatistic().startsWith("p")) {
+                MetricPercentiles.percentile(alarm.getExtendedStatistic());
+            }
         }
         String lowSampleCount = alarm.getEvaluateLowSampleCountPercentile();
         if (lowSampleCount != null && !MetricPercentiles.EVALUATE.equals(lowSampleCount)
