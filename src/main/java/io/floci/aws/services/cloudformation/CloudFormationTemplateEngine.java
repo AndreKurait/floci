@@ -85,6 +85,7 @@ public class CloudFormationTemplateEngine {
     private final StackOutputResolver stackOutputResolver;
     private final Map<String, String> parameterTypes;
     private final AttributeValueResolver attributeValueResolver;
+    private final boolean retainFailedResources;
     private final List<String> unresolvedIntrinsics = new ArrayList<>();
     /**
      * Above zero while an intrinsic-only property or {@code Fn::GetStackOutput}'s arguments resolve,
@@ -193,6 +194,23 @@ public class CloudFormationTemplateEngine {
                                  StackOutputResolver stackOutputResolver,
                                  Map<String, String> parameterTypes,
                                  AttributeValueResolver attributeValueResolver) {
+        this(accountId, region, stackName, stackId, parameters, physicalIds, resourceAttributes, conditions,
+                mappings, objectMapper, importValueResolver, dynamicReferenceResolver, stackOutputResolver,
+                parameterTypes, attributeValueResolver, false);
+    }
+
+    CloudFormationTemplateEngine(String accountId, String region, String stackName, String stackId,
+                                 Map<String, String> parameters,
+                                 Map<String, String> physicalIds,
+                                 Map<String, Map<String, String>> resourceAttributes,
+                                 Map<String, Boolean> conditions,
+                                 Map<String, JsonNode> mappings,
+                                 ObjectMapper objectMapper,
+                                 Function<String, String> importValueResolver,
+                                 UnaryOperator<String> dynamicReferenceResolver,
+                                 StackOutputResolver stackOutputResolver,
+                                 Map<String, String> parameterTypes,
+                                 AttributeValueResolver attributeValueResolver, boolean retainFailedResources) {
         this.accountId = accountId;
         this.region = region;
         this.stackName = stackName;
@@ -208,6 +226,11 @@ public class CloudFormationTemplateEngine {
         this.stackOutputResolver = stackOutputResolver;
         this.parameterTypes = parameterTypes;
         this.attributeValueResolver = attributeValueResolver;
+        this.retainFailedResources = retainFailedResources;
+    }
+
+    public boolean retainFailedResources() {
+        return retainFailedResources;
     }
 
     /** The id of the stack this engine resolves for, as {@code AWS::StackId} returns it. */

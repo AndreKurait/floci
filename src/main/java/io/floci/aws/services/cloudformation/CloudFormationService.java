@@ -4168,7 +4168,8 @@ public class CloudFormationService implements ResourceProvider {
 
             BiFunction<Map<String, String>, Map<String, Map<String, String>>, CloudFormationTemplateEngine> engineFor =
                     (ids, attributes) -> deploymentEngine(stack, region, accountId, resolvedParams, ids, attributes,
-                            conditions, mappings, parameterTypes, resources, identity);
+                            conditions, mappings, parameterTypes, resources, identity,
+                            isCreate && stack.isDisableRollback());
             // What the previous template resolved to under the deployment it ran in, over the state
             // the update started from; null when that deployment is not known.
             CloudFormationTemplateEngine previousEngine = previous.engine();
@@ -5418,7 +5419,8 @@ public class CloudFormationService implements ResourceProvider {
         collectResourceReferences(previousState.resources(), physicalIds, attributes);
         attributes.replaceAll((logicalId, resourceAttributes) -> new HashMap<>(resourceAttributes));
         CloudFormationTemplateEngine engine = deploymentEngine(stack, region, accountId, params, physicalIds, attributes,
-                conditions, templateMappings(template), parameterTypes(template), template.path("Resources"), identity);
+                conditions, templateMappings(template), parameterTypes(template), template.path("Resources"), identity,
+                false);
         return new PreviousDeployment(previousResources(template, conditions, engine), engine);
     }
 
@@ -5511,7 +5513,7 @@ public class CloudFormationService implements ResourceProvider {
                                                           Map<String, Boolean> conditions,
                                                           Map<String, JsonNode> mappings,
                                                           Map<String, String> parameterTypes, JsonNode resources,
-                                                          ExecutionIdentity identity) {
+                                                          ExecutionIdentity identity, boolean retainFailedResources) {
         return new CloudFormationTemplateEngine(
                 accountId, region, stack.getStackName(),
                 stack.getStackId(), params, ids, attributes, conditions, mappings, objectMapper,
@@ -5520,7 +5522,7 @@ public class CloudFormationService implements ResourceProvider {
                 (name, output, outputRegion, roleArn) ->
                         resolveStackOutput(accountId, name, output, outputRegion, roleArn, identity),
                 parameterTypes,
-                resourceValueResolver(resources));
+                resourceValueResolver(resources), retainFailedResources);
     }
 
     /**

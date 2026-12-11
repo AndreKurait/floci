@@ -1559,10 +1559,11 @@ class EventBridgeServiceTest {
         assertFalse(service.testEventPattern("{\"version\":[\"1\"]}", event));
     }
 
-    @Test
-    void putEventsDispatchesOnlyWhenEventTimeMatches() {
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"prefix\":\"2026-01-02\"}", "\"2026-01-02T03:04:05.678Z\""})
+    void putEventsDispatchesOnlyWhenEventTimeMatches(String timePattern) {
         Rule rule = service.putRule("time-rule", null,
-                "{\"time\":[{\"prefix\":\"2026-01-02\"}],\"id\":[{\"exists\":true}],\"version\":[\"0\"]}", null,
+                "{\"time\":[" + timePattern + "],\"id\":[{\"exists\":true}],\"version\":[\"0\"]}", null,
                 RuleState.ENABLED, null, null, null, REGION);
         Target target = new Target("t1", "arn:aws:sns:us-east-1:000000000000:alerts", null, null);
         service.putTargets("time-rule", null, List.of(target), REGION);
@@ -1574,7 +1575,7 @@ class EventBridgeServiceTest {
                         "Time", Instant.parse("2026-01-03T03:04:05Z"))), REGION);
 
         verify(dispatcherMock, Mockito.times(1))
-                .dispatch(eq(rule.getArn()), eq(target), contains("\"time\":\"2026-01-02T03:04:05Z\""),
+                .dispatch(eq(rule.getArn()), eq(target), contains("\"time\":\"2026-01-02T03:04:05.678Z\""),
                         eq(REGION), any());
         verify(dispatcherMock, Mockito.times(1))
                 .dispatch(eq(rule.getArn()), eq(target), anyString(), eq(REGION), any());

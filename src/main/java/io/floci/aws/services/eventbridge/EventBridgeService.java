@@ -1407,7 +1407,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             entry.put("Version", "0");
             entry.put("Id", eventId);
             if (!(entry.get("Time") instanceof Instant)) {
-                entry.put("Time", Instant.now());
+                entry.put("Time", clock.instant().truncatedTo(ChronoUnit.SECONDS));
             }
             String rulePrefix = ruleKeyPrefix(region, effectiveBus);
             List<Rule> candidateRules = scanInAccount(ruleStore, accountId, k -> isRuleKeyOfBus(k, rulePrefix));
@@ -1832,9 +1832,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return matcher.test(JsonNodes.asText(operands), value);
     }
 
-    /** An envelope field's value as the delivered event carries it: a PutEvents time is given to the second. */
+    /** An envelope field's value as the delivered event carries it. */
     private static String envelopeText(Object value) {
-        return value instanceof Instant time ? time.truncatedTo(ChronoUnit.SECONDS).toString() : (String) value;
+        return value instanceof Instant time ? time.toString() : (String) value;
     }
 
     private boolean containsLeafValue(JsonNode actual) {

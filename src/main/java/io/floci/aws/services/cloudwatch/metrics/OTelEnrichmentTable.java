@@ -51,7 +51,15 @@ final class OTelEnrichmentTable {
      * dimensions named {@code dimensions}, is republished; null when the page lists no such row.
      */
     static Row row(String namespace, String metric, String resource, Set<String> dimensions) {
-        return Holder.ROWS.get(new Key(namespace, metric, resource, Set.copyOf(dimensions)));
+        Row row = Holder.ROWS.get(new Key(namespace, metric, resource, Set.copyOf(dimensions)));
+        if (row == null && "AWS/Connect".equals(namespace) && "AWS::Connect::Instance".equals(resource)
+                && "ToInstancePacketLossRate".equals(metric)
+                && dimensions.equals(Set.of("InstanceId", "Participant", "Stream Type", "Type of Connection"))) {
+            // Keep the dimension spelling accepted before the guide changed it to "Instance ID".
+            return Holder.ROWS.get(new Key(namespace, metric, resource,
+                    Set.of("Instance ID", "Participant", "Stream Type", "Type of Connection")));
+        }
+        return row;
     }
 
     static Map<Key, Row> parse(InputStream in) throws IOException {

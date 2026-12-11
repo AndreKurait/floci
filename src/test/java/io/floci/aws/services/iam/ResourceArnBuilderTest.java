@@ -138,6 +138,21 @@ class ResourceArnBuilderTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"iotjobsdata,true", "sqs,false", "lambda,false"})
+    void commandExecutionResourcesRequireTheServingNamespace(String scope, boolean servesOperation) {
+        when(ctx.getMethod()).thenReturn("POST");
+        request("/command-executions");
+        for (String region : List.of("us-east-1", "cn-north-1", "us-gov-west-1")) {
+            String partition = AwsRegions.partitionFor(region);
+            String command = "arn:" + partition + ":iot:" + region + ":" + ACCOUNT + ":command/cmd";
+            String thing = "arn:" + partition + ":iot:" + region + ":" + ACCOUNT + ":thing/device";
+            setJsonBody("{\"commandArn\":\"" + command + "\",\"targetArn\":\"" + thing + "\"}");
+            assertEquals(servesOperation ? List.of(command, thing) : List.of("*"),
+                    builder.buildResources(scope, "iot:StartCommandExecution", ctx, region, ACCOUNT, partition));
+        }
+    }
+
     @BeforeEach
     void setUp() {
         builder = new ResourceArnBuilder(JacksonConfig.jsonMapper());

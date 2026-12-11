@@ -87,6 +87,10 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes, null);
     }
 
+    public boolean retainFailedResources() {
+        return engine != null && engine.retainFailedResources();
+    }
+
     /** Authenticated caller or validated execution role, available only during this operation. */
     public Optional<ExecutionIdentity> executionIdentity() {
         return CloudFormationExecutionScope.current();
