@@ -2383,6 +2383,15 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         return resolvePolicy(policyArn).orElseThrow(() -> notFound.of(policyArn));
     }
 
+    private IamPolicy requireManuallyAttachablePolicy(String policyArn) {
+        IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
+        if (AwsManagedPolicies.isServiceLinkedPolicyArn(policy.getArn())) {
+            throw new AwsException("PolicyNotAttachable",
+                    "Service-linked role policies cannot be attached manually.", 400);
+        }
+        return policy;
+    }
+
     /**
      * Resolves a policy by ARN without throwing, mirroring {@link #getPolicy} so that
      * AWS-managed policies (arn:aws:iam::aws:policy/...) are served from the global catalog
@@ -2888,7 +2897,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     public void attachUserPolicy(String userName, String policyArn) {
         IamUser user = getUser(userName);
-        IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
+        IamPolicy policy = requireManuallyAttachablePolicy(policyArn);
         if (!user.getAttachedPolicyArns().contains(policy.getArn())) {
             user.getAttachedPolicyArns().add(policy.getArn());
             users.put(userName, user);
@@ -2919,7 +2928,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     public void attachGroupPolicy(String groupName, String policyArn) {
         IamGroup group = getGroup(groupName);
-        IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
+        IamPolicy policy = requireManuallyAttachablePolicy(policyArn);
         if (!group.getAttachedPolicyArns().contains(policy.getArn())) {
             group.getAttachedPolicyArns().add(policy.getArn());
             groups.put(groupName, group);
@@ -2953,7 +2962,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
             requireNotServiceLinked(role, roleName);
-            IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
+            IamPolicy policy = requireManuallyAttachablePolicy(policyArn);
             if (!role.getAttachedPolicyArns().contains(policy.getArn())) {
                 role.getAttachedPolicyArns().add(policy.getArn());
                 roles.put(roleName, role);
@@ -2996,7 +3005,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             // default: a replacement that cannot find one of them is the same answer an attach
             // would have given, which is what the boundary and the counts below already choose.
             List<String> desired = policyArns.stream()
-                    .map(arn -> requirePolicy(arn, PolicyNotFound.ATTACHABLE))
+                    .map(this::requireManuallyAttachablePolicy)
                     .map(IamPolicy::getArn).distinct().toList();
             if (boundaryArn != null) {
                 boundaryArn = requirePolicy(boundaryArn, PolicyNotFound.BOUNDARY).getArn();
