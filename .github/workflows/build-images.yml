@@ -177,7 +177,17 @@ jobs:
           source_sha="$(git rev-parse HEAD)"
           source_short="${source_sha:0:8}"
           timestamp="$(date -u +'%Y%m%d.%H%M%S')"
-          product_version="$(./mvnw -q -DforceStdout help:evaluate -Dexpression=project.version)"
+          product_version="$(python3 - <<'PY'
+          import re
+          import xml.etree.ElementTree as ET
+
+          project = ET.parse("pom.xml").getroot()
+          version = project.findtext("{http://maven.apache.org/POM/4.0.0}version", "").strip()
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version):
+              raise SystemExit("pom.xml must declare a literal semantic project version")
+          print(version)
+          PY
+          )"
 
           if [[ -z "$product_version" ]]; then
             echo "Could not resolve the Floci project version." >&2
