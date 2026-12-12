@@ -359,6 +359,9 @@
     "IpamPoolId",
     "Address"
   ],
+  "AWS::EC2::EgressOnlyInternetGateway": [
+    "VpcId"
+  ],
   "AWS::EC2::FlowLog": [
     "DeliverCrossAccountRole",
     "DeliverLogsPermissionArn",
