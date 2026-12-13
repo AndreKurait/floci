@@ -629,10 +629,18 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                     throw failure;
                 }
             }
-        }).toList());
+        }).toList(), routeWriteConcurrency());
         for (EndpointPolicy policy : policies) {
             policy.endpoint().applied = policy.script();
         }
+    }
+
+    /**
+     * How many helpers receive their route script at once in one reconciliation. A pass rewrites every helper whose
+     * script changed, and a new public address changes them all, so it shares the security-group pass's width.
+     */
+    int routeWriteConcurrency() {
+        return config.network().securityGroupEnforcement().policyWriteConcurrency();
     }
 
     /** Docker-confirmed absent or stopped namespaces lose routes, but retain owner cleanup and reservations. */
