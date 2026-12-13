@@ -68,8 +68,10 @@ instances and stop the tasks first, as on AWS.
 A task definition round-trips whole. Members Floci acts on are modelled
 (`ephemeralStorage`, `pidMode`, `ipcMode`, `runtimePlatform`, and at container level `dependsOn`,
 `startTimeout`, `stopTimeout`, `user`, `workingDirectory`, `readonlyRootFilesystem`,
-`environmentFiles`, `dockerLabels`, `repositoryCredentials` and the rest); everything else,
-such as `proxyConfiguration`, `ulimits`, `resourceRequirements`,
+`environmentFiles`, `dockerLabels`, `repositoryCredentials` and the rest); a container's
+`ulimits` are applied as Docker ulimits (`-1` is unlimited, and limits it does not name keep the
+daemon's defaults) and also returned as registered; everything else,
+such as `proxyConfiguration`, `resourceRequirements`,
 `systemControls` and placement constraints, is kept verbatim and returned as registered. A client
 that reads back what it wrote (Terraform, or a deploy tool verifying its own
 `RegisterTaskDefinition`) sees no drift. A task runs its images for the architecture its
