@@ -288,7 +288,7 @@ class EcsContainerManagerSecurityGroupTest {
         manager.startTask(awsvpcTaskWithoutEni(), awsvpcTaskDef(List.of()), List.of(), "us-east-1");
 
         verify(firewallManager).createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
-                eq(List.of("host.docker.internal:10.9.0.2")), eq(false), eq(List.of()));
+                eq(List.of("host.docker.internal:10.9.0.2")), eq(true), eq(List.of()));
     }
 
     @Test
@@ -325,9 +325,10 @@ class EcsContainerManagerSecurityGroupTest {
         verify(dockerClient).inspectContainerCmd("helper-id");
         verify(dockerClient, times(1)).inspectContainerCmd("docker-id");
         verify(firewallManager).register(any(), eq("helper-id"), any());
-        // The task's containers read the helper's hosts file: no entry ECS would not add.
+        // The task's containers read the helper's hosts file: no entry ECS would not add. IPv6 stays on with no
+        // IPv6 ENI address, so eth0 keeps the link-local address an ECS task has.
         verify(firewallManager).createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
-                any(), anyBoolean(), eq(List.of()));
+                any(), eq(true), eq(List.of()));
         assertEquals("eni-1", handle.getNetworkInterfaceId());
         assertEquals("us-east-1", handle.getRegion());
     }

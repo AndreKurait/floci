@@ -1663,7 +1663,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     : List.of();
             namespace = firewallManager.createNamespace("ecs", taskId, regionResolver.getAccountId(),
                     region, config.services().ecs().dockerNetwork(), bindings, Map.of(RUN_LABEL, runId),
-                    hostPortBindAddress(), namespaceHosts(flociAccess), !eni.getIpv6Addresses().isEmpty(), linkLocalIps);
+                    hostPortBindAddress(), namespaceHosts(flociAccess), TASK_NAMESPACE_IPV6, linkLocalIps);
             boolean attached = vpcNetworks != null && vpcNetworks.attach(regionResolver.getAccountId(), region, eni.getVpcId(),
                     eni.getSubnetId(), namespace.helperId(), eni.getPrivateIpAddress(), !eni.getIpv6Addresses().isEmpty()).isPresent();
             if (vpcNetworks != null && vpcNetworks.enabled() && !attached) {
@@ -1744,7 +1744,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         NetworkInterface eni = existingTaskEni(task, region);
         return firewallManager.createSharedNamespace("ecs", taskId, regionResolver.getAccountId(), region,
                 config.services().ecs().dockerNetwork(), bindings, Map.of(RUN_LABEL, runId), hostPortBindAddress(),
-                namespaceHosts(flociAccess), eni != null && !eni.getIpv6Addresses().isEmpty(), linkLocalIps);
+                namespaceHosts(flociAccess), TASK_NAMESPACE_IPV6, linkLocalIps);
     }
 
     /**
@@ -2768,6 +2768,14 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * Floci's SDK endpoint variables. A sealed task does not get them: it reaches AWS by the
      * service's real names through the operator's DNS, as an ECS task does.
      */
+    /**
+     * An awsvpc task's interfaces keep IPv6 on even when its ENI has no IPv6 address: on ECS the task's eth0 always
+     * carries its fe80:: link-local address, and an engine bound to {@code _eth0:ipv6_} (OpenSearch's dual-stack
+     * transport) refuses to start on an interface with none. The VPC attachment still decides whether the task gets
+     * a routable IPv6 address.
+     */
+    static final boolean TASK_NAMESPACE_IPV6 = true;
+
     private static final List<String> SDK_ENDPOINT_KEYS = List.of("AWS_ENDPOINT_URL", "FLOCI_ENDPOINT", "FLOCI_HOSTNAME");
 
     private List<String> buildEnvVars(ContainerDefinition def, ContainerOverride override, String region,
