@@ -1113,7 +1113,8 @@ A task under security-group enforcement gets its credentials the same way. Its c
 helper's protected namespace, so the helper takes the one link-local address for the whole task, and
 the helper's ruleset always lets TCP to `169.254.170.2:80` through. AWS security groups do not
 filter traffic to the ECS task metadata endpoints either. The exception covers that one listener
-and nothing else on the network.
+and nothing else on the network. With VPC routing on, the helper's route rules let the same
+listener through, since AWS route tables never carry it either.
 
 ```bash
 docker network create floci-net

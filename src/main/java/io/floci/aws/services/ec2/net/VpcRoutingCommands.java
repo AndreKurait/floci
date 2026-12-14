@@ -16,6 +16,8 @@ final class VpcRoutingCommands {
     private static final String NATIVE_API_TRANSLATION =
             "meta l4proto tcp ct direction original ct status dnat ct original ip daddr "
                     + EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
+    /** Where an ECS task reaches its role credentials and task metadata, port 80. */
+    static final String ECS_TASK_ENDPOINT_ADDRESS = "169.254.170.2";
 
     private VpcRoutingCommands() {}
 
@@ -221,6 +223,11 @@ final class VpcRoutingCommands {
             rules.append("add rule inet floci_vpc_routes egress meta l4proto tcp"
                     + " ct original ip daddr 169.254.169.254 ct original proto-dst 80 counter accept\n");
         }
+        // The ECS credentials and task metadata endpoint. AWS route tables never carry it, and the
+        // security-group ruleset admits it for the same reason; a namespace without a link-local
+        // address on the endpoint's network has no route to it anyway.
+        rules.append("add rule inet floci_vpc_routes egress ip daddr ").append(ECS_TASK_ENDPOINT_ADDRESS)
+                .append(" tcp dport 80 counter accept\n");
         appendNativeApiRoute(rules, nativeApi);
         appendResolverEgress(rules, resolvers);
         for (ControlConnection control : controls) {
