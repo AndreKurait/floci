@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 /** Prepares DNS before runtime initialization on Docker bridges without external forwarding. */
 final class LambdaDnsResolver {
@@ -38,6 +39,16 @@ final class LambdaDnsResolver {
     }
 
     String prepare(ContainerBuilder.Builder workload, String platform) {
+        return prepare(workload, platform,
+                helper -> platform == null ? lifecycle.create(helper) : lifecycle.create(helper, platform));
+    }
+
+    /**
+     * Prepares the resolver with {@code create} making the helper container. The helper runs the workload's own
+     * image, so a launcher whose image needs an authorized registry pull passes the same creation path it uses for
+     * the workload; a helper created without that authorization cannot pull a private ECR image.
+     */
+    String prepare(ContainerBuilder.Builder workload, String platform, Function<ContainerSpec, String> create) {
         ContainerSpec spec = workload.build();
         if (!requiresResolver(spec, lifecycle)) {
             return null;
@@ -60,7 +71,7 @@ final class LambdaDnsResolver {
                     .withLabels(labels)
                     .withNamedVolume(volume, directory, false)
                     .build();
-            helperId = platform == null ? lifecycle.create(helper) : lifecycle.create(helper, platform);
+            helperId = create.apply(helper);
             RetryingTarCopier.copyBytes(lifecycle.getDockerClient(), helperId, directory,
                     "resolv.conf", content, 0444);
             String mountpoint = lifecycle.getDockerClient().inspectVolumeCmd(volume).exec().getMountpoint();
