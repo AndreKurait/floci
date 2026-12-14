@@ -58,6 +58,8 @@ class SecurityGroupFirewallRetirementOwnershipTest {
     private PolicyWriterJournal journal;
     private VpcRoutingManager routing;
     private SecurityGroupFirewallManager manager;
+    /** Peer refreshes the manager scheduled; each case runs them where it means to, never on another thread. */
+    private final List<Runnable> peerRefreshes = new ArrayList<>();
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -70,7 +72,7 @@ class SecurityGroupFirewallRetirementOwnershipTest {
         lifecycle = mock(ContainerLifecycleManager.class);
         journal = new PolicyWriterJournal(config);
         manager = spy(new SecurityGroupFirewallManager(docker, mock(ContainerBuilder.class),
-                lifecycle, config, mock(EmbeddedDnsServer.class), journal));
+                lifecycle, config, mock(EmbeddedDnsServer.class), journal, peerRefreshes::add));
         doNothing().when(manager).reconcileAll();
         doNothing().when(manager).admit(anyString(), anyBoolean());
         routing = mock(VpcRoutingManager.class);
@@ -121,16 +123,30 @@ class SecurityGroupFirewallRetirementOwnershipTest {
         assertTrue(journal.helpers().isEmpty());
     }
 
-    @Test
-    void capturedRollbackLeavesReadmittedHelperInPlace() {
+    /**
+     * The failed registration schedules a peer refresh. Whether that refresh runs before the helper is
+     * readmitted or after it, the captured rollback leaves the readmitted, running helper in place.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void capturedRollbackLeavesReadmittedHelperInPlace(boolean refreshAfterReadmission) {
         doThrow(new IllegalStateException("Route reconciliation failed")).doNothing()
                 .when(routing).register(any(), anyString(), any());
+        helperRunning("helper-old", true);
         assertThrows(IllegalStateException.class, () -> register("helper-old", "172.18.0.2"));
+        assertEquals(1, peerRefreshes.size(), "The failed registration schedules one peer refresh");
         Runnable rollback = manager.captureUnregister("eni-a");
 
+        if (!refreshAfterReadmission) {
+            peerRefreshes.removeFirst().run();
+        }
         registerExistingHelper("helper-old", "172.18.0.2");
+        if (refreshAfterReadmission) {
+            peerRefreshes.removeFirst().run();
+        }
         rollback.run();
 
+        assertTrue(peerRefreshes.isEmpty());
         assertTrue(manager.vpcForClient("172.18.0.2").isPresent());
         verify(lifecycle, never()).removeIfExistsStrict("helper-old");
         verify(routing, never()).unregister("eni-a");
@@ -278,6 +294,10 @@ class SecurityGroupFirewallRetirementOwnershipTest {
         assertNull(removalFailure.get());
         assertNull(writerFailure.get());
         assertTrue(journal.helpers().isEmpty());
+    }
+
+    private void helperRunning(String helper, boolean running) {
+        when(docker.inspectContainerCmd(helper).exec().getState().getRunning()).thenReturn(running);
     }
 
     private void register(String helper, String address) {
