@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecr;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
@@ -16,10 +17,12 @@ import java.util.List;
 public class EcrResourcePolicyProvider implements ResourcePolicyProvider {
 
     private final EcrService service;
+    private final ObjectMapper objectMapper;
 
     @Inject
-    public EcrResourcePolicyProvider(EcrService service) {
+    public EcrResourcePolicyProvider(EcrService service, ObjectMapper objectMapper) {
         this.service = service;
+        this.objectMapper = objectMapper;
     }
 
     @Override
@@ -34,7 +37,10 @@ public class EcrResourcePolicyProvider implements ResourcePolicyProvider {
         }
         String name = arn.resource().substring(EcrResourceType.REPOSITORY.prefix().length());
         String policy = service.registryRepository(name, arn.accountId(), arn.region())
-                .map(Repository::getRepositoryPolicyText).orElse(null);
+                .map(Repository::getRepositoryPolicyText)
+                // A repository policy names no Resource: the repository it is attached to is implied.
+                .map(document -> ResourcePolicyProvider.withResource(objectMapper, document, resourceArn))
+                .orElse(null);
         return List.of(new ResourcePolicy(policy, arn.accountId()));
     }
 }
