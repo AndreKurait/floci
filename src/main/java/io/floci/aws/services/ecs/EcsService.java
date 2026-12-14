@@ -1553,7 +1553,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public TaskDefinition describeTaskDefinition(String taskDefinitionRef, String region) {
-        return resolveTaskDefinitionOrThrow(taskDefinitionRef, region);
+        return resolveRequestedTaskDefinitionOrThrow(taskDefinitionRef, region);
     }
 
     /**
@@ -1612,7 +1612,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return STATUS_ACTIVE.equals(status) == hasActiveRevision;
     }
 
+    /**
+     * Deregisters one revision. An ARN has to carry its revision, as AWS requires: one without it names no
+     * revision here, rather than the family's latest one.
+     */
     public TaskDefinition deregisterTaskDefinition(String taskDefinitionRef, String region) {
+        if (AwsArnUtils.looksLikeArn(taskDefinitionRef) && !namesARevision(taskDefinitionRef)) {
+            throw new AwsException("ClientException", "Unable to describe task definition: " + taskDefinitionRef, 400);
+        }
         TaskDefinition td = resolveTaskDefinitionOrThrow(taskDefinitionRef, region);
         td.setStatus(STATUS_INACTIVE);
         td.setDeregisteredAt(clock.instant());
@@ -4985,7 +4992,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public TaskSet createTaskSet(CreateTaskSetRequest request, String region) {
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         EcsServiceModel svc = resolveServiceOrThrow(cluster.getClusterName(), request.getService(), region);
-        TaskDefinition taskDef = resolveTaskDefinitionOrThrow(request.getTaskDefinition(), region);
+        TaskDefinition taskDef = resolveRequestedTaskDefinitionOrThrow(request.getTaskDefinition(), region);
 
         String controller = svc.getDeploymentController() != null
                 ? svc.getDeploymentController() : "ECS";
@@ -6465,15 +6472,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The service's task definition as an ARN, resolving a {@code family} or
-     * {@code family:revision} reference without storing the result.
+     * The service's task definition as an ARN, resolving a {@code family}, {@code family:revision}
+     * or revisionless ARN reference without storing the result.
      *
      * <p>Shared with {@link #pinnedTaskDefinitionArn} so that the read path and the reconciler
      * decide staleness the same way.
      */
     private String resolvedTaskDefinitionArn(EcsServiceModel svc, String region) {
         String ref = svc.getTaskDefinition();
-        if (ref == null || AwsArnUtils.looksLikeArn(ref)) {
+        if (ref == null || (AwsArnUtils.looksLikeArn(ref) && namesARevision(ref))) {
             return ref;
         }
         try {
@@ -6908,18 +6915,29 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return td;
     }
 
-    /** The task definition {@code ref} names, a family, a {@code family:revision} or an ARN; null when there is none. */
+    /** {@link #findRequestedTaskDefinition}, or a {@code ClientException} when it names none. */
+    private TaskDefinition resolveRequestedTaskDefinitionOrThrow(String ref, String region) {
+        TaskDefinition td = findRequestedTaskDefinition(ref, region);
+        if (td == null) {
+            throw new AwsException("ClientException", "Unable to describe task definition: " + ref, 400);
+        }
+        return td;
+    }
+
+    /**
+     * The task definition a stored reference names, a family, a {@code family:revision} or an ARN; null when there is
+     * none. A family alone, or an ARN without a revision, is the latest revision whatever its status, so a service
+     * keeps resolving to the revision it was created on after that revision is deregistered.
+     */
     private TaskDefinition findTaskDefinition(String ref, String region) {
         if (ref == null || ref.isBlank()) {
             return null;
         }
-        TaskDefinition td = taskDefinitions.get(familyKey(region, ref));
+        TaskDefinition td = findExactTaskDefinition(ref, region);
         if (td != null) { return td; }
-        td = taskDefinitionsIn(region)
-                .filter(d -> ref.equals(d.getTaskDefinitionArn())
-                        || (d.getFamily() + ":" + d.getRevision()).equals(ref))
-                .findFirst().orElse(null);
-        if (td != null) { return td; }
+        if (AwsArnUtils.looksLikeArn(ref)) {
+            return latestRevisionOf(region, revisionsOfArn(ref));
+        }
         int latest = latestRevision(region, ref);
         if (latest > 0) {
             td = taskDefinitions.get(taskDefinitionKey(region, ref, latest));
@@ -6931,9 +6949,50 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return td;
     }
 
-    /** The ARN of the definition {@code ref} names, the revision a task started from it runs. Reads only. */
+    /**
+     * The task definition a reference in a request names, as {@code DescribeTaskDefinition}, {@code RunTask} and
+     * the rest read it: a {@code family:revision} or an ARN with its revision is that revision, and a family alone,
+     * or an ARN without a revision, is the family's latest {@code ACTIVE} revision; null when there is none. An ARN
+     * without a revision names only a revision whose own ARN it is a prefix of, so one in another partition, Region
+     * or account names nothing here.
+     */
+    private TaskDefinition findRequestedTaskDefinition(String ref, String region) {
+        if (ref == null || ref.isBlank()) {
+            return null;
+        }
+        TaskDefinition td = findExactTaskDefinition(ref, region);
+        if (td != null) { return td; }
+        Predicate<TaskDefinition> named = AwsArnUtils.looksLikeArn(ref)
+                ? revisionsOfArn(ref)
+                : d -> ref.equals(d.getFamily());
+        return latestRevisionOf(region, named.and(d -> STATUS_ACTIVE.equals(d.getStatus())));
+    }
+
+    /** The definition {@code ref} names exactly, by its storage key, its ARN or its {@code family:revision}. */
+    private TaskDefinition findExactTaskDefinition(String ref, String region) {
+        TaskDefinition td = taskDefinitions.get(familyKey(region, ref));
+        if (td != null) { return td; }
+        return taskDefinitionsIn(region)
+                .filter(d -> ref.equals(d.getTaskDefinitionArn())
+                        || (d.getFamily() + ":" + d.getRevision()).equals(ref))
+                .findFirst().orElse(null);
+    }
+
+    /** The revisions an ARN without a revision names: those whose own ARN is that ARN and their revision. */
+    private static Predicate<TaskDefinition> revisionsOfArn(String arn) {
+        return d -> (arn + ":" + d.getRevision()).equals(d.getTaskDefinitionArn());
+    }
+
+    private TaskDefinition latestRevisionOf(String region, Predicate<TaskDefinition> named) {
+        return taskDefinitionsIn(region)
+                .filter(named)
+                .max(Comparator.comparingInt(TaskDefinition::getRevision))
+                .orElse(null);
+    }
+
+    /** The ARN of the definition a request's {@code ref} names, the revision a task started from it runs. */
     public Optional<String> taskDefinitionArn(String ref, String region) {
-        return Optional.ofNullable(findTaskDefinition(ref, region)).map(TaskDefinition::getTaskDefinitionArn);
+        return Optional.ofNullable(findRequestedTaskDefinition(ref, region)).map(TaskDefinition::getTaskDefinitionArn);
     }
 
     @Override
@@ -6949,7 +7008,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The revision a task definition reference a request names resolves to, as {@code RunTask} resolves it (a family
-     * alone is its latest revision), for a request the table finds its task definition for ({@code find}). Reads only.
+     * alone, or an ARN without a revision, is its latest {@code ACTIVE} revision), for a request the table finds its
+     * task definition for ({@code find}). Reads only.
      */
     @Override
     public Optional<String> findByMembers(String type, List<String> names, String region) {
@@ -6967,7 +7027,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /** The roles a task started from the definition runs with, for the {@code iam:PassRole} check of RunTask and the rest. */
     @Override
     public List<String> taskDefinitionRoles(String reference, String region) {
-        TaskDefinition td = findTaskDefinition(reference, region);
+        TaskDefinition td = findRequestedTaskDefinition(reference, region);
         if (td == null) {
             return List.of();
         }
@@ -7051,7 +7111,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * {@code DELETE_IN_PROGRESS} revision, while the tasks already on it keep running.
      */
     private TaskDefinition resolveLaunchableTaskDefinition(String ref, String region) {
-        TaskDefinition td = resolveTaskDefinitionOrThrow(ref, region);
+        TaskDefinition td = resolveRequestedTaskDefinitionOrThrow(ref, region);
         if (STATUS_DELETE_IN_PROGRESS.equals(td.getStatus())) {
             throw new AwsException("ClientException",
                     "The task definition " + td.getTaskDefinitionArn() + " is being deleted and "
