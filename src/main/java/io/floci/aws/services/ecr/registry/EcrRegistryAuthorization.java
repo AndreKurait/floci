@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecr.registry;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.model.AuthConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -17,6 +18,7 @@ import io.floci.aws.services.emrserverless.EmrServerlessResourceType;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RequestPrincipal;
+import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -81,6 +83,8 @@ public class EcrRegistryAuthorization {
             credentials.withPassword(null);
         }
     }
+
+    private static final ObjectMapper POLICY_MAPPER = new ObjectMapper();
 
     private final AccountAwareStorageBackend<TokenRecord> tokens;
     private final IamService iam;
@@ -378,6 +382,10 @@ public class EcrRegistryAuthorization {
 
     public void requirePermission(Identity identity, String action, String resource, String resourcePolicy,
                                   Map<String, List<String>> observedContext) {
+        if (resourcePolicy != null) {
+            // A repository policy names no Resource: the repository it is attached to is implied.
+            resourcePolicy = ResourcePolicyProvider.withResource(POLICY_MAPPER, resourcePolicy, resource);
+        }
         if (identity.pullScope() != null) {
             boolean servicePull = identity.pullScope().servicePrincipal() != null;
             if (!identity.pullScope().resourceArn().equals(resource)

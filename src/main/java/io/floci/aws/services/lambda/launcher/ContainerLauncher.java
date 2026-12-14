@@ -597,8 +597,9 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             specBuilder.withReadOnlyBind(hostPath, "/opt/aws-config");
         });
 
+        // The resolver helper runs the function's image, so it is created through the same authorized pull.
         dnsResolverVolume = dnsResolver.prepare(specBuilder,
-                requestedDockerPlatform(fn, dockerFlags).orElse(null));
+                requestedDockerPlatform(fn, dockerFlags).orElse(null), helper -> createContainer(helper, fn, dockerFlags));
         ContainerSpec spec = specBuilder.build();
 
         // Create container without starting — provided.* runtimes exec

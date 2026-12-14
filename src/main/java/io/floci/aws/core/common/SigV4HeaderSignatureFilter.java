@@ -186,7 +186,11 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
             return;
         }
         boolean defaultAgent = iamEnforcement && defaultCodeDeployAgent(ctx, resource);
-        if (!validateAll && !lambdaIdentity && !defaultAgent && !ec2Registration) {
+        // ECR GetAuthorizationToken issues a registry credential only to a signature-verified caller
+        // (EcrRegistryAuthorization.issue). Verify it for an IAM user's long-term key too, so an image
+        // publisher can push without a Lambda, CodeDeploy-agent or EC2-registration session.
+        boolean ecrToken = iamEnforcement && ecrAuthorizationTokenRequest(ctx, resource);
+        if (!validateAll && !lambdaIdentity && !defaultAgent && !ec2Registration && !ecrToken) {
             return;
         }
         if (resource != null && VERIFIED_ELSEWHERE.contains(resource)) {
@@ -228,7 +232,10 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
                 nativeSession = iamService.lambdaIdentitySession(scope.accessKeyId()).orElse(null);
             }
         }
-        if (!validateAll && !defaultAgent && !ec2Registration && nativeSession == null) {
+        boolean iamUserKey = ecrToken && scope != null && nativeSession == null
+                && iamService.findAccessKey(scope.accessKeyId())
+                        .filter(key -> "Active".equals(key.getStatus())).isPresent();
+        if (!validateAll && !defaultAgent && !ec2Registration && nativeSession == null && !iamUserKey) {
             return;
         }
         if (scope == null || isBlank(signed.signedHeaders()) || isBlank(signed.signature())) {
@@ -369,6 +376,12 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
             verifiedRequest.recordVerifiedSignature(scope.accessKeyId());
             verifiedRequest.setVerifiedSession(nativeSession, secretKey.get(), token);
         }
+    }
+
+    /** Whether this is an ECR {@code GetAuthorizationToken} call (JSON 1.1 target). */
+    static boolean ecrAuthorizationTokenRequest(ContainerRequestContext ctx, Class<?> resource) {
+        String target = resource == AwsJson11Controller.class ? ctx.getHeaderString("X-Amz-Target") : null;
+        return "AmazonEC2ContainerRegistry_V20150921.GetAuthorizationToken".equals(target);
     }
 
     private boolean defaultCodeDeployAgent(ContainerRequestContext ctx, Class<?> resource) {
