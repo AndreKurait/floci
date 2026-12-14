@@ -21,6 +21,7 @@ import org.mockito.InOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -117,6 +118,22 @@ class LambdaDnsResolverTest {
         assertEquals(List.of("/floci-resolver-not-executed"), helper.getValue().entrypoint());
         verify(lifecycle, never()).startCreated(anyString(), any());
         verify(lifecycle, never()).removeVolumeStrict(anyString());
+    }
+
+    @Test
+    void suppliedCreationPathMakesTheHelper() {
+        when(docker.inspectVolumeCmd(anyString()).exec().getMountpoint()).thenReturn("/daemon/volumes/resolver");
+        ArgumentCaptor<ContainerSpec> helper = ArgumentCaptor.forClass(ContainerSpec.class);
+        Function<ContainerSpec, String> create = mock();
+        when(create.apply(helper.capture())).thenReturn("authorized-helper");
+
+        assertNotNull(resolver.prepare(workload(), "linux/arm64", create));
+
+        assertEquals("lambda-image", helper.getValue().image());
+        assertEquals("none", helper.getValue().networkMode());
+        verify(lifecycle, never()).create(any());
+        verify(lifecycle, never()).create(any(), anyString());
+        verify(lifecycle).removeIfExistsStrict("authorized-helper", true);
     }
 
     @Test
