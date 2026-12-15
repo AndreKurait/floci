@@ -11,12 +11,15 @@ import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.NatGatewayAddress;
+import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
 import jakarta.enterprise.inject.Instance;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;
@@ -50,6 +53,28 @@ class VpcRoutingRetirementTest {
         when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
         when(config.services().ec2().awsFaithfulPrivateIp()).thenReturn(true);
         when(vpcs.enabled()).thenReturn(true);
+    }
+
+    @Test
+    void failedInterfaceLookupInvalidatesRetainedPolicyAfterGuard() throws Exception {
+        Object endpoint = installEndpoint("eni");
+        Field applied = endpoint.getClass().getDeclaredField("applied");
+        applied.setAccessible(true);
+        applied.set(endpoint, "previous policy");
+        NetworkInterface eni = new NetworkInterface();
+        eni.setVpcId("vpc");
+        eni.setSubnetId("subnet");
+        eni.setPrivateIpAddress("10.0.1.10");
+        when(ec2.describeNetworkInterfaces(ACCOUNT, REGION, List.of("eni"), Map.of()))
+                .thenReturn(new NetworkInterfaceListResult(List.of(eni), null));
+        SecurityGroupNftCompiler.Endpoint identity = new SecurityGroupNftCompiler.Endpoint(
+                ACCOUNT, REGION, "vpc", "eni", "10.0.1.10", "172.17.0.2",
+                Set.of("sg"), List.of(), List.of(), false, Set.of("10.0.1.10"));
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "helper", 0, "[]", "");
+        assertThrows(IllegalStateException.class, () -> manager.register(identity, "helper", List.of()));
+        assertEquals(List.of(List.of("sh", "-c", VpcRoutingCommands.guardedEndpoint(List.of(), "ip -j -4 address"))),
+                commands);
+        assertNull(applied.get(endpoint));
     }
 
     @Test
@@ -328,7 +353,7 @@ class VpcRoutingRetirementTest {
     }
 
     @SuppressWarnings("unchecked")
-    private void installEndpoint(String eni) throws Exception {
+    private Object installEndpoint(String eni) throws Exception {
         SecurityGroupNftCompiler.Endpoint identity = new SecurityGroupNftCompiler.Endpoint(
                 ACCOUNT, REGION, "vpc", eni, "10.0.1.10", "172.17.0.2",
                 Set.of("sg"), List.of(), List.of(), false, Set.of("10.0.1.10"));
@@ -341,5 +366,6 @@ class VpcRoutingRetirementTest {
         field.setAccessible(true);
         Map<String, Object> endpoints = (Map<String, Object>) field.get(manager);
         endpoints.put(ACCOUNT + "/" + REGION + "/" + eni, endpoint);
+        return endpoint;
     }
 }

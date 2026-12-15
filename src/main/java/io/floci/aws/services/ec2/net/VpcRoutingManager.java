@@ -153,8 +153,6 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                     || !identity.logicalAddress().equals(eni.getPrivateIpAddress())) {
                 throw new IllegalStateException("Protected namespace does not match its native network interface");
             }
-            String device = deviceFor(helper, identity.logicalAddress());
-            Endpoint endpoint = new Endpoint(identity, eni.getSubnetId(), helper, device, List.copyOf(resolvers));
             String key = key(identity.accountId(), identity.region(), identity.eniId());
             Endpoint previous = endpoints.get(key);
             if (previous != null && previous.helper.equals(helper)) {
@@ -167,11 +165,17 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                         || !previous.identity.transportAddress().equals(identity.transportAddress())) {
                     throw new IllegalStateException("Retained VPC endpoint identity changed on the same namespace");
                 }
+                // The guard can succeed even if interface discovery subsequently fails.
+                previous.applied = null;
+            }
+            String script = VpcRoutingCommands.guardedEndpoint(List.of(), "ip -j -4 address");
+            String device = deviceFor(helper, identity.logicalAddress(), new String[]{"sh", "-c", script}, 30);
+            Endpoint endpoint = new Endpoint(identity, eni.getSubnetId(), helper, device, List.copyOf(resolvers));
+            if (previous != null && previous.helper.equals(helper)) {
                 endpoint.publicAddress = previous.publicAddress;
                 endpoint.gatewayDevice = previous.gatewayDevice;
             }
             endpoints.put(key, endpoint);
-            run(helper, VpcRoutingCommands.endpointGuard());
             reconcile();
         });
     }
@@ -1135,8 +1139,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     }
 
     private String deviceFor(String helper, String address) {
+        return deviceFor(helper, address, new String[]{"ip", "-j", "-4", "address"}, 10);
+    }
+
+    private String deviceFor(String helper, String address, String[] command, int timeoutSeconds) {
         String literal = VpcRouteSelection.ipv4(address);
-        ContainerExec.Result result = ContainerExec.run(docker, helper, new String[]{"ip", "-j", "-4", "address"}, 10)
+        ContainerExec.Result result = ContainerExec.run(docker, helper, command, timeoutSeconds)
                 .throwIfTimedOut(helper);
         if (result.exitCode() != 0) {
             throw new IllegalStateException("Cannot inspect namespace addresses: " + result.summary());
