@@ -327,4 +327,18 @@ class ApplicationDefaultsTest {
         assertEquals("false", EmulatorConfig.DockerConfig.class.getMethod("allowSshHost")
                 .getAnnotation(WithDefault.class).value(), "the @WithDefault must match application.yml");
     }
+
+    @Test
+    void productionConfigPinsTheFlociDuckImageToAReleaseThisClientSpeaks() throws IOException, NoSuchMethodException {
+        // floci-duck 1.0.0 runs only SELECT unless each request lists its other statement types,
+        // which this client does not send, so a moving tag breaks Athena DML and Redshift UNLOAD.
+        String image = productionConfig().path("floci").path("services")
+                .path("duck").path("default-image").asText();
+
+        assertEquals("floci/floci-duck:0.4.3", image,
+                "application.yml should name a floci-duck release this client speaks, not a moving tag");
+        assertEquals(image, EmulatorConfig.DuckConfig.class
+                .getMethod("defaultImage")
+                .getAnnotation(WithDefault.class).value(), "the @WithDefault must match application.yml");
+    }
 }

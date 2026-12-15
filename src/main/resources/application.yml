@@ -873,7 +873,7 @@ floci:
       mock: false
     duck:
       # url: http://floci-duck:3000   # set to skip container management
-      default-image: "floci/floci-duck:latest"
+      default-image: "floci/floci-duck:0.4.3"
     glue:
       enabled: true
       job-run-duration-seconds: 0   # 0 = job runs succeed as soon as they start

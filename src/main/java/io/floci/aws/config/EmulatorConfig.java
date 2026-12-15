@@ -3037,7 +3037,7 @@ public interface EmulatorConfig {
         /** When set, Floci uses this URL and skips floci-duck container management. */
         Optional<String> url();
 
-        @WithDefault("floci/floci-duck:latest")
+        @WithDefault("floci/floci-duck:0.4.3")
         String defaultImage();
     }
 
