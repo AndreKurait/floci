@@ -99,9 +99,17 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         if (reconciled == null && groupName == null) {
             groupName = ctx.generatePhysicalName(r.getLogicalId(), 255, false);
         }
-        final SecurityGroup sg = reconciled != null
-                ? reconciled
-                : ec2Service.createSecurityGroup(region, groupName, description, vpcId);
+        JsonNode declaredEgress = props == null ? null : props.get("SecurityGroupEgress");
+        String initialEgressDescription = reconciled == null ? ipv4AllowAllDescription(declaredEgress) : null;
+        final SecurityGroup sg;
+        if (reconciled != null) {
+            sg = reconciled;
+        } else if (initialEgressDescription != null) {
+            sg = ec2Service.createSecurityGroupWithIpv4AllowAllEgress(region, groupName, description,
+                    vpcId, initialEgressDescription);
+        } else {
+            sg = ec2Service.createSecurityGroup(region, groupName, description, vpcId);
+        }
         // Ref on AWS::EC2::SecurityGroup returns the group id for VPC security groups.
         r.setPhysicalId(sg.getGroupId());
         r.getAttributes().put("GroupId", sg.getGroupId());
@@ -125,8 +133,8 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             UnaryOperator<String> peerGroupId = peerGroupIdResolver(region, sg.getVpcId());
             RulePlan ingress = planRules(props, "SecurityGroupIngress", sg.getIpPermissions(), engine, peerGroupId,
                     r.getAttributes().get(INGRESS_RULES_ATTR));
-            JsonNode declaredEgress = props == null ? null : props.get("SecurityGroupEgress");
-            List<IpPermission> implicitEgress = reconciled == null && declaredEgress != null
+            List<IpPermission> implicitEgress = reconciled == null && initialEgressDescription == null
+                    && declaredEgress != null
                     && declaredEgress.isArray() && !declaredEgress.isEmpty()
                     ? List.copyOf(sg.getIpPermissionsEgress()) : List.of();
             RulePlan egress = planRules(props, "SecurityGroupEgress",
@@ -207,6 +215,20 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** What one direction's reconcile authorizes and revokes, and the rule keys it then records. */
+    private static String ipv4AllowAllDescription(JsonNode egress) {
+        if (egress == null || !egress.isArray() || egress.size() != 1) {
+            return null;
+        }
+        JsonNode rule = egress.get(0);
+        // Preserve ordinary rule resolution and validation for every other shape, including intrinsics.
+        if (rule.size() == 3 && "-1".equals(rule.path("IpProtocol").textValue())
+                && "0.0.0.0/0".equals(rule.path("CidrIp").textValue()) && rule.path("Description").isTextual()
+                && !rule.get("Description").textValue().contains("{{resolve:")) {
+            return rule.get("Description").textValue();
+        }
+        return null;
+    }
+
     private record RulePlan(List<IpPermission> authorize, List<IpPermission> revoke, Set<String> declaredKeys) {
     }
 
