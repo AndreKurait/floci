@@ -8159,6 +8159,17 @@ class CloudFormationIntegrationTest {
             .statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
+        // The revision this stack registered, described after the delete.
+        String taskDefArn = physicalIdByLogicalId(given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DescribeStackResources")
+            .formParam("StackName", stackName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().asString(), "TaskDef");
+
         // Sanity: cluster exists before delete
         given()
             .header("X-Amz-Target", ECS_TARGET_PREFIX + "DescribeClusters")
@@ -8192,7 +8203,19 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body("clusters", Matchers.empty());
 
-        // Task definition is deregistered (INACTIVE)
+        // The stack's revision is deregistered (INACTIVE). A family alone names the latest ACTIVE
+        // revision, so the revision is described by its ARN, and the family alone has none left.
+        given()
+            .header("X-Amz-Target", ECS_TARGET_PREFIX + "DescribeTaskDefinition")
+            .contentType(ECS_CONTENT_TYPE)
+            .body("{\"taskDefinition\": \"" + taskDefArn + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("taskDefinition.taskDefinitionArn", equalTo(taskDefArn))
+            .body("taskDefinition.status", equalTo("INACTIVE"));
+
         given()
             .header("X-Amz-Target", ECS_TARGET_PREFIX + "DescribeTaskDefinition")
             .contentType(ECS_CONTENT_TYPE)
@@ -8200,8 +8223,8 @@ class CloudFormationIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200)
-            .body("taskDefinition.status", equalTo("INACTIVE"));
+            .statusCode(400)
+            .body("__type", equalTo("ClientException"));
     }
 
     // ── Issue #924: ELBv2 provisioning via CloudFormation ────────────────────
