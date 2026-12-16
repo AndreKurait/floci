@@ -211,6 +211,7 @@ import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
 import io.floci.aws.services.wafv2.WafV2Service;
+import io.floci.aws.testing.DynamoDbWireDeletes;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
 
@@ -417,7 +418,7 @@ final class CfnProvisionerFixture {
             if (dynamoDbService != null) {
                 NativeDynamoDbBackend backend = new NativeDynamoDbBackend(null, null, null, dynamoDbService, null, null, objectMapper);
                 discovered.add(new DynamoDbCfnProvisioner(new DynamoDbFacade(backend, backend,
-                        new RegionResolver("us-east-1", "000000000000"))));
+                        new RegionResolver("us-east-1", "000000000000")), DynamoDbWireDeletes.through(backend)));
             }
             if (ssmService != null) {
                 discovered.add(new SsmCfnProvisioner(ssmService));

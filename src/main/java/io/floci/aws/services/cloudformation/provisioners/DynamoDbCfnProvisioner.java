@@ -8,6 +8,9 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.CapacityUnits;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.ThroughputChange;
@@ -58,8 +61,10 @@ import java.util.Set;
  * reports, so UpdateTimeToLive is called only when the setting differs. Its
  * {@code KinesisStreamSpecification} is reconciled against the table's active Kinesis streaming
  * destinations the same way. An in-place update of an {@code AWS::DynamoDB::Table} keeps the tags,
- * stream, TTL setting and Kinesis streaming destinations it replaces, so a failed stack update can
- * put all four back.
+ * stream, TTL setting, deletion protection and Kinesis streaming destinations it replaces, so a failed
+ * stack update can put them back. {@code DeletionProtectionEnabled} is applied through UpdateTable, and a
+ * stack's delete of a table goes through the public DeleteTable, so a protected table fails it as on AWS,
+ * whether the stack or the DynamoDB API turned the protection on.
  */
 @ApplicationScoped
 public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
@@ -91,10 +96,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private final DynamoDbFacade dynamoDb;
+    private final DynamoDbOperations operations;
 
     @Inject
-    public DynamoDbCfnProvisioner(DynamoDbFacade dynamoDb) {
+    public DynamoDbCfnProvisioner(DynamoDbFacade dynamoDb, DynamoDbOperations operations) {
         this.dynamoDb = dynamoDb;
+        this.operations = operations;
     }
 
     @Override
@@ -130,7 +137,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             case "AWS::DynamoDB::Table", "AWS::DynamoDB::GlobalTable" -> CfnDeletes.safeDelete(
                     "DynamoDB table", physicalId,
                     // Deletes get no ProvisionContext; the engine and Cloud Control run them as the stack account.
-                    () -> dynamoDb.tables().deleteTable(dynamoDb.scope(region), physicalId),
+                    // The public DeleteTable refuses a protected table, which fails the stack's delete as on AWS.
+                    () -> callDynamoDb(dynamoDb.scope(region), "DeleteTable",
+                            MAPPER.createObjectNode().put("TableName", physicalId)),
                     "ResourceNotFoundException");
             // Nothing to derive from the id alone once the attributes are gone; the replica stays.
             case "Custom::DynamoDBReplica" -> LOG.warnv(
@@ -167,6 +176,15 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         if (replaces && ctx.reusesPriorEntity(tableName)) {
             throw CfnExceptions.customNamedReplacement(tableName);
         }
+        // A stack that never declared DeletionProtectionEnabled leaves the table's protection alone, so one turned on
+        // through the API stays; dropping a declared one turns it off, as AWS does.
+        CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(engine);
+        JsonNode protection = TABLE.equals(r.getResourceType())
+                ? types.readProperty(TABLE, props, "DeletionProtectionEnabled") : null;
+        types.finish();
+        boolean protectionManaged = TABLE.equals(r.getResourceType())
+                && (protection != null || ctx.previouslyDeclared("DeletionProtectionEnabled"));
+        boolean desiredProtection = protection != null && protection.booleanValue();
         JsonNode ttlSpec = props != null ? engine.resolveNode(props.get("TimeToLiveSpecification")) : null;
         boolean ttlDeclared = ttlSpec != null && !ttlSpec.isNull();
         if (ttlDeclared) {
@@ -394,6 +412,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
             if (kinesisManaged) {
                 table = reconcileKinesisDestinations(scope, tableName, table, desiredKinesis, true);
+            }
+
+            if (protectionManaged) {
+                reconcileDeletionProtection(scope, tableName, table, desiredProtection);
             }
 
             r.setPhysicalId(tableName);
@@ -700,6 +722,25 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /** Calls the public DynamoDB {@code action}, whose checks the facade's direct engine calls skip. */
+    private void callDynamoDb(Scope scope, String action, ObjectNode request) {
+        try {
+            operations.execute(new Call(scope, Api.DYNAMODB, action, request)).successBody();
+        } catch (RuntimeException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new IllegalStateException("DynamoDB " + action + " failed", failure);
+        }
+    }
+
+    /** Calls UpdateTable only when the table's deletion protection differs from {@code enabled}. */
+    private void reconcileDeletionProtection(Scope scope, String tableName, TableDefinition table, boolean enabled) {
+        if (table.isDeletionProtectionEnabled() != enabled) {
+            callDynamoDb(scope, "UpdateTable", MAPPER.createObjectNode()
+                    .put("TableName", tableName).put("DeletionProtectionEnabled", enabled));
+        }
+    }
+
     /** Calls UpdateTimeToLive only when the table's setting differs; disabling names the current attribute. */
     private void reconcileTimeToLive(Scope scope, String tableName, TimeToLive current, TimeToLive desired) {
         if (desired.enabled() && !current.enabled()) {
@@ -844,6 +885,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("streamViewType", table.getStreamViewType());
         snapshot.put("ttlEnabled", ttl.enabled());
         snapshot.put("ttlAttributeName", ttl.attributeName());
+        snapshot.put("deletionProtectionEnabled", table.isDeletionProtectionEnabled());
         if (policyApplies) {
             snapshot.put(RESOURCE_POLICY, resourcePolicy);
             snapshot.put(APPLIED_POLICY_ATTR, r.getAttributes().get(APPLIED_POLICY_ATTR));
@@ -971,6 +1013,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 dynamoDb.tables().deleteResourcePolicy(scope, tableName);
             }
             recordAppliedPolicy(resource, snapshot.path(APPLIED_POLICY_ATTR).stringValue(null));
+        }
+
+        if (snapshot.has("deletionProtectionEnabled")) {
+            reconcileDeletionProtection(scope, tableName, table, snapshot.path("deletionProtectionEnabled").asBoolean());
         }
 
         if (snapshot.has("kinesisDestinations")) {

@@ -8,8 +8,11 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbService;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.testing.DynamoDbWireDeletes;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -30,11 +33,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -62,7 +67,29 @@ class DynamoDbCfnProvisionerTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final NativeDynamoDbBackend backend = new NativeDynamoDbBackend(null, null, null, dynamoDb, null, null, mapper);
     private final DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
-            new DynamoDbFacade(backend, backend, new RegionResolver("us-east-1", "000000000000")));
+            new DynamoDbFacade(backend, backend, new RegionResolver("us-east-1", "000000000000")),
+            DynamoDbWireDeletes.through(backend));
+
+    /** Public DynamoDB operations as a mock, for the deletion-protection cases that go through them. */
+    private final DynamoDbOperations wire = mock(DynamoDbOperations.class);
+    private final DynamoDbCfnProvisioner wireProvisioner = new DynamoDbCfnProvisioner(
+            new DynamoDbFacade(backend, backend, new RegionResolver("us-east-1", "000000000000")), wire);
+
+    private void answerWire() throws Exception {
+        when(wire.execute(any())).thenReturn(new Reply(200, null, Map.of()));
+    }
+
+    private void verifyProtectionCall(boolean enabled) throws Exception {
+        String body = "{\"TableName\":\"" + TABLE_NAME + "\",\"DeletionProtectionEnabled\":" + enabled + "}";
+        verify(wire).execute(argThat(call -> "UpdateTable".equals(call.action())
+                && body.equals(call.body().toString())));
+    }
+
+    private TableDefinition protectedTable() {
+        TableDefinition table = table(false);
+        table.setDeletionProtectionEnabled(true);
+        return table;
+    }
 
     private ProvisionContext ctx() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
@@ -364,6 +391,60 @@ class DynamoDbCfnProvisionerTest {
         when(onDemandCreate(dynamoDb))
                 .thenThrow(new AwsException("ResourceInUseException", "Table already exists", 400));
         when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(current);
+    }
+
+    @Test
+    void createWithDeletionProtectionTurnsItOnThroughUpdateTable() throws Exception {
+        answerWire();
+        when(onDemandCreate(dynamoDb)).thenReturn(table(false));
+
+        wireProvisioner.provision(resource("AWS::DynamoDB::Table", "Orders"), props(
+                "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\",\"DeletionProtectionEnabled\":true}"), ctx());
+
+        verifyProtectionCall(true);
+    }
+
+    @Test
+    void droppingADeclaredDeletionProtectionTurnsItOff() throws Exception {
+        answerWire();
+        existingTable(protectedTable());
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+
+        wireProvisioner.provision(r, props("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\","
+                        + "\"DeletionProtectionEnabled\":true}"));
+
+        verifyProtectionCall(false);
+    }
+
+    @Test
+    void protectionTheStackNeverDeclaredIsLeftAlone() throws Exception {
+        existingTable(protectedTable());
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+
+        wireProvisioner.provision(r, props("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"));
+
+        verify(wire, never()).execute(any());
+    }
+
+    /** The public DeleteTable refuses a protected table, which fails the stack's delete as on AWS. */
+    @Test
+    void aStackDeleteGoesThroughThePublicDeleteTable() throws Exception {
+        doThrow(new AwsException("ValidationException", "Table orders is protected against deletion.", 400))
+                .doThrow(new AwsException("ResourceNotFoundException", "Requested resource not found", 400))
+                .when(wire).execute(any());
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> wireProvisioner.delete("AWS::DynamoDB::Table", TABLE_NAME, "us-east-1"));
+        assertEquals("ValidationException", refused.getErrorCode());
+        wireProvisioner.delete("AWS::DynamoDB::Table", TABLE_NAME, "us-east-1");
+
+        verify(wire, times(2)).execute(argThat(call -> "DeleteTable".equals(call.action())
+                && TABLE_NAME.equals(JsonNodes.asText(call.body().path("TableName")))));
+        verify(dynamoDb, never()).deleteTable(anyString(), anyString());
     }
 
     @Test

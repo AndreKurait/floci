@@ -12,6 +12,7 @@ import io.floci.aws.services.dynamodb.NativeDynamoDbTableService;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.testing.DynamoDbWireDeletes;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -67,7 +68,8 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
     private final NativeDynamoDbBackend backend =
             new NativeDynamoDbBackend(null, null, tableService, dynamoDb, null, null, mapper);
     private final DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
-            new DynamoDbFacade(backend, backend, new RegionResolver(REGION, "000000000000")));
+            new DynamoDbFacade(backend, backend, new RegionResolver(REGION, "000000000000")),
+            DynamoDbWireDeletes.through(backend));
 
     private ProvisionContext ctx() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
