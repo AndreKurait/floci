@@ -19,11 +19,14 @@ import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServicePrincipalMemberships;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -67,6 +70,7 @@ public class Ec2PrivateLinkService {
     private final Ec2Service ec2Service;
     private final RegionResolver regionResolver;
     private final IamService iamService;
+    private final ServicePrincipalMemberships servicePrincipals;
     private final Instance<ElbV2Service> elbV2Services;
     private final Instance<RequestContext> requestContexts;
     private final Object lock = new Object();
@@ -74,7 +78,10 @@ public class Ec2PrivateLinkService {
     @Inject
     public Ec2PrivateLinkService(StorageFactory storageFactory, Ec2Service ec2Service, RegionResolver regionResolver,
                                  IamService iamService, Instance<ElbV2Service> elbV2Services,
-                                 Instance<RequestContext> requestContexts) {
+                                 Instance<RequestContext> requestContexts, ServicePrincipalMemberships iamMemberships,
+                                 @ConfigProperty(name = "floci.services.ec2.service-principals-file")
+                                 Optional<Path> ec2MembershipsFile) {
+        this.servicePrincipals = ec2MembershipsFile.map(ServicePrincipalMemberships::new).orElse(iamMemberships);
         this.services = storageFactory.create("ec2", "ec2-vpc-endpoint-services.json",
                 new TypeReference<Map<String, VpcEndpointServiceConfiguration>>() {});
         this.ec2Service = ec2Service;
@@ -344,6 +351,9 @@ public class Ec2PrivateLinkService {
      * a path are not supported.
      */
     static String principalType(String principal) {
+        if (principal != null && principal.matches("[a-z0-9_]+(?:[.-][a-z0-9_]+)*\\.aws\\.internal")) {
+            return "Service";
+        }
         if ("*".equals(principal)) {
             return "All";
         }
@@ -576,6 +586,8 @@ public class Ec2PrivateLinkService {
         for (VpcEndpointServicePermission permission : service.getAllowedPrincipals()) {
             boolean allowed = switch (permission.getPrincipalType()) {
                 case "All" -> true;
+                case "Service" -> servicePrincipals.contains(
+                        AwsArnUtils.Arn.global(partition, "iam", callerAccount, "root").toString(), permission.getPrincipal());
                 case "Account" -> {
                     AwsArnUtils.Arn arn = parsedArn(permission.getPrincipal());
                     yield arn != null && partition.equals(arn.partition()) && callerAccount.equals(arn.accountId());

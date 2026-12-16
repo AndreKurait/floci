@@ -47,12 +47,12 @@ public class ServicePrincipalMemberships {
         memberships = Map.of();
     }
 
-    ServicePrincipalMemberships(Path path) {
+    public ServicePrincipalMemberships(Path path) {
         memberships = path == null ? Map.of() : load(path);
     }
 
     /** Uses the current authenticated principal's account, never the account of its previous caller. */
-    boolean contains(String callerArn, String servicePrincipal) {
+    public boolean contains(String callerArn, String servicePrincipal) {
         if (!AwsArnUtils.isArn(callerArn) || servicePrincipal == null) {
             return false;
         }
