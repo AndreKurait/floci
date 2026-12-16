@@ -498,6 +498,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         String vpcId = ctx.resolveOptional(props, "VpcId");
         String cidr = ctx.resolveOptional(props, "CidrBlock");
         String az = ctx.resolveOptional(props, "AvailabilityZone");
+        String azId = ctx.resolveOptional(props, "AvailabilityZoneId");
         String mapPublicIpOnLaunch = ctx.resolveOptional(props, "MapPublicIpOnLaunch");
         require(SUBNET, "VpcId", vpcId);
         // VpcId, CidrBlock and AvailabilityZone are createOnly: unchanged, the subnet is kept and
@@ -506,12 +507,14 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         boolean reuse = existing != null && Objects.equals(vpcId, existing.getVpcId())
                 // Both sides canonical: a subnet saved before canonicalization may still hold host bits.
                 && CidrCanonicalizer.sameBlock(cidr, existing.getCidrBlock())
-                && (az == null || az.equals(existing.getAvailabilityZone()));
-        Subnet subnet = reuse ? existing : ec2Service.createSubnet(ctx.region(), vpcId, cidr, az);
+                && (az == null || az.equals(existing.getAvailabilityZone()))
+                && (azId == null || azId.equals(existing.getAvailabilityZoneId()));
+        Subnet subnet = reuse ? existing : ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId);
         r.setPhysicalId(subnet.getSubnetId());
         r.getAttributes().put("SubnetId", subnet.getSubnetId());
         r.getAttributes().put("VpcId", subnet.getVpcId());
         r.getAttributes().put("AvailabilityZone", subnet.getAvailabilityZone());
+        r.getAttributes().put("AvailabilityZoneId", subnet.getAvailabilityZoneId());
         CfnRollback.guarded(r, ctx, !reuse, () -> ec2Service.deleteSubnet(ctx.region(), subnet.getSubnetId()),
                 () -> undoInPlace(r), () -> {
             applyTags(r, reuse, subnet.getSubnetId(), reuse ? existing.getTags() : List.of(), props, ctx);
