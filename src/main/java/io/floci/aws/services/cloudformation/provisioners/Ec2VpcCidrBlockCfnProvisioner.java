@@ -58,18 +58,24 @@ public class Ec2VpcCidrBlockCfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         String prior = ctx.isUpdate() ? ctx.priorPhysicalId() : null;
-        String id = prior != null && holds(ctx.region(), vpcId, prior, cidr) ? prior : null;
+        // A change to any property is a replacement (all are create-only), so the prior association is kept only
+        // when the change set shows none and the VPC still holds it.
+        String id = prior != null && !ctx.changes(TYPE, props).requiresReplacement()
+                && holds(ctx.region(), vpcId, prior) ? prior : null;
         if (id == null) {
             id = amazonIpv6 ? ec2.associateAmazonProvidedIpv6CidrBlock(ctx.region(), vpcId).getAssociationId()
                     : ec2.associateVpcCidrBlock(ctx.region(), vpcId, cidr).getAssociationId();
         }
         r.setPhysicalId(id);
-        r.getAttributes().put("Id", id);
+        // Fn::GetAtt IpSource and Ipv6AddressAttribute: an Amazon-provided block is public space, a secondary IPv4
+        // block is private.
+        r.getAttributes().put("IpSource", amazonIpv6 ? "amazon" : "none");
+        r.getAttributes().put("Ipv6AddressAttribute", amazonIpv6 ? "public" : "private");
         publishToVpc(props, vpcId, ctx);
         ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
-    private boolean holds(String region, String vpcId, String associationId, String cidr) {
+    private boolean holds(String region, String vpcId, String associationId) {
         Vpc vpc = ec2.describeVpcs(region, List.of(vpcId), Map.of()).stream().findFirst().orElse(null);
         if (vpc == null) {
             return false;
@@ -78,7 +84,11 @@ public class Ec2VpcCidrBlockCfnProvisioner implements CfnResourceProvisioner {
                 || vpc.getIpv6CidrBlockAssociationSet().stream().anyMatch(a -> a.getAssociationId().equals(associationId));
     }
 
-    /** Refreshes the blocks the VPC resource's {@code Fn::GetAtt} reports, now that this association changed them. */
+    /**
+     * Refreshes the blocks the VPC resource's {@code Fn::GetAtt} reports, now that this association changed them.
+     * Only a {@code VpcId} written as {@code Ref} to an in-stack VPC is refreshed: a VPC outside the stack publishes
+     * nothing here, and a {@code Fn::GetAtt} to an in-stack VPC is not followed.
+     */
     private void publishToVpc(JsonNode props, String vpcId, ProvisionContext ctx) {
         JsonNode vpcRef = props.path("VpcId");
         if (!vpcRef.has("Ref")) {

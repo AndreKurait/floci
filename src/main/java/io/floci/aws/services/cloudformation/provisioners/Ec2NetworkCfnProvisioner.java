@@ -530,6 +530,15 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 && matchesSubnetZoneId(azId, existing.getAvailabilityZoneId())
                 && (ipv6Cidr == null || existing.getIpv6CidrBlockAssociationSet().stream()
                         .anyMatch(a -> ipv6Cidr.equals(a.getIpv6CidrBlock())));
+        if (!reuse && existing != null && Objects.equals(vpcId, existing.getVpcId())
+                && CidrCanonicalizer.sameBlock(cidr, existing.getCidrBlock())
+                && (az == null || az.equals(existing.getAvailabilityZone()))
+                && (azId == null || azId.equals(existing.getAvailabilityZoneId()))) {
+            // Ipv6CidrBlock updates without replacing the subnet on AWS (it is associated and disassociated), which
+            // Floci has no EC2 operation for; refuse instead of trying to create a second subnet on the same range.
+            throw new AwsException("ValidationError",
+                    "Changing the Ipv6CidrBlock of an existing subnet is not supported by Floci", 400);
+        }
         Subnet subnet = reuse ? existing
                 : ipv6Cidr == null ? ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId)
                 : ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId, ipv6Cidr);
