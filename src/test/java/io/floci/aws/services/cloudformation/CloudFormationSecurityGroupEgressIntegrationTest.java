@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.IpPermission;
 import software.amazon.awssdk.services.ec2.model.IpRange;
 import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
+import software.amazon.awssdk.services.ec2.model.Vpc;
 
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -40,6 +41,7 @@ class CloudFormationSecurityGroupEgressIntegrationTest {
     private Ec2Client ec2;
     private String stack;
     private String group;
+    private String existingVpc;
 
     @BeforeEach
     void clients() {
@@ -55,6 +57,9 @@ class CloudFormationSecurityGroupEgressIntegrationTest {
             if (stack != null) {
                 cfn.deleteStack(request -> request.stackName(stack));
                 awaitStatus("DELETE_COMPLETE");
+            }
+            if (existingVpc != null) {
+                ec2.deleteVpc(request -> request.vpcId(existingVpc));
             }
         } finally {
             ec2.close();
@@ -99,6 +104,43 @@ class CloudFormationSecurityGroupEgressIntegrationTest {
         ec2.revokeSecurityGroupEgress(request -> request.groupId(group).ipPermissions(independent));
         assertTrue(egressRules().isEmpty());
         assertTrue(permissions().isEmpty(), "Removing the final rule must not recreate allow-all egress");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void describedIpv4AllowAllPreservesRuleIdentityAndOwnership(boolean dualStack) throws Exception {
+        Vpc vpc = ec2.createVpc(request -> request.cidrBlock("10.174.0.0/16")
+                .amazonProvidedIpv6CidrBlock(dualStack)).vpc();
+        existingVpc = vpc.vpcId();
+        assertEquals(dualStack, !vpc.ipv6CidrBlockAssociationSet().isEmpty());
+        String description = "Allow all outbound traffic by default";
+        List<Map<String, Object>> rules = List.of(Map.of(
+                "IpProtocol", "-1", "CidrIp", "0.0.0.0/0", "Description", description));
+        create(rules);
+        List<SecurityGroupRule> rows = egressRules();
+        assertEquals(1, rows.size());
+        SecurityGroupRule rule = rows.getFirst();
+        assertTrue(rule.securityGroupRuleId().startsWith("sgr-"));
+        assertEquals("-1", rule.ipProtocol());
+        assertEquals("0.0.0.0/0", rule.cidrIpv4());
+        assertEquals(description, rule.description());
+        assertEquals(List.of(IpPermission.builder().ipProtocol("-1").ipRanges(
+                IpRange.builder().cidrIp("0.0.0.0/0").description(description).build())
+                .userIdGroupPairs(List.of()).ipv6Ranges(List.of()).prefixListIds(List.of()).build()), permissions());
+
+        update(rules, "initial", "tag-only");
+        assertEquals(rows, egressRules());
+        String oldGroup = group;
+        update(rules, "replacement", "replacement");
+        group = cfn.describeStackResource(request -> request.stackName(stack).logicalResourceId("Group"))
+                .stackResourceDetail().physicalResourceId();
+        assertNotEquals(oldGroup, group);
+        SecurityGroupRule replacement = egressRules().getFirst();
+        assertNotEquals(rule.securityGroupRuleId(), replacement.securityGroupRuleId());
+        assertEquals(description, replacement.description());
+        update(null, "replacement", "remove-property");
+        assertTrue(egressRules().isEmpty());
+        assertTrue(permissions().isEmpty());
     }
 
     @Test
@@ -165,16 +207,18 @@ class CloudFormationSecurityGroupEgressIntegrationTest {
             throws JsonProcessingException {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("GroupDescription", description);
-        properties.put("VpcId", Map.of("Ref", "Vpc"));
+        properties.put("VpcId", existingVpc == null ? Map.of("Ref", "Vpc") : existingVpc);
         properties.put("Tags", List.of(Map.of("Key", "revision", "Value", tag)));
         if (rules != null) {
             properties.put("SecurityGroupEgress", rules);
         }
-        return mapper.writeValueAsString(Map.of(
-                "Resources", Map.of(
-                        "Vpc", Map.of("Type", "AWS::EC2::VPC",
-                                "Properties", Map.of("CidrBlock", "10.173.0.0/16")),
-                        "Group", Map.of("Type", "AWS::EC2::SecurityGroup", "Properties", properties)),
+        Map<String, Object> resources = new LinkedHashMap<>();
+        if (existingVpc == null) {
+            resources.put("Vpc", Map.of("Type", "AWS::EC2::VPC",
+                    "Properties", Map.of("CidrBlock", "10.173.0.0/16")));
+        }
+        resources.put("Group", Map.of("Type", "AWS::EC2::SecurityGroup", "Properties", properties));
+        return mapper.writeValueAsString(Map.of("Resources", resources,
                 "Outputs", Map.of("GroupId", Map.of("Value", Map.of("Fn::GetAtt", List.of("Group", "GroupId"))))));
     }
 

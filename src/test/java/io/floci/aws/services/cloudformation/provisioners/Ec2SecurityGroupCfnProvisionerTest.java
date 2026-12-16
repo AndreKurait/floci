@@ -72,6 +72,26 @@ class Ec2SecurityGroupCfnProvisionerTest {
     }
 
     @Test
+    void initialDescribedIpv4AllowAllAvoidsTwoFirewallRefreshes() throws Exception {
+        SecurityGroup group = group("sg-1", "worker", "worker tier", "vpc-1");
+        IpPermission permission = new IpPermission();
+        permission.setIpProtocol("-1");
+        IpRange range = new IpRange("0.0.0.0/0");
+        range.setDescription("outbound");
+        permission.getIpRanges().add(range);
+        group.getIpPermissionsEgress().add(permission);
+        when(ec2.createSecurityGroupWithIpv4AllowAllEgress("us-east-1", "worker", "worker tier", "vpc-1",
+                "outbound")).thenReturn(group);
+
+        provisioner.provision(resource("WorkerSg"), props("""
+                {"GroupName":"worker","GroupDescription":"worker tier","VpcId":"vpc-1",
+                 "SecurityGroupEgress":[{"IpProtocol":"-1","CidrIp":"0.0.0.0/0","Description":"outbound"}]}
+                """), ctx(null));
+        verify(ec2, never()).revokeSecurityGroupEgress(anyString(), anyString(), any());
+        verify(ec2, never()).authorizeSecurityGroupEgress(anyString(), anyString(), any());
+    }
+
+    @Test
     void absentGroupNameIsGeneratedFromStackAndLogicalId() throws Exception {
         when(ec2.createSecurityGroup(eq("us-east-1"), anyString(), anyString(), any()))
                 .thenReturn(group("sg-2", "generated", "Managed by CloudFormation", "vpc-default"));

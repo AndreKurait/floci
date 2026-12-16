@@ -11094,6 +11094,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public SecurityGroup createSecurityGroup(String region, String groupName, String description, String vpcId) {
+        return createSecurityGroup(region, groupName, description, vpcId, null);
+    }
+
+    /** Creates the IPv4-only egress that a CloudFormation template explicitly declared. */
+    public SecurityGroup createSecurityGroupWithIpv4AllowAllEgress(String region, String groupName,
+            String description, String vpcId, String egressDescription) {
+        IpPermission initialEgress = defaultEgress(null);
+        initialEgress.getIpRanges().getFirst().setDescription(egressDescription);
+        return createSecurityGroup(region, groupName, description, vpcId, initialEgress);
+    }
+
+    private SecurityGroup createSecurityGroup(String region, String groupName, String description, String vpcId,
+                                              IpPermission initialEgress) {
         Vpc groupVpc = requireSecurityGroupVpc(region, vpcId);
         vpcId = groupVpc.getVpcId();
         String sgId = "sg-" + randomHex(17);
@@ -11106,7 +11119,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         sg.setRegion(region);
         synchronized (attachmentTopologyLock(region)) {
             Vpc currentGroupVpc = getRequiredVpc(region, sg.getVpcId());
-            IpPermission egressAll = defaultEgress(currentGroupVpc);
+            IpPermission egressAll = initialEgress == null ? defaultEgress(currentGroupVpc) : initialEgress;
             sg.getIpPermissionsEgress().add(egressAll);
             boolean exists = securityGroups.scan(k -> true).stream()
                     .anyMatch(existing -> existing.getRegion().equals(region)
