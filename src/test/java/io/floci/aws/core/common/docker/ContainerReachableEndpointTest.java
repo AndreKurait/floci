@@ -183,6 +183,14 @@ class ContainerReachableEndpointTest {
     }
 
     @Test
+    void customResourceUsesThePublishedRegionalCloudFormationEndpointOnStandardHttps() {
+        when(tls.enabled()).thenReturn(true);
+        when(tls.awsHttpsPort()).thenReturn(443);
+        when(tls.awsHttpsFallbackHosts()).thenReturn(Optional.of(java.util.List.of("cloudformation.eu-west-1.amazonaws.com")));
+        assertEquals("https://cloudformation.eu-west-1.amazonaws.com", endpoint.customResourceResponseBaseUrl("eu-west-1"));
+    }
+
+    @Test
     void customResourceResponseUrlIsHttpsForAHostTheCertificateNames() {
         // TlsProxyServer serves https on floci.port, and a custom resource's handler PUTs to its
         // ResponseURL with https, as it does to AWS's presigned S3 URL.
@@ -193,7 +201,7 @@ class ContainerReachableEndpointTest {
         when(tlsCertificates.serves(EmbeddedDnsServer.DEFAULT_SUFFIX)).thenReturn(true);
 
         assertEquals("https://" + EmbeddedDnsServer.DEFAULT_SUFFIX + ":4566",
-                endpoint(4510).customResourceResponseBaseUrl());
+                endpoint(4510).customResourceResponseBaseUrl("us-east-1"));
     }
 
     @Test
@@ -207,7 +215,7 @@ class ContainerReachableEndpointTest {
         when(dockerHostResolver.resolve()).thenReturn("172.18.0.2");
         when(tlsCertificates.serves("172.18.0.2")).thenReturn(false);
 
-        assertEquals("http://172.18.0.2:4566", endpoint(4510).customResourceResponseBaseUrl());
+        assertEquals("http://172.18.0.2:4566", endpoint(4510).customResourceResponseBaseUrl("us-east-1"));
     }
 
     @Test
@@ -242,6 +250,6 @@ class ContainerReachableEndpointTest {
         when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
         when(dockerHostResolver.resolve()).thenReturn("172.18.0.2");
 
-        assertEquals("http://172.18.0.2:4566", endpoint(4566).customResourceResponseBaseUrl());
+        assertEquals("http://172.18.0.2:4566", endpoint(4566).customResourceResponseBaseUrl("us-east-1"));
     }
 }

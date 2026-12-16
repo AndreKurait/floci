@@ -2,6 +2,7 @@ package io.floci.aws.core.common.docker;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -131,7 +132,16 @@ public class ContainerReachableEndpoint {
      * fallback when the embedded DNS server cannot start, would fail the handler's certificate
      * check where http works, so that URL stays http.
      */
-    public String customResourceResponseBaseUrl() {
+    public String customResourceResponseBaseUrl(String region) {
+        String regionalHost = AwsEndpoints.host("cloudformation", region);
+        // Some AWS-provided handlers reconstruct the PUT using only the hostname and path.
+        // Use the published standard HTTPS listener only when it explicitly owns this name.
+        if (config.tls().enabled() && config.tls().awsHttpsPort() == 443
+                && config.tls().awsHttpsFallbackHosts().stream().flatMap(java.util.Collection::stream)
+                        .anyMatch(regionalHost::equalsIgnoreCase)) {
+            return "https://" + regionalHost;
+        }
+
         return httpsBaseUrl(true).orElseGet(this::baseUrl);
     }
 
