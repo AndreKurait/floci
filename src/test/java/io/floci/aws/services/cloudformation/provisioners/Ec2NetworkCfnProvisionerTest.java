@@ -20,6 +20,8 @@ import io.floci.aws.services.ec2.model.RouteTableAssociation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.mockito.invocation.Invocation;
@@ -162,6 +164,26 @@ class Ec2NetworkCfnProvisionerTest {
         assertEquals("use1-az2", r.getAttributes().get("AvailabilityZoneId"));
         assertEquals("us-east-1b", r.getAttributes().get("AvailabilityZone"));
         assertTrue(provisioner.hasReplacementUpdate(r));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "use1-az01"})
+    void subnetReusesEquivalentZoneIdsForMutableUpdates(String zoneId) {
+        Subnet current = subnet();
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
+        when(ec2.createSubnet(REGION, VPC_ID, "10.0.1.0/24", null, zoneId))
+                .thenThrow(new AwsException("InvalidSubnet.Conflict", "Subnet already exists", 400));
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZoneId", zoneId).put("MapPublicIpOnLaunch", true);
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+
+        provisioner.provision(r, props, ctx(SUBNET_ID));
+
+        assertEquals(SUBNET_ID, r.getPhysicalId());
+        assertEquals("use1-az1", r.getAttributes().get("AvailabilityZoneId"));
+        assertFalse(provisioner.hasReplacementUpdate(r));
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "mapPublicIpOnLaunch", "true");
     }
 
     @Test

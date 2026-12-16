@@ -9,9 +9,12 @@ import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
 import static io.restassured.RestAssured.given;
@@ -92,6 +95,37 @@ class CloudFormationEc2NetworkingIntegrationTest {
         cloudFormation(ROLLBACK_STACK, "DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(ROLLBACK_STACK);
         ec2("DeleteVpc", Map.of("VpcId", vpcId));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "use1-az01"})
+    void equivalentZoneIdKeepsSubnetDuringPublicIpUpdate(String zoneId) {
+        String stack = "subnet-zone-id-" + UUID.randomUUID();
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.47.0.0/16")), "<vpcId>", "</vpcId>");
+        String template = """
+                {"Resources":{"Subnet":{"Type":"AWS::EC2::Subnet","Properties":{
+                "VpcId":"%s","CidrBlock":"10.47.0.0/24","AvailabilityZoneId":"%s",
+                "MapPublicIpOnLaunch":%%s}}},
+                "Outputs":{"SubnetId":{"Value":{"Ref":"Subnet"}},
+                "ZoneId":{"Value":{"Fn::GetAtt":["Subnet","AvailabilityZoneId"]}}}}
+                """.formatted(vpcId, zoneId);
+        try {
+            cloudFormation(stack, "CreateStack", template.formatted(false));
+            Map<String, String> initial = XmlParser.extractPairs(describeStacks(stack, "CREATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            assertEquals("use1-az1", initial.get("ZoneId"));
+
+            cloudFormation(stack, "UpdateStack", template.formatted(true));
+
+            Map<String, String> updated = XmlParser.extractPairs(describeStacks(stack, "UPDATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            assertEquals(initial, updated);
+            assertTrue(subnetXml(initial.get("SubnetId")).contains("<mapPublicIpOnLaunch>true</mapPublicIpOnLaunch>"));
+        } finally {
+            cloudFormation(stack, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(stack);
+            ec2("DeleteVpc", Map.of("VpcId", vpcId));
+        }
     }
 
     private static final String REMOVAL_STACK = "ec2-networking-removal-it";
