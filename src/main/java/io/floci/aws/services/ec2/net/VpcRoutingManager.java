@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2.net;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.ConflictException;
+import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Network;
@@ -79,6 +80,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     private final Set<String> deletingNats = new HashSet<>();
     /** Includes exact namespaces whose owners have begun removal but Docker still reports as running. */
     private final Set<String> unavailableNamespaces = ConcurrentHashMap.newKeySet();
+    private static final List<String> TRANSPORT_SUBNETS = List.of("198.18.0.0/16", "198.19.0.0/16");
     private String publicNetwork;
     private boolean draining;
 
@@ -271,6 +273,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 .exec().getInternal());
         // Use the same transport as NAT gateways; Docker control bridges cannot carry every routed source.
         String transportNetwork = publicNetwork();
+        rejectTransportOverlap(transportNetwork, endpoint.identity);
         // Keep a native public source on its owning bridge to avoid that bridge's host MASQUERADE rule.
         // Internal bridges cannot carry the routed API destination, so retain their managed transport.
         String apiNetwork = internal ? transportNetwork : nativeNetwork;
@@ -1118,6 +1121,34 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 .orElseThrow(() -> new IllegalStateException("Native VPC has no packet network")));
     }
 
+    /**
+     * The instance's addresses live in the helper's namespace, outside Docker's address management, so Docker
+     * would happily give the transport network a range that contains one and then fail the attachment with an
+     * opaque error. Refuse that here, naming both.
+     */
+    private void rejectTransportOverlap(String transportNetwork, SecurityGroupNftCompiler.Endpoint endpoint) {
+        Network network = docker.inspectNetworkCmd().withNetworkId(transportNetwork).exec();
+        if (network == null || network.getIpam() == null || network.getIpam().getConfig() == null) {
+            return;
+        }
+        List<String> addresses = new ArrayList<>();
+        addresses.add(endpoint.logicalAddress());
+        if (endpoint.additionalTransportAddresses() != null) {
+            addresses.addAll(endpoint.additionalTransportAddresses());
+        }
+        for (Network.Ipam.Config ipam : network.getIpam().getConfig()) {
+            Optional<Cidr4> range = Cidr4.parse(ipam.getSubnet());
+            for (String address : addresses) {
+                Optional<Cidr4> host = Cidr4.parse(address + "/32");
+                if (range.isPresent() && host.isPresent() && range.get().overlaps(host.get())) {
+                    throw new IllegalStateException("The public transport network " + range.get()
+                            + " contains the instance address " + address
+                            + "; remove the transport network so it is recreated on a free range");
+                }
+            }
+        }
+    }
+
     private String publicNetwork() {
         if (publicNetwork != null) {
             return publicNetwork;
@@ -1136,13 +1167,38 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         } catch (NotFoundException absent) {
             // Docker's internal bridge drops packets whose native public source or destination
             // is outside its transport subnet. Namespace filters and explicit routes own isolation.
-            publicNetwork = docker.createNetworkCmd().withName(name).withInternal(false)
-                    .withOptions(Map.of("com.docker.network.bridge.enable_ip_masquerade", "false"))
-                    .withLabels(Map.of(ContainerStorageHelper.OWNER_LABEL, owner(),
-                            ContainerStorageHelper.COMPONENT_LABEL, COMPONENT))
-                    .exec().getId();
+            publicNetwork = createPublicNetwork(name);
         }
         return publicNetwork;
+    }
+
+    /**
+     * Creates the transport network on a range reserved for benchmarking (RFC 2544), which no VPC is expected
+     * to use. Left to Docker's default pools, the network can land on 172.31.0.0/16 once the daemon holds many
+     * networks, which is the default VPC's range and holds instance addresses programmed in helper namespaces.
+     * If none of the reserved ranges is free, Docker chooses, and the attachment checks for overlap.
+     */
+    private String createPublicNetwork(String name) {
+        RuntimeException refused = null;
+        for (String subnet : TRANSPORT_SUBNETS) {
+            try {
+                return docker.createNetworkCmd().withName(name).withInternal(false)
+                        .withIpam(new Network.Ipam().withConfig(new Network.Ipam.Config().withSubnet(subnet)))
+                        .withOptions(Map.of("com.docker.network.bridge.enable_ip_masquerade", "false"))
+                        .withLabels(Map.of(ContainerStorageHelper.OWNER_LABEL, owner(),
+                                ContainerStorageHelper.COMPONENT_LABEL, COMPONENT))
+                        .exec().getId();
+            } catch (DockerException unavailable) {
+                refused = unavailable;
+            }
+        }
+        LOG.warnv("No reserved range is free for the public transport network ({0}); using Docker's choice",
+                refused == null ? "none" : refused.getMessage());
+        return docker.createNetworkCmd().withName(name).withInternal(false)
+                .withOptions(Map.of("com.docker.network.bridge.enable_ip_masquerade", "false"))
+                .withLabels(Map.of(ContainerStorageHelper.OWNER_LABEL, owner(),
+                        ContainerStorageHelper.COMPONENT_LABEL, COMPONENT))
+                .exec().getId();
     }
 
     private String allocateFrontendAddress() {

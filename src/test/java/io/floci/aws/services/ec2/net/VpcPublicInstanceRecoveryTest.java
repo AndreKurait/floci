@@ -3,9 +3,12 @@ package io.floci.aws.services.ec2.net;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ConnectToNetworkCmd;
+import com.github.dockerjava.api.command.CreateNetworkCmd;
+import com.github.dockerjava.api.command.CreateNetworkResponse;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.exception.DockerException;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Network;
@@ -24,14 +27,21 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -171,6 +181,106 @@ class VpcPublicInstanceRecoveryTest {
 
         verify(connect).exec();
         verify(docker, never()).disconnectFromNetworkCmd();
+    }
+
+    @Test
+    void transportRangeContainingTheInstanceAddressIsRefusedBeforeDockerFailsTheAttachment() {
+        // Docker's default pools can hand the transport network a range that holds an address programmed in the
+        // helper outside Docker (the default VPC's 172.31.0.0/16 is the practical case); Docker then fails the
+        // attachment with an opaque conflicting-route error.
+        Network overlapping = mock(Network.class);
+        when(overlapping.getId()).thenReturn(TRANSPORT);
+        Map<String, String> transportLabels = docker.inspectNetworkCmd().withNetworkId(TRANSPORT).exec().getLabels();
+        when(overlapping.getLabels()).thenReturn(transportLabels);
+        when(overlapping.getOptions()).thenReturn(Map.of("com.docker.network.bridge.enable_ip_masquerade", "false"));
+        when(overlapping.getIpam()).thenReturn(new Network.Ipam()
+                .withConfig(new Network.Ipam.Config().withSubnet("10.0.0.0/16")));
+        when(docker.inspectNetworkCmd().withNetworkId(TRANSPORT).exec()).thenReturn(overlapping);
+        String name = ContainerStorageHelper.resourceName(config, "vpc-public-transport", null, "network");
+        when(docker.inspectNetworkCmd().withNetworkId(name).exec()).thenReturn(overlapping);
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> manager.attachPublicInstance(identity, "helper", PUBLIC_IP));
+
+        assertTrue(refused.getMessage().contains("10.0.0.0/16") && refused.getMessage().contains("10.0.1.10"),
+                refused.getMessage());
+        verify(connect, never()).exec();
+    }
+
+    @Test
+    void aNewTransportNetworkIsCreatedOnAReservedRangeNotLeftToDockersPools() {
+        String name = ContainerStorageHelper.resourceName(config, "vpc-public-transport", null, "network");
+        when(docker.inspectNetworkCmd().withNetworkId(name).exec())
+                .thenThrow(new NotFoundException("absent"));
+        CreateNetworkCmd create =
+                mock(CreateNetworkCmd.class, RETURNS_SELF);
+        CreateNetworkResponse created =
+                mock(CreateNetworkResponse.class);
+        when(created.getId()).thenReturn(TRANSPORT);
+        when(create.exec()).thenReturn(created);
+        when(docker.createNetworkCmd()).thenReturn(create);
+
+        manager.attachPublicInstance(identity, "helper", PUBLIC_IP);
+
+        ArgumentCaptor<Network.Ipam> ipam = ArgumentCaptor.forClass(Network.Ipam.class);
+        verify(create).withIpam(ipam.capture());
+        assertEquals("198.18.0.0/16", ipam.getValue().getConfig().get(0).getSubnet());
+    }
+
+    @Test
+    void whenAReservedRangeIsTakenTheNextIsTriedAndDockerChoosesOnlyAsALastResort() {
+        String name = ContainerStorageHelper.resourceName(config, "vpc-public-transport", null, "network");
+        when(docker.inspectNetworkCmd().withNetworkId(name).exec())
+                .thenThrow(new NotFoundException("absent"));
+        CreateNetworkCmd create =
+                mock(CreateNetworkCmd.class, RETURNS_SELF);
+        CreateNetworkResponse created =
+                mock(CreateNetworkResponse.class);
+        when(created.getId()).thenReturn(TRANSPORT);
+        when(create.exec()).thenThrow(new DockerException("Pool overlaps with other one on this address space", 403))
+                .thenReturn(created);
+        when(docker.createNetworkCmd()).thenReturn(create);
+
+        manager.attachPublicInstance(identity, "helper", PUBLIC_IP);
+
+        ArgumentCaptor<Network.Ipam> ipam = ArgumentCaptor.forClass(Network.Ipam.class);
+        verify(create, times(2)).withIpam(ipam.capture());
+        assertEquals("198.19.0.0/16", ipam.getAllValues().get(1).getConfig().get(0).getSubnet());
+    }
+
+    @Test
+    void concurrentAdmissionsCreateTheTransportAndConnectTheHelperOnce() throws Exception {
+        String name = ContainerStorageHelper.resourceName(config, "vpc-public-transport", null, "network");
+        when(docker.inspectNetworkCmd().withNetworkId(name).exec())
+                .thenThrow(new NotFoundException("absent"));
+        CreateNetworkCmd create =
+                mock(CreateNetworkCmd.class, RETURNS_SELF);
+        CreateNetworkResponse created =
+                mock(CreateNetworkResponse.class);
+        when(created.getId()).thenReturn(TRANSPORT);
+        when(create.exec()).thenReturn(created);
+        when(docker.createNetworkCmd()).thenReturn(create);
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> admissions = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                admissions.add(pool.submit(() -> {
+                    start.await();
+                    manager.attachPublicInstance(identity, "helper", PUBLIC_IP);
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (Future<?> admission : admissions) {
+                admission.get(30, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        verify(create, times(1)).exec();
+        verify(connect, times(1)).exec();
     }
 
     private static ContainerNetwork attachment(String id, String address) {
