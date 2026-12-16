@@ -17,6 +17,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The IPv6 VPC a CDK {@code Vpc} with IPv6 produces: a VPC CIDR block, IPv6 subnets and an egress-only gateway. */
@@ -48,7 +49,20 @@ class CloudFormationIpv6VpcIntegrationTest {
                 assertTrue(subnet.ipv6CidrBlockAssociationSet().get(0).ipv6CidrBlock().endsWith("/64"));
                 assertTrue(subnet.assignIpv6AddressOnCreation());
 
+                String ipv6Subnet = subnet.ipv6CidrBlockAssociationSet().get(0).ipv6CidrBlock();
+                assertEquals("none", out.get("SecondarySource"));
                 CfnStackWaits.updateStack(cfn, stack, template("two"), "UPDATE_COMPLETE");
+                Map<String, String> after = CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_COMPLETE").outputs().stream()
+                        .collect(Collectors.toMap(Output::outputKey, Output::outputValue));
+                assertEquals(out.get("SubnetId"), after.get("SubnetId"), "the subnet is not replaced by the update");
+                assertEquals(ipv6Subnet, ec2.describeSubnets(request -> request.subnetIds(after.get("SubnetId")))
+                        .subnets().get(0).ipv6CidrBlockAssociationSet().get(0).ipv6CidrBlock(),
+                        "the VPC's refreshed IPv6 block still resolves to the same subnet block");
+                assertEquals(out.get("VpcIpv6"), after.get("VpcIpv6"));
+                assertNotEquals(out.get("SecondaryRef"), after.get("SecondaryRef"),
+                        "a changed CidrBlock is a replacement: a new association is made");
+                assertTrue(ec2.describeVpcs(request -> request.vpcIds(after.get("VpcId"))).vpcs().get(0)
+                        .cidrBlockAssociationSet().stream().anyMatch(a -> a.cidrBlock().equals("10.22.0.0/16")));
                 assertEquals("two", ec2.describeEgressOnlyInternetGateways(request ->
                         request.egressOnlyInternetGatewayIds(eigw)).egressOnlyInternetGateways().get(0).tags().stream()
                         .filter(tag -> tag.key().equals("marker")).findFirst().orElseThrow().value(),
@@ -62,12 +76,15 @@ class CloudFormationIpv6VpcIntegrationTest {
     }
 
     private static String template(String marker) {
+        String secondary = marker.equals("one") ? "10.21.0.0/16" : "10.22.0.0/16";
         return """
                 {
                   "Resources":{
                     "Vpc":{"Type":"AWS::EC2::VPC","Properties":{"CidrBlock":"10.20.0.0/16"}},
                     "Ipv6":{"Type":"AWS::EC2::VPCCidrBlock","Properties":{
                       "VpcId":{"Ref":"Vpc"},"AmazonProvidedIpv6CidrBlock":true}},
+                    "Secondary":{"Type":"AWS::EC2::VPCCidrBlock","Properties":{
+                      "VpcId":{"Ref":"Vpc"},"CidrBlock":"%s"}},
                     "Subnet":{"Type":"AWS::EC2::Subnet","DependsOn":"Ipv6","Properties":{
                       "VpcId":{"Ref":"Vpc"},"CidrBlock":"10.20.1.0/24","AssignIpv6AddressOnCreation":true,
                       "Ipv6CidrBlock":{"Fn::Select":[0,{"Fn::Cidr":[
@@ -82,10 +99,13 @@ class CloudFormationIpv6VpcIntegrationTest {
                     "VpcId":{"Value":{"Ref":"Vpc"}},
                     "VpcIpv6":{"Value":{"Fn::GetAtt":["Vpc","Ipv6CidrBlocks"]}},
                     "SubnetId":{"Value":{"Ref":"Subnet"}},
+                    "SecondaryRef":{"Value":{"Ref":"Secondary"}},
+                    "SecondarySource":{"Value":{"Fn::GetAtt":["Secondary","IpSource"]}},
+                    "SubnetIpv6":{"Value":{"Fn::Select":[0,{"Fn::GetAtt":["Subnet","Ipv6CidrBlocks"]}]}},
                     "EigwRef":{"Value":{"Ref":"Eigw"}},
                     "EigwId":{"Value":{"Fn::GetAtt":["Eigw","Id"]}}
                   }
                 }
-                """.formatted(marker);
+                """.formatted(secondary, marker);
     }
 }
