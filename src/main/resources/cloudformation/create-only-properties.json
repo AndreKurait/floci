@@ -503,6 +503,18 @@
     "Ipv4NetmaskLength",
     "VpcEncryptionControl"
   ],
+  "AWS::EC2::VPCCidrBlock": [
+    "AmazonProvidedIpv6CidrBlock",
+    "CidrBlock",
+    "Ipv4IpamPoolId",
+    "Ipv4NetmaskLength",
+    "Ipv6CidrBlock",
+    "Ipv6CidrBlockNetworkBorderGroup",
+    "Ipv6IpamPoolId",
+    "Ipv6NetmaskLength",
+    "Ipv6Pool",
+    "VpcId"
+  ],
   "AWS::EC2::VPCDHCPOptionsAssociation": [
     "DhcpOptionsId",
     "VpcId"

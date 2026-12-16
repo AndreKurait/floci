@@ -77,6 +77,7 @@ AWS::EC2::SecurityGroupIngress	update not yet on the engine's changes (#6606)
 AWS::EC2::SubnetNetworkAclAssociation	update not yet on the engine's changes (#6606)
 AWS::EC2::SubnetRouteTableAssociation	update not yet on the engine's changes (#6606)
 AWS::EC2::VPC	update not yet on the engine's changes (#6606)
+AWS::EC2::VPCCidrBlock	every property is create-only; a change associates a new block and disassociates the displaced one when the update commits
 AWS::EC2::VPCDHCPOptionsAssociation	reconciles the VPC association directly and snapshots the prior options for rollback
 AWS::EC2::VPCEndpoint	update not yet on the engine's changes (#6606)
 AWS::EC2::VPCEndpointService	updates the native service specification and owned tags using the prior physical id
