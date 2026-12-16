@@ -523,17 +523,14 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         // VpcId, CidrBlock and zone selectors are createOnly: unchanged, the subnet is kept and
         // only MapPublicIpOnLaunch is applied; changed, a new subnet replaces it.
         Subnet existing = ctx.isUpdate() ? findSubnet(ctx.priorPhysicalId(), ctx.region()) : null;
-        boolean reuse = existing != null && Objects.equals(vpcId, existing.getVpcId())
+        boolean sameSubnet = existing != null && Objects.equals(vpcId, existing.getVpcId())
                 // Both sides canonical: a subnet saved before canonicalization may still hold host bits.
                 && CidrCanonicalizer.sameBlock(cidr, existing.getCidrBlock())
                 && (az == null || az.equals(existing.getAvailabilityZone()))
-                && matchesSubnetZoneId(azId, existing.getAvailabilityZoneId())
-                && (ipv6Cidr == null || existing.getIpv6CidrBlockAssociationSet().stream()
-                        .anyMatch(a -> ipv6Cidr.equals(a.getIpv6CidrBlock())));
-        if (!reuse && existing != null && Objects.equals(vpcId, existing.getVpcId())
-                && CidrCanonicalizer.sameBlock(cidr, existing.getCidrBlock())
-                && (az == null || az.equals(existing.getAvailabilityZone()))
-                && (azId == null || azId.equals(existing.getAvailabilityZoneId()))) {
+                && matchesSubnetZoneId(azId, existing.getAvailabilityZoneId());
+        boolean reuse = sameSubnet && (ipv6Cidr == null || existing.getIpv6CidrBlockAssociationSet().stream()
+                .anyMatch(a -> ipv6Cidr.equals(a.getIpv6CidrBlock())));
+        if (sameSubnet && !reuse) {
             // Ipv6CidrBlock updates without replacing the subnet on AWS (it is associated and disassociated), which
             // Floci has no EC2 operation for; refuse instead of trying to create a second subnet on the same range.
             throw new AwsException("ValidationError",
