@@ -517,6 +517,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         String az = ctx.resolveOptional(props, "AvailabilityZone");
         String azId = ctx.resolveOptional(props, "AvailabilityZoneId");
         String mapPublicIpOnLaunch = ctx.resolveOptional(props, "MapPublicIpOnLaunch");
+        String ipv6Cidr = ctx.resolveOptionalWritten(props, "Ipv6CidrBlock");
+        String assignIpv6 = ctx.resolveOptionalWritten(props, "AssignIpv6AddressOnCreation");
         require(SUBNET, "VpcId", vpcId);
         // VpcId, CidrBlock and zone selectors are createOnly: unchanged, the subnet is kept and
         // only MapPublicIpOnLaunch is applied; changed, a new subnet replaces it.
@@ -525,8 +527,12 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 // Both sides canonical: a subnet saved before canonicalization may still hold host bits.
                 && CidrCanonicalizer.sameBlock(cidr, existing.getCidrBlock())
                 && (az == null || az.equals(existing.getAvailabilityZone()))
-                && matchesSubnetZoneId(azId, existing.getAvailabilityZoneId());
-        Subnet subnet = reuse ? existing : ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId);
+                && matchesSubnetZoneId(azId, existing.getAvailabilityZoneId())
+                && (ipv6Cidr == null || existing.getIpv6CidrBlockAssociationSet().stream()
+                        .anyMatch(a -> ipv6Cidr.equals(a.getIpv6CidrBlock())));
+        Subnet subnet = reuse ? existing
+                : ipv6Cidr == null ? ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId)
+                : ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId, ipv6Cidr);
         r.setPhysicalId(subnet.getSubnetId());
         r.getAttributes().put("SubnetId", subnet.getSubnetId());
         r.getAttributes().put("VpcId", subnet.getVpcId());
@@ -545,6 +551,12 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                     writeInPlacePrior(r, prior);
                 }
                 ec2Service.modifySubnetAttribute(ctx.region(), subnet.getSubnetId(), "mapPublicIpOnLaunch", desiredMapPublicIp);
+            }
+            String desiredAssignIpv6 = assignIpv6 == null && reuse && ctx.droppedProperties(props)
+                    .contains("AssignIpv6AddressOnCreation") ? "false" : assignIpv6;
+            if (desiredAssignIpv6 != null) {
+                ec2Service.modifySubnetAttribute(ctx.region(), subnet.getSubnetId(), "assignIpv6AddressOnCreation",
+                        desiredAssignIpv6);
             }
         });
     }
