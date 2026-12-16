@@ -335,11 +335,19 @@ public class ElbV2HealthChecker implements Resettable {
                 statusCode = SocketDeadline.call(work.settings().timeout(), () -> {
                     String origin = ElbV2TargetResolver.healthCheckOrigin(work.group());
                     int probePort = healthCheckPort(work.group(), work.port());
-                    Ec2InstancePorts.Endpoint endpoint = ElbV2TargetResolver.resolve(ec2Service, instancePorts,
-                            securityGroupFirewall, work.group(), work.targetId(), probePort, origin, originGroups(origin));
+                    Set<String> groups = originGroups(origin);
+                    boolean nativeNlb = vpcNetworks != null && vpcNetworks.enabled() && origin != null
+                            && "ip".equals(work.group().getTargetType()) && !groups.isEmpty()
+                            && origin.contains(":loadbalancer/net/");
+                    Proxy proxy = vpcNetworks == null ? Proxy.NO_PROXY : (nativeNlb
+                            ? vpcNetworks.healthProbeProxy(work.group(), origin) : vpcNetworks.proxy(work.group())).javaProxy();
+                    Ec2InstancePorts.Endpoint endpoint = nativeNlb
+                            ? new Ec2InstancePorts.Endpoint(ElbV2TargetResolver.isIpLiteral(work.targetId())
+                                    ? work.targetId() : ElbV2TargetResolver.UNREACHABLE, probePort)
+                            : ElbV2TargetResolver.resolve(ec2Service, instancePorts, securityGroupFirewall,
+                                    work.group(), work.targetId(), probePort, origin, groups);
                     return probeOnce(endpoint.host(), endpoint.port(),
-                            work.settings().path(), work.settings().timeout(), work.settings().protocol(),
-                            vpcNetworks == null ? Proxy.NO_PROXY : vpcNetworks.proxy(work.group()).javaProxy());
+                            work.settings().path(), work.settings().timeout(), work.settings().protocol(), proxy);
                 }, () -> {
                     synchronized (this) {
                         state.workerRunning = false;

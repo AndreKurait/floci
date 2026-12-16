@@ -10,6 +10,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.services.elbv2.model.TargetGroup;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
@@ -71,6 +72,34 @@ class ElbV2VpcNetworkManagerTest {
         when(networks.enabled()).thenReturn(true);
         assertEquals(Proxy.NO_PROXY, manager.proxy(
                 "arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/api/123").javaProxy());
+    }
+
+    @Test
+    void securityGroupBackedNlbProbesRequireAnInterfaceAndMatchingNetworkOwner() {
+        assertTrue(ElbV2VpcNetworkManager.needsBackendInterfaces("network", List.of("sg-node")));
+        assertFalse(ElbV2VpcNetworkManager.needsBackendInterfaces("network", List.of()));
+        nativeDocker();
+        String origin = "arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/api/123";
+        LoadBalancer lb = new LoadBalancer();
+        lb.setType("network");
+        lb.setRegion("us-east-1");
+        lb.setVpcId("vpc-a");
+        lb.setLoadBalancerArn(origin);
+        lb.setSecurityGroups(List.of("sg-node"));
+        lb.setAvailabilityZones(List.of());
+        manager.reconcile(lb, () -> {});
+        TargetGroup group = new TargetGroup();
+        group.setTargetGroupArn("arn:aws:elasticloadbalancing:us-east-1:222222222222:targetgroup/api/123");
+        group.setVpcId("vpc-a");
+        assertTrue(assertThrows(IllegalStateException.class, () -> manager.healthProbeProxy(group, origin))
+                .getMessage().contains("different network owners"));
+        group.setTargetGroupArn("arn:aws:elasticloadbalancing:us-east-1:111111111111:targetgroup/api/123");
+        group.setVpcId("vpc-b");
+        assertTrue(assertThrows(IllegalStateException.class, () -> manager.healthProbeProxy(group, origin))
+                .getMessage().contains("different network owners"));
+        group.setVpcId("vpc-a");
+        assertTrue(assertThrows(IllegalStateException.class, () -> manager.healthProbeProxy(group, origin))
+                .getMessage().contains("not ready"));
     }
 
     @Test

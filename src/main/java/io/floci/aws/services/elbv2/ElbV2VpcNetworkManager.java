@@ -55,6 +55,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
     private final ContainerLifecycleManager lifecycle;
     private final VpcNetworkManager vpcNetworks;
     private final ElbV2FrontendManager frontends;
+    private final Map<String, String> probeVpcs = new ConcurrentHashMap<>();
     private final Map<String, List<Attachment>> attachments = new ConcurrentHashMap<>();
     private final AtomicInteger selection = new AtomicInteger();
     private boolean draining;
@@ -79,6 +80,10 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
 
     boolean enabled() {
         return firewall.enabled() && vpcNetworks.enabled() && !config.services().elbv2().mock();
+    }
+
+    static boolean needsBackendInterfaces(String type, List<String> groups) {
+        return "application".equals(type) || ("network".equals(type) && groups != null && !groups.isEmpty());
     }
 
     boolean frontendsEnabled() {
@@ -131,7 +136,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
 
     /** The owner persists ENI identities before starting their network processes. */
     synchronized void reconcile(LoadBalancer balancer, Runnable persist) {
-        if (!enabled() || !"application".equals(balancer.getType())) {
+        if (!enabled() || !needsBackendInterfaces(balancer.getType(), balancer.getSecurityGroups())) {
             return;
         }
         if (draining) {
@@ -196,7 +201,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                     attachment = prepare(balancer, account, region, arn, eni, groups);
                 } else {
                     register(account, region, eni, groups, attachment);
-                    if (frontendsEnabled()) {
+                    if ("application".equals(balancer.getType()) && frontendsEnabled()) {
                         frontends.reconcile(eni.getNetworkInterfaceId(), balancer);
                     }
                 }
@@ -204,6 +209,9 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
             }
             for (NetworkInterface obsolete : interfaces.values()) {
                 releaseInterface(balancer, obsolete.getNetworkInterfaceId(), persist);
+            }
+            if ("network".equals(balancer.getType()) && balancer.getVpcId() != null) {
+                probeVpcs.put(arn, balancer.getVpcId());
             }
             attachments.put(arn, List.copyOf(ready));
         } catch (RuntimeException failure) {
@@ -225,7 +233,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
             String controller = controllerAddress(namespace.transportAddress());
             Attachment attachment = new Attachment(eni.getNetworkInterfaceId(), namespace.helperId(),
                     namespace.transportAddress(), controller, namespace.transportIpv6Address());
-            if (frontendsEnabled()) {
+            if ("application".equals(balancer.getType()) && frontendsEnabled()) {
                 frontends.prepare(balancer, eni, attachment);
             }
             register(account, region, eni, groups, attachment);
@@ -242,7 +250,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                             "for i in $(seq 1 50); do ss -ltnH 'sport = :1080' | grep -q . && exit 0;"
                                     + " sleep 0.1; done; exit 1"}, 6)
                     .throwIfTimedOut(namespace.helperId()), "wait for ALB backend proxy");
-            if (frontendsEnabled()) {
+            if ("application".equals(balancer.getType()) && frontendsEnabled()) {
                 frontends.reconcile(eni.getNetworkInterfaceId());
             }
             return attachment;
@@ -286,6 +294,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
     }
 
     synchronized void release(LoadBalancer balancer, Runnable persist) {
+        probeVpcs.remove(balancer.getLoadBalancerArn());
         attachments.remove(balancer.getLoadBalancerArn());
         String account = AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId();
         RequestScopes.callAs(account, balancer.getRegion(), () -> {
@@ -417,6 +426,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
     @Override
     public synchronized void clear() {
         stopManagedContainers();
+        probeVpcs.clear();
         attachments.clear();
     }
 
@@ -430,12 +440,27 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                 || !AwsArnUtils.parse(loadBalancerArn).resource().startsWith(ElbResourceType.APPLICATION_LOAD_BALANCER.prefix())) {
             return BackendProxy.DIRECT;
         }
+        return backendProxy(loadBalancerArn);
+    }
+
+    private BackendProxy backendProxy(String loadBalancerArn) {
         List<Attachment> selected = attachments.get(loadBalancerArn);
         if (selected == null || selected.isEmpty()) {
             throw new IllegalStateException("ALB backend network is not ready");
         }
         Attachment attachment = selected.get(Math.floorMod(selection.getAndIncrement(), selected.size()));
         return new BackendProxy(attachment.transportAddress());
+    }
+
+    /** The SOCKS namespace dials from its allocated node ENI and enforces both endpoint policies. */
+    BackendProxy healthProbeProxy(TargetGroup group, String origin) {
+        AwsArnUtils.Arn node = AwsArnUtils.parse(origin);
+        AwsArnUtils.Arn target = AwsArnUtils.parse(group.getTargetGroupArn());
+        if (!node.accountId().equals(target.accountId()) || !node.region().equals(target.region())
+                || group.getVpcId() == null || !group.getVpcId().equals(probeVpcs.get(origin))) {
+            throw new IllegalStateException("Health probe and target group have different network owners");
+        }
+        return backendProxy(origin);
     }
 
     BackendProxy proxy(TargetGroup group) {
