@@ -73,7 +73,7 @@ error every SNS operation lists for a caller denied access, which SDKs raise as
 S3 object-event notifications require a topic policy allowing the S3 service principal
 (`s3.amazonaws.com`) `sns:Publish` when IAM enforcement is enabled. The bucket ARN and the bucket owner supply
 `aws:SourceArn` and `aws:SourceAccount`. A denied notification is logged without rejecting the object write.
-Notification configuration validation and its test event are unchanged.
+PutBucketNotificationConfiguration refuses a topic whose policy does not grant this, with S3's `InvalidArgument`, unless the request sets `x-amz-skip-destination-validation`.
 
 ## SMS sandbox and opt-out
 

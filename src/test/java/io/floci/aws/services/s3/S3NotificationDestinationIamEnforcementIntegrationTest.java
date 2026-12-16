@@ -49,6 +49,10 @@ class S3NotificationDestinationIamEnforcementIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String BUCKET_ACCOUNT = "000000000000";
     private static final String OTHER_ACCOUNT = "000000000002";
+    private static final String QUEUE_REFUSED =
+            "Permissions on the destination queue do not allow S3 to publish notifications from this bucket";
+    private static final String TOPIC_REFUSED =
+            "Permissions on the destination topic do not allow S3 to publish notifications from this bucket";
 
     @Inject SqsService sqsService;
     @InjectSpy SnsService snsService;
@@ -81,6 +85,9 @@ class S3NotificationDestinationIamEnforcementIntegrationTest {
         String otherQueueArn = queueArn(OTHER_ACCOUNT, otherQueueName);
         String ownQueueArn = queueArn(BUCKET_ACCOUNT, ownQueueName);
         try {
+            // Validation checks that each queue's policy lets S3 send from this bucket, as on AWS.
+            grantS3ToQueue(OTHER_ACCOUNT, otherQueueUrl, otherQueueArn);
+            grantS3ToQueue(BUCKET_ACCOUNT, ownQueueUrl, ownQueueArn);
             putNotification(otherQueueArn).statusCode(200);
             assertTrue(sqsService.receiveMessage(otherQueueUrl, 1, 0, 0, REGION).isEmpty());
             getNotification().body(containsString(otherQueueArn));
@@ -112,6 +119,9 @@ class S3NotificationDestinationIamEnforcementIntegrationTest {
         String otherTopicArn = createTopic(OTHER_ACCOUNT, otherTopicName);
         String ownTopicArn = createTopic(BUCKET_ACCOUNT, ownTopicName);
         try {
+            // Validation checks that each topic's policy lets S3 publish from this bucket, as on AWS.
+            grantS3ToTopic(OTHER_ACCOUNT, otherTopicArn);
+            grantS3ToTopic(BUCKET_ACCOUNT, ownTopicArn);
             assertTrue(snsService.topicExists(otherTopicArn, REGION));
             putTopicNotification(otherTopicArn).statusCode(200);
             verify(snsService, never()).publish(eq(otherTopicArn), isNull(), anyString(),
@@ -119,8 +129,9 @@ class S3NotificationDestinationIamEnforcementIntegrationTest {
             getNotification().body(containsString(otherTopicArn));
 
             String missingTopicArn = topicArn(OTHER_ACCOUNT, "notification-missing-" + UUID.randomUUID());
+            // AWS reports a topic that does not exist with the same text as one that refuses S3.
             putTopicNotification(missingTopicArn).statusCode(400)
-                    .body(containsString("The destination topic does not exist"));
+                    .body(containsString(TOPIC_REFUSED));
             getNotification().body(containsString(otherTopicArn))
                     .body(not(containsString(missingTopicArn)));
 
@@ -130,6 +141,60 @@ class S3NotificationDestinationIamEnforcementIntegrationTest {
         } finally {
             deleteTopic(BUCKET_ACCOUNT, ownTopicArn);
             deleteTopic(OTHER_ACCOUNT, otherTopicArn);
+        }
+    }
+
+    // As measured on AWS: a destination S3 cannot deliver to fails the whole
+    // PutBucketNotificationConfiguration with InvalidArgument, one ArgumentNameN/ArgumentValueN pair per failing
+    // destination, and the previous configuration stays; SkipDestinationValidation stores it unchecked.
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "principal", "sourceArn", "sourceAccount", "deny", "allow"})
+    void configurationIsRejectedUnlessEveryDestinationGrantsS3(String policyCase) {
+        String queueName = "validated-" + UUID.randomUUID().toString().substring(0, 8);
+        String topicName = "validated-" + UUID.randomUUID().toString().substring(0, 8);
+        String queueUrl = createQueue(BUCKET_ACCOUNT, queueName);
+        String queueArn = queueArn(BUCKET_ACCOUNT, queueName);
+        String topicArn = createTopic(BUCKET_ACCOUNT, topicName);
+        String grantedQueueName = "granted-" + UUID.randomUUID().toString().substring(0, 8);
+        String grantedQueueUrl = createQueue(BUCKET_ACCOUNT, grantedQueueName);
+        String grantedQueueArn = queueArn(BUCKET_ACCOUNT, grantedQueueName);
+        try {
+            grantS3ToQueue(BUCKET_ACCOUNT, grantedQueueUrl, grantedQueueArn);
+            putNotification(grantedQueueArn).statusCode(200);
+            if (!"none".equals(policyCase)) {
+                setQueuePolicy(BUCKET_ACCOUNT, queueUrl, casePolicy(policyCase, "sqs:SendMessage", queueArn));
+                setTopicPolicy(BUCKET_ACCOUNT, topicArn, casePolicy(policyCase, "sns:Publish", topicArn));
+            }
+            String xml = "<NotificationConfiguration>"
+                    + "<QueueConfiguration><Queue>" + grantedQueueArn + "</Queue><Event>s3:ObjectRemoved:*</Event>"
+                    + "</QueueConfiguration>"
+                    + "<QueueConfiguration><Queue>" + queueArn + "</Queue><Event>s3:ObjectCreated:Put</Event>"
+                    + "</QueueConfiguration>"
+                    + "<TopicConfiguration><Topic>" + topicArn + "</Topic><Event>s3:ObjectCreated:Copy</Event>"
+                    + "</TopicConfiguration></NotificationConfiguration>";
+
+            if ("allow".equals(policyCase)) {
+                putNotificationXml(xml, false).statusCode(200);
+                getNotification().body(containsString(queueArn)).body(containsString(topicArn));
+                return;
+            }
+            putNotificationXml(xml, false).statusCode(400)
+                    .body(containsString("<Code>InvalidArgument</Code>"))
+                    .body(containsString("<Message>Unable to validate the following destination configurations</Message>"))
+                    .body(containsString("<ArgumentName1>" + queueArn + "</ArgumentName1>"))
+                    .body(containsString("<ArgumentValue1>" + QUEUE_REFUSED + "</ArgumentValue1>"))
+                    .body(containsString("<ArgumentName2>" + topicArn + "</ArgumentName2>"))
+                    .body(containsString("<ArgumentValue2>" + TOPIC_REFUSED + "</ArgumentValue2>"))
+                    .body(not(containsString(grantedQueueArn + "</ArgumentName")));
+            getNotification().body(containsString(grantedQueueArn))
+                    .body(not(containsString(queueArn))).body(not(containsString(topicArn)));
+
+            putNotificationXml(xml, true).statusCode(200);
+            getNotification().body(containsString(queueArn)).body(containsString(topicArn));
+        } finally {
+            deleteQueue(BUCKET_ACCOUNT, queueUrl);
+            deleteQueue(BUCKET_ACCOUNT, grantedQueueUrl);
+            deleteTopic(BUCKET_ACCOUNT, topicArn);
         }
     }
 
@@ -154,7 +219,8 @@ class S3NotificationDestinationIamEnforcementIntegrationTest {
                         "Condition":{"ArnEquals":{"aws:SourceArn":"%s"}}}]}
                         """.formatted(queueArn, topic))));
                 sns.subscribe(request -> request.topicArn(topic).protocol("sqs").endpoint(queueArn));
-                putTopicNotification(topic).statusCode(200);
+                // Stored without destination validation, so the delivery-time check is the one exercised.
+                putTopicNotification(topic, true).statusCode(200);
                 if (!"missing".equals(policyCase)) {
                     String policy = casePolicy(policyCase, "sns:Publish", topic);
                     sns.setTopicAttributes(request -> request.topicArn(topic).attributeName("Policy")
@@ -197,7 +263,8 @@ class S3NotificationDestinationIamEnforcementIntegrationTest {
                     sqs.setQueueAttributes(request -> request.queueUrl(queueUrl)
                             .attributes(Map.of(QueueAttributeName.POLICY, policy)));
                 }
-                putNotification(queueArn).statusCode(200);
+                // Stored without destination validation, so the delivery-time check is the one exercised.
+                putNotification(queueArn, true).statusCode(200);
                 s3.putObject(request -> request.bucket(bucket).key("event"), RequestBody.fromString("event"));
                 assertEquals("event", s3.getObjectAsBytes(request -> request.bucket(bucket).key("event")).asUtf8String());
                 int delivered = sqs.receiveMessage(request -> request.queueUrl(queueUrl)).messages().size();
@@ -262,19 +329,57 @@ class S3NotificationDestinationIamEnforcementIntegrationTest {
     }
 
     private ValidatableResponse putNotification(String queueArn) {
+        return putNotification(queueArn, false);
+    }
+
+    private ValidatableResponse putNotification(String queueArn, boolean skipValidation) {
         String xml = "<NotificationConfiguration><QueueConfiguration><Queue>" + queueArn
                 + "</Queue><Event>s3:ObjectCreated:*</Event></QueueConfiguration></NotificationConfiguration>";
+        return putNotificationXml(xml, skipValidation);
+    }
+
+    private ValidatableResponse putNotificationXml(String xml, boolean skipValidation) {
         return given().header("Authorization", authorization(BUCKET_ACCOUNT, "s3"))
+                .header("x-amz-skip-destination-validation", Boolean.toString(skipValidation))
                 .contentType("application/xml").body(xml)
                 .when().put("/" + bucket + "?notification").then();
     }
 
+    /** The policy AWS documents for S3 event notifications: the S3 principal, for this bucket and its owner. */
+    private void grantS3ToQueue(String accountId, String queueUrl, String queueArn) {
+        setQueuePolicy(accountId, queueUrl,
+                s3Grant("sqs:SendMessage", queueArn, "s3.amazonaws.com", "arn:aws:s3:::" + bucket, BUCKET_ACCOUNT));
+    }
+
+    private static void setQueuePolicy(String accountId, String queueUrl, String policy) {
+        given().header("Authorization", authorization(accountId, "sqs"))
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "SetQueueAttributes").formParam("QueueUrl", queueUrl)
+                .formParam("Attribute.1.Name", "Policy").formParam("Attribute.1.Value", policy)
+                .when().post("/").then().statusCode(200);
+    }
+
+    private void grantS3ToTopic(String accountId, String topicArn) {
+        setTopicPolicy(accountId, topicArn,
+                s3Grant("sns:Publish", topicArn, "s3.amazonaws.com", "arn:aws:s3:::" + bucket, BUCKET_ACCOUNT));
+    }
+
+    private static void setTopicPolicy(String accountId, String topicArn, String policy) {
+        given().header("Authorization", authorization(accountId, "sns"))
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "SetTopicAttributes").formParam("TopicArn", topicArn)
+                .formParam("AttributeName", "Policy").formParam("AttributeValue", policy)
+                .when().post("/").then().statusCode(200);
+    }
+
     private ValidatableResponse putTopicNotification(String topicArn) {
+        return putTopicNotification(topicArn, false);
+    }
+
+    private ValidatableResponse putTopicNotification(String topicArn, boolean skipValidation) {
         String xml = "<NotificationConfiguration><TopicConfiguration><Topic>" + topicArn
                 + "</Topic><Event>s3:ObjectCreated:*</Event></TopicConfiguration></NotificationConfiguration>";
-        return given().header("Authorization", authorization(BUCKET_ACCOUNT, "s3"))
-                .contentType("application/xml").body(xml)
-                .when().put("/" + bucket + "?notification").then();
+        return putNotificationXml(xml, skipValidation);
     }
 
     private ValidatableResponse getNotification() {
