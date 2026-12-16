@@ -67,10 +67,12 @@ public class Ec2VpcCidrBlockCfnProvisioner implements CfnResourceProvisioner {
                     : ec2.associateVpcCidrBlock(ctx.region(), vpcId, cidr).getAssociationId();
         }
         r.setPhysicalId(id);
-        // Fn::GetAtt IpSource and Ipv6AddressAttribute: an Amazon-provided block is public space, a secondary IPv4
-        // block is private.
-        r.getAttributes().put("IpSource", amazonIpv6 ? "amazon" : "none");
-        r.getAttributes().put("Ipv6AddressAttribute", amazonIpv6 ? "public" : "private");
+        // Fn::GetAtt IpSource and Ipv6AddressAttribute describe IPv6 space ("amazon" and "public" for an Amazon-provided
+        // block); the public reference defines neither for a secondary IPv4 block, so none is published for it.
+        if (amazonIpv6) {
+            r.getAttributes().put("IpSource", "amazon");
+            r.getAttributes().put("Ipv6AddressAttribute", "public");
+        }
         publishToVpc(props, vpcId, ctx);
         ReplacementCleanup.record(r, ctx, attributesBefore);
     }

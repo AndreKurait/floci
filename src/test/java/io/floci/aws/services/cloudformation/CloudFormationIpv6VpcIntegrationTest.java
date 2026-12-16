@@ -43,6 +43,7 @@ class CloudFormationIpv6VpcIntegrationTest {
                 assertEquals("one", described.tags().stream().filter(tag -> tag.key().equals("marker"))
                         .findFirst().orElseThrow().value());
 
+                assertEquals("amazon", out.get("Ipv6Source"));
                 assertTrue(out.get("VpcIpv6").contains("/56"), "the VPC reports the associated block: " + out.get("VpcIpv6"));
                 Subnet subnet = ec2.describeSubnets(request -> request.subnetIds(out.get("SubnetId"))).subnets().get(0);
                 assertEquals(1, subnet.ipv6CidrBlockAssociationSet().size(), subnet.toString());
@@ -50,7 +51,6 @@ class CloudFormationIpv6VpcIntegrationTest {
                 assertTrue(subnet.assignIpv6AddressOnCreation());
 
                 String ipv6Subnet = subnet.ipv6CidrBlockAssociationSet().get(0).ipv6CidrBlock();
-                assertEquals("none", out.get("SecondarySource"));
                 CfnStackWaits.updateStack(cfn, stack, template("two"), "UPDATE_COMPLETE");
                 Map<String, String> after = CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_COMPLETE").outputs().stream()
                         .collect(Collectors.toMap(Output::outputKey, Output::outputValue));
@@ -67,6 +67,11 @@ class CloudFormationIpv6VpcIntegrationTest {
                         request.egressOnlyInternetGatewayIds(eigw)).egressOnlyInternetGateways().get(0).tags().stream()
                         .filter(tag -> tag.key().equals("marker")).findFirst().orElseThrow().value(),
                         "a tag change updates the gateway in place");
+
+                // AWS removes a subnet's IPv6 block in place; Floci cannot, so the update is refused and rolled back.
+                CfnStackWaits.updateStack(cfn, stack, template("two", false), "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals(1, ec2.describeSubnets(request -> request.subnetIds(after.get("SubnetId"))).subnets().get(0)
+                        .ipv6CidrBlockAssociationSet().size());
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
             }
@@ -76,6 +81,15 @@ class CloudFormationIpv6VpcIntegrationTest {
     }
 
     private static String template(String marker) {
+        return template(marker, true);
+    }
+
+    private static String template(String marker, boolean subnetIpv6) {
+        String subnetIpv6Properties = subnetIpv6 ? """
+                      ,"AssignIpv6AddressOnCreation":true,
+                      "Ipv6CidrBlock":{"Fn::Select":[0,{"Fn::Cidr":[
+                        {"Fn::Select":[0,{"Fn::GetAtt":["Vpc","Ipv6CidrBlocks"]}]},4,"64"]}]}
+                      """ : "";
         String secondary = marker.equals("one") ? "10.21.0.0/16" : "10.22.0.0/16";
         return """
                 {
@@ -86,9 +100,7 @@ class CloudFormationIpv6VpcIntegrationTest {
                     "Secondary":{"Type":"AWS::EC2::VPCCidrBlock","Properties":{
                       "VpcId":{"Ref":"Vpc"},"CidrBlock":"%s"}},
                     "Subnet":{"Type":"AWS::EC2::Subnet","DependsOn":"Ipv6","Properties":{
-                      "VpcId":{"Ref":"Vpc"},"CidrBlock":"10.20.1.0/24","AssignIpv6AddressOnCreation":true,
-                      "Ipv6CidrBlock":{"Fn::Select":[0,{"Fn::Cidr":[
-                        {"Fn::Select":[0,{"Fn::GetAtt":["Vpc","Ipv6CidrBlocks"]}]},4,"64"]}]}}},
+                      "VpcId":{"Ref":"Vpc"},"CidrBlock":"10.20.1.0/24"%s}},
                     "Eigw":{"Type":"AWS::EC2::EgressOnlyInternetGateway","Properties":{
                       "VpcId":{"Ref":"Vpc"},"Tags":[{"Key":"marker","Value":"%s"}]}},
                     "Table":{"Type":"AWS::EC2::RouteTable","Properties":{"VpcId":{"Ref":"Vpc"}}},
@@ -100,12 +112,12 @@ class CloudFormationIpv6VpcIntegrationTest {
                     "VpcIpv6":{"Value":{"Fn::GetAtt":["Vpc","Ipv6CidrBlocks"]}},
                     "SubnetId":{"Value":{"Ref":"Subnet"}},
                     "SecondaryRef":{"Value":{"Ref":"Secondary"}},
-                    "SecondarySource":{"Value":{"Fn::GetAtt":["Secondary","IpSource"]}},
+                    "Ipv6Source":{"Value":{"Fn::GetAtt":["Ipv6","IpSource"]}},
                     "SubnetIpv6":{"Value":{"Fn::Select":[0,{"Fn::GetAtt":["Subnet","Ipv6CidrBlocks"]}]}},
                     "EigwRef":{"Value":{"Ref":"Eigw"}},
                     "EigwId":{"Value":{"Fn::GetAtt":["Eigw","Id"]}}
                   }
                 }
-                """.formatted(secondary, marker);
+                """.formatted(secondary, subnetIpv6Properties, marker);
     }
 }
