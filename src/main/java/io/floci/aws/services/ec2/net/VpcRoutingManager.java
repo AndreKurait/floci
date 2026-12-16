@@ -1209,7 +1209,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             create.withIpam(new Network.Ipam().withConfig(new Network.Ipam.Config().withSubnet(subnet)));
         }
         String id = create.exec().getId();
-        LOG.infov("Created the public transport network {0} on {1}", name, subnet == null ? "Docker's range" : subnet);
+        // Docker chose the range when none was asked for, so name the one it assigned.
+        List<String> assigned = subnet != null ? List.of(subnet)
+                : ipamSubnets(docker.inspectNetworkCmd().withNetworkId(id).exec());
+        LOG.infov("Created the public transport network {0} on {1}", name, assigned);
         return id;
     }
 
