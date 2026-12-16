@@ -7,8 +7,10 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.acmpca.AcmPcaClient;
 import software.amazon.awssdk.services.acmpca.model.AcmPcaException;
+import software.amazon.awssdk.services.acmpca.model.Permission;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,11 +30,11 @@ class CloudFormationAcmPcaPermissionIntegrationTest {
             String authority = pca.listCertificateAuthorities().certificateAuthorities().get(0)
                     .arn();
             try {
-                var permissions = pca.listPermissions(request -> request.certificateAuthorityArn(authority))
+                List<Permission> permissions = pca.listPermissions(request -> request.certificateAuthorityArn(authority))
                         .permissions();
                 assertEquals(1, permissions.size());
                 assertEquals("acm.amazonaws.com", permissions.get(0).principal());
-                assertEquals(java.util.List.of("GetCertificate", "IssueCertificate", "ListPermissions"),
+                assertEquals(List.of("GetCertificate", "IssueCertificate", "ListPermissions"),
                         permissions.get(0).actionsAsStrings());
                 assertEquals(ACCOUNT, permissions.get(0).sourceAccount());
                 AcmPcaException duplicate = assertThrows(AcmPcaException.class, () -> pca.createPermission(request ->

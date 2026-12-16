@@ -123,7 +123,7 @@ class AcmPcaServiceTest {
         grant.putArray("Actions").add("IssueCertificate").add("GetCertificate").add("ListPermissions");
         service.createPermission(grant, REGION);
 
-        var listed = service.listPermissions(arn(ca), REGION).path("Permissions");
+        JsonNode listed = service.listPermissions(arn(ca), REGION).path("Permissions");
         assertEquals(1, listed.size());
         assertEquals("acm.amazonaws.com", listed.get(0).path("Principal").asText());
         assertEquals(ACCOUNT, listed.get(0).path("SourceAccount").asText());

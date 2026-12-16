@@ -628,7 +628,7 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
     private static final Set<String> PERMISSION_ACTIONS = Set.of("IssueCertificate", "GetCertificate",
             "ListPermissions", "CreateCertificateAuthorityAssociation", "DescribeCertificateAuthority",
             "GetCertificateAuthorityCertificate", "DeleteCertificateAuthorityAssociation");
-    private static final String ACM_PRINCIPAL = "acm.amazonaws.com";
+    private static final String ACM_PRINCIPAL = "acm.amazonaws.com"; // partition-literal: the only principal CreatePermission accepts, in every partition
 
     /** Grants the ACM service principal actions on an authority; one permission per principal and source account. */
     public synchronized ObjectNode createPermission(JsonNode request, String region) {
