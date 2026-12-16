@@ -283,6 +283,25 @@ class VpcPublicInstanceRecoveryTest {
         verify(connect, times(1)).exec();
     }
 
+    @Test
+    void whenBothReservedRangesAreTakenDockerChoosesAndTheAssignedRangeIsInspected() {
+        String name = ContainerStorageHelper.resourceName(config, "vpc-public-transport", null, "network");
+        when(docker.inspectNetworkCmd().withNetworkId(name).exec()).thenThrow(new NotFoundException("absent"));
+        CreateNetworkCmd create = mock(CreateNetworkCmd.class, RETURNS_SELF);
+        CreateNetworkResponse created = mock(CreateNetworkResponse.class);
+        when(created.getId()).thenReturn(TRANSPORT);
+        when(create.exec()).thenThrow(new DockerException("Pool overlaps with other one on this address space", 403))
+                .thenThrow(new DockerException("Pool overlaps with other one on this address space", 403))
+                .thenReturn(created);
+        when(docker.createNetworkCmd()).thenReturn(create);
+
+        manager.attachPublicInstance(identity, "helper", PUBLIC_IP);
+
+        verify(create, times(3)).exec();
+        verify(create, times(2)).withIpam(any());
+        verify(docker.inspectNetworkCmd(), atLeastOnce()).withNetworkId(TRANSPORT);
+    }
+
     private static ContainerNetwork attachment(String id, String address) {
         return JSON.convertValue(Map.of("NetworkID", id, "IPAddress", address), ContainerNetwork.class);
     }
