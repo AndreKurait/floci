@@ -115,6 +115,34 @@ class AcmPcaServiceTest {
     }
 
     @Test
+    void permissionsAreGrantedListedAndRevokedPerPrincipalAndSourceAccount() {
+        AdjustableClock clock = new AdjustableClock();
+        AcmPcaService service = service(new InMemoryStorage<>(), clock);
+        String ca = create(service, null);
+        ObjectNode grant = arn(ca).put("Principal", "acm.amazonaws.com").put("SourceAccount", ACCOUNT);
+        grant.putArray("Actions").add("IssueCertificate").add("GetCertificate").add("ListPermissions");
+        service.createPermission(grant, REGION);
+
+        var listed = service.listPermissions(arn(ca), REGION).path("Permissions");
+        assertEquals(1, listed.size());
+        assertEquals("acm.amazonaws.com", listed.get(0).path("Principal").asText());
+        assertEquals(ACCOUNT, listed.get(0).path("SourceAccount").asText());
+        assertEquals("GetCertificate", listed.get(0).path("Actions").get(0).asText());
+
+        error("PermissionAlreadyExistsException", () -> service.createPermission(grant, REGION));
+        error("InvalidArgsException", () -> service.createPermission(
+                grant.deepCopy().put("Principal", "other.amazonaws.com"), REGION));
+        ObjectNode noActions = grant.deepCopy().put("SourceAccount", "111122223333");
+        noActions.putArray("Actions");
+        error("InvalidArgsException", () -> service.createPermission(noActions, REGION));
+
+        service.deletePermission(arn(ca).put("Principal", "acm.amazonaws.com").put("SourceAccount", ACCOUNT), REGION);
+        assertEquals(0, service.listPermissions(arn(ca), REGION).path("Permissions").size());
+        error("ResourceNotFoundException", () -> service.deletePermission(
+                arn(ca).put("Principal", "acm.amazonaws.com").put("SourceAccount", ACCOUNT), REGION));
+    }
+
+    @Test
     void absoluteValidityReplayRetainsCertificateUntilTokenExpires() {
         AdjustableClock clock = new AdjustableClock();
         InMemoryStorage<String, CertificateAuthority> store = new InMemoryStorage<>();

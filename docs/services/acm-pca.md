@@ -127,6 +127,9 @@ or a production certificate authority.
 | `TagCertificateAuthority` | - |
 | `UntagCertificateAuthority` | - |
 | `ListTags` | - |
+| `CreatePermission` | Grants `acm.amazonaws.com` actions on an authority; one permission per principal and source account |
+| `ListPermissions` | - |
+| `DeletePermission` | - |
 <!-- floci:actions:end -->
 
 ## CloudFormation
@@ -136,7 +139,11 @@ or a production certificate authority.
 `Fn::GetAtt` `Arn` return its ARN, and `Fn::GetAtt` `CertificateSigningRequest` its
 CSR. `Tags` and `RevocationConfiguration` update in place; a change to any other
 property replaces the authority. Deleting the resource disables an `ACTIVE`
-authority, then deletes it. `AWS::ACMPCA::Certificate` and
+authority, then deletes it. `AWS::ACMPCA::Permission` grants the ACM service principal
+actions on an authority through `CreatePermission`; every property is create-only, so a
+change replaces the permission. A permission is recorded and listed but nothing consults it: Floci's certificate
+renewal is not gated by it, and `ListPermissions` accepts `MaxResults` and `NextToken` without paging. Deleting
+an authority for good removes its permissions. `AWS::ACMPCA::Certificate` and
 `AWS::ACMPCA::CertificateAuthorityActivation` are not provisioned: activate the
 authority with the API calls above.
 
