@@ -90,6 +90,26 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, String> recoverMissingAttributes(StackResource resource, String region, String accountId) {
+        if (!SUBNET.equals(resource.getResourceType())
+                || resource.getAttributes().containsKey("AvailabilityZoneId")) {
+            return Map.of();
+        }
+        Subnet subnet = findSubnet(resource.getPhysicalId(), region);
+        if (subnet == null || !Objects.equals(resource.getPhysicalId(), subnet.getSubnetId())
+                || !region.equals(subnet.getRegion()) || !accountId.equals(subnet.getOwnerId())) {
+            throw new AwsException("ValidationError", "Cannot recover subnet attributes for "
+                    + resource.getLogicalId() + " from its physical resource", 400);
+        }
+        String zoneId = subnet.getAvailabilityZoneId();
+        if (zoneId == null || zoneId.isBlank()) {
+            throw new AwsException("ValidationError", "Subnet " + resource.getLogicalId()
+                    + " has no availability zone ID", 400);
+        }
+        return Map.of("AvailabilityZoneId", zoneId);
+    }
+
+    @Override
     public Map<String, Set<String>> integerAttributes() {
         return Map.of(PREFIX_LIST, Set.of("Version"));
     }

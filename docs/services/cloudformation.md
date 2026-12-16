@@ -1182,6 +1182,13 @@ writable property is neither read nor listed, and when a listed property has sta
 closing a gap deletes its row. A new type needs a row in that file: `make cfn-schema-surface-sync`
 regenerates it from AWS's published schemas, and `cfn-schema-drift.yml` compares it weekly.
 
+On an update, an unchanged `AWS::EC2::Subnet` stored without `AvailabilityZoneId`
+recovers that attribute from its existing EC2 subnet before resolving outputs and exports.
+The read checks the physical subnet identity, region and account. Missing or mismatched
+subnets fail the update without creating a replacement. Recovered metadata is persisted
+only when the update commits; a failed update retains the previous stored attributes.
+This does not migrate a subnet to another zone or support downgrading its stored attributes.
+
 A property the previous template declared and the new template drops is cleared on `UpdateStack`,
 goes back to its create default, or is kept, on the AppSync resources, the EC2 networking types
 (`Subnet`, `InternetGateway`, `RouteTable`, `NatGateway`, `EIP`, `PrefixList`), an

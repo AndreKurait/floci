@@ -187,6 +187,59 @@ class Ec2NetworkCfnProvisionerTest {
     }
 
     @Test
+    void recoversOnlyMissingZoneIdFromOwnedSubnetWithoutMutation() {
+        StackResource resource = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("VpcId", VPC_ID));
+        Subnet subnet = subnet();
+        subnet.setOwnerId("000000000000");
+        subnet.setRegion(REGION);
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(subnet));
+
+        assertEquals(Map.of("AvailabilityZoneId", "use1-az1"),
+                provisioner.recoverMissingAttributes(resource, REGION, "000000000000"));
+
+        assertEquals(Map.of("VpcId", VPC_ID), resource.getAttributes());
+        assertEquals(SUBNET_ID, resource.getPhysicalId());
+        verify(ec2).describeSubnets(REGION, List.of(SUBNET_ID), Map.of());
+        Mockito.verifyNoMoreInteractions(ec2);
+    }
+
+    @Test
+    void modernSubnetAndOtherTypesNeedNoAttributeRecoveryRead() {
+        StackResource modern = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID,
+                Map.of("AvailabilityZoneId", "use1-az1"));
+        assertEquals(Map.of(), provisioner.recoverMissingAttributes(modern, REGION, "000000000000"));
+        assertEquals(Map.of(), provisioner.recoverMissingAttributes(
+                prior("AWS::EC2::RouteTable", "Routes", RTB_ID, Map.of()), REGION, "000000000000"));
+        Mockito.verifyNoInteractions(ec2);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"missing", "owner", "region", "identity", "zone"})
+    void attributeRecoveryRejectsMissingOrMismatchedPhysicalSubnet(String mismatch) {
+        StackResource resource = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("VpcId", VPC_ID));
+        Subnet subnet = subnet();
+        subnet.setOwnerId("owner".equals(mismatch) ? "111111111111" : "000000000000");
+        subnet.setRegion("region".equals(mismatch) ? "us-west-2" : REGION);
+        if ("identity".equals(mismatch)) {
+            subnet.setSubnetId("subnet-other");
+        }
+        if ("zone".equals(mismatch)) {
+            subnet.setAvailabilityZone(null);
+            subnet.setAvailabilityZoneId(null);
+        }
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of()))
+                .thenReturn("missing".equals(mismatch) ? List.of() : List.of(subnet));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.recoverMissingAttributes(resource, REGION, "000000000000"));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        assertEquals(Map.of("VpcId", VPC_ID), resource.getAttributes());
+        verify(ec2).describeSubnets(REGION, List.of(SUBNET_ID), Map.of());
+        Mockito.verifyNoMoreInteractions(ec2);
+    }
+
+    @Test
     void subnetWithoutMapPublicIpOnLaunchLeavesTheAttributeAlone() {
         when(ec2.createSubnet(eq(REGION), eq(VPC_ID), eq("10.0.1.0/24"), isNull(), isNull())).thenReturn(subnet());
 
