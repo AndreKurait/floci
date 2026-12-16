@@ -386,6 +386,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // constructors, which then admit every endpoint as before.
     @Inject
     jakarta.enterprise.inject.Instance<Ec2PrivateLinkService> privateLinkServices;
+
     private final StorageBackend<String, Host> hosts;
     private final StorageBackend<String, EgressOnlyInternetGateway> egressOnlyInternetGateways;
     // Serialises a launch onto a host against ModifyHosts/ReleaseHosts, so a host cannot be
@@ -9737,6 +9738,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             vpcEndpoints.put(key(region, endpoint.getVpcEndpointId()), endpoint);
         }
+        try {
+            syncPrivateLink(callerAccountId(), endpoint);
+        } catch (RuntimeException failure) {
+            deleteVpcEndpoints(region, List.of(endpoint.getVpcEndpointId()));
+            throw failure;
+        }
         notifyGatewayEndpointChanged(endpoint);
         return endpoint;
     }
@@ -9745,6 +9752,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * A Gateway endpoint is a route-table target, and an Interface endpoint with a private DNS name opens a
      * destination to its whole VPC, so their lifecycle changes native packet routes.
      */
+    /** Rebuild protected endpoints after their provider load balancers and listeners have been restored. */
+    public void restorePrivateLinkFrontends() {
+        if (vpcEndpoints instanceof AccountAwareStorageBackend<VpcEndpoint> accounts) {
+            for (var entry : accounts.scanAllAccountEntries(key -> true)) {
+                syncPrivateLink(entry.accountId(), entry.value());
+            }
+        }
+    }
+
+    private void syncPrivateLink(String account, VpcEndpoint endpoint) {
+        if (privateLinkServices != null && privateLinkServices.isResolvable()
+                && "Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())
+                && endpoint.getServiceName().contains("vpce-svc-")) {
+            var networks = jakarta.enterprise.inject.spi.CDI.current().select(
+                    io.floci.aws.services.elbv2.ElbV2VpcNetworkManager.class);
+            if (networks.isResolvable()) {
+                RequestScopes.runAs(account, endpoint.getRegion(), () ->
+                        networks.get().reconcilePrivateLink(account, endpoint, privateLinkServices.get()));
+            }
+        }
+    }
+
     private void notifyGatewayEndpointChanged(VpcEndpoint endpoint) {
         if (routesPackets(endpoint)) {
             notifyPacketTopologyChanged();
@@ -9822,6 +9851,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         policyDocument, resetPolicy, privateDnsEnabled, subnetConfigurations, ipAddressType);
             }
         }
+        syncPrivateLink(callerAccountId(), modified);
         notifyGatewayEndpointChanged(modified);
         return modified;
     }
@@ -9974,6 +10004,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 synchronized (lockFor(key(region, endpointId))) {
                     VpcEndpoint endpoint = getRequiredVpcEndpoint(region, endpointId);
                     endpoint.setState("deleted");
+                    syncPrivateLink(callerAccountId(), endpoint);
                     vpcEndpoints.delete(key(region, endpointId));
                     removeTags(region, endpointId);
                     deleted.add(endpoint);
@@ -10031,6 +10062,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     vpcEndpoints.put(key(region, endpointId), endpoint);
                 }
             }
+            syncPrivateLink(accountId, endpoint);
             return Optional.of(endpoint);
         }
     }

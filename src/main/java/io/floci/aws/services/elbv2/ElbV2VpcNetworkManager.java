@@ -293,6 +293,52 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                 attachment.helperId(), prefixLists);
     }
 
+    private final PrivateLinkFrontends privateLinks = new PrivateLinkFrontends(this);
+
+    public void reconcilePrivateLink(String account, io.floci.aws.services.ec2.model.VpcEndpoint endpoint,
+                                     io.floci.aws.services.ec2.Ec2PrivateLinkService services) {
+        privateLinks.reconcile(account, endpoint, ec2, services);
+    }
+
+    java.util.Optional<io.floci.aws.core.common.dns.DnsAnswer> privateLinkDns(String name, String zone,
+                                                                              int type, ClientVpc owner) {
+        return privateLinks.resolveAliasTargetInVpc(name, zone, type, owner);
+    }
+
+    void attachPrivateLink(String account, String region, String balancer, NetworkInterface eni,
+                           List<String> groups) {
+        String id = eni.getNetworkInterfaceId();
+        // Match the exact endpoint, provider and resource namespace when recovering after a killed parent.
+        removeSavedHelpers(balancer, id, account);
+        SecurityGroupFirewallManager.Namespace namespace = firewall.createNamespace("elbv2", "vpce-" + id,
+                account, region, config.services().dockerNetwork(), Map.of(),
+                Map.of(ENI_LABEL, id, BALANCER_LABEL, balancer));
+        try {
+            if (vpcNetworks.attach(account, region, eni.getVpcId(), eni.getSubnetId(), namespace.helperId(),
+                    eni.getPrivateIpAddress()).isEmpty()) {
+                throw new IllegalStateException("PrivateLink interface failed to attach to its consumer subnet");
+            }
+            String controller = controllerAddress(namespace.transportAddress());
+            Attachment attachment = new Attachment(id, namespace.helperId(), namespace.transportAddress(), controller, namespace.transportIpv6Address());
+            frontends.preparePrivateLink(account, region, eni.getVpcId(), balancer, eni, attachment);
+            register(account, region, eni, groups, attachment);
+            frontends.reconcile(id);
+        } catch (RuntimeException failure) {
+            try {
+                detachPrivateLink(id);
+                lifecycle.removeIfExistsStrict(namespace.helperId());
+            } catch (RuntimeException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
+    }
+
+    void detachPrivateLink(String eni) {
+        retireFrontend(eni);
+        firewall.unregister(eni);
+    }
+
     synchronized void release(LoadBalancer balancer, Runnable persist) {
         probeVpcs.remove(balancer.getLoadBalancerArn());
         attachments.remove(balancer.getLoadBalancerArn());
@@ -322,6 +368,10 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
     }
 
     private void removeSavedHelpers(String arn, String eniId) {
+        removeSavedHelpers(arn, eniId, AwsArnUtils.parse(arn).accountId());
+    }
+
+    private void removeSavedHelpers(String arn, String eniId, String account) {
         Map<String, String> labels = Map.of(ContainerStorageHelper.OWNER_LABEL,
                 ContainerStorageHelper.ownerIdentity(config), ContainerStorageHelper.SERVICE_LABEL, "elbv2",
                 ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true", BALANCER_LABEL, arn, ENI_LABEL, eniId);
@@ -330,7 +380,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
             lifecycle.removeIfExistsStrict(helper.getId());
         }
         if (frontends != null) {
-            frontends.releaseRoute(AwsArnUtils.parse(arn).accountId(), AwsArnUtils.parse(arn).region(), eniId);
+            frontends.releaseRoute(account, AwsArnUtils.parse(arn).region(), eniId);
         }
     }
 
@@ -425,6 +475,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
 
     @Override
     public synchronized void clear() {
+        privateLinks.clear();
         stopManagedContainers();
         probeVpcs.clear();
         attachments.clear();
@@ -443,7 +494,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         return backendProxy(loadBalancerArn);
     }
 
-    private BackendProxy backendProxy(String loadBalancerArn) {
+    BackendProxy backendProxy(String loadBalancerArn) {
         List<Attachment> selected = attachments.get(loadBalancerArn);
         if (selected == null || selected.isEmpty()) {
             throw new IllegalStateException("ALB backend network is not ready");

@@ -77,6 +77,14 @@ public class ElbV2FrontendManager {
         dnsNodes = List.copyOf(nodes.values());
     }
 
+    synchronized void preparePrivateLink(String account, String region, String vpc, String balancer,
+                                         NetworkInterface eni, Attachment attachment) {
+        Node node = new Node(account, region, vpc, balancer, attachment, eni.getPrivateIpAddress(), false);
+        if (nodes.putIfAbsent(eni.getNetworkInterfaceId(), node) != null) {
+            throw new IllegalStateException("PrivateLink interface already has a frontend");
+        }
+    }
+
     synchronized void reconcile(String eni) {
         Node node = nodes.get(eni);
         if (node != null) {
@@ -224,7 +232,7 @@ public class ElbV2FrontendManager {
                     BooleanSupplier current = () -> node.ready && target.current().getAsBoolean();
                     for (String address : node.addresses()) {
                         admitted.put(new Destination(address, entry.getKey()),
-                                new Backend(target.port(), target.tls(), current));
+                                new Backend(target.port(), target.tls(), current, target.stream()));
                     }
                 }
                 if (complete) {

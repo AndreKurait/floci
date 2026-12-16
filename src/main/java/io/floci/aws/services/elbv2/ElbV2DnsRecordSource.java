@@ -55,6 +55,13 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
 
     @Override
     public Optional<DnsAnswer> resolve(String name, int type, ClientVpc origin) {
+        if (networks != null) {
+            Optional<DnsAnswer> endpoint = networks.privateLinkDns(name, null, type, origin);
+            if (endpoint.isPresent()) {
+                return endpoint;
+            }
+        }
+
         if (networks == null || !networks.frontendsEnabled()) {
             return Optional.empty();
         }
@@ -88,6 +95,12 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
 
     @Override
     public Optional<DnsAnswer> resolveAuthoritative(String name, int type, String listenerAddress, ClientVpc origin) {
+        if (networks != null) {
+            var endpoint = networks.privateLinkDns(name, null, type, origin);
+            if (endpoint.isPresent()) {
+                return endpoint;
+            }
+        }
         Supplier<Optional<String>> address = () -> Optional.ofNullable(listenerAddress).filter(value -> !value.isBlank());
         if (networks != null && networks.frontendsEnabled()) {
             List<LoadBalancer> matches = service.findByDnsName(name);
@@ -160,6 +173,13 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
 
     @Override
     public Optional<DnsAnswer> resolveAliasTargetInVpc(String name, String hostedZoneId, int type, ClientVpc origin) {
+        if (networks != null) {
+            Optional<DnsAnswer> endpoint = networks.privateLinkDns(name, hostedZoneId, type, origin);
+            if (endpoint.isPresent()) {
+                return endpoint;
+            }
+        }
+
         return resolveOwnedAlias(name, hostedZoneId, type,
                 () -> dns == null ? Optional.empty() : dns.getServerIp(), origin, false);
     }

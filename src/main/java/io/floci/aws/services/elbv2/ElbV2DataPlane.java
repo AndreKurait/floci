@@ -173,7 +173,7 @@ public class ElbV2DataPlane {
     private final Map<String, OwnedListener> ownedListeners = new ConcurrentHashMap<>();
     private volatile boolean stopping;
 
-    private record OwnedListener(int port, boolean secure, HttpServer server, ReloadingKeyManager keyManager) {}
+    private record OwnedListener(int port, boolean secure, Runnable close, ReloadingKeyManager keyManager) {}
 
     private static final class PortState {
         private int depth;
@@ -469,6 +469,7 @@ public class ElbV2DataPlane {
         if (prepared.tcp()) {
             closeOwnedListener(arn);
         }
+        ensureOwnedListener(arn, prepared);
         if (conflictsWithServedListener(prepared.port(), prepared.tcp(), arn)) {
             LOG.warnv("ELBv2 listener {0} on port {1} is registered but serves no traffic: a TCP listener "
                     + "needs a dedicated local port and another TCP listener already serves it. It takes over "
@@ -479,7 +480,6 @@ public class ElbV2DataPlane {
                 prepared.port(), ignored -> new ConcurrentHashMap<>());
         warnOnSharedPort(prepared, peers);
         addHostBindings(arn, prepared);
-        ensureOwnedListener(arn, prepared);
         promoteParkedListeners(prepared.port());
         if (expected != null && expected.port() == prepared.port()
                 && (expected.secure() != prepared.secure() || expected.tcp() != prepared.tcp())) {
@@ -755,9 +755,14 @@ public class ElbV2DataPlane {
         return ElbV2ProxyHandler.create(proxyConfig, vertx, handler);
     }
 
+    private static boolean supportsOwnedListener(ListenerBinding binding) {
+        String resource = AwsArnUtils.parse(binding.loadBalancerArn()).resource();
+        return resource.startsWith(ElbResourceType.APPLICATION_LOAD_BALANCER.prefix())
+                || resource.startsWith(ElbResourceType.NETWORK_LOAD_BALANCER.prefix());
+    }
+
     private void ensureOwnedListener(String arn, ListenerBinding binding) {
-        if (stopping || vpcNetworks == null || !vpcNetworks.frontendsEnabled() || binding.tcp()
-                || !AwsArnUtils.parse(binding.loadBalancerArn()).resource().startsWith(ElbResourceType.APPLICATION_LOAD_BALANCER.prefix())) {
+        if (stopping || vpcNetworks == null || !vpcNetworks.frontendsEnabled() || !supportsOwnedListener(binding)) {
             return;
         }
         if (binding.port() == ElbV2VpcNetworkManager.PROXY_PORT) {
@@ -775,6 +780,10 @@ public class ElbV2DataPlane {
             return;
         }
         closeOwnedListener(arn);
+        if (AwsArnUtils.parse(binding.loadBalancerArn()).resource().startsWith(ElbResourceType.NETWORK_LOAD_BALANCER.prefix())) {
+            startOwnedNetworkStream(arn, binding);
+            return;
+        }
         HttpServerOptions options = new HttpServerOptions()
                 .setHost("127.0.0.1").setPort(0).setUseProxyProtocol(true)
                 .setMaxHeaderSize(MAX_REQUEST_HEADER_SIZE).setMaxInitialLineLength(MAX_REQUEST_LINE_LENGTH);
@@ -786,7 +795,7 @@ public class ElbV2DataPlane {
                     .setKeyCertOptions(KeyCertOptions.wrap(keyManager));
         }
         HttpServer server = vertx.createHttpServer(options);
-        OwnedListener selected = new OwnedListener(binding.port(), binding.secure(), server, keyManager);
+        OwnedListener selected = new OwnedListener(binding.port(), binding.secure(), server::close, keyManager);
         ownedListeners.put(arn, selected);
         // This path already carries the protected helper's kernel-observed client tuple.
         // Forwarded headers cannot select another listener or replace that socket identity.
@@ -803,9 +812,39 @@ public class ElbV2DataPlane {
                 .onFailure(failure -> ownedListenerFailed(arn, selected, failure));
     }
 
+    private void startOwnedNetworkStream(String arn, ListenerBinding binding) {
+        NetServerOptions options = new NetServerOptions().setHost("127.0.0.1").setPort(0)
+                .setUseProxyProtocol(true).setTcpKeepAlive(true);
+        if (binding.secure()) {
+            options.setSsl(true).setKeyCertOptions(tlsKeyCertOptions(binding.port(), List.of(binding)));
+        }
+        NetServer server = vertx.createNetServer(options);
+        OwnedListener selected = new OwnedListener(binding.port(), binding.secure(), server::close, null);
+        ownedListeners.put(arn, selected);
+        server.connectHandler(socket -> {
+            socket.pause();
+            PortState state = portStates.get(binding.port());
+            RoutedListener listener = state == null ? null : state.routing.listeners().get(arn);
+            if (listener == null || ownedListeners.get(arn) != selected) {
+                socket.close();
+                return;
+            }
+            RequestScopes.runAs(AwsArnUtils.parse(arn).accountId(), listener.region(),
+                    () -> dispatchTcpConnection(socket, listener));
+        });
+        server.listen().onSuccess(ready -> frontendTask(() ->
+                vpcNetworks.publishFrontend(arn, binding.loadBalancerArn(), binding.port(), selected,
+                        new Backend(ready.actualPort(), binding.secure(),
+                                () -> !stopping && ownedListeners.get(arn) == selected, !binding.secure())))
+                .whenComplete((done, failure) -> {
+                    if (failure != null) {
+                        ownedListenerFailed(arn, selected, failure);
+                    }
+                })).onFailure(failure -> ownedListenerFailed(arn, selected, failure));
+    }
+
     private void selectFrontend(String arn, ListenerBinding binding) {
-        if (vpcNetworks != null && vpcNetworks.frontendsEnabled() && !binding.tcp()
-                && AwsArnUtils.parse(binding.loadBalancerArn()).resource().startsWith(ElbResourceType.APPLICATION_LOAD_BALANCER.prefix())
+        if (vpcNetworks != null && vpcNetworks.frontendsEnabled() && supportsOwnedListener(binding)
                 && vpcNetworks.selectFrontend(arn, binding.loadBalancerArn(), binding.port())) {
             reconcileFrontends(binding.loadBalancerArn());
         }
@@ -862,7 +901,7 @@ public class ElbV2DataPlane {
                 });
             }
         } else {
-            selected.server().close();
+            selected.close().run();
         }
     }
 
@@ -874,7 +913,7 @@ public class ElbV2DataPlane {
     }
 
     private void withdrawOwnedListener(String arn, OwnedListener selected) {
-        selected.server().close();
+        selected.close().run();
         frontendTask(() -> vpcNetworks.withdrawFrontend(arn, selected)).whenComplete((completed, failure) -> {
             if (failure != null) {
                 LOG.warnv(failure, "ELBv2 frontend retirement failed for listener {0}", arn);
@@ -994,23 +1033,47 @@ public class ElbV2DataPlane {
             return;
         }
         TargetDescription target = pickRoundRobin(tgArn, candidates);
-        Ec2InstancePorts.Endpoint endpoint = ElbV2TargetResolver.resolve(ec2Service, instancePorts,
-                securityGroupFirewall, tg, target.getId(), ElbV2HealthChecker.effectivePort(target, tg),
-                listener.arn(), elbV2Service.originSecurityGroups(listener.arn()));
+        ListenerBinding binding = listenerBindings.get(listener.arn());
+        boolean nativeNode = binding != null && vpcNetworks != null && vpcNetworks.frontendsEnabled()
+                && binding.loadBalancerArn().contains(":loadbalancer/net/") && "ip".equals(tg.getTargetType())
+                && !elbV2Service.originSecurityGroups(listener.arn()).isEmpty();
+        int targetPort = ElbV2HealthChecker.effectivePort(target, tg);
+        Ec2InstancePorts.Endpoint endpoint = nativeNode ? new Ec2InstancePorts.Endpoint(
+                ElbV2TargetResolver.isIpLiteral(target.getId()) ? target.getId() : ElbV2TargetResolver.UNREACHABLE,
+                targetPort) : ElbV2TargetResolver.resolve(ec2Service, instancePorts, securityGroupFirewall,
+                        tg, target.getId(), targetPort, listener.arn(), elbV2Service.originSecurityGroups(listener.arn()));
+        BackendProxy proxy;
+        try {
+            proxy = nativeNode ? vpcNetworks.healthProbeProxy(tg, binding.loadBalancerArn()) : BackendProxy.DIRECT;
+        } catch (RuntimeException unavailable) {
+            socket.close();
+            return;
+        }
         int port = endpoint.port();
         String host = endpoint.host();
+        NetClient upstreamClient = nativeNode ? vertx.createNetClient(new NetClientOptions()
+                .setConnectTimeout(5000).setTcpKeepAlive(true).setProxyOptions(proxy.vertxProxy())) : tcpClient;
         AtomicBoolean disconnected = new AtomicBoolean();
-        socket.closeHandler(ignored -> disconnected.set(true));
+        socket.closeHandler(ignored -> {
+            disconnected.set(true);
+            if (nativeNode) {
+                upstreamClient.close();
+            }
+        });
         vertx.executeBlocking(() -> ElbV2TargetResolver.resolveCheckedAddress(host))
                 .compose(address -> disconnected.get() ? Future.<NetSocket>failedFuture("Client disconnected")
-                        : tcpClient.connect(port, address))
+                        : upstreamClient.connect(port, address))
                 .onSuccess(upstream -> {
                     if (disconnected.get()) {
                         upstream.close();
                         return;
                     }
                     long idleTimeoutMillis = tcpIdleTimeoutMillis(listener.arn(), listener.region());
-                    tunnel(socket, upstream, idleTimeoutMillis);
+                    tunnel(socket, upstream, idleTimeoutMillis, () -> {
+                        if (nativeNode) {
+                            upstreamClient.close();
+                        }
+                    });
                     socket.resume();
                 })
                 .onFailure(err -> {
@@ -1634,7 +1697,12 @@ public class ElbV2DataPlane {
         }
         List<String> cookies = duration > 0 ? stickyCookie.headers(scope, tg, target) : List.of();
         String origin = binding != null ? binding.loadBalancerArn() : listenerArn;
-        Ec2InstancePorts.Endpoint endpoint = ElbV2TargetResolver.resolve(ec2Service, instancePorts,
+        boolean node = binding != null && vpcNetworks != null && vpcNetworks.frontendsEnabled()
+                && origin.contains(":loadbalancer/net/") && "ip".equals(tg.getTargetType())
+                && !elbV2Service.originSecurityGroups(origin).isEmpty();
+        Ec2InstancePorts.Endpoint endpoint = node ? new Ec2InstancePorts.Endpoint(
+                ElbV2TargetResolver.isIpLiteral(target.getId()) ? target.getId() : ElbV2TargetResolver.UNREACHABLE,
+                ElbV2HealthChecker.effectivePort(target, tg)) : ElbV2TargetResolver.resolve(ec2Service, instancePorts,
                 securityGroupFirewall, tg, target.getId(), ElbV2HealthChecker.effectivePort(target, tg),
                 origin, elbV2Service.originSecurityGroups(origin));
         int targetPort = endpoint.port();
@@ -1642,7 +1710,7 @@ public class ElbV2DataPlane {
         boolean secure = "HTTPS".equals(tg.getProtocol());
         BackendProxy backend;
         try {
-            backend = vpcNetworks == null ? BackendProxy.DIRECT
+            backend = node ? vpcNetworks.healthProbeProxy(tg, origin) : vpcNetworks == null ? BackendProxy.DIRECT
                     : vpcNetworks.proxy(binding != null ? binding.loadBalancerArn() : null);
         } catch (RuntimeException failure) {
             rejectTarget(req, host, failure);
@@ -2132,6 +2200,10 @@ public class ElbV2DataPlane {
      * {@code idle_timeout.timeout_seconds} or an NLB listener's {@code tcp.idle_timeout.seconds}).
      */
     private void tunnel(NetSocket client, NetSocket target, long idleTimeoutMillis) {
+        tunnel(client, target, idleTimeoutMillis, () -> {});
+    }
+
+    private void tunnel(NetSocket client, NetSocket target, long idleTimeoutMillis, Runnable retire) {
         AtomicLong lastActivity = new AtomicLong(System.nanoTime());
         AtomicLong timerId = new AtomicLong(-1);
         AtomicBoolean closed = new AtomicBoolean();
@@ -2140,6 +2212,7 @@ public class ElbV2DataPlane {
                 vertx.cancelTimer(timerId.get());
                 client.close();
                 target.close();
+                retire.run();
             }
         };
         Runnable onData = () -> lastActivity.set(System.nanoTime());

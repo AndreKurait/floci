@@ -381,6 +381,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 }
             }
         }
+        if (vpcNetworks != null && vpcNetworks.frontendsEnabled()) {
+            ec2Service.restorePrivateLinkFrontends();
+        }
     }
 
     // ── Load Balancers ────────────────────────────────────────────────────────

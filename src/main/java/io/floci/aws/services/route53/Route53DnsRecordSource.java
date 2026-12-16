@@ -380,6 +380,13 @@ public class Route53DnsRecordSource implements DnsRecordSource {
                 if (alias != null && alias.getDnsName() != null && !alias.getDnsName().isBlank()) {
                     String cleanAlias = DnsLookupHelper.normalizeTarget(alias.getDnsName());
                     // An alias record has no TTL of its own; Route 53 answers with the target's.
+                    if (embeddedDnsServer != null && origin != null) {
+                        var endpoint = embeddedDnsServer.resolveAliasTargetInVpc(cleanAlias,
+                                alias.getHostedZoneId(), 1, origin);
+                        if (endpoint.isPresent()) {
+                            return endpoint.get();
+                        }
+                    }
                     if (route53Service.isCoveredByPrivateZone(cleanAlias, origin)) {
                         DnsAnswer target = resolveAddresses(cleanAlias, visited, depth + 1, origin);
                         if (!target.isEmpty()) {

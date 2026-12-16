@@ -379,7 +379,7 @@ public class TlsProxyServer {
                 socket.pause();
                 boolean tls = buffer.length() > 0 && buffer.getByte(0) == TLS_HANDSHAKE;
                 if (!loadBalancerSources.current(ticket) || !route.backend().current().getAsBoolean()
-                        || route.backend().tls() != tls) {
+                        || (!route.backend().stream() && route.backend().tls() != tls)) {
                     socket.close();
                     return;
                 }

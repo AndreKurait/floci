@@ -23,7 +23,11 @@ public class LoadBalancerProxySources {
         }
     }
 
-    public record Backend(int port, boolean tls, BooleanSupplier current) {
+    public record Backend(int port, boolean tls, BooleanSupplier current, boolean stream) {
+        public Backend(int port, boolean tls, BooleanSupplier current) {
+            this(port, tls, current, false);
+        }
+
         public Backend {
             checkedPort(port);
             Objects.requireNonNull(current);
