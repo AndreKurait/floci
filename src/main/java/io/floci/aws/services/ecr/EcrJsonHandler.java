@@ -58,10 +58,16 @@ public class EcrJsonHandler {
             "BatchGetRepositoryScanningConfiguration",
             "CreateRepositoryCreationTemplate", "UpdateRepositoryCreationTemplate",
             "DescribeRepositoryCreationTemplates", "DeleteRepositoryCreationTemplate",
-            "ListImages", "DescribeImages");
+            "ListImages", "DescribeImages",
+            "CreateRepository", "PutImageTagMutability");
 
     public Response handle(String action, JsonNode request, String region) {
         if (MODEL_CHECKED.contains(action)) {
+            if ("CreateRepository".equals(action) || "PutImageTagMutability".equals(action)) {
+                // ECR words these its own way (its modes in its own order, filters numbered from 1), so they
+                // come before the model's wording of the same constraints.
+                checkTagMutability(action, request);
+            }
             EcrRequestShapes.check(action, request);
         }
         return switch (action) {
@@ -136,6 +142,7 @@ public class EcrJsonHandler {
         String repositoryName = JsonNodes.asText(request.path("repositoryName"), null);
         String registryId = JsonNodes.asText(request.path("registryId"), null);
         String tagMutability = JsonNodes.asText(request.path("imageTagMutability"), null);
+        List<RepositoryCreationTemplate.ExclusionFilter> exclusionFilters = parseExclusionFilters(request);
         Boolean scanOnPush = request.path("imageScanningConfiguration").has("scanOnPush")
                 ? JsonNodes.asBoolean(request.path("imageScanningConfiguration").path("scanOnPush"), false)
                 : null;
@@ -144,7 +151,7 @@ public class EcrJsonHandler {
         Map<String, String> tags = parseTags(request.path("tags"));
 
         Repository repo = service.createRepository(repositoryName, registryId, tagMutability,
-                scanOnPush, encType, kmsKey, tags, region);
+                exclusionFilters, scanOnPush, encType, kmsKey, tags, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("repository", buildRepository(repo));
@@ -572,12 +579,67 @@ public class EcrJsonHandler {
         String registryId = JsonNodes.asText(request.path("registryId"), null);
         String mutability = JsonNodes.asText(request.path("imageTagMutability"), null);
 
-        Repository updated = service.putImageTagMutability(repo, registryId, mutability, region);
+        Repository updated = service.putImageTagMutability(repo, registryId, mutability,
+                parseExclusionFilters(request), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("registryId", updated.getRegistryId());
         response.put("repositoryName", updated.getRepositoryName());
         response.put("imageTagMutability", updated.getImageTagMutability());
+        putExclusionFilters(response, updated.getImageTagMutabilityExclusionFilters());
         return Response.ok(response).build();
+    }
+
+    private static void checkTagMutability(String action, JsonNode request) {
+        JsonNode mode = request.path("imageTagMutability");
+        boolean absent = mode.isMissingNode() || mode.isNull();
+        if (absent && "PutImageTagMutability".equals(action)) {
+            return; // the model's "must not be null"
+        }
+        if (!absent && !mode.isString()) {
+            return; // the model's type check
+        }
+        JsonNode filters = request.path("imageTagMutabilityExclusionFilters");
+        if (!filters.isMissingNode() && !filters.isNull()) {
+            if (!filters.isArray()) {
+                return;
+            }
+            for (JsonNode f : filters) {
+                if (!f.isObject() || (f.has("filterType") && !f.get("filterType").isString())
+                        || (f.has("filter") && !f.get("filter").isString())) {
+                    return; // the model's type check
+                }
+            }
+        }
+        // CreateRepository without a mode is MUTABLE.
+        EcrService.validateTagMutability(absent ? "MUTABLE" : mode.asText(), parseExclusionFilters(request));
+    }
+
+    /** The request's {@code imageTagMutabilityExclusionFilters}, or null when it carries none. */
+    private static List<RepositoryCreationTemplate.ExclusionFilter> parseExclusionFilters(JsonNode request) {
+        JsonNode node = request.path("imageTagMutabilityExclusionFilters");
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        if (!node.isArray()) {
+            throw new AwsException("InvalidParameterException",
+                    "Invalid parameter at 'imageTagMutabilityExclusionFilters' failed to satisfy constraint: "
+                            + "'Member must be a list'", 400);
+        }
+        List<RepositoryCreationTemplate.ExclusionFilter> filters = new ArrayList<>();
+        node.forEach(f -> filters.add(f.isObject()
+                ? new RepositoryCreationTemplate.ExclusionFilter(
+                        JsonNodes.asText(f.path("filterType"), null), JsonNodes.asText(f.path("filter"), null))
+                : null));
+        return filters;
+    }
+
+    private static void putExclusionFilters(ObjectNode into,
+                                            List<RepositoryCreationTemplate.ExclusionFilter> filters) {
+        if (filters == null || filters.isEmpty()) {
+            return;
+        }
+        ArrayNode array = into.putArray("imageTagMutabilityExclusionFilters");
+        filters.forEach(f -> array.addObject().put("filterType", f.filterType()).put("filter", f.filter()));
     }
 
     private Response handleTagResource(JsonNode request, String region) {
@@ -920,6 +982,7 @@ public class EcrJsonHandler {
             n.put("createdAt", repo.getCreatedAt().getEpochSecond());
         }
         n.put("imageTagMutability", repo.getImageTagMutability());
+        putExclusionFilters(n, repo.getImageTagMutabilityExclusionFilters());
 
         ObjectNode scanCfg = objectMapper.createObjectNode();
         scanCfg.put("scanOnPush", repo.isScanOnPush());

@@ -1600,6 +1600,150 @@ class EcrServiceTest {
                 () -> service.putImageTagMutability(REPO, null, "WHATEVER", REGION));
     }
 
+    private static RepositoryCreationTemplate.ExclusionFilter wildcard(String filter) {
+        return new RepositoryCreationTemplate.ExclusionFilter("WILDCARD", filter);
+    }
+
+    @Test
+    void putImageTagMutability_acceptsAnExclusionModeWithFilters() {
+        service.createRepository(REPO, null, null, null, null, null, null, REGION);
+        Repository updated = service.putImageTagMutability(REPO, null, "IMMUTABLE_WITH_EXCLUSION",
+                List.of(wildcard("latest*"), wildcard("dev-*")), REGION);
+        assertEquals("IMMUTABLE_WITH_EXCLUSION", updated.getImageTagMutability());
+        assertEquals(List.of(wildcard("latest*"), wildcard("dev-*")), updated.getImageTagMutabilityExclusionFilters());
+        assertEquals(List.of(wildcard("latest*"), wildcard("dev-*")),
+                service.describeRepositories(List.of(REPO), null, REGION).get(0).getImageTagMutabilityExclusionFilters());
+
+        Repository plain = service.putImageTagMutability(REPO, null, "MUTABLE", REGION);
+        assertNull(plain.getImageTagMutabilityExclusionFilters(), "a plain mode drops the stored filters");
+    }
+
+    private static void assertInvalid(String message, Executable call) {
+        AwsException e = assertThrows(AwsException.class, call);
+        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(message, e.getMessage());
+    }
+
+    @Test
+    void createRepository_storesTheExclusionFilters() {
+        Repository repo = service.createRepository(REPO, null, "MUTABLE_WITH_EXCLUSION", List.of(wildcard("release-*")),
+                null, null, null, null, REGION);
+        assertEquals("MUTABLE_WITH_EXCLUSION", repo.getImageTagMutability());
+        assertEquals(List.of(wildcard("release-*")), repo.getImageTagMutabilityExclusionFilters());
+    }
+
+    @Test
+    void createRepository_refusesAnUnknownMutabilityAndLeavesNoRepository() {
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.createRepository(REPO, null, "WHATEVER", null, null, null, null, REGION));
+        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals("Invalid parameter at 'imageTagMutability' failed to satisfy constraint: 'Member must satisfy "
+                + "enum value set: [IMMUTABLE, MUTABLE, MUTABLE_WITH_EXCLUSION, IMMUTABLE_WITH_EXCLUSION]'",
+                e.getMessage());
+        assertTrue(service.describeRepositories(null, null, REGION).isEmpty());
+    }
+
+    @Test
+    void exclusionFilters_failAsEcrWordsIt() {
+        service.createRepository(REPO, null, null, null, null, null, null, REGION);
+        String mode = "IMMUTABLE_WITH_EXCLUSION";
+        String filters = "imageTagMutabilityExclusionFilters";
+        String pattern = "Member must satisfy regular expression pattern: ^[0-9a-zA-Z._*-]{1,128}$";
+        assertInvalid("Invalid parameter at '" + filters + "' failed to satisfy constraint: "
+                        + "'Member must have length greater than or equal to 1'",
+                () -> service.putImageTagMutability(REPO, null, mode, List.of(), REGION));
+        assertInvalid("Invalid parameter at '" + filters + "' failed to satisfy constraint: "
+                        + "'Member must have length less than or equal to 5'",
+                () -> service.putImageTagMutability(REPO, null, mode, List.of(wildcard("a"), wildcard("b"),
+                        wildcard("c"), wildcard("d"), wildcard("e"), wildcard("f")), REGION));
+        assertInvalid("Invalid parameter at '" + filters + ".1.member.filterType' failed to satisfy constraint: "
+                        + "'Member must satisfy enum value set: [WILDCARD]'",
+                () -> service.putImageTagMutability(REPO, null, mode,
+                        List.of(new RepositoryCreationTemplate.ExclusionFilter("REGEX", "a")), REGION));
+        assertInvalid("Invalid parameter at '" + filters + ".1.member.filter' failed to satisfy constraint: "
+                        + "'Member must not be null'",
+                () -> service.putImageTagMutability(REPO, null, mode,
+                        List.of(new RepositoryCreationTemplate.ExclusionFilter("WILDCARD", null)), REGION));
+        assertInvalid("Invalid parameter at '" + filters + ".2.member.filter' failed to satisfy constraint: '"
+                        + pattern + "'",
+                () -> service.putImageTagMutability(REPO, null, mode, List.of(wildcard("ok"), wildcard("a/b")),
+                        REGION));
+        assertInvalid("Invalid parameter at '" + filters + ".1.member.filter' failed to satisfy constraint: '"
+                        + pattern + "'; Invalid parameter at '" + filters + ".1.member.filter' failed to satisfy "
+                        + "constraint: 'Member must have length less than or equal to 128'",
+                () -> service.putImageTagMutability(REPO, null, mode, List.of(wildcard("a".repeat(129))), REGION));
+        assertInvalid("Invalid parameter at '" + filters + ".1.member.filter' failed to satisfy constraint: '"
+                        + pattern + "'; Invalid parameter at '" + filters + ".1.member.filter' failed to satisfy "
+                        + "constraint: 'Member must have length greater than or equal to 1'",
+                () -> service.putImageTagMutability(REPO, null, mode, List.of(wildcard("")), REGION));
+        assertInvalid("Invalid parameter at '" + filters + "' failed to satisfy constraint: 'Found 1 invalid filters "
+                        + "in " + filters + ": ImageTagMutabilityExclusionFilter at index 1: Invalid filter "
+                        + "provided.'*' intend to exclude all tags. Please change the ImageTagMutability to MUTABLE "
+                        + "or IMMUTABLE instead.'",
+                () -> service.putImageTagMutability(REPO, null, mode, List.of(wildcard("a"), wildcard("*")),
+                        REGION));
+        assertEquals("MUTABLE", service.describeRepositories(List.of(REPO), null, REGION).get(0)
+                .getImageTagMutability(), "a refused request changes nothing");
+        // Five filters of 128 characters from the allowed set, a "*" inside a pattern and duplicates are all taken.
+        service.putImageTagMutability(REPO, null, mode, List.of(wildcard("a".repeat(128)), wildcard("A.b_c-*"),
+                wildcard("0"), wildcard("x*"), wildcard("x*")), REGION);
+        assertEquals(5, service.describeRepositories(List.of(REPO), null, REGION).get(0)
+                .getImageTagMutabilityExclusionFilters().size());
+    }
+
+    @Test
+    void exclusionFilters_belongToAnExclusionMode() {
+        service.createRepository(REPO, null, null, null, null, null, null, REGION);
+        for (String mode : List.of("MUTABLE", "IMMUTABLE")) {
+            String message = "Invalid parameter at 'imageTagMutabilityExclusionFilters' failed to satisfy "
+                    + "constraint: 'ImageTagMutabilityExclusionFilters are not allowed when imageTagMutability is "
+                    + "set as " + mode + "'";
+            assertInvalid(message,
+                    () -> service.putImageTagMutability(REPO, null, mode, List.of(wildcard("latest")), REGION));
+            assertInvalid(message, () -> service.createRepository("other", null, mode,
+                    List.of(wildcard("latest")), null, null, null, null, REGION));
+        }
+    }
+
+    @Test
+    void exclusionModes_matchWildcardsAsEcrDoes() {
+        Repository repo = new Repository();
+        repo.setImageTagMutability("IMMUTABLE_WITH_EXCLUSION");
+        repo.setImageTagMutabilityExclusionFilters(List.of(wildcard("dev-*")));
+        assertFalse(repo.isTagImmutable("dev-1"));
+        assertFalse(repo.isTagImmutable("dev-"), "* matches an empty run");
+        assertTrue(repo.isTagImmutable("xdev-1"), "anchored");
+        assertTrue(repo.isTagImmutable("DEV-1"), "case-sensitive");
+        repo.setImageTagMutabilityExclusionFilters(List.of(wildcard("a*z")));
+        assertFalse(repo.isTagImmutable("az"));
+        assertFalse(repo.isTagImmutable("abz"));
+        assertTrue(repo.isTagImmutable("abzq"));
+        repo.setImageTagMutability("MUTABLE_WITH_EXCLUSION");
+        repo.setImageTagMutabilityExclusionFilters(List.of(wildcard("rel-*")));
+        assertTrue(repo.isTagImmutable("rel-1"));
+        assertFalse(repo.isTagImmutable("x-1"));
+    }
+
+    @Test
+    void exclusionModes_decideWhichTagsAreImmutable() {
+        service.createRepository(REPO, null, "IMMUTABLE_WITH_EXCLUSION", List.of(wildcard("latest"), wildcard("dev-*")),
+                null, null, null, null, REGION);
+        assertTrue(service.isImageTagImmutable(REPO, ACCOUNT, REGION), "an exclusion mode may protect a tag");
+        assertTrue(service.isImageTagExemptFromImmutability(REPO, ACCOUNT, REGION, "latest"));
+        assertTrue(service.isImageTagExemptFromImmutability(REPO, ACCOUNT, REGION, "dev-1"));
+        assertFalse(service.isImageTagExemptFromImmutability(REPO, ACCOUNT, REGION, "v1"));
+        assertFalse(service.isImageTagExemptFromImmutability(REPO, ACCOUNT, REGION, "latest2"), "no partial match");
+
+        service.putImageTagMutability(REPO, null, "MUTABLE_WITH_EXCLUSION", List.of(wildcard("release-*")), REGION);
+        assertTrue(service.isImageTagImmutable(REPO, ACCOUNT, REGION));
+        assertFalse(service.isImageTagExemptFromImmutability(REPO, ACCOUNT, REGION, "release-1"));
+        assertTrue(service.isImageTagExemptFromImmutability(REPO, ACCOUNT, REGION, "latest"));
+
+        service.putImageTagMutability(REPO, null, "MUTABLE", REGION);
+        assertFalse(service.isImageTagImmutable(REPO, ACCOUNT, REGION));
+    }
+
     // ------------------------------------------------------------
     // Resource tags
     // ------------------------------------------------------------
