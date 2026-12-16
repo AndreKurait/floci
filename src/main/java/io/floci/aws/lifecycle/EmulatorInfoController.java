@@ -12,6 +12,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.lifecycle.inithook.InitializationHook;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector;
 import io.floci.aws.services.ec2.Ec2NativePeerDependencies;
+import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
@@ -131,6 +132,7 @@ public class EmulatorInfoController {
         body.put("original_edition", "floci-always-free");
         body.put("dynamodb_backend", dynamoDbBackendSelector.selected());
         body.put("ec2_native_peer_dependencies", nativePeerDependencies.attestation());
+        body.put("vpc_endpoint_routing", Map.of("contract", VpcRoutingManager.VPC_ENDPOINT_ROUTING_CONTRACT));
         body.put("endpoint", config.effectiveBaseUrl());
         body.put("health_url", "/_floci/health");
         body.put("tls", Map.of("enabled", config.tls().enabled()));

@@ -81,6 +81,17 @@ class EmulatorInfoControllerTest {
     }
 
     @Test
+    void infoReportsTheVpcEndpointRoutingContract() {
+        Ec2NativePeerDependencies policy = new Ec2NativePeerDependencies("[]");
+        EmulatorConfig manifestConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(serviceRegistry.getServices()).thenReturn(Map.of());
+        Map<?, ?> info = (Map<?, ?>) new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
+                resettables, containerTeardowns, certificateAuthority, manifestConfig, dynamoDbBackendSelector, policy)
+                .info().getEntity();
+        assertEquals(Map.of("contract", 1), info.get("vpc_endpoint_routing"));
+    }
+
+    @Test
     void healthAdvertisesNativePeerAttestationOnBothControllers() {
         when(serviceRegistry.getServices()).thenReturn(Map.of());
         Map<?, ?> health = (Map<?, ?>) controller.health().getEntity();

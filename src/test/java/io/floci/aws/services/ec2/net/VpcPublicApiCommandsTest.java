@@ -194,4 +194,48 @@ class VpcPublicApiCommandsTest {
                         List.of(new VpcRoutingCommands.Hop("172.18.1.11", "240.0.0.11", "eth1", true))));
         assertTrue(absent.getMessage().contains("callers require their own upstream"));
     }
+
+    @Test
+    void endpointCallersReachThePublicListenersFromTheirOwnTransportOnly() {
+        VpcRoutingCommands.EndpointCaller caller = new VpcRoutingCommands.EndpointCaller(
+                "172.19.0.2", "172.19.0.9", "eth2");
+        String script = VpcRoutingCommands.publicApi("192.0.2.1", "172.20.0.5", 80, "172.20.0.5", 443,
+                "eth1", List.of(), null, List.of(), List.of(caller));
+
+        assertTrue(script.contains("add rule ip floci_public_api_endpoints destination iifname \"eth2\""
+                + " ip saddr 172.19.0.2 ip daddr 172.19.0.9 tcp dport { 80, 443 } dnat to 192.0.2.1"));
+        assertTrue(script.contains("add rule inet floci_public_api ingress iifname \"eth2\" ip saddr 172.19.0.2"
+                + " ip daddr 192.0.2.1 tcp dport { 80, 443 } ct status dnat counter accept"));
+        assertTrue(script.contains("add rule inet floci_public_api egress oifname \"eth2\" ip saddr 192.0.2.1"
+                + " ip daddr 172.19.0.2 tcp sport { 80, 443 } ct state established,related counter accept"));
+        assertTrue(script.contains("ip -4 route flush default dev eth2"));
+        assertFalse(script.contains("172.19.0.2/32 via"), "Replies use the transport's connected subnet");
+        assertEquals(1, script.lines().filter(line -> line.contains("dnat to")).count());
+    }
+
+    @Test
+    void withdrawingEveryEndpointCallerFlushesTheirTranslations() {
+        String script = VpcRoutingCommands.publicApi("192.0.2.1", "172.20.0.5", 80, "172.20.0.5", 443,
+                "eth1", List.of(), null, List.of(), List.of());
+
+        assertTrue(script.contains("flush chain ip floci_public_api_endpoints destination"));
+        assertFalse(script.contains("dnat to"));
+        assertFalse(script.contains("ct status dnat counter accept"));
+    }
+
+    @Test
+    void endpointCallersCannotUseThePublicTransportOrPublicDestinations() {
+        assertThrows(IllegalArgumentException.class, () -> VpcRoutingCommands.publicApi("192.0.2.1", "172.20.0.5",
+                80, "172.20.0.5", 443, "eth1", List.of(), null, List.of(),
+                List.of(new VpcRoutingCommands.EndpointCaller("172.19.0.2", "172.19.0.9", "eth1"))));
+        for (String address : List.of("192.0.2.1", "192.0.2.2")) {
+            assertThrows(IllegalArgumentException.class, () -> VpcRoutingCommands.publicApi("192.0.2.1",
+                    "172.20.0.5", 80, "172.20.0.5", 443, "eth1", List.of(), null, List.of(),
+                    List.of(new VpcRoutingCommands.EndpointCaller("172.19.0.2", address, "eth2"))));
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> new VpcRoutingCommands.EndpointCaller("172.19.0.2", "172.19.0.2", "eth2"));
+        assertThrows(IllegalArgumentException.class,
+                () -> new VpcRoutingCommands.EndpointCaller("172.19.0.2", "172.19.0.9", "lo"));
+    }
 }

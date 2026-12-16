@@ -61,8 +61,14 @@ dual-stack, access point and the legacy `s3-<region>` and global forms) resolve 
 and `dynamodb.<region>` to `192.0.2.4`. Every other name, and every other subnet, keeps
 `192.0.2.1`. The caller's namespace translates ports 80 and 443 of the admitted address to the
 public API bridge's backend (the configured upstream, or Floci's listener) and sends it over its own
-Docker transport from that transport's address. The backend must be a member of that bridge;
-otherwise the destination stays dropped. No NAT or internet gateway is involved, and the rest of
+Docker transport from that transport's address. When the backend is a member of that transport, the
+caller reaches it directly. Otherwise the public API bridge joins the caller's transport, without a
+default route there, and the caller's destination becomes the bridge's address on it; the bridge
+translates that address to its own public API listeners, which forward to the backend as they do for
+NAT callers. Only the admitted caller's transport address and ports 80 and 443 are accepted there.
+Removing a VPC network first disconnects the bridge. `/_floci/info` reports
+`vpc_endpoint_routing` with `contract: 1` when this build carries endpoint destinations through the
+bridge. No NAT or internet gateway is involved, and the rest of
 the public API stays unreachable from an isolated subnet. Security groups judge the translated
 traffic by its original destination. Creating, modifying or deleting a Gateway endpoint, and route
 table association changes, reconcile the routes; a revoked destination is dropped again, and a

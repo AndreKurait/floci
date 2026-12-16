@@ -1717,6 +1717,16 @@ public class VpcNetworkManager {
 
     private volatile String ipv6RouterContainerId;
 
+    /**
+     * The public AWS API bridge, which joins the transports of VPC clients that Gateway or Interface endpoints serve;
+     * removing a VPC network first disconnects it.
+     */
+    public void setAwsApiBridgeContainer(String containerId) {
+        awsApiBridgeContainerId = containerId;
+    }
+
+    private volatile String awsApiBridgeContainerId;
+
     private void removeNetworkWithRetry(String networkName, String flociContainerId, int attempt) {
         if (flociContainerId != null) {
             disconnect(networkName, flociContainerId);
@@ -1724,6 +1734,10 @@ public class VpcNetworkManager {
         String router = ipv6RouterContainerId;
         if (router != null) {
             disconnect(networkName, router);
+        }
+        String bridge = awsApiBridgeContainerId;
+        if (bridge != null) {
+            disconnect(networkName, bridge);
         }
         try {
             dockerClient.removeNetworkCmd(networkName).exec();

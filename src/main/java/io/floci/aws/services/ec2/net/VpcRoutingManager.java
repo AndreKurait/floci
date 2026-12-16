@@ -62,6 +62,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     private static final Logger LOG = Logger.getLogger(VpcRoutingManager.class);
     private static final String COMPONENT = "vpc-public-transport";
     private static final String NAT_SERVICE = "vpc-nat";
+    /**
+     * Version of the endpoint routing contract: Gateway and Interface endpoint destinations reach the public API
+     * backend through the public API bridge when the backend is not on the client's transport.
+     */
+    public static final int VPC_ENDPOINT_ROUTING_CONTRACT = 1;
 
     private final EmulatorConfig config;
     private final Ec2Service ec2;
@@ -101,6 +106,21 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                       DockerClient docker, ContainerBuilder containers, ContainerLifecycleManager lifecycle,
                       ObjectMapper mapper, ContainerReachableEndpoint endpoint) {
         this(config, ec2, vpcs, docker, containers, lifecycle, mapper, endpoint, new PublicApiProxySources());
+    }
+
+    /** Uses the given public API bridge, so tests can observe how endpoint destinations reach it. */
+    VpcRoutingManager(EmulatorConfig config, Ec2Service ec2, VpcNetworkManager vpcs, DockerClient docker,
+                      ContainerBuilder containers, ContainerLifecycleManager lifecycle, ObjectMapper mapper,
+                      ContainerReachableEndpoint endpoint, VpcAwsApiBridge awsApi) {
+        this.config = config;
+        this.ec2 = ec2;
+        this.vpcs = vpcs;
+        this.docker = docker;
+        this.containers = containers;
+        this.lifecycle = lifecycle;
+        this.mapper = mapper;
+        this.awsApi = awsApi;
+        this.reachable = endpoint;
     }
 
     VpcRoutingManager(EmulatorConfig config, Ec2Service ec2, VpcNetworkManager vpcs,
@@ -887,18 +907,62 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     }
 
     /**
-     * A Gateway endpoint carries S3 and DynamoDB to the public API backend without an internet route. The
-     * caller reaches that backend over its own Docker transport, so the backend must be a member of it.
+     * A Gateway endpoint carries S3 and DynamoDB, and an Interface endpoint with private DNS its service, to the public
+     * API backend without an internet route. The caller reaches that backend over its own Docker transport: directly
+     * when the backend is a member of it, and otherwise through the public API bridge, which then joins that transport.
      */
     private List<VpcRoutingCommands.GatewayApi> gatewayApi(Endpoint endpoint, Topology topology) {
         SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
-        Set<String> services = VpcRouteSelection.gatewayServices(identity.region(), identity.vpcId(),
-                endpoint.subnet, topology.tables, topology.vpcEndpoints);
-        String transport = identity.transportAddress();
-        if (services.isEmpty() || transport == null || transport.contains(":")
-                || transport.equals(identity.logicalAddress())) {
+        if (!servesGatewayEndpoints(endpoint, topology)) {
             return List.of();
         }
+        Set<String> services = VpcRouteSelection.gatewayServices(identity.region(), identity.vpcId(),
+                endpoint.subnet, topology.tables, topology.vpcEndpoints);
+        GatewayBackends backends = gatewayBackends();
+        if (!backends.onTransport(transportMembers(endpoint), identity.transportAddress())) {
+            VpcAwsApiBridge.NetworkEndpoint bridge = endpoint.gatewayBridge;
+            if (bridge == null) {
+                LOG.warnv("Gateway endpoint serves subnet {0} but the public API backend is not on ENI {1}'s"
+                        + " transport bridge; S3 and DynamoDB stay unrouted", endpoint.subnet, identity.eniId());
+                return List.of();
+            }
+            backends = new GatewayBackends(bridge.address(), 80, bridge.address(), 443);
+        }
+        if (endpoint.gatewayDevice == null) {
+            endpoint.gatewayDevice = deviceFor(endpoint.helper, identity.transportAddress());
+        }
+        GatewayBackends selected = backends;
+        return services.stream().map(service -> new VpcRoutingCommands.GatewayApi(
+                VpcRouteSelection.gatewayAddress(service), selected.httpAddress(), selected.httpPort(),
+                selected.httpsAddress(), selected.httpsPort())).toList();
+    }
+
+    /** An endpoint destination serves this ENI's subnet, and the ENI has a distinct IPv4 transport. */
+    private boolean servesGatewayEndpoints(Endpoint endpoint, Topology topology) {
+        SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
+        String transport = identity.transportAddress();
+        return transport != null && !transport.contains(":") && !transport.equals(identity.logicalAddress())
+                && !VpcRouteSelection.gatewayServices(identity.region(), identity.vpcId(), endpoint.subnet,
+                        topology.tables, topology.vpcEndpoints).isEmpty();
+    }
+
+    /** The public API backends an endpoint destination's ports 80 and 443 reach directly. */
+    private record GatewayBackends(String httpAddress, int httpPort, String httpsAddress, int httpsPort) {
+        boolean onTransport(TransportMembers members, String transport) {
+            if (members == null) {
+                return false;
+            }
+            for (String backend : new String[]{httpAddress, httpsAddress}) {
+                if (backend == null || backend.equals(transport) || members.addresses().stream()
+                        .noneMatch(value -> value != null && value.startsWith(backend + "/"))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    private GatewayBackends gatewayBackends() {
         EmulatorConfig.VpcRoutingConfig routing = config.network().vpcRouting();
         String upstream = routing.publicAwsApiUpstreamHost().map(VpcRouteSelection::ipv4).orElse(null);
         String emulator = emulatorBackend();
@@ -908,26 +972,46 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         String httpsAddress = routing.publicAwsApiNativeHttps() ? emulator : httpAddress;
         int httpsPort = routing.publicAwsApiNativeHttps() ? config.tls().awsHttpsPort()
                 : upstream != null ? routing.publicAwsApiUpstreamHttpsPort() : httpPort;
+        return new GatewayBackends(httpAddress, httpPort, httpsAddress, httpsPort);
+    }
+
+    /** The Docker network carrying an ENI's transport address and the IPv4 addresses of its members. */
+    private record TransportMembers(String network, List<String> addresses) {}
+
+    private TransportMembers transportMembers(Endpoint endpoint) {
+        String transport = endpoint.identity.transportAddress();
         List<ContainerNetwork> attachments = docker.inspectContainerCmd(endpoint.helper).exec()
                 .getNetworkSettings().getNetworks().values().stream()
                 .filter(network -> transport.equals(network.getIpAddress())).toList();
-        Map<String, Network.ContainerNetworkConfig> members = attachments.size() != 1 ? null
-                : docker.inspectNetworkCmd().withNetworkId(attachments.getFirst().getNetworkID()).exec()
-                        .getContainers();
-        for (String backend : new String[]{httpAddress, httpsAddress}) {
-            if (backend == null || backend.equals(transport) || members == null || members.values().stream()
-                    .map(Network.ContainerNetworkConfig::getIpv4Address)
-                    .noneMatch(value -> value != null && value.startsWith(backend + "/"))) {
-                LOG.warnv("Gateway endpoint serves subnet {0} but the public API backend is not on ENI {1}'s"
-                        + " transport bridge; S3 and DynamoDB stay unrouted", endpoint.subnet, identity.eniId());
-                return List.of();
-            }
+        if (attachments.size() != 1) {
+            return null;
         }
-        if (endpoint.gatewayDevice == null) {
-            endpoint.gatewayDevice = deviceFor(endpoint.helper, transport);
+        String network = attachments.getFirst().getNetworkID();
+        Map<String, Network.ContainerNetworkConfig> members = docker.inspectNetworkCmd().withNetworkId(network).exec()
+                .getContainers();
+        return new TransportMembers(network, members == null ? List.of() : members.values().stream()
+                .map(Network.ContainerNetworkConfig::getIpv4Address).toList());
+    }
+
+    /**
+     * The transports of the ENIs an endpoint destination serves while the public API backend is not a member of
+     * them: the public API bridge carries those ENIs' endpoint traffic.
+     */
+    private Map<Endpoint, String> bridgedEndpointTransports() {
+        Map<Endpoint, String> bridged = new LinkedHashMap<>();
+        GatewayBackends backends = gatewayBackends();
+        for (Endpoint endpoint : activeEndpoints()) {
+            SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
+            RequestScopes.runAs(identity.accountId(), identity.region(), () -> {
+                if (servesGatewayEndpoints(endpoint, topology(identity.region()))) {
+                    TransportMembers members = transportMembers(endpoint);
+                    if (members != null && !backends.onTransport(members, identity.transportAddress())) {
+                        bridged.put(endpoint, members.network());
+                    }
+                }
+            });
         }
-        return services.stream().map(service -> new VpcRoutingCommands.GatewayApi(
-                VpcRouteSelection.gatewayAddress(service), httpAddress, httpPort, httpsAddress, httpsPort)).toList();
+        return bridged;
     }
 
     /** The emulator listener the public API bridge forwards to, when it is a literal IPv4 address. */
@@ -1001,15 +1085,53 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         if (!awsApi.enabled()) {
             return;
         }
-        if (nats.isEmpty() && activeEndpoints().stream().noneMatch(endpoint -> endpoint.publicAddress != null)) {
-            awsApi.retire();
+        Map<Endpoint, String> bridged = bridgedEndpointTransports();
+        boolean required = !nats.isEmpty()
+                || activeEndpoints().stream().anyMatch(endpoint -> endpoint.publicAddress != null);
+        if (!required && bridged.isEmpty()) {
+            retireAwsApi();
             return;
         }
-        awsApi.ensure(publicNetwork());
+        if (required) {
+            awsApi.ensure(publicNetwork());
+        } else {
+            // Only endpoint destinations need the bridge: when it cannot start they stay dropped, as before.
+            try {
+                awsApi.ensure(publicNetwork());
+            } catch (RuntimeException failure) {
+                LOG.warnv(failure, "The public API bridge could not start; endpoint destinations stay unrouted");
+                retireAwsApi();
+                return;
+            }
+        }
+        vpcs.setAwsApiBridgeContainer(awsApi.containerId());
+        List<VpcRoutingCommands.EndpointCaller> endpointCallers = new ArrayList<>();
+        for (Endpoint endpoint : endpoints.values()) {
+            String network = bridged.get(endpoint);
+            endpoint.gatewayBridge = null;
+            if (network == null) {
+                continue;
+            }
+            try {
+                VpcAwsApiBridge.NetworkEndpoint api = awsApi.onEndpointTransport(network);
+                endpointCallers.add(new VpcRoutingCommands.EndpointCaller(
+                        endpoint.identity.transportAddress(), api.address(), api.device()));
+                endpoint.gatewayBridge = api;
+            } catch (RuntimeException failure) {
+                LOG.warnv(failure, "The public API bridge could not join ENI {0}'s transport; its endpoint"
+                        + " destinations stay unrouted", endpoint.identity.eniId());
+            }
+        }
         List<VpcRoutingCommands.Hop> apiCallers = publicApiCallers(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS);
         List<VpcRoutingCommands.Hop> albCallers = awsApi.publicAlbHttps()
                 ? publicApiCallers(EmulatorConfig.VpcRoutingConfig.PUBLIC_ALB_HTTPS_ADDRESS) : List.of();
-        awsApi.configure(apiCallers, albCallers);
+        awsApi.configure(apiCallers, albCallers, endpointCallers);
+    }
+
+    private void retireAwsApi() {
+        endpoints.values().forEach(endpoint -> endpoint.gatewayBridge = null);
+        awsApi.retire();
+        vpcs.setAwsApiBridgeContainer(null);
     }
 
     private List<VpcRoutingCommands.Hop> publicApiCallers(String destination) {
@@ -1221,10 +1343,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     }
 
     private void removeEmptyPublicNetwork() {
-        if (publicNetwork == null || !nats.isEmpty() || !publicAddresses.isEmpty() || hasPublicInstances()) {
+        if (publicNetwork == null || !nats.isEmpty() || !publicAddresses.isEmpty() || hasPublicInstances()
+                || endpoints.values().stream().anyMatch(endpoint -> endpoint.gatewayBridge != null)) {
             return;
         }
         awsApi.retire();
+        vpcs.setAwsApiBridgeContainer(null);
         try {
             Network network = docker.inspectNetworkCmd().withNetworkId(publicNetwork).exec();
             if (network.getContainers() != null && !network.getContainers().isEmpty()) {
@@ -1337,6 +1461,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         NativePublicAddress publicAddress;
         /** The transport device once a Gateway endpoint routed it; its rules are then always rewritten. */
         String gatewayDevice;
+        /** The public API bridge on this ENI's transport, when it carries the ENI's endpoint destinations. */
+        VpcAwsApiBridge.NetworkEndpoint gatewayBridge;
 
         Endpoint(SecurityGroupNftCompiler.Endpoint identity, String subnet, String helper,
                  String privateDevice, List<String> resolvers) {

@@ -29,6 +29,22 @@ final class VpcRoutingCommands {
 
     record LocalRoute(Cidr4 destination, boolean allowed) {}
 
+    /**
+     * A VPC client whose Gateway or Interface endpoint traffic reaches the public API bridge over the client's own
+     * Docker transport: {@code source} is the client's transport address, {@code local} the bridge's address on that
+     * transport, and {@code device} the bridge's interface there.
+     */
+    record EndpointCaller(String source, String local, String device) {
+        EndpointCaller {
+            source = VpcRouteSelection.ipv4(source);
+            local = VpcRouteSelection.ipv4(local);
+            device = VpcRoutingCommands.device(device);
+            if (source.equals(local)) {
+                throw new IllegalArgumentException("An endpoint caller and the bridge need distinct addresses");
+            }
+        }
+    }
+
     record NativeApi(String upstreamAddress, int httpPort, int httpsPort, String publicDevice) {
         NativeApi {
             upstreamAddress = VpcRouteSelection.ipv4(upstreamAddress);
@@ -542,6 +558,18 @@ final class VpcRoutingCommands {
 
     static String publicApi(String publicAddress, String httpAddress, int httpPort, String httpsAddress, int httpsPort,
                             String publicDevice, List<Hop> callers, String albAddress, List<Hop> albCallers) {
+        return publicApi(publicAddress, httpAddress, httpPort, httpsAddress, httpsPort, publicDevice, callers,
+                albAddress, albCallers, List.of());
+    }
+
+    /**
+     * The public API bridge's policy. {@code endpointCallers} reach the bridge's address on their own transport for
+     * Gateway and Interface endpoint destinations; that address is translated to {@code publicAddress}, so their
+     * connections take the same listeners and backends as NAT callers without any route to the public address.
+     */
+    static String publicApi(String publicAddress, String httpAddress, int httpPort, String httpsAddress, int httpsPort,
+                            String publicDevice, List<Hop> callers, String albAddress, List<Hop> albCallers,
+                            List<EndpointCaller> endpointCallers) {
         String external = VpcRouteSelection.ipv4(publicAddress);
         String httpBackend = VpcRouteSelection.ipv4(httpAddress);
         String httpsBackend = VpcRouteSelection.ipv4(httpsAddress);
@@ -603,6 +631,34 @@ final class VpcRoutingCommands {
         }
         publicCallerRules(rules, callers, external, "{ 80, 443 }");
         publicCallerRules(rules, albCallers, albPublic, "{ 80, 443 }");
+        rules.append("""
+                add table ip floci_public_api_endpoints
+                add chain ip floci_public_api_endpoints destination { type nat hook prerouting priority dstnat; }
+                flush chain ip floci_public_api_endpoints destination
+                """);
+        List<String> endpointDevices = new ArrayList<>();
+        for (EndpointCaller caller : endpointCallers.stream().distinct().toList()) {
+            if (caller.device().equals(outside) || external.equals(caller.local()) || external.equals(caller.source())
+                    || albPublic.equals(caller.local()) || albPublic.equals(caller.source())) {
+                throw new IllegalArgumentException("Endpoint callers require their own transport");
+            }
+            if (!endpointDevices.contains(caller.device())) {
+                endpointDevices.add(caller.device());
+            }
+            rules.append("add rule ip floci_public_api_endpoints destination iifname \"").append(caller.device())
+                    .append("\" ip saddr ").append(caller.source()).append(" ip daddr ").append(caller.local())
+                    .append(" tcp dport { 80, 443 } dnat to ").append(external).append('\n')
+                    .append("add rule inet floci_public_api ingress iifname \"").append(caller.device())
+                    .append("\" ip saddr ").append(caller.source()).append(" ip daddr ").append(external)
+                    .append(" tcp dport { 80, 443 } ct status dnat counter accept\n")
+                    .append("add rule inet floci_public_api egress oifname \"").append(caller.device())
+                    .append("\" ip saddr ").append(external).append(" ip daddr ").append(caller.source())
+                    .append(" tcp sport { 80, 443 } ct state established,related counter accept\n");
+        }
+        // An endpoint transport never carries the bridge's default route; replies use its connected subnet.
+        for (String device : endpointDevices) {
+            script.append("ip -4 route flush default dev ").append(device).append('\n');
+        }
         return script.append(nft(rules.toString())).toString();
     }
 

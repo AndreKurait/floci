@@ -13,6 +13,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.IpPermission;
@@ -41,10 +42,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** Gateway endpoints admit S3 and DynamoDB from a subnet whose effective route table they list, and nothing else. */
@@ -55,6 +59,8 @@ class VpcGatewayEndpointRoutingTest {
     private static final String LOGICAL = "10.0.2.10";
     private static final String TRANSPORT = "172.18.0.2";
     private static final String BACKEND = "172.18.0.1";
+    /** The public API bridge's address on the caller's transport. */
+    private static final String BRIDGE = "172.18.0.9";
     private static final ObjectMapper JSON = new ObjectMapper();
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final Ec2Service ec2 = mock(Ec2Service.class);
@@ -221,13 +227,96 @@ class VpcGatewayEndpointRoutingTest {
     }
 
     @Test
-    void aBackendOffTheCallersTransportBridgeFailsClosed() {
+    void aBackendOffTheCallersTransportFailsClosedWhenThePublicApiBridgeCannotStart() {
         transportMembers.clear();
 
         register();
 
         assertTrue(latest().contains("egress ip daddr 192.0.2.3 counter drop"));
         assertFalse(latest().contains("floci_gateway_api"));
+    }
+
+    @Test
+    void aBackendOffTheCallersTransportIsReachedThroughThePublicApiBridgeOnThatTransport() {
+        transportMembers.clear();
+        VpcAwsApiBridge bridge = publicApiBridge();
+        VpcRoutingManager bridged = bridgedManager(bridge);
+
+        register(bridged);
+
+        String installed = latest();
+        assertTrue(installed.contains("ip -4 route replace 192.0.2.3/32 dev eth0 src " + LOGICAL + " proto 187"));
+        for (int port : List.of(80, 443)) {
+            assertTrue(installed.contains("add rule ip floci_gateway_api destination ip daddr 192.0.2.3 tcp dport "
+                    + port + " dnat to " + BRIDGE + ":" + port));
+            assertTrue(installed.contains("add rule ip floci_gateway_api source oifname \"eth0\" ip saddr " + LOGICAL
+                    + " ip daddr " + BRIDGE + " tcp dport " + port + " ct original ip daddr 192.0.2.3 ct original"
+                    + " proto-dst " + port + " snat to " + TRANSPORT));
+        }
+        assertTrue(installed.contains("egress ip daddr 192.0.2.4 counter drop"),
+                "An S3 endpoint must not admit DynamoDB through the bridge either");
+        assertTrue(installed.contains("egress ip daddr 192.0.2.1 counter drop"),
+                "The bridge must not open the rest of the public API to an isolated subnet");
+        verify(bridge).onEndpointTransport("control-network");
+        verify(bridge).configure(List.of(), List.of(),
+                List.of(new VpcRoutingCommands.EndpointCaller(TRANSPORT, BRIDGE, "eth9")));
+        verify(vpcs).setAwsApiBridgeContainer("bridge-container");
+    }
+
+    @Test
+    void removingTheRouteTableFromTheEndpointWithdrawsTheBridgeCallerAndRetiresTheBridge() {
+        transportMembers.clear();
+        VpcAwsApiBridge bridge = publicApiBridge();
+        VpcRoutingManager bridged = bridgedManager(bridge);
+        register(bridged);
+
+        s3.setRouteTableIds(new ArrayList<>(List.of("rtb-other-vpc")));
+        bridged.reconcile();
+
+        assertRevoked(latest());
+        assertFalse(latest().contains("dnat to " + BRIDGE));
+        verify(bridge).retire();
+        verify(vpcs).setAwsApiBridgeContainer(null);
+    }
+
+    @Test
+    void aBridgeThatCannotJoinTheTransportKeepsTheDestinationDropped() {
+        transportMembers.clear();
+        VpcAwsApiBridge bridge = publicApiBridge();
+        when(bridge.onEndpointTransport("control-network")).thenThrow(new IllegalStateException("no address"));
+        VpcRoutingManager bridged = bridgedManager(bridge);
+
+        register(bridged);
+
+        assertTrue(latest().contains("egress ip daddr 192.0.2.3 counter drop"));
+        assertFalse(latest().contains("dnat to " + BRIDGE));
+        verify(bridge).configure(List.of(), List.of(), List.of());
+    }
+
+    @Test
+    void anInterfaceEndpointDestinationAlsoReachesTheBridgeOnTheCallersTransport() {
+        transportMembers.clear();
+        when(ec2.describeVpcEndpoints(REGION, List.of(), Map.of())).thenReturn(List.of(inspectorScan()));
+        VpcAwsApiBridge bridge = publicApiBridge();
+
+        register(bridgedManager(bridge));
+
+        assertTrue(latest().contains("ip daddr 192.0.2.5 tcp dport 443 dnat to " + BRIDGE + ":443"));
+        assertTrue(latest().contains("egress ip daddr 192.0.2.3 counter drop"));
+        verify(bridge).configure(List.of(), List.of(),
+                List.of(new VpcRoutingCommands.EndpointCaller(TRANSPORT, BRIDGE, "eth9")));
+    }
+
+    @Test
+    void aBackendOnTheCallersTransportDoesNotStartTheBridge() {
+        VpcAwsApiBridge bridge = publicApiBridge();
+        VpcRoutingManager bridged = bridgedManager(bridge);
+
+        register(bridged);
+
+        assertTrue(latest().contains("dnat to " + BACKEND + ":4566"));
+        verify(bridge, never()).ensure(anyString());
+        verify(bridge, never()).onEndpointTransport(anyString());
     }
 
     @Test
@@ -390,8 +479,38 @@ class VpcGatewayEndpointRoutingTest {
     }
 
     private void register() {
-        manager.register(new SecurityGroupNftCompiler.Endpoint(ACCOUNT, REGION, "vpc", "eni-lambda", LOGICAL,
+        register(manager);
+    }
+
+    private static void register(VpcRoutingManager target) {
+        target.register(new SecurityGroupNftCompiler.Endpoint(ACCOUNT, REGION, "vpc", "eni-lambda", LOGICAL,
                 TRANSPORT, Set.of("sg"), List.of(), List.of(), false, Set.of(LOGICAL)), HELPER, List.of());
+    }
+
+    private VpcAwsApiBridge publicApiBridge() {
+        VpcAwsApiBridge bridge = mock(VpcAwsApiBridge.class);
+        when(bridge.enabled()).thenReturn(true);
+        when(bridge.destinations()).thenReturn(List.of("192.0.2.1"));
+        when(bridge.transport()).thenReturn("172.30.0.2");
+        when(bridge.device()).thenReturn("eth1");
+        when(bridge.containerId()).thenReturn("bridge-container");
+        when(bridge.onEndpointTransport("control-network"))
+                .thenReturn(new VpcAwsApiBridge.NetworkEndpoint(BRIDGE, "eth9"));
+        String owner = ContainerStorageHelper.ownerIdentity(config);
+        String name = ContainerStorageHelper.resourceName(config, "vpc-public-transport", null, "network");
+        Network publicTransport = mock(Network.class);
+        when(publicTransport.getId()).thenReturn("public-network");
+        when(publicTransport.getLabels()).thenReturn(Map.of(ContainerStorageHelper.OWNER_LABEL, owner,
+                ContainerStorageHelper.COMPONENT_LABEL, "vpc-public-transport"));
+        when(publicTransport.getInternal()).thenReturn(false);
+        when(publicTransport.getOptions()).thenReturn(Map.of("com.docker.network.bridge.enable_ip_masquerade", "false"));
+        when(docker.inspectNetworkCmd().withNetworkId(name).exec()).thenReturn(publicTransport);
+        return bridge;
+    }
+
+    private VpcRoutingManager bridgedManager(VpcAwsApiBridge bridge) {
+        return new VpcRoutingManager(config, ec2, vpcs, docker, mock(ContainerBuilder.class),
+                mock(ContainerLifecycleManager.class), JSON, reachable, bridge);
     }
 
     private String latest() {

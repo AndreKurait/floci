@@ -6,6 +6,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.DockerObjectAccessor;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.PublicApiProxySources;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -27,7 +28,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /** A managed public destination. Native routes and NATs remain outside its TCP forwarding. */
-final class VpcAwsApiBridge {
+class VpcAwsApiBridge {
     private static final String SERVICE = "vpc-aws-api";
     private final EmulatorConfig config;
     private final DockerClient docker;
@@ -102,6 +103,35 @@ final class VpcAwsApiBridge {
                 .filter(value -> network.equals(value.getNetworkID())).map(ContainerNetwork::getIpAddress)
                 .filter(value -> value != null && !value.isBlank()).findFirst().orElseThrow();
         return new NetworkEndpoint(VpcRouteSelection.ipv4(address), deviceFor(address));
+    }
+
+    /**
+     * Attaches the bridge to a VPC client's own Docker transport, so the client's Gateway and Interface endpoint
+     * destinations reach it without a NAT or internet route. The attachment never becomes the bridge's default route.
+     */
+    NetworkEndpoint onEndpointTransport(String network) {
+        InspectContainerResponse inspection = docker.inspectContainerCmd(namespace.id()).exec();
+        if (inspection.getNetworkSettings().getNetworks().values().stream()
+                .noneMatch(value -> network.equals(value.getNetworkID()))) {
+            ContainerNetwork attachment = new ContainerNetwork();
+            DockerObjectAccessor.overrideRawValue(attachment, "GwPriority", -1);
+            docker.connectToNetworkCmd().withNetworkId(network).withContainerId(namespace.id())
+                    .withContainerNetwork(attachment).exec();
+            inspection = docker.inspectContainerCmd(namespace.id()).exec();
+        }
+        String address = inspection.getNetworkSettings().getNetworks().values().stream()
+                .filter(value -> network.equals(value.getNetworkID())).map(ContainerNetwork::getIpAddress)
+                .filter(value -> value != null && !value.isBlank()).findFirst()
+                .orElseThrow(() -> new IllegalStateException("The endpoint transport gave the bridge no address"));
+        if (address.equals(transport)) {
+            throw new IllegalStateException("An endpoint transport must differ from the bridge's public transport");
+        }
+        return new NetworkEndpoint(VpcRouteSelection.ipv4(address), deviceFor(address));
+    }
+
+    /** The bridge's container, or null when no bridge runs. */
+    String containerId() {
+        return namespace == null ? null : namespace.id();
     }
 
     void ensure(String network) {
@@ -222,10 +252,15 @@ final class VpcAwsApiBridge {
     }
 
     void configure(List<VpcRoutingCommands.Hop> callers, List<VpcRoutingCommands.Hop> albCallers) {
+        configure(callers, albCallers, List.of());
+    }
+
+    void configure(List<VpcRoutingCommands.Hop> callers, List<VpcRoutingCommands.Hop> albCallers,
+                   List<VpcRoutingCommands.EndpointCaller> endpointCallers) {
         String address = EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
         String script = VpcRoutingCommands.publicApi(
                 address, backend, httpBackendPort, httpsBackend, httpsBackendPort, device, callers,
-                albBackend, albCallers);
+                albBackend, albCallers, endpointCallers);
         if (!script.equals(applied)) {
             publicSources.revoke(this);
             applied = null;
