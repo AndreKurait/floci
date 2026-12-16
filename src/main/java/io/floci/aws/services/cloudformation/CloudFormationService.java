@@ -3852,11 +3852,14 @@ public class CloudFormationService implements ResourceProvider {
             Map<String, String> physicalIds = new LinkedHashMap<>();
             Map<String, Map<String, String>> resourceAttrs = new LinkedHashMap<>();
 
+            Map<String, StackResource> recoveredAttributes = isCreate ? Map.of()
+                    : recoverUnchangedResourceAttributes(stack, resources, changedResourceIds, conditions, region, accountId);
+
             // First pass: collect existing physicalIds
             for (StackResource r : stack.resourcesSnapshot().values()) {
                 if (r.getPhysicalId() != null) {
                     physicalIds.put(r.getLogicalId(), r.getPhysicalId());
-                    resourceAttrs.put(r.getLogicalId(), r.getAttributes());
+                    resourceAttrs.put(r.getLogicalId(), recoveredAttributes.getOrDefault(r.getLogicalId(), r).getAttributes());
                 }
             }
 
@@ -4200,6 +4203,11 @@ public class CloudFormationService implements ResourceProvider {
             }
 
             if (!isCreate) {
+                recoveredAttributes.forEach((logicalId, recovered) -> {
+                    if (!attemptedResourceIds.contains(logicalId)) {
+                        stack.getResources().put(logicalId, recovered);
+                    }
+                });
                 updateCommitted = true;
                 if (stackPolicy != null) {
                     stack.setStackPolicyBody(stackPolicy);
@@ -5093,6 +5101,28 @@ public class CloudFormationService implements ResourceProvider {
             value = conditions.getOrDefault(branches.get(0).asText(), false) ? branches.get(1) : branches.get(2);
         }
         return value;
+    }
+
+    private Map<String, StackResource> recoverUnchangedResourceAttributes(
+            Stack stack, JsonNode definitions, Set<String> changedResourceIds,
+            Map<String, Boolean> conditions, String region, String accountId) {
+        Map<String, StackResource> recovered = new LinkedHashMap<>();
+        for (StackResource resource : stack.resourcesSnapshot().values()) {
+            JsonNode definition = definitions.path(resource.getLogicalId());
+            String condition = definition.path("Condition").asText(null);
+            if (resource.getPhysicalId() == null || changedResourceIds.contains(resource.getLogicalId())
+                    || !resource.getResourceType().equals(definition.path("Type").asText())
+                    || condition != null && !conditions.getOrDefault(condition, false)) {
+                continue;
+            }
+            StackResource copy = copyResource(resource);
+            Map<String, String> attributes = dispatcher.recoverMissingAttributes(copy, region, accountId);
+            if (!attributes.isEmpty()) {
+                attributes.forEach(copy.getAttributes()::putIfAbsent);
+                recovered.put(copy.getLogicalId(), copy);
+            }
+        }
+        return recovered;
     }
 
     private void recoverResourceOwnership(Stack stack, String region, String accountId, boolean deleting,

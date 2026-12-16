@@ -95,6 +95,14 @@ public class CfnResourceDispatcher {
         owner.importResource(resource, properties, identifiers, ctx);
     }
 
+    public Map<String, String> recoverMissingAttributes(StackResource resource, String region, String accountId) {
+        if (isStub(resource.getPhysicalId(), resource.getAttributes())) {
+            return Map.of();
+        }
+        return registry.forType(resource.getResourceType())
+                .map(owner -> owner.recoverMissingAttributes(resource, region, accountId)).orElse(Map.of());
+    }
+
     public boolean requiresOwnershipRecovery(StackResource resource) {
         return !isStub(resource.getPhysicalId(), resource.getAttributes())
                 && registry.forType(resource.getResourceType())
