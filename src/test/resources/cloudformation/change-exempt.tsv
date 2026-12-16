@@ -81,6 +81,7 @@ AWS::DSQL::Cluster	update not yet on the engine's changes (#6606)
 AWS::DynamoDB::GlobalTable	update not yet on the engine's changes (#6606)
 AWS::EC2::DHCPOptions	compares native DHCP configuration; reconciles tags and records replacement cleanup locally
 AWS::EC2::EIP	reads only droppedProperties; not yet on ctx.changes
+AWS::EC2::EgressOnlyInternetGateway	reads only droppedProperties; not yet on ctx.changes
 AWS::EC2::FlowLog	update not yet on the engine's changes (#6606)
 AWS::EC2::Instance	reads only droppedProperties; not yet on ctx.changes
 AWS::EC2::InternetGateway	reads only droppedProperties; not yet on ctx.changes
