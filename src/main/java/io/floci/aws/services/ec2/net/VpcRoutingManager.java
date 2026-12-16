@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2.net;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.CreateNetworkCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.DockerException;
@@ -1164,6 +1165,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 throw new IllegalStateException("Public transport name belongs to a different network");
             }
             publicNetwork = existing.getId();
+            LOG.infov("Reusing the public transport network {0} on {1}", name, ipamSubnets(existing));
         } catch (NotFoundException absent) {
             // Docker's internal bridge drops packets whose native public source or destination
             // is outside its transport subnet. Namespace filters and explicit routes own isolation.
@@ -1176,29 +1178,46 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
      * Creates the transport network on a range reserved for benchmarking (RFC 2544), which no VPC is expected
      * to use. Left to Docker's default pools, the network can land on 172.31.0.0/16 once the daemon holds many
      * networks, which is the default VPC's range and holds instance addresses programmed in helper namespaces.
-     * If none of the reserved ranges is free, Docker chooses, and the attachment checks for overlap.
+     * Two reserved ranges exist, so a third Floci on one Docker daemon, or a host that routes the reserved space,
+     * falls back to Docker's choice with a warning; the attachment then refuses an overlapping network by name.
+     * Only IPv4 addresses are checked: the transport network has no IPv6 range.
      */
     private String createPublicNetwork(String name) {
-        RuntimeException refused = null;
+        DockerException firstRefusal = null;
         for (String subnet : TRANSPORT_SUBNETS) {
             try {
-                return docker.createNetworkCmd().withName(name).withInternal(false)
-                        .withIpam(new Network.Ipam().withConfig(new Network.Ipam.Config().withSubnet(subnet)))
-                        .withOptions(Map.of("com.docker.network.bridge.enable_ip_masquerade", "false"))
-                        .withLabels(Map.of(ContainerStorageHelper.OWNER_LABEL, owner(),
-                                ContainerStorageHelper.COMPONENT_LABEL, COMPONENT))
-                        .exec().getId();
+                return createPublicNetwork(name, subnet);
             } catch (DockerException unavailable) {
-                refused = unavailable;
+                if (firstRefusal == null) {
+                    firstRefusal = unavailable;
+                }
+                LOG.warnv("Could not create the public transport network on {0}: {1}", subnet, unavailable.getMessage());
             }
         }
-        LOG.warnv("No reserved range is free for the public transport network ({0}); using Docker's choice",
-                refused == null ? "none" : refused.getMessage());
-        return docker.createNetworkCmd().withName(name).withInternal(false)
+        LOG.warnv("No reserved range is free for the public transport network; using Docker's choice (first refusal: {0})",
+                firstRefusal == null ? "none" : firstRefusal.getMessage());
+        return createPublicNetwork(name, null);
+    }
+
+    /** One create call; a null {@code subnet} leaves the range to Docker. */
+    private String createPublicNetwork(String name, String subnet) {
+        CreateNetworkCmd create = docker.createNetworkCmd().withName(name).withInternal(false)
                 .withOptions(Map.of("com.docker.network.bridge.enable_ip_masquerade", "false"))
                 .withLabels(Map.of(ContainerStorageHelper.OWNER_LABEL, owner(),
-                        ContainerStorageHelper.COMPONENT_LABEL, COMPONENT))
-                .exec().getId();
+                        ContainerStorageHelper.COMPONENT_LABEL, COMPONENT));
+        if (subnet != null) {
+            create.withIpam(new Network.Ipam().withConfig(new Network.Ipam.Config().withSubnet(subnet)));
+        }
+        String id = create.exec().getId();
+        LOG.infov("Created the public transport network {0} on {1}", name, subnet == null ? "Docker's range" : subnet);
+        return id;
+    }
+
+    private static List<String> ipamSubnets(Network network) {
+        if (network.getIpam() == null || network.getIpam().getConfig() == null) {
+            return List.of();
+        }
+        return network.getIpam().getConfig().stream().map(Network.Ipam.Config::getSubnet).toList();
     }
 
     private String allocateFrontendAddress() {
