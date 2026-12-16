@@ -9,6 +9,7 @@ import io.floci.aws.services.stepfunctions.model.RoutingConfiguration;
 import io.floci.aws.services.stepfunctions.model.StateMachineAlias;
 import jakarta.enterprise.context.ApplicationScoped;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -146,7 +147,7 @@ public class StepFunctionsAliasCfnProvisioner implements CfnResourceProvisioner 
                     snapshot.getDescription(), true, snapshot.getRoutingConfiguration());
             resource.getAttributes().remove(SNAPSHOT);
             return true;
-        } catch (java.io.IOException failure) {
+        } catch (IOException failure) {
             throw new IllegalStateException("Could not read alias update snapshot for "
                     + resource.getLogicalId(), failure);
         }

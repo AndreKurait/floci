@@ -8,6 +8,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.sfn.SfnClient;
+import software.amazon.awssdk.services.sfn.model.DescribeStateMachineAliasResponse;
 import software.amazon.awssdk.services.sfn.model.SfnException;
 
 import java.util.Map;
@@ -44,7 +45,7 @@ class CloudFormationStateMachineAliasIntegrationTest {
                 assertEquals(machine + ":live", alias);
                 assertTrue(created.get("UnnamedRef").startsWith(machine + ":" + stack + "-Unnamed-"),
                         "an alias with no Name is named from its logical id: " + created.get("UnnamedRef"));
-                var described = sfn.describeStateMachineAlias(request -> request.stateMachineAliasArn(alias));
+                DescribeStateMachineAliasResponse described = sfn.describeStateMachineAlias(request -> request.stateMachineAliasArn(alias));
                 assertEquals("first", described.description());
                 assertEquals(version, described.routingConfiguration().get(0).stateMachineVersionArn());
                 assertEquals(100, described.routingConfiguration().get(0).weight());
