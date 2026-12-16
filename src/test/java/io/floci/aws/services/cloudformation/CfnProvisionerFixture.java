@@ -20,6 +20,7 @@ import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlServ
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
 import io.floci.aws.services.cloudformation.provisioners.AcmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.AcmPcaPermissionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayAccountCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayApiKeyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayDomainCfnProvisioner;
@@ -602,6 +603,7 @@ final class CfnProvisionerFixture {
             }
             if (acmPcaService != null) {
                 discovered.add(new AcmPcaCfnProvisioner(acmPcaService, config));
+                discovered.add(new AcmPcaPermissionCfnProvisioner(acmPcaService, config));
             }
             if (appSyncService != null) {
                 discovered.add(new AppSyncCfnProvisioner(appSyncService));

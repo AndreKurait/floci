@@ -9,6 +9,12 @@
     "UsageMode",
     "ServiceAffiliation"
   ],
+  "AWS::ACMPCA::Permission": [
+    "Actions",
+    "CertificateAuthorityArn",
+    "Principal",
+    "SourceAccount"
+  ],
   "AWS::ApiGateway::Account": [],
   "AWS::ApiGateway::ApiKey": [
     "GenerateDistinctId",

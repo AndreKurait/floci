@@ -32,6 +32,9 @@ public class AcmPcaJsonHandler {
             case "TagCertificateAuthority" -> service.tag(request, region);
             case "UntagCertificateAuthority" -> service.untag(request, region);
             case "ListTags" -> service.listTags(request, region);
+            case "CreatePermission" -> service.createPermission(request, region);
+            case "ListPermissions" -> service.listPermissions(request, region);
+            case "DeletePermission" -> service.deletePermission(request, region);
             default -> throw new AwsException("UnsupportedOperation",
                     "Operation " + action + " is not supported", 400);
         }).build();

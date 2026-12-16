@@ -7,10 +7,12 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmPrivateCertificateAuthorities;
 import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.aws.services.acmpca.model.CaPermission;
 import io.floci.aws.services.acmpca.model.CertificateAuthority;
 import io.floci.aws.services.acmpca.model.CertificateAuthority.IssueToken;
 import io.floci.aws.services.acmpca.model.CertificateAuthority.IssuedCertificate;
@@ -37,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -50,6 +53,7 @@ import static io.floci.aws.services.acmpca.PrivateCaRequests.text;
 public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthorities, StoredResourceArns {
 
     private final StorageBackend<String, CertificateAuthority> store;
+    private final StorageBackend<String, CaPermission> permissions;
     private final RegionResolver regionResolver;
     private final ObjectMapper mapper;
     private final Clock clock;
@@ -58,12 +62,21 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
     @Inject
     public AcmPcaService(StorageFactory factory, RegionResolver regionResolver, ObjectMapper mapper) {
         this(factory.create("acm-pca", "acm-pca-authorities.json",
-                new TypeReference<Map<String, CertificateAuthority>>() {}), regionResolver, mapper, Clock.systemUTC());
+                new TypeReference<Map<String, CertificateAuthority>>() {}),
+                factory.create("acm-pca", "acm-pca-permissions.json",
+                        new TypeReference<Map<String, CaPermission>>() {}),
+                regionResolver, mapper, Clock.systemUTC());
     }
 
     AcmPcaService(StorageBackend<String, CertificateAuthority> store, RegionResolver regionResolver,
                   ObjectMapper mapper, Clock clock) {
+        this(store, new InMemoryStorage<>(), regionResolver, mapper, clock);
+    }
+
+    AcmPcaService(StorageBackend<String, CertificateAuthority> store, StorageBackend<String, CaPermission> permissions,
+                  RegionResolver regionResolver, ObjectMapper mapper, Clock clock) {
         this.store = store;
+        this.permissions = permissions;
         this.regionResolver = regionResolver;
         this.mapper = mapper;
         this.clock = clock;
@@ -396,6 +409,7 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
     @Override
     public synchronized void clear() {
         store.clear();
+        permissions.clear();
     }
 
     /**
@@ -504,6 +518,7 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
         if (authority.restorableUntil() != null && !authority.restorableUntil().isAfter(now())) {
             try {
                 store.deleteAllAtomically(Set.of(authority.arn()));
+                removePermissions(authority.arn());
             } catch (UncheckedIOException failure) {
                 throw new AwsException("InternalFailure", "Unable to remove expired private CA state", 500);
             }
@@ -608,6 +623,112 @@ public class AcmPcaService implements Resettable, AcmPrivateCertificateAuthoriti
     private String templateArn(String region, String template) {
         return AwsArnUtils.Arn.global(regionResolver.partitionForRegion(region), "acm-pca", "",
                 AcmPcaResourceType.TEMPLATE.resource(template)).toString();
+    }
+
+    private static final Set<String> PERMISSION_ACTIONS = Set.of("IssueCertificate", "GetCertificate",
+            "ListPermissions", "CreateCertificateAuthorityAssociation", "DescribeCertificateAuthority",
+            "GetCertificateAuthorityCertificate", "DeleteCertificateAuthorityAssociation");
+    private static final String ACM_PRINCIPAL = "acm.amazonaws.com";
+
+    /** Grants the ACM service principal actions on an authority; one permission per principal and source account. */
+    public synchronized ObjectNode createPermission(JsonNode request, String region) {
+        requireAcceptingWrites();
+        fields(request, "request", Set.of("CertificateAuthorityArn", "Principal", "SourceAccount", "Actions"));
+        CertificateAuthority authority = authority(request, region);
+        requireUsable(authority);
+        String principal = permissionPrincipal(request);
+        String source = optionalText(request, "SourceAccount");
+        if (source != null && !source.matches("[0-9]{12}")) {
+            throw invalid("SourceAccount must be a 12 digit account id");
+        }
+        JsonNode actions = request.path("Actions");
+        if (!actions.isArray() || actions.isEmpty() || actions.size() > 4) {
+            throw invalid("Actions must contain between 1 and 4 actions");
+        }
+        TreeSet<String> granted = new TreeSet<>();
+        for (JsonNode action : actions) {
+            if (!action.isTextual() || !PERMISSION_ACTIONS.contains(action.textValue())) {
+                throw invalid("Actions contains an unsupported action");
+            }
+            granted.add(action.textValue());
+        }
+        String key = permissionKey(authority.arn(), principal, source);
+        if (permissions.get(key).isPresent()) {
+            throw new AwsException("PermissionAlreadyExistsException",
+                    "The designated permission has already been given to the user.", 400);
+        }
+        permissions.put(key, new CaPermission(authority.arn(), principal, source, List.copyOf(granted), now()));
+        return mapper.createObjectNode();
+    }
+
+    public synchronized ObjectNode listPermissions(JsonNode request, String region) {
+        fields(request, "request", Set.of("CertificateAuthorityArn", "MaxResults", "NextToken"));
+        if (request.hasNonNull("MaxResults")) {
+            PrivateCaRequests.integer(request, "MaxResults", 1, 1000); // a CA holds too few permissions to page
+        }
+        CertificateAuthority authority = authority(request, region);
+        requireUsable(authority);
+        ObjectNode result = mapper.createObjectNode();
+        ArrayNode values = result.putArray("Permissions");
+        permissions.scan(key -> key.startsWith(authority.arn() + "|")).stream()
+                .sorted(Comparator.comparing(CaPermission::principal)
+                        .thenComparing(permission -> permission.sourceAccount() == null ? "" : permission.sourceAccount()))
+                .forEach(permission -> {
+                    ObjectNode node = values.addObject()
+                            .put("CertificateAuthorityArn", permission.certificateAuthorityArn())
+                            .put("CreatedAt", permission.createdAt().getEpochSecond());
+                    ArrayNode actions = node.putArray("Actions");
+                    permission.actions().forEach(actions::add);
+                    node.put("Principal", permission.principal());
+                    if (permission.sourceAccount() != null) {
+                        node.put("SourceAccount", permission.sourceAccount());
+                    }
+                });
+        return result;
+    }
+
+    public synchronized ObjectNode deletePermission(JsonNode request, String region) {
+        requireAcceptingWrites();
+        fields(request, "request", Set.of("CertificateAuthorityArn", "Principal", "SourceAccount"));
+        CertificateAuthority authority = authority(request, region);
+        requireUsable(authority);
+        String key = permissionKey(authority.arn(), permissionPrincipal(request), optionalText(request, "SourceAccount"));
+        if (permissions.get(key).isEmpty()) {
+            throw new AwsException("ResourceNotFoundException", "The permission was not found", 400);
+        }
+        permissions.delete(key);
+        return mapper.createObjectNode();
+    }
+
+    private static String permissionPrincipal(JsonNode request) {
+        String principal = text(request, "Principal");
+        if (!ACM_PRINCIPAL.equals(principal)) {
+            throw invalid("The only valid principal is " + ACM_PRINCIPAL);
+        }
+        return principal;
+    }
+
+    private static String permissionKey(String authorityArn, String principal, String sourceAccount) {
+        return permissionId(authorityArn, principal, sourceAccount);
+    }
+
+    /** The identity of a permission: its authority, principal and source account (empty when none). */
+    public static String permissionId(String authorityArn, String principal, String sourceAccount) {
+        return authorityArn + "|" + principal + "|" + (sourceAccount == null ? "" : sourceAccount);
+    }
+
+    /** The authority, principal and source account (null when none) a {@link #permissionId} names, or null. */
+    public static String[] parsePermissionId(String id) {
+        String[] parts = id.split("\\|", -1);
+        if (parts.length != 3) {
+            return null;
+        }
+        return new String[] {parts[0], parts[1], parts[2].isEmpty() ? null : parts[2]};
+    }
+
+    private void removePermissions(String authorityArn) {
+        permissions.scan(key -> key.startsWith(authorityArn + "|")).forEach(permission ->
+                permissions.delete(permissionId(authorityArn, permission.principal(), permission.sourceAccount())));
     }
 
     private static void requireUsable(CertificateAuthority authority) {
