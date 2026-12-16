@@ -70,6 +70,11 @@ Query-protocol request that IAM enforcement refuses answers `AuthorizationError`
 error every SNS operation lists for a caller denied access, which SDKs raise as
 `AuthorizationErrorException`.
 
+S3 object-event notifications require a topic policy allowing the S3 service principal
+(`s3.amazonaws.com`) `sns:Publish` when IAM enforcement is enabled. The bucket ARN and the bucket owner supply
+`aws:SourceArn` and `aws:SourceAccount`. A denied notification is logged without rejecting the object write.
+Notification configuration validation and its test event are unchanged.
+
 ## SMS sandbox and opt-out
 
 A new AWS account starts in the SMS sandbox, where it can only text verified numbers. Floci

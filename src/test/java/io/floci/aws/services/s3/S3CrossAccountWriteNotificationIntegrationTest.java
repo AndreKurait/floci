@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.PartitionCleanup;
@@ -12,8 +13,12 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.net.URI;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -72,6 +77,20 @@ class S3CrossAccountWriteNotificationIntegrationTest {
 
         String bucket = "xacct-notify-" + suffix;
         cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), owner, bucket));
+        // S3 publishes on its own behalf: as on AWS, the topic policy must allow its service principal for this
+        // bucket and its owner (aws:SourceArn, aws:SourceAccount).
+        EnforcementFixtures.setTopicPolicy(port, auth(OWNER_ACCOUNT, "sns"), topicArn, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"s3.amazonaws.com"},
+                "Action":"sns:Publish","Resource":"%s","Condition":{"ArnEquals":{"aws:SourceArn":"arn:aws:s3:::%s"},
+                "StringEquals":{"aws:SourceAccount":"%s"}}}]}""".formatted(topicArn, bucket, OWNER_ACCOUNT));
+        // Likewise the queue S3 sends to directly: the queue policy must allow S3 sqs:SendMessage for this bucket.
+        try (SqsClient direct = AwsTestClients.create(SqsClient.builder(), OWNER_ACCOUNT, Region.US_EAST_1)) {
+            direct.setQueueAttributes(request -> request.queueUrl(queueUrl).attributes(Map.of(QueueAttributeName.POLICY, """
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"s3.amazonaws.com"},
+                    "Action":"sqs:SendMessage","Resource":"%s","Condition":{"ArnEquals":{"aws:SourceArn":"arn:aws:s3:::%s"},
+                    "StringEquals":{"aws:SourceAccount":"%s"}}}]}
+                    """.formatted(queueArn(queueName), bucket, OWNER_ACCOUNT))));
+        }
         given().filter(owner).put("/" + bucket).then().statusCode(200);
         given().filter(owner).body("""
                 {"Version":"2012-10-17","Statement":[{
