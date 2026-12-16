@@ -35,6 +35,8 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
     private static final int REPOSITORY_NAME_MAX_LENGTH = 256;
     /** What CreateRepository applies when ImageTagMutability is omitted. */
     private static final String DEFAULT_IMAGE_TAG_MUTABILITY = "MUTABLE";
+    /** Present, as "true", when the template last provisioned set EmptyOnDelete, which a stack delete acts on. */
+    static final String EMPTY_ON_DELETE_ATTR = "__FlociEcrEmptyOnDelete";
 
     private final EcrService ecrService;
 
@@ -70,9 +72,13 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR);
+        // As on CloudFormation (measured): a replaced repository holding images is deleted, images included, when
+        // the resource says EmptyOnDelete, and is otherwise left standing and untracked once the engine's retries
+        // are spent, the update completing all the same.
+        boolean empty = Boolean.parseBoolean(resource.getAttributes().get(EMPTY_ON_DELETE_ATTR));
         return ReplacementCleanup.complete(resource, (type, id, region) ->
                 CfnDeletes.safeDelete("ECR repository", id,
-                        () -> ecrService.deleteRepository(id, null, false, region),
+                        () -> ecrService.deleteRepository(id, null, empty, region),
                         "RepositoryNotFoundException"));
     }
 
@@ -173,12 +179,16 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         });
 
         r.setPhysicalId(repoName);
+        if (emptyOnDelete(props, ctx)) {
+            r.getAttributes().put(EMPTY_ON_DELETE_ATTR, "true");
+        } else {
+            r.getAttributes().remove(EMPTY_ON_DELETE_ATTR);
+        }
         r.getAttributes().put("Arn", repo.getRepositoryArn());
         r.getAttributes().put("RepositoryUri", repo.getRepositoryUri());
-        // The repository the prior physical id named is deleted once the update commits, but only
-        // when it is empty: EmptyOnDelete is not read, and an empty-only delete is what AWS does
-        // by default. A create under an existing name fails, so a replacement here is always one
-        // this update created.
+        // The repository the prior physical id named is deleted once the update commits, with its
+        // images only when EmptyOnDelete is set. A create under an existing name fails, so a
+        // replacement here is always one this update created.
         ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
     }
 
@@ -202,6 +212,19 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
                     () -> ecrService.deleteRepositoryPolicy(repoName, null, region),
                     "RepositoryPolicyNotFoundException");
         }
+    }
+
+    /**
+     * A stack delete empties the repository only when the template set {@code EmptyOnDelete: true}. Otherwise a
+     * repository that still holds images fails the delete with ECR's {@code RepositoryNotEmptyException}, which
+     * CloudFormation reports as {@code DELETE_FAILED}, and the repository is left as it was.
+     */
+    @Override
+    public void delete(StackResource resource, String region) {
+        boolean empty = Boolean.parseBoolean(resource.getAttributes().get(EMPTY_ON_DELETE_ATTR));
+        String id = resource.getPhysicalId();
+        CfnDeletes.safeDelete("ECR repository", id, () -> ecrService.deleteRepository(id, null, empty, region),
+                "RepositoryNotFoundException");
     }
 
     @Override
@@ -246,6 +269,11 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
             repo = ecrService.putImageScanningConfiguration(repoName, null, scanOnPush, region);
         }
         return repo;
+    }
+
+    /** {@code EmptyOnDelete}, false when the template does not declare it, as in the resource schema. */
+    private static boolean emptyOnDelete(JsonNode props, ProvisionContext ctx) {
+        return Boolean.parseBoolean(ctx.resolveOptional(props, "EmptyOnDelete"));
     }
 
     /** {@code ImageScanningConfiguration.ScanOnPush}, or null when the template declares none. */

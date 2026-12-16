@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -34,6 +35,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -505,6 +507,57 @@ class LeafCfnProvisionerTest {
                     """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", "app"));
 
             verify(ecr, never()).putImageScanningConfiguration(anyString(), any(), anyBoolean(), anyString());
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', value = {
+            "|false",
+            ", \"EmptyOnDelete\": false|false",
+            ", \"EmptyOnDelete\": true|true",
+            ", \"EmptyOnDelete\": \"true\"|true"})
+        void aStackDeleteEmptiesTheRepositoryOnlyWhenEmptyOnDeleteSaysSo(String declared, boolean empty) {
+            when(ecr.createRepository(eq("app"), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                    .thenReturn(repo("arn:app", "uri:app"));
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            provisioner.provision(r, props("{\"RepositoryName\": \"app\"" + (declared == null ? "" : declared) + "}"),
+                    ctx);
+
+            provisioner.delete(r, REGION);
+
+            verify(ecr).deleteRepository("app", null, empty, REGION);
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {true, false})
+        void aReplacedRepositoryIsCleanedUpWithItsImagesOnlyWhenEmptyOnDeleteSaysSo(boolean emptyOnDelete) {
+            when(ecr.createRepository(eq("new"), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                    .thenReturn(repo("arn:new", "uri:new"));
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            r.setPhysicalId("old");
+            r.getAttributes().put("Arn", "arn:old");
+            r.getAttributes().put("RepositoryUri", "uri:old");
+            // A rename replaces the repository: the prior physical id is not the one the template names now.
+            provisioner.provision(r, props("{\"RepositoryName\": \"new\", \"EmptyOnDelete\": " + emptyOnDelete + "}"),
+                    new ProvisionContext(engine, REGION, "000000000000", "my-stack", "old"));
+
+            provisioner.completeUpdate(r);
+
+            verify(ecr).deleteRepository("old", null, emptyOnDelete, REGION);
+        }
+
+        @Test
+        void aStackDeleteOfARepositoryHoldingImagesFailsAsEcrDoesAndToleratesAMissingOne() {
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            r.setPhysicalId("app");
+            doThrow(new AwsException("RepositoryNotEmptyException", "The repository with name 'app' in registry "
+                    + "with id '000000000000' cannot be deleted because it still contains images", 400))
+                    .doThrow(new AwsException("RepositoryNotFoundException", "gone", 400))
+                    .when(ecr).deleteRepository("app", null, false, REGION);
+
+            AwsException failure = assertThrows(AwsException.class, () -> provisioner.delete(r, REGION));
+            assertEquals("RepositoryNotEmptyException", failure.getErrorCode());
+
+            provisioner.delete(r, REGION);
         }
 
         @Test
