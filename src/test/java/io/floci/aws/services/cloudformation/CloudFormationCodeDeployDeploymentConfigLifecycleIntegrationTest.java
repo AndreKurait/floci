@@ -8,11 +8,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
+import software.amazon.awssdk.services.cloudformation.model.DescribeChangeSetResponse;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
 import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigDoesNotExistException;
 import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigInfo;
 
+import java.time.Duration;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -20,6 +23,7 @@ import java.util.UUID;
 
 import static io.floci.aws.services.cloudformation.CfnStackTestSupport.createUpdateChangeSet;
 import static io.floci.aws.services.cloudformation.CfnStackTestSupport.replacement;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -33,21 +37,32 @@ class CloudFormationCodeDeployDeploymentConfigLifecycleIntegrationTest {
     void generatedNamesStayStableUntilReplacementAndRollbackRemovesOnlyTheReplacement(String region) {
         try (Fixture fixture = new Fixture("000000000000", region)) {
             DeploymentConfigInfo original = fixture.create(canary(25));
+            // CloudFormation converts a property to its schema's type before it compares, so the percentage written
+            // as text is the 25 the configuration holds: no change, and no update (AWS, measured: AWSREF-01 cfn-12).
             String quotedPercentage = canary(25).replace("\"CanaryPercentage\":25", "\"CanaryPercentage\":\"25\"");
-            fixture.assertReplacementPreview(quotedPercentage);
-            DeploymentConfigInfo quoted = fixture.update(quotedPercentage, false, "UPDATE_COMPLETE");
-            assertNotEquals(original.deploymentConfigName(), quoted.deploymentConfigName());
-            assertNotEquals(original.deploymentConfigId(), quoted.deploymentConfigId());
+            fixture.assertNoChange(quotedPercentage);
+            DeploymentConfigInfo quoted = fixture.current();
+            assertEquals(original.deploymentConfigName(), quoted.deploymentConfigName());
+            assertEquals(original.deploymentConfigId(), quoted.deploymentConfigId());
+            assertEquals(original.createTime(), quoted.createTime());
             assertEquals(25, quoted.trafficRoutingConfig().timeBasedCanary().canaryPercentage());
+
+            // A real change replaces it, and the value written as text is stored as the number it is.
+            String changedPercentage = quotedPercentage.replace("\"25\"", "\"30\"");
+            fixture.assertReplacementPreview(changedPercentage);
+            DeploymentConfigInfo changed = fixture.update(changedPercentage, false, "UPDATE_COMPLETE");
+            assertNotEquals(original.deploymentConfigName(), changed.deploymentConfigName());
+            assertNotEquals(original.deploymentConfigId(), changed.deploymentConfigId());
+            assertEquals(30, changed.trafficRoutingConfig().timeBasedCanary().canaryPercentage());
             fixture.assertGone(original.deploymentConfigName());
 
             DeploymentConfigInfo replacement = fixture.update("""
                     {"ComputePlatform":"Lambda","TrafficRoutingConfig":{"Type":"TimeBasedLinear",
                      "TimeBasedLinear":{"LinearPercentage":50,"LinearInterval":2}}}
                     """, false, "UPDATE_COMPLETE");
-            assertNotEquals(quoted.deploymentConfigName(), replacement.deploymentConfigName());
+            assertNotEquals(changed.deploymentConfigName(), replacement.deploymentConfigName());
             assertEquals(50, replacement.trafficRoutingConfig().timeBasedLinear().linearPercentage());
-            fixture.assertGone(quoted.deploymentConfigName());
+            fixture.assertGone(changed.deploymentConfigName());
 
             DeploymentConfigInfo restored = fixture.update(canary(75), true, "UPDATE_ROLLBACK_COMPLETE");
             assertEquals(replacement.deploymentConfigName(), restored.deploymentConfigName());
@@ -150,6 +165,32 @@ class CloudFormationCodeDeployDeploymentConfigLifecycleIntegrationTest {
 
         private DeploymentConfigInfo update(String properties, boolean failure, String expected) {
             return configuration(CfnStackWaits.updateStack(cfn, stack, template(properties, failure), expected));
+        }
+
+        /** The update changes nothing: UpdateStack refuses it and the change set has no changes (AWS, measured). */
+        private void assertNoChange(String properties) {
+            CloudFormationException refused = assertThrows(CloudFormationException.class, () -> cfn.updateStack(
+                    request -> request.stackName(stack).templateBody(template(properties, false))));
+            assertEquals("No updates are to be performed.", refused.awsErrorDetails().errorMessage());
+            String changeSet = "nochange-" + UUID.randomUUID();
+            createUpdateChangeSet(cfn, stack, changeSet, template(properties, false));
+            try {
+                await().atMost(Duration.ofSeconds(15)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                        .untilAsserted(() -> {
+                            DescribeChangeSetResponse described = cfn.describeChangeSet(request -> request
+                                    .stackName(stack).changeSetName(changeSet));
+                            assertEquals("FAILED", described.statusAsString());
+                            assertTrue(described.changes().isEmpty());
+                            assertEquals("The submitted information didn't contain changes. Submit different "
+                                    + "information to create a change set.", described.statusReason());
+                        });
+            } finally {
+                cfn.deleteChangeSet(request -> request.stackName(stack).changeSetName(changeSet));
+            }
+        }
+
+        private DeploymentConfigInfo current() {
+            return configuration(cfn.describeStacks(request -> request.stackName(stack)).stacks().getFirst());
         }
 
         private void assertReplacementPreview(String properties) {

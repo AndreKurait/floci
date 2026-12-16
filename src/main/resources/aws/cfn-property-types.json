@@ -2,13 +2,14 @@
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-12-11",
+    "retrieved": "2026-12-16",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
     "AWS::AutoScaling::LaunchConfiguration": "AWS::AutoScaling::LaunchConfiguration",
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
+    "AWS::CodeDeploy::DeploymentConfig": "AWS::CodeDeploy::DeploymentConfig",
     "AWS::DSQL::Cluster": "AWS::DSQL::Cluster",
     "AWS::EC2::Instance": "AWS::EC2::Instance",
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
@@ -209,33 +210,106 @@
       "minLength": 1,
       "maxLength": 255
     },
+    "AWS::CodeDeploy::DeploymentConfig": {
+      "type": "structure",
+      "members": {
+        "ComputePlatform": "String",
+        "DeploymentConfigName": "String",
+        "MinimumHealthyHosts": "AWS::CodeDeploy::DeploymentConfig/MinimumHealthyHosts",
+        "ZonalConfig": "AWS::CodeDeploy::DeploymentConfig/ZonalConfig",
+        "TrafficRoutingConfig": "AWS::CodeDeploy::DeploymentConfig/TrafficRoutingConfig"
+      }
+    },
+    "AWS::CodeDeploy::DeploymentConfig/MinimumHealthyHosts": {
+      "type": "structure",
+      "members": {
+        "Value": "Integer",
+        "Type": "String"
+      },
+      "required": [
+        "Type",
+        "Value"
+      ]
+    },
+    "AWS::CodeDeploy::DeploymentConfig/MinimumHealthyHostsPerZone": {
+      "type": "structure",
+      "members": {
+        "Value": "Integer",
+        "Type": "String"
+      },
+      "required": [
+        "Type",
+        "Value"
+      ]
+    },
+    "AWS::CodeDeploy::DeploymentConfig/TimeBasedCanary": {
+      "type": "structure",
+      "members": {
+        "CanaryPercentage": "Integer",
+        "CanaryInterval": "Integer"
+      },
+      "required": [
+        "CanaryPercentage",
+        "CanaryInterval"
+      ]
+    },
+    "AWS::CodeDeploy::DeploymentConfig/TimeBasedLinear": {
+      "type": "structure",
+      "members": {
+        "LinearInterval": "Integer",
+        "LinearPercentage": "Integer"
+      },
+      "required": [
+        "LinearInterval",
+        "LinearPercentage"
+      ]
+    },
+    "AWS::CodeDeploy::DeploymentConfig/TrafficRoutingConfig": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "TimeBasedLinear": "AWS::CodeDeploy::DeploymentConfig/TimeBasedLinear",
+        "TimeBasedCanary": "AWS::CodeDeploy::DeploymentConfig/TimeBasedCanary"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::CodeDeploy::DeploymentConfig/ZonalConfig": {
+      "type": "structure",
+      "members": {
+        "FirstZoneMonitorDurationInSeconds": "Integer",
+        "MonitorDurationInSeconds": "Integer",
+        "MinimumHealthyHostsPerZone": "AWS::CodeDeploy::DeploymentConfig/MinimumHealthyHostsPerZone"
+      }
+    },
     "AWS::DSQL::Cluster": {
       "type": "structure",
       "members": {
-        "DeletionProtectionEnabled": "Boolean",
-        "Tags": "AWS::DSQL::Cluster.Tags",
+        "Status": "String",
+        "PolicyVersion": "String",
+        "EncryptionDetails": "AWS::DSQL::Cluster.EncryptionDetails",
+        "RecoveryPeriodInDays": "Integer",
+        "KmsEncryptionKey": "String",
+        "Source": "AWS::DSQL::Cluster.Source",
+        "MultiRegionProperties": "AWS::DSQL::Cluster.MultiRegionProperties",
         "ResourceArn": "String",
         "Identifier": "String",
-        "CreationTime": "String",
-        "Status": "String",
         "VpcEndpointServiceName": "String",
-        "MultiRegionProperties": "AWS::DSQL::Cluster.MultiRegionProperties",
-        "KmsEncryptionKey": "String",
-        "EncryptionDetails": "AWS::DSQL::Cluster.EncryptionDetails",
-        "Endpoint": "String",
         "VpcEndpoint": "String",
-        "PolicyVersion": "String",
-        "PolicyDocument": "String",
+        "Endpoint": "String",
         "MetricGroups": "AWS::DSQL::Cluster.MetricGroups",
-        "RecoveryPeriodInDays": "Integer",
-        "Source": "AWS::DSQL::Cluster.Source"
+        "CreationTime": "String",
+        "PolicyDocument": "String",
+        "DeletionProtectionEnabled": "Boolean",
+        "Tags": "AWS::DSQL::Cluster.Tags"
       }
     },
     "AWS::DSQL::Cluster.EncryptionDetails": {
       "type": "structure",
       "members": {
-        "EncryptionStatus": "String",
         "EncryptionType": "String",
+        "EncryptionStatus": "String",
         "KmsKeyArn": "String"
       }
     },
@@ -248,8 +322,8 @@
     "AWS::DSQL::Cluster.MultiRegionProperties": {
       "type": "structure",
       "members": {
-        "WitnessRegion": "String",
-        "Clusters": "AWS::DSQL::Cluster.MultiRegionProperties.Clusters"
+        "Clusters": "AWS::DSQL::Cluster.MultiRegionProperties.Clusters",
+        "WitnessRegion": "String"
       }
     },
     "AWS::DSQL::Cluster.MultiRegionProperties.Clusters": {
@@ -283,8 +357,8 @@
     "AWS::DSQL::Cluster/PointInTimeSource": {
       "type": "structure",
       "members": {
-        "SourceClusterIdentifier": "String",
-        "Target": "AWS::DSQL::Cluster/PointInTimeTarget"
+        "Target": "AWS::DSQL::Cluster/PointInTimeTarget",
+        "SourceClusterIdentifier": "String"
       },
       "required": [
         "SourceClusterIdentifier",
@@ -301,8 +375,8 @@
     "AWS::DSQL::Cluster/Tag": {
       "type": "structure",
       "members": {
-        "Key": "AWS::DSQL::Cluster/Tag.Key",
-        "Value": "AWS::DSQL::Cluster/Tag.Value"
+        "Value": "AWS::DSQL::Cluster/Tag.Value",
+        "Key": "AWS::DSQL::Cluster/Tag.Key"
       },
       "required": [
         "Key",
@@ -322,8 +396,8 @@
     "AWS::DSQL::Cluster/Timespec": {
       "type": "structure",
       "members": {
-        "Seconds": "Integer",
-        "Nanoseconds": "Integer"
+        "Nanoseconds": "Integer",
+        "Seconds": "Integer"
       },
       "required": [
         "Seconds"
