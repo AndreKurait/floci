@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
@@ -13,6 +14,9 @@ import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.math.BigInteger;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -953,7 +957,13 @@ public class CloudFormationTemplateEngine {
         int count = parseInt(resolve(args.get(1)), 0);
         int cidrBits = args.size() > 2 ? parseInt(resolve(args.get(2)), 8) : 8;
         int slash = ipBlock.indexOf('/');
-        if (slash < 0 || count <= 0 || cidrBits <= 0 || cidrBits > 32) {
+        if (slash < 0 || count <= 0 || cidrBits <= 0) {
+            return List.of();
+        }
+        if (ipBlock.indexOf(':') >= 0) {
+            return resolveIpv6Cidr(ipBlock, slash, count, cidrBits);
+        }
+        if (cidrBits > 32) {
             return List.of();
         }
         long base = ipv4ToLong(ipBlock.substring(0, slash));
@@ -965,6 +975,48 @@ public class CloudFormationTemplateEngine {
         List<String> out = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             out.add(longToIpv4(base + (long) i * step) + "/" + newPrefix);
+        }
+        return out;
+    }
+
+    /**
+     * {@code Fn::Cidr} of an IPv6 block: {@code count} consecutive blocks whose host part is {@code cidrBits}
+     * bits wide (a value of 64 gives /64 blocks), in canonical text. Empty when the block is malformed, the
+     * width is out of range, or the blocks would not fit the source block.
+     */
+    private static List<String> resolveIpv6Cidr(String ipBlock, int slash, int count, int cidrBits) {
+        int sourcePrefix = parseInt(ipBlock.substring(slash + 1), -1);
+        int newPrefix = 128 - cidrBits;
+        if (cidrBits > 128 || sourcePrefix < 0 || sourcePrefix > newPrefix) {
+            return List.of();
+        }
+        BigInteger available = BigInteger.ONE.shiftLeft(newPrefix - sourcePrefix);
+        if (BigInteger.valueOf(count).compareTo(available) > 0) {
+            return List.of();
+        }
+        byte[] raw;
+        try {
+            raw = InetAddress.getByName(ipBlock.substring(0, slash)).getAddress();
+        } catch (UnknownHostException | RuntimeException e) {
+            return List.of();
+        }
+        if (raw.length != 16) {
+            return List.of();
+        }
+        BigInteger base = new BigInteger(1, raw);
+        BigInteger step = BigInteger.ONE.shiftLeft(cidrBits);
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            byte[] bytes = new byte[16];
+            byte[] value = base.add(step.multiply(BigInteger.valueOf(i))).toByteArray();
+            System.arraycopy(value, Math.max(0, value.length - 16), bytes, 16 - Math.min(16, value.length),
+                    Math.min(16, value.length));
+            try {
+                String text = InetAddress.getByAddress(bytes).getHostAddress() + "/" + newPrefix;
+                out.add(CidrCanonicalizer.canonicalize(text).orElse(text));
+            } catch (UnknownHostException e) {
+                return List.of();
+            }
         }
         return out;
     }
@@ -1065,6 +1117,15 @@ public class CloudFormationTemplateEngine {
     public String getAttAttributeName(JsonNode getAtt) {
         String[] parts = getAttOperands(getAtt);
         return parts != null && parts.length == 2 ? parts[1] : "";
+    }
+
+    /**
+     * The attributes the resource {@code logicalId} publishes to {@code Fn::GetAtt}, or null when it has none yet.
+     * A resource that changes another's published state after that one was provisioned (a VPC CIDR association
+     * adding an IPv6 block to its VPC) refreshes them here, as CloudFormation reads them when referenced.
+     */
+    public Map<String, String> attributesOf(String logicalId) {
+        return resourceAttributes.get(logicalId);
     }
 
     private Map<String, String> findAttributeSource(String logicalId, String attrName) {
