@@ -2,11 +2,13 @@ package io.floci.aws.services.dlm;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.dlm.model.LifecyclePolicy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -30,11 +32,9 @@ public class DlmService implements Resettable, TagHandler {
 
     private static final Logger LOG = Logger.getLogger(DlmService.class);
     private static final String SERVICE = "dlm";
-    /** The start of a lifecycle policy's ARN resource, {@code policy/<id>}. */
-    private static final String POLICY_RESOURCE = "policy/";
     private static final Pattern DESCRIPTION = Pattern.compile("[0-9A-Za-z _-]{1,500}");
     private static final Pattern EXECUTION_ROLE_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::[0-9]+:role/.+");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::[0-9]+:" + IamResourceType.ROLE.prefix() + ".+");
     private static final Pattern TAG_KEY = Pattern.compile("(?!aws:)[a-zA-Z+\\-=._:/]{1,128}");
     private static final Set<String> STATES = Set.of("ENABLED", "DISABLED");
     private static final Set<String> DEFAULT_POLICY_TYPES = Set.of("VOLUME", "INSTANCE");
@@ -74,7 +74,7 @@ public class DlmService implements Resettable, TagHandler {
         policy.setDateCreated(now);
         policy.setDateModified(now);
         policy.setPolicyArn(AwsArnUtils.Arn.of(
-                SERVICE, region, policies.accountId(), POLICY_RESOURCE + policyId).toString());
+                SERVICE, region, policies.accountId(), DlmResourceType.POLICY.prefix() + policyId).toString());
         policy.setPolicyDetails(readPolicyDetails(request.get("PolicyDetails")));
         policy.setTags(readTags(request.get("Tags"), false));
         policy.setDefaultPolicyType(optionalEnum(request, "DefaultPolicy", DEFAULT_POLICY_TYPES));
@@ -134,7 +134,7 @@ public class DlmService implements Resettable, TagHandler {
                 .toList();
     }
 
-    public LifecyclePolicy updateLifecyclePolicy(String policyId, JsonNode request, String region) {
+    public synchronized LifecyclePolicy updateLifecyclePolicy(String policyId, JsonNode request, String region) {
         requireObject(request, "Request payload");
         LifecyclePolicy current = getLifecyclePolicy(policyId, region);
         LifecyclePolicy policy = new LifecyclePolicy(current);
@@ -196,7 +196,7 @@ public class DlmService implements Resettable, TagHandler {
         return changed ? policy : current;
     }
 
-    public void deleteLifecyclePolicy(String policyId, String region) {
+    public synchronized void deleteLifecyclePolicy(String policyId, String region) {
         getLifecyclePolicy(policyId, region);
         policies.delete(storageKey(region, policyId));
         LOG.infov("Deleted DLM lifecycle policy: {0}", policyId);
@@ -247,10 +247,10 @@ public class DlmService implements Resettable, TagHandler {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith(POLICY_RESOURCE)) {
+        if (!parsed.resource().startsWith(DlmResourceType.POLICY.prefix())) {
             return Map.of();
         }
-        String policyId = parsed.resource().substring(POLICY_RESOURCE.length());
+        String policyId = parsed.resource().substring(DlmResourceType.POLICY.prefix().length());
         return AccountAwareStorageBackend.readInAccount(policies, parsed.accountId(),
                         storageKey(parsed.region(), policyId))
                 .filter(policy -> arn.equals(policy.getPolicyArn()))
@@ -260,26 +260,24 @@ public class DlmService implements Resettable, TagHandler {
     }
 
     @Override
-    public void tagResource(String region, String arn, Map<String, String> tags) {
+    public synchronized void tagResource(String region, String arn, Map<String, String> tags) {
         validateTags(tags, true);
         LifecyclePolicy policy = policyForArn(region, arn);
-        Map<String, String> updated = new LinkedHashMap<>(policy.getTags());
-        updated.putAll(tags);
-        policy.setTags(updated);
-        policies.put(storageKey(region, policy.getPolicyId()), policy);
+        Map<String, String> previous = policy.getTags();
+        policy.setTags(TagCommits.with(previous, tags));
+        TagCommits.put(policies, storageKey(region, policy.getPolicyId()), policy, previous, policy::setTags);
     }
 
     @Override
-    public void untagResource(String region, String arn, List<String> tagKeys) {
+    public synchronized void untagResource(String region, String arn, List<String> tagKeys) {
         if (tagKeys == null || tagKeys.isEmpty()) {
             throw invalidRequest("TagKeys must contain at least one key.");
         }
         tagKeys.forEach(DlmService::validateTagKey);
         LifecyclePolicy policy = policyForArn(region, arn);
-        Map<String, String> updated = new LinkedHashMap<>(policy.getTags());
-        tagKeys.forEach(updated::remove);
-        policy.setTags(updated);
-        policies.put(storageKey(region, policy.getPolicyId()), policy);
+        Map<String, String> previous = policy.getTags();
+        policy.setTags(TagCommits.without(previous, tagKeys));
+        TagCommits.put(policies, storageKey(region, policy.getPolicyId()), policy, previous, policy::setTags);
     }
 
     @Override

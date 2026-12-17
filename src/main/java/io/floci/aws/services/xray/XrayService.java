@@ -508,7 +508,7 @@ public class XrayService implements Resettable {
         if (arn.isEmpty()) {
             throw validation("RuleName or RuleARN is required.");
         }
-        return arn.substring(arn.lastIndexOf('/') + 1);
+        return AwsArnUtils.afterLastSlash(arn);
     }
 
     public SamplingRule deleteSamplingRule(JsonNode request, String region) {
@@ -615,11 +615,11 @@ public class XrayService implements Resettable {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith("sampling-rule/")) {
+        if (!parsed.resource().startsWith(XrayResourceType.SAMPLING_RULE.prefix())) {
             return Map.of();
         }
         return AccountAwareStorageBackend.readInAccount(rules, parsed.accountId(),
-                        storageKey(parsed.region(), parsed.resource().substring("sampling-rule/".length())))
+                        storageKey(parsed.region(), parsed.resource().substring(XrayResourceType.SAMPLING_RULE.prefix().length())))
                 .filter(rule -> arn.equals(rule.getRuleArn()))
                 .map(SamplingRule::getTags)
                 .orElse(Map.of());
@@ -688,7 +688,7 @@ public class XrayService implements Resettable {
 
     private String samplingRuleArn(String ruleName, String region) {
         return AwsArnUtils.Arn.of(SERVICE, region, rules.accountId(),
-                "sampling-rule/" + ruleName).toString();
+                XrayResourceType.SAMPLING_RULE.prefix() + ruleName).toString();
     }
 
     private SamplingRule parseRule(JsonNode rule) {

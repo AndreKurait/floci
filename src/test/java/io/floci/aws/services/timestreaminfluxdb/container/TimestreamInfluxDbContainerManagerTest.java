@@ -45,6 +45,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -109,6 +110,33 @@ class TimestreamInfluxDbContainerManagerTest {
         order.verify(lifecycleManager).resolveEndpoint("container-id", 8086, resolvedNetwork);
         verify(containerBuilder).resolveDockerNetwork(Optional.ofNullable(network));
         verify(portAllocator, never()).allocate(anyInt(), anyInt());
+    }
+
+    @Test
+    void startMountsTheDataAndConfigVolumesOnlyWhenThisFlociOwnsThem() {
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-id",
+                Map.of(8086, new EndpointInfo("localhost", 8090))));
+
+        manager.start("abc1234567", "floci-aws-timestream-influxdb-abc1234567", "000000000000", "us-east-1",
+                new InfluxDbSetup("admin", "password123", "acme", "metrics"), Map.of());
+
+        verify(lifecycleManager).ensureOwnedVolume("floci-aws-timestream-influxdb-abc1234567", Map.of());
+        verify(lifecycleManager).ensureOwnedVolume("floci-aws-timestream-influxdb-abc1234567-config", Map.of());
+        verify(lifecycleManager, never()).ensureVolume(anyString());
+    }
+
+    @Test
+    void aConfigVolumeThatIsNotThisFlocisFailsTheStartAndReleasesThePort() {
+        doThrow(new IllegalStateException("held by a volume Floci did not create"))
+                .when(lifecycleManager).ensureOwnedVolume("floci-aws-timestream-influxdb-abc1234567-config", Map.of());
+
+        assertThrows(IllegalStateException.class, () -> manager.start("abc1234567",
+                "floci-aws-timestream-influxdb-abc1234567", "000000000000", "us-east-1",
+                new InfluxDbSetup("admin", "password123", "acme", "metrics"), Map.of()));
+
+        verify(builder, never()).withNamedVolume(eq("floci-aws-timestream-influxdb-abc1234567-config"), anyString());
+        verify(lifecycleManager, never()).createAndStart(any());
+        verify(portAllocator).release(8090);
     }
 
     @Test
@@ -183,8 +211,8 @@ class TimestreamInfluxDbContainerManagerTest {
 
         manager.removeStorage("floci-timestream-influxdb-abc1234567");
 
-        verify(lifecycleManager).removeVolume("floci-timestream-influxdb-abc1234567");
-        verify(lifecycleManager).removeVolume("floci-timestream-influxdb-abc1234567-config");
+        verify(lifecycleManager).removeOwnedVolume("floci-timestream-influxdb-abc1234567");
+        verify(lifecycleManager).removeOwnedVolume("floci-timestream-influxdb-abc1234567-config");
     }
 
     @Test
