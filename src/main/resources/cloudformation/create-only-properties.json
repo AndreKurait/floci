@@ -1200,6 +1200,14 @@
     "StateMachineName",
     "StateMachineType"
   ],
+  "AWS::StepFunctions::StateMachineAlias": [
+    "Name"
+  ],
+  "AWS::StepFunctions::StateMachineVersion": [
+    "StateMachineArn",
+    "StateMachineRevisionId",
+    "Description"
+  ],
   "AWS::Transfer::Server": [
     "Domain"
   ],

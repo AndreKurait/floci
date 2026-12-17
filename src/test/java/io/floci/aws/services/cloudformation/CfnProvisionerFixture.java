@@ -149,7 +149,9 @@ import io.floci.aws.services.cloudformation.provisioners.SsmPatchBaselineCfnProv
 import io.floci.aws.services.cloudformation.provisioners.SsmResourceDataSyncCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsoInstanceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.StepFunctionsActivityCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.StepFunctionsAliasCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.StepFunctionsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.StepFunctionsVersionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.TransferCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.VerifiedPermissionsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.WafV2CfnProvisioner;
@@ -432,6 +434,8 @@ final class CfnProvisionerFixture {
             if (stepFunctionsService != null) {
                 discovered.add(new StepFunctionsActivityCfnProvisioner(stepFunctionsService));
                 discovered.add(new StepFunctionsCfnProvisioner(stepFunctionsService, s3Service, objectMapper));
+                discovered.add(new StepFunctionsAliasCfnProvisioner(stepFunctionsService));
+                discovered.add(new StepFunctionsVersionCfnProvisioner(stepFunctionsService));
             }
             if (lambdaService != null) {
                 discovered.add(new LambdaCfnProvisioner(lambdaService, lambdaLayerService, s3Service, config));

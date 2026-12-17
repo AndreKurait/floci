@@ -747,7 +747,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         StateMachine current = stateMachineStore.get(stateMachineArn)
                 .orElseThrow(() -> new AwsException(
                         "StateMachineDoesNotExist", "State machine does not exist", 400));
-        if (revisionId != null && !Objects.equals(revisionId, current.getRevisionId())) {
+        // INITIAL names the revision of a state machine that has never been updated, whether or not
+        // an earlier publish has since given it an identifier.
+        boolean initialRevision = "INITIAL".equals(revisionId) && current.getUpdateDate() == null;
+        if (revisionId != null && !initialRevision && !Objects.equals(revisionId, current.getRevisionId())) {
             throw new AwsException(
                     "ConflictException",
                     "The state machine revision does not match revisionId " + revisionId,
