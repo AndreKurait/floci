@@ -1,12 +1,15 @@
 package io.floci.aws.services.sagemaker;
 
+import com.github.dockerjava.api.model.AuthConfig;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
@@ -22,6 +25,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -209,6 +214,81 @@ class SageMakerEndpointManagerTest {
         verify(lifecycleManager).removeIfExists(
                 SageMakerEndpointManager.containerName(config, "111111111111", "us-east-1", "leftover"));
         verify(lifecycleManager, never()).stopAndRemove(any(), any());
+    }
+
+    @Test
+    void anEndpointImageIsPulledWithTheModelsExecutionRoleAndCreatedWithTheCredentials() throws InterruptedException {
+        AuthConfig credentials = new AuthConfig().withRegistryAddress("registry.example").withPassword("per-pull");
+        Supplier<AuthConfig> source = () -> credentials;
+        ContainerSpec spec = new ContainerSpec("example/serve:1");
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.createWithCredentials(spec, null, source)).thenThrow(new IllegalStateException("stop"));
+        SageMakerImagePullService imagePulls = mock(SageMakerImagePullService.class);
+        EndpointResource endpoint = pullingEndpoint();
+        when(imagePulls.pull(eq("000000000000"), eq("arn:aws:iam::000000000000:role/model"), eq(endpoint.endpointArn),
+                eq("example/serve:1"), any())).thenAnswer(invocation -> {
+                    Function<Supplier<AuthConfig>, String> create = invocation.getArgument(4);
+                    return create.apply(source);
+                });
+
+        startAndAwait(pullingManager(lifecycleManager, spec, imagePulls), endpoint);
+
+        verify(lifecycleManager).createWithCredentials(spec, null, source);
+        verify(lifecycleManager, never()).create(any());
+    }
+
+    @Test
+    void anEndpointWhoseImagePullIsDeniedFailsWithTheReasonAndCreatesNoContainer() throws InterruptedException {
+        ContainerSpec spec = new ContainerSpec("example/serve:1");
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        SageMakerImagePullService imagePulls = mock(SageMakerImagePullService.class);
+        EndpointResource endpoint = pullingEndpoint();
+        when(imagePulls.pull(anyString(), any(), anyString(), anyString(), any())).thenThrow(new AwsException(
+                "AccessDeniedException", "Unable to pull image: The execution role is unavailable", 403));
+
+        startAndAwait(pullingManager(lifecycleManager, spec, imagePulls), endpoint);
+
+        assertEquals("Failed", endpoint.endpointStatus);
+        assertTrue(endpoint.failureReason.contains("execution role is unavailable"), endpoint.failureReason);
+        verify(lifecycleManager, never()).create(any());
+        verify(lifecycleManager, never()).createWithCredentials(any(), any(), any());
+    }
+
+    private static EndpointResource pullingEndpoint() {
+        EndpointResource endpoint = new EndpointResource();
+        endpoint.endpointName = "pulled";
+        endpoint.endpointArn = "arn:aws:sagemaker:us-east-1:000000000000:endpoint/pulled";
+        endpoint.region = "us-east-1";
+        endpoint.accountId = "000000000000";
+        return endpoint;
+    }
+
+    private static SageMakerEndpointManager pullingManager(ContainerLifecycleManager lifecycleManager,
+                                                           ContainerSpec spec, SageMakerImagePullService imagePulls) {
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(spec);
+        return new SageMakerEndpointManager(containerBuilder, lifecycleManager,
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class), mock(S3Service.class),
+                imagePulls);
+    }
+
+    private static void startAndAwait(SageMakerEndpointManager manager, EndpointResource endpoint)
+            throws InterruptedException {
+        SageMakerService service = mock(SageMakerService.class);
+        ModelResource model = new ModelResource();
+        model.primaryContainer.put("Image", "example/serve:1");
+        model.executionRoleArn = "arn:aws:iam::000000000000:role/model";
+        when(service.modelForEndpoint(endpoint)).thenReturn(model);
+        CountDownLatch published = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            published.countDown();
+            return true;
+        }).when(service).finalizeEndpointStart(endpoint);
+        manager.startEndpointAsync(endpoint, service);
+        assertTrue(published.await(5, TimeUnit.SECONDS));
+        manager.stopManagedContainers();
     }
 
     private static SageMakerEndpointManager manager() {

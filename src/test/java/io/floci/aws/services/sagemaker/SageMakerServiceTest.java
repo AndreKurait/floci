@@ -392,6 +392,22 @@ class SageMakerServiceTest {
     }
 
     @Test
+    void aTrainingJobKeepsTheRoleItWasCreatedWithAndDescribeReturnsIt() throws Exception {
+        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
+        SageMakerService service = service(jobs);
+
+        service.createTrainingJob(mapper.readTree("""
+                {"TrainingJobName":"with-role","RoleArn":"arn:aws:iam::000000000000:role/train",
+                 "AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
+                 "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
+                """), "us-east-1");
+
+        assertEquals("arn:aws:iam::000000000000:role/train", jobs.scan(key -> true).get(0).roleArn);
+        assertEquals("arn:aws:iam::000000000000:role/train", service.describeTrainingJob(
+                mapper.readTree("{\"TrainingJobName\":\"with-role\"}"), "us-east-1").path("RoleArn").asString());
+    }
+
+    @Test
     void trainingRunUpdatesApplyOnlyWhileTheirJobIsStillStored() throws Exception {
         InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
         SageMakerService service = service(jobs);
