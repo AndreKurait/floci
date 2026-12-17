@@ -9190,6 +9190,59 @@ class Ec2ServiceTest {
     }
 
     /**
+     * AWS resolves a source group given by name only in the Region's default VPC, whichever VPC the authorized group
+     * is in, and takes a name on ingress only (measured in us-east-1).
+     */
+    @Test
+    void aSourceGroupNameResolvesOnlyInTheDefaultVpc() {
+        Ec2Service service = mockModeService();
+        String defaultPeer = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        String defaultTarget = service.createSecurityGroup("us-east-1", "db", "db", null).getGroupId();
+        String customVpc = service.createVpc("us-east-1", "10.93.0.0/16", false).getVpcId();
+        String customTarget = service.createSecurityGroup("us-east-1", "custom-db", "custom-db", customVpc)
+                .getGroupId();
+        String defaultVpc = service.resolveDefaultVpcId("us-east-1");
+
+        List<SecurityGroupRule> rules = service.authorizeSecurityGroupIngress("us-east-1", defaultTarget,
+                List.of(byGroupName(5432, "web")));
+        assertEquals(defaultPeer, rules.getFirst().getReferencedGroupInfo().getGroupId());
+
+        AwsException missing = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
+                "us-east-1", defaultTarget, List.of(byGroupName(5432, "nobody"))));
+        assertEquals("InvalidGroup.NotFound", missing.getErrorCode());
+        assertEquals("The security group 'nobody' does not exist in default VPC '" + defaultVpc + "'",
+                missing.getMessage());
+
+        // Even naming itself, a group in another VPC is looked up in the default VPC.
+        AwsException itself = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
+                "us-east-1", customTarget, List.of(byGroupName(5432, "custom-db"))));
+        assertEquals("The security group 'custom-db' does not exist in default VPC '" + defaultVpc + "'",
+                itself.getMessage());
+
+        AwsException crossNetwork = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
+                "us-east-1", customTarget, List.of(byGroupName(5432, "web"))));
+        assertEquals("InvalidGroup.NotFound", crossNetwork.getErrorCode());
+        assertEquals("You have specified two resources that belong to different networks.",
+                crossNetwork.getMessage());
+
+        AwsException egress = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupEgress(
+                "us-east-1", defaultTarget, List.of(byGroupName(5432, "web"))));
+        assertEquals("InvalidParameterCombination", egress.getErrorCode());
+        assertEquals("An IP permission for a VPC security group may only include a group ID, not a group name.",
+                egress.getMessage());
+        assertTrue(service.describeSecurityGroups("us-east-1", List.of(customTarget), List.of(), Map.of())
+                .getFirst().getIpPermissions().isEmpty(), "a refused name authorizes nothing");
+    }
+
+    private static IpPermission byGroupName(int port, String groupName) {
+        IpPermission permission = tcpPermission(port);
+        UserIdGroupPair pair = new UserIdGroupPair();
+        pair.setGroupName(groupName);
+        permission.getUserIdGroupPairs().add(pair);
+        return permission;
+    }
+
+    /**
      * A rule's tags already reach the store and the rule itself; only DescribeTags mistyped them,
      * so a resource-type filter never matched.
      */
