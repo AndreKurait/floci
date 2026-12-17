@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.stepfunctions.model.Execution;
@@ -9,6 +10,7 @@ import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.MockedResponseStep;
 import io.floci.aws.services.stepfunctions.model.MockedTestCase;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
+import io.floci.aws.testing.TestTime;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.mutiny.core.Vertx;
 import jakarta.enterprise.inject.Instance;
@@ -18,11 +20,14 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -39,8 +44,12 @@ class AslExecutorMockedResponsesTest {
     private static final String REGION = "us-east-2";
     private static final String ACCOUNT = "000000000000";
     private static final String UNSUPPORTED_RESOURCE = "arn:aws:states:::unsupported:invoke";
+    /** The {@code IntervalSeconds} of the retriers below, with a {@code BackoffRate} of 1. */
+    private static final Duration RETRY_INTERVAL = Duration.ofSeconds(1);
+    private static final Duration ONE_NANOSECOND = Duration.ofNanos(1);
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
+    private final TestTime time = TestTime.create();
     private LambdaExecutorService lambdaExecutor;
     private AslExecutor executor;
 
@@ -59,6 +68,9 @@ class AslExecutorMockedResponsesTest {
                 .config(config)
                 .vertx(vertx)
                 .customResourceLiveness(null)
+                .clock(time.clock())
+                .sleeper(time::sleepNanos)
+                .nanoTime(time::nanoTime)
                 .build();
     }
 
@@ -82,8 +94,8 @@ class AslExecutorMockedResponsesTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         JsonNode output = objectMapper.readTree(execution.getOutput());
-        assertEquals(200, output.path("StatusCode").asInt());
-        assertEquals(1, output.path("ResponseBody").path("id").asInt());
+        assertEquals(200, JsonNodes.asInt(output.path("StatusCode"), 0));
+        assertEquals(1, JsonNodes.asInt(output.path("ResponseBody").path("id"), 0));
         verifyNoInteractions(lambdaExecutor);
     }
 
@@ -125,7 +137,7 @@ class AslExecutorMockedResponsesTest {
                 throwStep(0, 0, "ApiGateway.429", "Too many requests"),
                 returnStep(1, 2, "{\"retried\": true}"))));
 
-        Execution execution = run("""
+        Execution execution = runThroughOneBackoff("""
                 {
                   "StartAt": "Call API",
                   "States": {
@@ -145,7 +157,7 @@ class AslExecutorMockedResponsesTest {
                 """.formatted(UNSUPPORTED_RESOURCE), mocks);
 
         assertEquals("SUCCEEDED", execution.getStatus());
-        assertTrue(objectMapper.readTree(execution.getOutput()).path("retried").asBoolean());
+        assertTrue(JsonNodes.asBoolean(objectMapper.readTree(execution.getOutput()).path("retried"), false));
     }
 
     @Test
@@ -214,7 +226,7 @@ class AslExecutorMockedResponsesTest {
         MockedTestCase mocks = testCase(Map.of("Call API", List.of(
                 throwStep(0, 0, "ApiGateway.429", "Too many requests"))));
 
-        Execution execution = run("""
+        Execution execution = runThroughOneBackoff("""
                 {
                   "StartAt": "Call API",
                   "States": {
@@ -243,7 +255,7 @@ class AslExecutorMockedResponsesTest {
         MockedTestCase mocks = testCase(Map.of("Call API", List.of(
                 throwStep(0, 0, "ApiGateway.429", "Too many requests"))));
 
-        Execution execution = run("""
+        Execution execution = runThroughOneBackoff("""
                 {
                   "StartAt": "Call API",
                   "States": {
@@ -326,6 +338,7 @@ class AslExecutorMockedResponsesTest {
         verify(s3).listObjects(eq("b"), any(), any(), anyInt());
     }
 
+    /** Runs a definition that must not pause; one that does fails instead of waiting. */
     private Execution run(String definition, MockedTestCase mocks) {
         return run(definition, mocks, "{}");
     }
@@ -335,6 +348,31 @@ class AslExecutorMockedResponsesTest {
     }
 
     private Execution run(String definition, MockedTestCase mocks, String input, String executionName) {
+        Execution execution = AslExecutorFixture.finished(
+                AslExecutorFixture.start(() -> execute(definition, mocks, input, executionName)));
+        assertEquals(0, time.sleepers());
+        return execution;
+    }
+
+    /**
+     * Runs a definition whose first attempt is retried after {@link #RETRY_INTERVAL}: one
+     * nanosecond before the interval is over the run is still backing off, and it needs no further
+     * time once it is.
+     */
+    private Execution runThroughOneBackoff(String definition, MockedTestCase mocks) {
+        CompletableFuture<Execution> running = AslExecutorFixture.start(
+                () -> execute(definition, mocks, "{}", "mock-test-execution"));
+        time.awaitSleepers(1);
+        time.advance(RETRY_INTERVAL.minus(ONE_NANOSECOND));
+        assertEquals(1, time.sleepers());
+        assertFalse(running.isDone());
+        time.advance(ONE_NANOSECOND);
+        Execution execution = AslExecutorFixture.finished(running);
+        assertEquals(0, time.sleepers());
+        return execution;
+    }
+
+    private Execution execute(String definition, MockedTestCase mocks, String input, String executionName) {
         StateMachine stateMachine = new StateMachine();
         stateMachine.setName("mock-test");
         stateMachine.setStateMachineArn("arn:aws:states:%s:%s:stateMachine:mock-test".formatted(REGION, ACCOUNT));

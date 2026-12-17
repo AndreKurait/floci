@@ -4,8 +4,10 @@ import io.floci.aws.core.common.Resettable;
 import io.vertx.core.Context;
 import io.vertx.core.http.ServerWebSocket;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
@@ -45,12 +47,27 @@ public class WebSocketConnectionManager implements Resettable {
      * the management API.
      */
     private final Set<String> serverInitiatedCloses = ConcurrentHashMap.newKeySet();
+    private final Clock clock;
+
+    public WebSocketConnectionManager() {
+        this(Clock.systemUTC());
+    }
+
+    @Inject
+    public WebSocketConnectionManager(Clock clock) {
+        this.clock = clock;
+    }
 
     /**
      * Register a new WebSocket connection's metadata, before the upgrade response is written, so that
      * {@code @connections} finds the connection as soon as the client has read the 101. The socket follows through
      * {@link #attachSocket} once the upgrade completes.
      */
+    public void register(String connectionId, ConnectionInfo info, ServerWebSocket ws) {
+        register(connectionId, info);
+        attachSocket(connectionId, ws);
+    }
+
     public void register(String connectionId, ConnectionInfo info) {
         pendingSockets.put(connectionId, new CompletableFuture<>());
         connections.put(connectionId, info);
@@ -197,7 +214,7 @@ public class WebSocketConnectionManager implements Resettable {
     public void updateLastActiveAt(String connectionId) {
         ConnectionInfo info = connections.get(connectionId);
         if (info != null) {
-            info.setLastActiveAt(System.currentTimeMillis());
+            info.setLastActiveAt(clock.millis());
         }
     }
 

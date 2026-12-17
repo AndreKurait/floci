@@ -91,6 +91,10 @@ class ApiGatewayVpcLinkAndCachingTest {
 
     /** A deployed API with a GET /widget method; caller supplies integration and stage extras. */
     private String createApi(String name, String integrationExtras, String stageExtras) {
+        return createApi(name, integrationExtras, stageExtras, List.of("method.request.querystring.tenant"));
+    }
+
+    private String createApi(String name, String integrationExtras, String stageExtras, List<String> methodParameters) {
         String apiId = given().contentType(ContentType.JSON)
                 .body("{\"name\":\"" + name + "\"}")
                 .when().post("/restapis").then().statusCode(201).extract().path("id");
@@ -104,7 +108,7 @@ class ApiGatewayVpcLinkAndCachingTest {
                 .then().statusCode(201).extract().path("id");
 
         given().contentType(ContentType.JSON)
-                .body(methodDeclaring("NONE", List.of("method.request.querystring.tenant")))
+                .body(methodDeclaring("NONE", methodParameters))
                 .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET")
                 .then().statusCode(201);
 
@@ -357,6 +361,74 @@ class ApiGatewayVpcLinkAndCachingTest {
         given().when().get("/execute-api/" + apiId + "/test/widget?tenant=b").then().statusCode(200);
 
         assertEquals(2, backendHits.get(), "tenant=a should be cached, tenant=b should miss");
+    }
+
+    @Test
+    void responseCacheEvictsTheLeastRecentlyUsedEntryWhenFull() {
+        backendHits.set(0);
+        String apiId = createApi("cache-capacity",
+                ",\"cacheKeyParameters\":[\"method.request.querystring.tenant\"]",
+                ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+        String path = "/execute-api/" + apiId + "/test/widget";
+
+        for (int index = 0; index < 1000; index++) {
+            given().queryParam("tenant", index).when().get(path)
+                    .then().statusCode(200).body("hit", equalTo(index + 1));
+        }
+        given().queryParam("tenant", 0).when().get(path)
+                .then().statusCode(200).body("hit", equalTo(1));
+        given().queryParam("tenant", 1000).when().get(path)
+                .then().statusCode(200).body("hit", equalTo(1001));
+        given().queryParam("tenant", 1).when().get(path)
+                .then().statusCode(200).body("hit", equalTo(1002));
+        given().queryParam("tenant", 0).when().get(path)
+                .then().statusCode(200).body("hit", equalTo(1));
+        assertEquals(1002, backendHits.get());
+    }
+
+    @Test
+    void missingCacheParameterDiffersFromLiteralNull() {
+        backendHits.set(0);
+        String apiId = createApi("cache-missing-null",
+                ",\"cacheKeyParameters\":[\"method.request.querystring.tenant\"]",
+                ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+
+        given().when().get("/execute-api/" + apiId + "/test/widget")
+                .then().statusCode(200).body("hit", equalTo(1));
+        given().queryParam("tenant", "null").when().get("/execute-api/" + apiId + "/test/widget")
+                .then().statusCode(200).body("hit", equalTo(2));
+        given().when().get("/execute-api/" + apiId + "/test/widget")
+                .then().statusCode(200).body("hit", equalTo(1));
+        given().queryParam("tenant", "null").when().get("/execute-api/" + apiId + "/test/widget")
+                .then().statusCode(200).body("hit", equalTo(2));
+        assertEquals(2, backendHits.get());
+    }
+
+    @Test
+    void cacheParameterValuesCannotImpersonateAnotherParameter() {
+        backendHits.set(0);
+        String apiId = createApi("cache-delimiter-values",
+                ",\"cacheKeyParameters\":[\"method.request.querystring.tenant\","
+                        + "\"method.request.querystring.other\"]",
+                ",\"cacheClusterEnabled\":true",
+                List.of("method.request.querystring.tenant", "method.request.querystring.other"));
+        enableMethodCaching(apiId, 300);
+
+        given().queryParam("tenant", "a|method.request.querystring.other=b").queryParam("other", "c")
+                .when().get("/execute-api/" + apiId + "/test/widget")
+                .then().statusCode(200).body("hit", equalTo(1));
+        given().queryParam("tenant", "a").queryParam("other", "b|method.request.querystring.other=c")
+                .when().get("/execute-api/" + apiId + "/test/widget")
+                .then().statusCode(200).body("hit", equalTo(2));
+        given().queryParam("tenant", "a|method.request.querystring.other=b").queryParam("other", "c")
+                .when().get("/execute-api/" + apiId + "/test/widget")
+                .then().statusCode(200).body("hit", equalTo(1));
+        given().queryParam("tenant", "a").queryParam("other", "b|method.request.querystring.other=c")
+                .when().get("/execute-api/" + apiId + "/test/widget")
+                .then().statusCode(200).body("hit", equalTo(2));
+        assertEquals(2, backendHits.get());
     }
 
     @Test

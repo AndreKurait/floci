@@ -29,16 +29,18 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -130,13 +132,30 @@ class ContainerLauncherCodeVolumeReuseTest {
         LambdaFunction fn = fn("sha-v1-abcdef0123456789");
         String vol = ContainerLauncher.codeVolumeName(fn);
         writeMarker(vol);
-        when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.of(Set.of(vol)));
+        when(lifecycleManager.tryVolumePresent(vol)).thenReturn(Optional.of(true));
 
         String result = launcher.ensureCodeVolume(fn, "public.ecr.aws/lambda/nodejs:20");
 
         assertEquals(vol, result);
         assertTrue(launcher.populated.isEmpty(),
                 "the ~34k-file populate/copy must be skipped when a previously-populated volume is reused");
+    }
+
+    @Test
+    void aVolumeNameHeldByAForeignVolumeIsNeitherReusedNorPopulatedNorTracked() throws Exception {
+        LambdaFunction fn = fn("sha-v1-abcdef0123456789");
+        String vol = ContainerLauncher.codeVolumeName(fn);
+        // Even with a marker from an earlier run, a volume Floci did not create is never trusted or written.
+        writeMarker(vol);
+        doThrow(new IllegalStateException("held by a volume Floci did not create"))
+                .when(lifecycleManager).ensureOwnedVolume(vol, Map.of());
+
+        assertNull(launcher.ensureCodeVolume(fn, "img"));
+        assertNull(launcher.ensureCodeVolume(fn, "img"));
+
+        assertTrue(launcher.populated.isEmpty(), "a foreign volume must never be populated");
+        assertTrue(Files.isRegularFile(tempDir.resolve("lambda-codevol-markers").resolve(vol)),
+                "the earlier marker is left as it was");
     }
 
     @Test
@@ -160,8 +179,7 @@ class ContainerLauncherCodeVolumeReuseTest {
         Path marker = tempDir.resolve("lambda-codevol-markers").resolve(vol);
         writeMarker(vol);
         // The marker lingers but the volume was pruned; reusing it would mount an empty /var/task.
-        when(lifecycleManager.tryListVolumeNames())
-                .thenReturn(Optional.of(Set.of()), Optional.of(Set.of(vol)));
+        when(lifecycleManager.tryVolumePresent(vol)).thenReturn(Optional.of(false), Optional.of(true));
         launcher.beforePopulate = () -> assertFalse(Files.exists(marker),
                 "the stale completion marker must be deleted before repopulation starts");
 
@@ -178,7 +196,7 @@ class ContainerLauncherCodeVolumeReuseTest {
         String vol = ContainerLauncher.codeVolumeName(fn);
         Path marker = tempDir.resolve("lambda-codevol-markers").resolve(vol);
         writeMarker(vol);
-        when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.of(Set.of()));
+        when(lifecycleManager.tryVolumePresent(vol)).thenReturn(Optional.of(false));
         launcher.populateFailure = new IllegalStateException("copy failed");
 
         assertThrows(IllegalStateException.class, () -> launcher.ensureCodeVolume(fn, "img"));
@@ -193,7 +211,7 @@ class ContainerLauncherCodeVolumeReuseTest {
         String vol = ContainerLauncher.codeVolumeName(fn);
         Path marker = tempDir.resolve("lambda-codevol-markers").resolve(vol);
         writeMarker(vol);
-        when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.empty());
+        when(lifecycleManager.tryVolumePresent(vol)).thenReturn(Optional.empty());
         launcher.beforePopulate = () -> assertFalse(Files.exists(marker),
                 "the old completion marker must be removed before fallback population starts");
 
@@ -212,7 +230,7 @@ class ContainerLauncherCodeVolumeReuseTest {
         String vol = ContainerLauncher.codeVolumeName(fn);
         Path marker = tempDir.resolve("lambda-codevol-markers").resolve(vol);
         writeMarker(vol);
-        when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.empty());
+        when(lifecycleManager.tryVolumePresent(vol)).thenReturn(Optional.empty());
         launcher.populateFailure = new IllegalStateException("copy failed");
 
         assertThrows(IllegalStateException.class, () -> launcher.ensureCodeVolume(fn, "img"));
@@ -231,7 +249,9 @@ class ContainerLauncherCodeVolumeReuseTest {
         writeMarker(live);
         writeMarker(orphan);
         writeMarker("unrelated-marker");
-        when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.of(Set.of(vol, live)));
+        when(lifecycleManager.tryVolumePresent(vol)).thenReturn(Optional.of(true));
+        when(lifecycleManager.tryVolumePresent(live)).thenReturn(Optional.of(true));
+        when(lifecycleManager.tryVolumePresent(orphan)).thenReturn(Optional.of(false));
 
         launcher.ensureCodeVolume(fn, "img");
 
@@ -256,7 +276,8 @@ class ContainerLauncherCodeVolumeReuseTest {
         writeMarker(orphan);
         writeMarker(otherNamespace);
         writeMarker(unnamespaced);
-        when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.of(Set.of(vol)));
+        when(lifecycleManager.tryVolumePresent(vol)).thenReturn(Optional.of(true));
+        when(lifecycleManager.tryVolumePresent(orphan)).thenReturn(Optional.of(false));
 
         launcher.ensureCodeVolume(fn, "img");
 
@@ -312,7 +333,7 @@ class ContainerLauncherCodeVolumeReuseTest {
         Files.createDirectories(markerDir);
         Files.writeString(symlinkTarget, "keep");
         Files.createSymbolicLink(marker, symlinkTarget);
-        when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.of(Set.of(vol)));
+        when(lifecycleManager.tryVolumePresent(vol)).thenReturn(Optional.of(true));
 
         launcher.ensureCodeVolume(fn, "img");
 

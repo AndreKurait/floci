@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda.runtime;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.vertx.core.Vertx;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -18,18 +19,31 @@ public class RuntimeApiServerFactory {
     private static final Logger LOG = Logger.getLogger(RuntimeApiServerFactory.class);
 
     private final Vertx vertx;
+    private final String bindHost;
     private final RuntimeApiPortAllocator portAllocator;
 
-    @Inject
     public RuntimeApiServerFactory(Vertx vertx, RuntimeApiPortAllocator portAllocator) {
+        this(vertx, portAllocator, "0.0.0.0");
+    }
+
+    @Inject
+    public RuntimeApiServerFactory(Vertx vertx, RuntimeApiPortAllocator portAllocator, EmulatorConfig config) {
+        this(vertx, portAllocator, config.services().lambda().runtimeApiBindHost());
+    }
+
+    RuntimeApiServerFactory(Vertx vertx, RuntimeApiPortAllocator portAllocator, String bindHost) {
+        if (bindHost == null || bindHost.isBlank()) {
+            throw new IllegalArgumentException("Runtime API bind host must not be blank");
+        }
         this.vertx = vertx;
         this.portAllocator = portAllocator;
+        this.bindHost = bindHost;
     }
 
     public RuntimeApiServer create() {
         int port = portAllocator.allocate();
         try {
-            RuntimeApiServer server = new RuntimeApiServer(vertx, port);
+            RuntimeApiServer server = new RuntimeApiServer(vertx, port, bindHost);
             server.start().get(10, TimeUnit.SECONDS);
             LOG.debugv("Created RuntimeApiServer on port {0}", String.valueOf(port));
             return server;
