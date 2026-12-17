@@ -135,7 +135,8 @@ class EmrServerlessHistoriesTest {
 
         // As it starts, an earlier one's; by the shutdown; and once it has started, the shutdown's removal having
         // come before the container was there.
-        verify(lifecycle, times(3)).removeIfExistsStrict(server);
+        verify(lifecycle, times(3)).removeIfFlociCreatedExistsStrict(eq(server), eq(false), any());
+        verify(lifecycle, never()).removeIfExistsStrict(server);
         verify(lifecycle, never()).removeVolume(anyString());
     }
 
@@ -147,14 +148,62 @@ class EmrServerlessHistoriesTest {
         when(lifecycle.volumeExists(volume)).thenReturn(true);
         when(lifecycle.probeContainer(server)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.getDockerClient()).thenReturn(docker);
-        // Docker made it again, with no labels, as the container mounted it.
+        // The runner made it with its labels; Docker made it again, with none, as the container mounted it.
+        when(docker.inspectVolumeCmd(volume).exec().getLabels()).thenReturn(Map.of(
+                ContainerStorageHelper.COMPONENT_LABEL, EmrServerlessHistories.VOLUME_COMPONENT)).thenReturn(null);
+
+        histories.server(RUN, "000000000000", "us-east-1", IMAGE, null);
+        starts.removeFirst().run();
+
+        verify(lifecycle, times(2)).removeIfFlociCreatedExistsStrict(eq(server), eq(false), any());
+        verify(lifecycle, never()).removeIfExistsStrict(server);
+        verify(lifecycle).removeVolume(volume);
+    }
+
+    @Test
+    void aVolumeOfThatNameWithNoLabelsIsNotAHistoryAndIsNeitherMountedNorRemoved() {
+        String volume = EmrServerlessHistories.volume(config, RUN);
+        String server = ContainerStorageHelper.dockerName(config, "emr-serverless-" + RUN + "-history-ui");
+        when(builder.newContainer(IMAGE)).thenReturn(spec);
+        when(lifecycle.volumeExists(volume)).thenReturn(true);
+        when(lifecycle.probeContainer(server)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        // A user's volume under the name, there before the server was asked for.
         when(docker.inspectVolumeCmd(volume).exec().getLabels()).thenReturn(null);
 
         histories.server(RUN, "000000000000", "us-east-1", IMAGE, null);
         starts.removeFirst().run();
 
-        verify(lifecycle, times(2)).removeIfExistsStrict(server);
-        verify(lifecycle).removeVolume(volume);
+        verify(lifecycle, never()).createAndStart(any());
+        verify(lifecycle, never()).removeVolume(anyString());
+        verify(lifecycle, never()).removeOwnedVolume(anyString());
+    }
+
+    @Test
+    void aServerIsStoppedOnlyWhenThisFlociCreatedTheContainerUnderTheName() {
+        String server = ContainerStorageHelper.dockerName(config, "emr-serverless-" + RUN + "-history-ui");
+
+        histories.stop(RUN);
+
+        verify(lifecycle).removeIfFlociCreatedExistsStrict(eq(server), eq(false), any());
+        verify(lifecycle, never()).removeIfExistsStrict(anyString());
+    }
+
+    @Test
+    void theServersThisProcessStartedAreStoppedOnlyWhenThisFlociCreatedThem() {
+        String server = ContainerStorageHelper.dockerName(config, "emr-serverless-" + RUN + "-history-ui");
+        when(builder.newContainer(IMAGE)).thenReturn(spec);
+        when(lifecycle.volumeExists(EmrServerlessHistories.volume(config, RUN))).thenReturn(true);
+        when(lifecycle.probeContainer(server)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        labelled(EmrServerlessHistories.volume(config, RUN));
+        histories.server(RUN, "000000000000", "us-east-1", IMAGE, null);
+        starts.removeFirst().run();
+
+        histories.stopServers();
+
+        verify(lifecycle, times(2)).removeIfFlociCreatedExistsStrict(eq(server), eq(false), any());
+        verify(lifecycle, never()).removeIfExistsStrict(server);
     }
 
     @Test
@@ -177,8 +226,8 @@ class EmrServerlessHistoriesTest {
 
         verify(lifecycle).removeIfExistsStrict("server-gone");
         verify(lifecycle, never()).removeIfExistsStrict("server-kept");
-        verify(lifecycle).removeVolume("volume-gone");
-        verify(lifecycle, never()).removeVolume("volume-kept");
+        verify(lifecycle).removeOwnedVolume("volume-gone");
+        verify(lifecycle, never()).removeOwnedVolume("volume-kept");
     }
 
     @Test
