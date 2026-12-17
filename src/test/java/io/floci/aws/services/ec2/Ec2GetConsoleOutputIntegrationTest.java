@@ -93,6 +93,37 @@ class Ec2GetConsoleOutputIntegrationTest {
     }
 
     @Test
+    void aGuestVmsConsoleOutputIsWhatItsOwnSerialConsolePrinted() {
+        String containerId = "console-vm-" + UUID.randomUUID();
+        Instance instance = storedInstance(containerId, InstanceState.running());
+        String console = "[    0.000000] Linux version 6.12.113-138.209.amzn2023.x86_64\n"
+                + "ci-info: no authorized SSH keys fingerprints found for user ec2-user.\n" + HOST_KEY_BLOCK;
+        when(containerManager.isGuestVmContainer(containerId)).thenReturn(true);
+        when(containerManager.readGuestConsole(containerId)).thenReturn(console);
+        try {
+            assertEquals(console, decode(consoleOutput(instance)));
+            // The emulator's container holds none of the guest's host keys; nothing is read from it as if it did.
+            verify(containerManager, never()).readSshHostKeys(anyString());
+        } finally {
+            service.terminateInstances(REGION, List.of(instance.getInstanceId()));
+        }
+    }
+
+    @Test
+    void aGuestVmWhoseConsoleCannotBeReadHasAnEmptyConsoleOutput() {
+        String containerId = "console-vm-" + UUID.randomUUID();
+        Instance instance = storedInstance(containerId, InstanceState.running());
+        when(containerManager.isGuestVmContainer(containerId)).thenReturn(true);
+        when(containerManager.readGuestConsole(containerId)).thenThrow(new IllegalStateException("no such container"));
+        try {
+            assertEquals("", consoleOutput(instance));
+            verify(containerManager, never()).readSshHostKeys(anyString());
+        } finally {
+            service.terminateInstances(REGION, List.of(instance.getInstanceId()));
+        }
+    }
+
+    @Test
     void anInstanceWithoutAContainerHasAnEmptyConsoleOutput() {
         Instance instance = storedInstance(null, InstanceState.running());
         try {
