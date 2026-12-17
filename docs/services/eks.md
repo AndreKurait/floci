@@ -43,8 +43,9 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 | `ListClusters` | List cluster names with pagination (`maxResults` 1-100 and `nextToken`) |
 | `DeleteCluster` | Delete a cluster |
 | `CreateAccessEntry` | Create STANDARD, EC2_LINUX or EC2 (EKS Auto Mode) access-entry metadata |
+| `ListAccessPolicies` | List the bundled access-policy catalog with pagination |
 | `DescribeAccessEntry` | Describe an access entry by IAM principal ARN |
-| `UpdateAccessEntry` | Set a STANDARD access entry's `username` and `kubernetesGroups` |
+| `UpdateAccessEntry` | Set a STANDARD entry's username/groups pair while preserving access-entry identity and policies |
 | `ListAccessEntries` | List principal ARNs with pagination |
 | `DeleteAccessEntry` | Delete access-entry metadata |
 | `ListAccessPolicies` | List the access policies EKS offers, with pagination (`maxResults` 1-100 and `nextToken`) |
@@ -77,7 +78,22 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 | `UntagResource` | Remove tags from a cluster |
 | `ListTagsForResource` | List tags on a cluster |
 
+`UpdateAccessEntry` resets an omitted username to the principal's generated username and omitted Kubernetes groups to an empty list. Send both members to retain a previously configured value while changing the other. Entry identity, tags and access policies are retained.
+
 ## Access-entry management
+
+`ListAccessPolicies` serves `GET /access-policies` without requiring a cluster or access entry.
+It returns policy names and global ARNs in the request's partition, under `accessPolicies`.
+`maxResults` defaults to 100 and accepts 1 through 100. Continue with the opaque `nextToken`;
+the final page omits it. IAM enforcement checks `eks:ListAccessPolicies` on `*`.
+
+The bundled catalog contains 39 names from the
+[AWS emulator catalog at f515581](https://github.com/aws/aws-emulator/blob/f515581569b98a9dcbd2e686c12f912fdce51bba/services/service-com-amazonaws-eks-awswesleyfrontend/src/state.rs),
+checked on 2026-11-12 against its SDK responses. The
+[AWS API reference](https://docs.aws.amazon.com/eks/latest/APIReference/API_ListAccessPolicies.html)
+defines the listing and pagination contract. This is a fixed local snapshot, with no automatic
+AWS synchronization or emulation of policy availability by partition. Listing names does not
+expose policy contents or grant Kubernetes permissions.
 
 `CreateCluster` accepts `accessConfig.authenticationMode` (`CONFIG_MAP`, `API_AND_CONFIG_MAP`, or `API`) and `bootstrapClusterCreatorAdminPermissions`. The API default is `CONFIG_MAP`; access-entry operations require an ACTIVE cluster created with `API` or `API_AND_CONFIG_MAP`.
 
@@ -88,6 +104,28 @@ Access policies are management metadata, like the entries they belong to: Floci 
 `ListAccessPolicies` returns the 39 access policies a recorded `ListAccessPolicies` answer from us-west-2 lists, in the same code-point order, with each ARN in the request Region's partition (`arn:aws-cn:eks::aws:cluster-access-policy/<name>` in China). The names are vendored in `src/main/resources/eks/access-policies.json`; a policy AWS adds later is listed once that file gains it. The scope `type` is `cluster` (no namespaces) or `namespace` (one or more names; wildcards such as `dev-*` are kept as given, and a repeated name is stored once). Associating a policy that is already associated replaces its scope and keeps its `associatedAt`. Only STANDARD and EC2 entries accept access policies, and deleting an entry removes its policies. Disassociating a policy the entry does not hold succeeds. `ListAccessEntries` accepts `associatedPolicyArn`.
 
 The principal ARN in an access-entry path should be URL-encoded, as the SDKs and the CLI send it. Sent unencoded, a principal whose ARN ends in `/access-policies` (a role named `access-policies`) is read as the access-policies route of the shorter principal before it. A DELETE is a disassociate only when a cluster access policy ARN follows `access-policies`, so an entry with `access-policies` inside its IAM path can always be deleted.
+
+`UpdateAccessEntry` uses the native POST route and returns the complete access entry. It replaces only supplied
+`username` and `kubernetesGroups`, retaining the entry ARN, principal, type, tags, creation time, stable principal ID,
+creation token and policy associations. Both fields are validated before publishing one detached replacement;
+invalid usernames, malformed field types and node-entry overrides cannot partially apply another field.
+Floci accepts an empty group list as clearing the groups and omitted or null members as unchanged. These empty/null
+rules are local behavior consistent with the compared emulator source, without a separate live AWS oracle.
+`clientRequestToken` is accepted but does not maintain a historical update-response replay cache.
+
+The update shares the cluster-deletion lock and the access-entry service lock. Entries remain scoped to the caller's
+account, Region and cluster incarnation. The IAM lookup reads scoped rows and default-account legacy rows without
+migrating them, checking the stored ARN's owner and Region. The authorized update may migrate a matching legacy row
+before replacing it; unrelated EKS APIs retain their existing legacy-read behavior. The replacement uses the existing
+storage backend's atomic batch operation. Persistent and WAL backends publish after their synchronous write succeeds; hybrid storage retains its asynchronous durability.
+
+With IAM enforcement enabled, the new action authorizes the actual access-entry ARN, not the cluster ARN or principal
+ARN. It reads live `aws:ResourceTag` values, including empty values. `eks:clusterName` and `eks:principalArn` come from the
+path; `eks:username` and `eks:kubernetesGroups` come only from supplied request members. Omitted fields do not borrow
+stored values to satisfy conditions, and an explicit empty group list supplies an empty value set. This omitted-value
+rule is a local policy: the AWS service reference does not fully specify the fallback behavior. The update does not
+populate `eks:accessEntryType`, whose meaning for an API without a type input is not established here. This change does
+not add Kubernetes authorization, node bootstrap behavior or broader EKS IAM condition support.
 
 Access entries use EKS storage and retain the IAM principal's stable ID internally. Cluster deletion removes its entries, and a cluster recreated with the same name does not inherit previous entries or pagination tokens.
 
@@ -109,7 +147,7 @@ rejects instance credentials. Obtain fresh IMDS credentials after upgrading so t
 includes the stable role ID.
 
 !!! note "Authentication scope"
-    Non-worker IAM users and ordinary STS sessions retain the existing cluster-admin compatibility behavior on clusters of the account they act in. STANDARD entries, access policies, aws-auth ConfigMap, the cluster-creator bootstrap flag and automatic managed-node entries are not enforced by this change. Updating authentication mode and entry tag updates remain unimplemented. Native AL2023 images, bootstrap RBAC/CSR approval, CNI and worker networking are separate requirements for registration and Ready.
+    Non-worker IAM users and ordinary STS sessions retain the existing cluster-admin compatibility behavior on clusters of the account they act in. STANDARD entries, access policies, aws-auth ConfigMap, the cluster-creator bootstrap flag and automatic managed-node entries are not enforced by this change. Updating authentication mode remains unimplemented. Native AL2023 images, bootstrap RBAC/CSR approval, CNI and worker networking are separate requirements for registration and Ready.
 
 ```bash
 aws --endpoint-url http://localhost:4566 eks create-cluster \
@@ -840,8 +878,17 @@ real nodes run them:
   in the [image catalog](ec2.md) with `kubeletRegistersNode: true`. A pod restricted to workerless architectures
   stays `Pending` when it selects an Auto Mode pool. Floci's bundled catalog has no worker-capable EKS image,
   so Auto Mode launches no workers from it. The cluster node remains available for pods without a pool selector.
-- Cluster-critical pods tolerate the taint and keep running there: k3s's CoreDNS and metrics-server, and Floci's Auto
-  Mode EBS provisioner.
+- Cluster-critical pods tolerate the taint and keep running there: k3s's CoreDNS and metrics-server (where the cluster
+  has them; see cluster DNS below), and Floci's Auto Mode EBS provisioner.
+- **Cluster DNS.** As on EKS Auto Mode, where CoreDNS runs as a system service on each node rather than as a
+  Deployment, and with no metrics-server, an Auto Mode cluster runs without k3s's CoreDNS and metrics-server
+  Deployments when every Auto Mode worker image of its Kubernetes version in the [image catalog](ec2.md) is a guest
+  VM image with `nodeLocalClusterDns: true`. Each such worker gets the cluster DNS address (the service CIDR plus 10,
+  which nodeadm gives kubelet as `clusterDNS`) and a kubeconfig whose token, of the ServiceAccount
+  `kube-system/eks-auto-mode-coredns`, may only list and watch Services, Namespaces and EndpointSlices; its CoreDNS
+  serves AWS's default Corefile. Only a worker this cluster's Auto Mode launched gets them. Neither Deployment then
+  keeps a node from being empty, so an empty worker consolidates. A cluster that could launch a container worker, or
+  an image that doesn't declare it, keeps both Deployments, as container workers have no node-local CoreDNS yet.
 - A Fargate profile doesn't count as a node: Floci keeps Fargate profiles as metadata only.
 
 Floci sets the taint when it starts the node, judging Auto Mode by the built-in pools the cluster names, as no
@@ -890,7 +937,7 @@ Cluster metadata is stored in-process. No Docker containers are started. The clu
 
 Floci starts a **k3s** (`rancher/k3s`) container for each cluster. The k3s API server is exposed on a host port from the configured range (`6500-6599`). Once `/readyz` responds, the cluster transitions to `ACTIVE` and the CA certificate is extracted from the kubeconfig.
 
-By default `describe-cluster` returns a **host-reachable** endpoint (`https://localhost:<hostPort>`); the k3s server certificate includes a `localhost` SAN, so it verifies against the CA in `cluster.certificateAuthority.data`. Set `endpoint-mode: network` to return the container DNS name (`https://floci-aws-eks-<name>:6443`) instead: reachable from other containers on the Docker network (the pre-#1118 behaviour). Set `endpoint-host` to advertise a hostname other than `localhost` in `host` mode, for example when `kubectl` runs on another machine; Floci adds it to the k3s certificate too. It takes a DNS name (letters, digits, hyphens and dots), a dotted IPv4 address, or an IPv6 address with or without brackets, without scheme, port or path; anything else stops Floci at startup with an error naming the setting, whenever EKS runs real clusters (even in `network` mode). The certificate is fixed when the k3s container is created, so when `endpoint-host` changes, Floci recreates a surviving container on its next restart (keeping its data volume and port). If that replacement fails, the old container is kept and keeps advertising the host its certificate carries. `network` mode ignores it when Floci runs in a container, and metadata-only clusters (mock mode, or no Docker daemon) do not use it. In `network` mode the endpoint falls back to the host-reachable form when Floci runs natively, since there is no container DNS name a host client could use.
+By default `describe-cluster` returns a **host-reachable** endpoint (`https://localhost:<hostPort>`); the k3s server certificate includes a `localhost` SAN, so it verifies against the CA in `cluster.certificateAuthority.data`. Set `endpoint-mode: network` to return the container DNS name (`https://floci-aws-eks-<name>:6443`) instead: reachable from other containers on the Docker network (the pre-#1118 behaviour). Set `endpoint-host` to advertise a hostname other than `localhost` in `host` mode, for example when `kubectl` runs on another machine; Floci adds it to the k3s certificate too. It takes a DNS name (letters, digits, hyphens and dots), a dotted IPv4 address, or an IPv6 address with or without brackets, without scheme, port or path; anything else stops Floci at startup with an error naming the setting, whenever EKS runs real clusters (even in `network` mode). The certificate is fixed when the k3s container is created, so when `endpoint-host` changes, Floci recreates a surviving container on its next restart (keeping its data volume and port). If that replacement fails, the old container is kept and keeps advertising the host its certificate carries. `network` mode ignores it when Floci runs in a container, and metadata-only clusters (mock mode, or no Docker daemon) do not use it. When network mode applies, the API server exposes container port 6443 without publishing a Docker host port. In `network` mode the endpoint falls back to the host-reachable form when Floci runs natively, since there is no container DNS name a host client could use.
 
 #### Private endpoint
 
@@ -1011,18 +1058,26 @@ exits more than 3 times within 10 minutes is left stopped, with an error in Floc
 
 #### Clusters survive a restart
 
+Removing a retired k3s container also removes its anonymous Docker volumes.
+The named k3s data volume follows the storage policy below, including when a
+capacity replacement retires the old container.
+
 With a [storage mode](../configuration/storage.md) other than the default `memory`, clusters recorded in
 `eks-clusters.json` are **re-latched to their k3s containers when Floci starts**:
 
 - A surviving container (for example after a Docker Desktop / daemon reboot) is adopted and
   started in place, keeping its published API server port and data volume: deployments come
-  back as they were.
+  back as they were. It is adopted only when its labels show this Floci created it: Floci's
+  `io.floci.service=eks` label, no other deployment's `io.floci.owner`, and this resource namespace
+  when `floci.docker.resource-namespace` is set. Any other container under the cluster's name, such
+  as a user's, is never adopted, started, replaced or removed: it is kept, and the cluster is
+  marked `FAILED` with the reason in Floci's log.
 - A missing container, or a survivor that cannot be adopted, is recreated on the API server port
   the cluster's endpoint names, so existing kubeconfigs stay valid. Only when that port is in use
   (by another process, another container or another cluster), or it is outside the configured
   range, does the cluster move to the first free port, which changes its endpoint; Floci logs a
   warning when a port in use moves it. A `network` mode endpoint names the container itself, so it
-  stays the same whatever host port the container gets.
+  stays the same without a published host port.
   Its named k3s data volume (`floci-aws-eks-<name>`; for a
   [non-default account](../configuration/multi-account.md), `floci-aws-eks-<account>.<name>`) is
   reused if it survived; volumes follow the global prune policy
@@ -1030,8 +1085,9 @@ With a [storage mode](../configuration/storage.md) other than the default `memor
   container is stopped or the cluster deleted, except in `memory` storage mode.
 - A non-default-account cluster created before account-qualified naming keeps its historical
   `floci-eks-<name>` container and volume: restoration adopts the surviving container when its
-  `io.floci.account` label matches the owning account, so pre-upgrade workloads are not
-  orphaned.
+  `io.floci.account` label matches the owning account and it passes the same label check, so
+  pre-upgrade workloads are not orphaned. A container under a historical name that fails the check
+  is not claimed; the cluster starts under its current name.
 - Cluster names are unique only within a Region of an account, so a cluster outside the default
   Region, or one sharing its name with a cluster in another Region, puts its Region first in its
   container and volume names: `floci-aws-eks-<region>.<name>`, or
@@ -1043,6 +1099,22 @@ A restored cluster reports `CREATING` until its API server answers again, then r
 `ACTIVE` with a freshly extracted certificate authority. If the container cannot be brought
 back (for example Docker is unavailable), the cluster is marked `FAILED` instead of appearing
 `ACTIVE` while unreachable.
+
+#### Names held by containers Floci did not create
+
+Without `floci.docker.resource-namespace`, Floci removes a container under a cluster's fixed name (a
+leftover node before a start, or a capacity backup) only when its labels show that this Floci deployment
+created it: Floci's `io.floci.service` label and an `io.floci.owner` label equal to this deployment's owner
+(its API port). Floci removes it by its container ID, never by name. Anything else under the name, such as a
+user's container or another Floci's, is kept, and the start fails with "name held by a container Floci did not
+create". With a resource namespace, the container must carry that namespace instead.
+
+Upgrade note: a node created by a Floci version from before owner labels carries the service label but no
+owner, and the error says so. Remove it (`docker rm <name>`) if it is a leftover of this deployment, or set
+`floci.docker.resource-namespace` so this Floci uses names of its own. Every EKS node Floci has created in
+this line carries `io.floci.service=eks`, so restore adopts them all; a node with no Floci labels at all
+comes from an older Floci (or is not Floci's), and its cluster is not restored until the node is removed or
+relabelled, or a resource namespace is set.
 
 #### Cluster node capacity
 
@@ -1217,6 +1289,7 @@ since its kubelet needs a privileged instance container (see
 | `FLOCI_SERVICES_EKS_DOCKER_NETWORK` | *(unset)* | Docker network for k3s containers (falls back to the global `FLOCI_SERVICES_DOCKER_NETWORK`, then Floci's own network) |
 | `FLOCI_SERVICES_EKS_KEEP_RUNNING_ON_SHUTDOWN` | `false` | Leave k3s containers running after Floci stops |
 | `FLOCI_SERVICES_EKS_CONTROL_PLANE_RUNS_PODS_WITHOUT_NODES` | `true` | Run user pods on the k3s node of a cluster with no managed node group and no Auto Mode compute; `false` leaves them `Pending`, as EKS does (see [Control plane](#control-plane)) |
+| `FLOCI_SERVICES_EKS_AGENTLESS_CONTROL_PLANE` | `false` | Run each cluster's k3s container as the control plane only (`k3s server --disable-agent`), unprivileged with every capability dropped and no new privileges. On a Docker network without a default route, such as an internal one, the container's own address is passed as `--node-ip`, which k3s also advertises its API server on, unless `--node-ip` or `K3S_NODE_IP` is already set. On a dual-stack network that address list holds both families (`--node-ip=<IPv4>,<IPv6>`), and k3s then needs dual-stack service and cluster CIDRs: use an IPv4-only network, or set `--node-ip` yourself. It runs without k3s's cloud controller (`--disable-cloud-controller`), which serves only k3s's own nodes, and so without k3s's ServiceLB: Floci initializes each EKS node that joins as EKS's cloud controller does, taking `node.cloudprovider.kubernetes.io/uninitialized` off the node whose provider ID is its instance's, and LoadBalancer Services of no class are served only by Auto Mode load balancing. It has no node of its own, so only nodes whose own kubelet registers them join, and Floci refuses to start unless `CONTROL_PLANE_RUNS_PODS_WITHOUT_NODES` is `false`, `ENDPOINT_MODE` is `network` (with Floci in a container) and `VPC_POD_NETWORK`, `IMDS` and `IMDS_POD_NETWORK` are off |
 | `FLOCI_SERVICES_EKS_ENDPOINT_MODE` | `host` | `describe-cluster` endpoint: `host` (`localhost:<hostPort>`) or `network` (container DNS) |
 | `FLOCI_SERVICES_EKS_ENDPOINT_HOST` | _(unset)_ | Hostname or IP address `host` mode advertises instead of `localhost`, for clients on other machines. Added to the k3s certificate as a SAN when the cluster's container is created |
 | `FLOCI_SERVICES_EKS_IAM_AUTH_WEBHOOK` | `true` | Wire a token-auth webhook into k3s so `aws eks get-token` works |
