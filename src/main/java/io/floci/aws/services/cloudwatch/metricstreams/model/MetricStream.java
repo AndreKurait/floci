@@ -31,7 +31,7 @@ public class MetricStream {
     private List<MetricStreamFilter> includeFilters = new ArrayList<>();
     private List<MetricStreamFilter> excludeFilters = new ArrayList<>();
     private List<MetricStreamStatisticsConfiguration> statisticsConfigurations = new ArrayList<>();
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
