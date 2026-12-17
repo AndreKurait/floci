@@ -120,3 +120,19 @@ def test_a_selected_path_the_schema_does_not_have_fails_the_run(tmp_path, monkey
     source, output = _setup(tmp_path, monkeypatch, ["AWS::Test::Gadget"], {"AWS::Test::Gadget": GADGET}, {})
 
     assert r.main(["--source-dir", str(source), "--output", str(output)]) != 0
+
+
+def test_a_schemaless_type_is_skipped_even_when_the_archive_publishes_a_schema_for_it(tmp_path, monkeypatch):
+    # AWS::CDK::Metadata is not a registry resource; the archive published a schema for it on 2026-12-16 and
+    # dropped it a day later. A declared schemaless type gets no entry whichever archive is read.
+    source, output = _setup(tmp_path, monkeypatch, ["AWS::Test::Gadget", "AWS::Test::Widget"],
+                            {"AWS::Test::Widget": WIDGET}, {"AWS::Test::Gadget": "not a registry resource"})
+    assert r.main(["--source-dir", str(source), "--output", str(output)]) == 0
+    without = json.loads(output.read_text(encoding="utf-8"))
+
+    (source / "aws-test-gadget.json").write_text(json.dumps(GADGET), encoding="utf-8")
+
+    assert r.main(["--verify", "--source-dir", str(source), "--output", str(output)]) == 0
+    assert r.main(["--source-dir", str(source), "--output", str(output)]) == 0
+    assert json.loads(output.read_text(encoding="utf-8")) == without == {
+        "AWS::Test::Widget": ["Name", "Network/Subnet/Id", "Zone"]}
