@@ -112,6 +112,7 @@ AWS::EC2::Subnet	own
 AWS::EC2::SubnetNetworkAclAssociation	unchecked:replaying the previous properties is not checked yet
 AWS::EC2::SubnetRouteTableAssociation	own
 AWS::EC2::VPC	own
+AWS::EC2::VPCCidrBlock	own
 AWS::EC2::VPCDHCPOptionsAssociation	own
 AWS::EC2::VPCEndpoint	none:no property is updated in place
 AWS::EC2::VPCEndpointService	replay
