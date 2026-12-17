@@ -19,7 +19,7 @@ public class BatchComputeEnvironment {
     private String statusReason;
     private Map<String, Object> computeResources = new HashMap<>();
     private String serviceRole;
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
     private long createdAt;
     private String region;
     private String accountId;

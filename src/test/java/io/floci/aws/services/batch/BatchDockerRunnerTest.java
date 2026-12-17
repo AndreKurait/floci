@@ -3,7 +3,9 @@ package io.floci.aws.services.batch;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.AuthConfig;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -14,12 +16,16 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchNodeExecution;
 import io.floci.aws.services.batch.model.BatchRunResult;
+import io.floci.aws.services.batch.model.BatchTimeout;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +37,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -44,6 +53,7 @@ import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -255,6 +265,225 @@ class BatchDockerRunnerTest {
         assertEquals(137, secondResult.get().exitCode());
         verify(lifecycleManager).stopAndRemove("container-0", null);
         verify(lifecycleManager).stopAndRemove("container-1", null);
+    }
+
+    @Test
+    void anAttemptStillRunningPastItsTimeoutIsPolledAtTheLimitAndThenTimedOut() {
+        TestTime time = TestTime.create();
+        Instant started = time.now();
+        AtomicInteger polls = new AtomicInteger();
+        AtomicReference<Instant> lastPoll = new AtomicReference<>();
+        BatchDockerRunner runner = timedRunner(new TimelineRunTimer(time), () -> {
+            polls.incrementAndGet();
+            lastPoll.set(time.now());
+            return true;
+        });
+
+        BatchRunResult result = runner.run(jobWithTimeout(60), 1, null);
+
+        assertTrue(result.timedOut());
+        assertEquals(137, result.exitCode());
+        assertEquals("Job timed out", result.reason());
+        // The container is looked at every 250 ms, the last time at the 60 s limit itself.
+        assertEquals(started.plusSeconds(60), lastPoll.get());
+        assertEquals(241, polls.get());
+        assertEquals(started.toEpochMilli(), result.startedAt());
+        assertEquals(started.plusSeconds(60).plusMillis(250).toEpochMilli(), result.stoppedAt());
+    }
+
+    @Test
+    void aContainerThatExitsAtItsTimeoutLimitIsNotTimedOut() {
+        TestTime time = TestTime.create();
+        Instant limit = time.now().plusSeconds(60);
+        BatchDockerRunner runner = timedRunner(new TimelineRunTimer(time), () -> time.now().isBefore(limit));
+
+        BatchRunResult result = runner.run(jobWithTimeout(60), 1, null);
+
+        assertFalse(result.timedOut());
+        assertEquals(0, result.exitCode());
+        assertEquals(limit.toEpochMilli(), result.stoppedAt());
+    }
+
+    @Test
+    void steppingTheWallClockDuringAnAttemptDoesNotShortenItsTimeout() {
+        TestTime time = TestTime.create();
+        Instant started = time.now();
+        TimelineRunTimer timer = new TimelineRunTimer(time);
+        BatchDockerRunner runner = timedRunner(timer, () -> {
+            if (!time.now().isBefore(started.plusSeconds(1))) {
+                // The host's clock is set an hour ahead one second into the attempt.
+                timer.wallClockAhead = Duration.ofHours(1);
+            }
+            return time.now().isBefore(started.plusSeconds(30));
+        });
+
+        BatchRunResult result = runner.run(jobWithTimeout(60), 1, null);
+
+        assertFalse(result.timedOut());
+        assertEquals(0, result.exitCode());
+        assertEquals(started.plusSeconds(30), time.now());
+    }
+
+    /** A runner on {@code timer} whose one container is running for as long as {@code running} says. */
+    private BatchDockerRunner timedRunner(BatchDockerRunner.RunTimer timer, BooleanSupplier running) {
+        EmulatorConfig config = config(Optional.empty());
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.BatchServiceConfig batch = mock(EmulatorConfig.BatchServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.batch()).thenReturn(batch);
+        when(batch.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.port()).thenReturn(4566);
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.create(any())).thenReturn("container-id");
+        when(lifecycleManager.startCreated(eq("container-id"), any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+        when(dockerClient.inspectContainerCmd("container-id").exec().getState().getRunning())
+                .thenAnswer(invocation -> running.getAsBoolean());
+        when(dockerClient.inspectContainerCmd("container-id").exec().getState().getExitCodeLong()).thenReturn(0L);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
+                config, mock(ContainerDetector.class), timer);
+    }
+
+    private BatchJob jobWithTimeout(int attemptDurationSeconds) {
+        BatchJob job = job();
+        BatchTimeout timeout = new BatchTimeout();
+        timeout.setAttemptDurationSeconds(attemptDurationSeconds);
+        job.setTimeout(timeout);
+        return job;
+    }
+
+    /**
+     * A run timer on a {@link TestTime} timeline for a run on the test's own thread: each sleep moves
+     * the timeline on. The wall clock can be set ahead of the timeline, as a host's clock can be.
+     */
+    private static final class TimelineRunTimer implements BatchDockerRunner.RunTimer {
+        private final TestTime time;
+        private volatile Duration wallClockAhead = Duration.ZERO;
+
+        TimelineRunTimer(TestTime time) {
+            this.time = time;
+        }
+
+        @Override
+        public long currentTimeMillis() {
+            return time.currentTimeMillis() + wallClockAhead.toMillis();
+        }
+
+        @Override
+        public long nanoTime() {
+            return time.nanoTime();
+        }
+
+        @Override
+        public void sleepMillis(long millis) {
+            time.sleepAdvancing(Duration.ofMillis(millis));
+        }
+    }
+
+    @Test
+    void aJobContainerIsCreatedWithTheCredentialsOfTheJobsImagePull() {
+        AuthConfig credentials = new AuthConfig().withRegistryAddress("registry.example").withPassword("per-pull");
+        Supplier<AuthConfig> source = () -> credentials;
+        BatchImagePullService imagePulls = mock(BatchImagePullService.class);
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerSpec spec = new ContainerSpec("test-image");
+        when(lifecycleManager.createWithCredentials(spec, null, source)).thenReturn("container-id");
+        BatchJob job = job();
+        when(imagePulls.pull(eq(job), isNull(), eq("test-image"), any())).thenAnswer(invocation -> {
+            Function<Supplier<AuthConfig>, String> create = invocation.getArgument(3);
+            return create.apply(source);
+        });
+
+        BatchRunResult result = pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, null);
+
+        assertEquals(0, result.exitCode());
+        verify(lifecycleManager).createWithCredentials(spec, null, source);
+        verify(lifecycleManager, never()).create(any());
+    }
+
+    @Test
+    void anImageNeedingNoCredentialIsCreatedAsBefore() {
+        BatchImagePullService imagePulls = mock(BatchImagePullService.class);
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerSpec spec = new ContainerSpec("test-image");
+        when(lifecycleManager.create(spec)).thenReturn("container-id");
+        BatchJob job = job();
+        when(imagePulls.pull(eq(job), isNull(), eq("test-image"), any())).thenAnswer(invocation -> {
+            Function<Supplier<AuthConfig>, String> create = invocation.getArgument(3);
+            return create.apply(null);
+        });
+
+        BatchRunResult result = pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, null);
+
+        assertEquals(0, result.exitCode());
+        verify(lifecycleManager).create(spec);
+        verify(lifecycleManager, never()).createWithCredentials(any(), any(), any());
+    }
+
+    @Test
+    void aDeniedImagePullFailsTheAttemptWithTheReasonAndCreatesNoContainer() {
+        BatchImagePullService imagePulls = mock(BatchImagePullService.class);
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerSpec spec = new ContainerSpec("test-image");
+        BatchJob job = job();
+        when(imagePulls.pull(eq(job), isNull(), eq("test-image"), any())).thenThrow(new AwsException(
+                "AccessDeniedException", "Unable to pull job image: The job's execution role is unavailable", 403));
+
+        BatchRunResult result = pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, null);
+
+        assertEquals(1, result.exitCode());
+        assertTrue(result.reason().contains("execution role is unavailable"), result.reason());
+        verify(lifecycleManager, never()).create(any());
+        verify(lifecycleManager, never()).createWithCredentials(any(), any(), any());
+        verify(lifecycleManager, never()).startCreated(anyString(), any());
+    }
+
+    @Test
+    void eachNodeOfAMultiNodeJobPullsWithItsOwnExecutionRole() {
+        BatchImagePullService imagePulls = mock(BatchImagePullService.class);
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerSpec spec = new ContainerSpec("test-image");
+        when(lifecycleManager.create(spec)).thenReturn("container-id");
+        BatchJob job = job();
+        BatchNodeExecution node = node(1);
+        node.setExecutionRoleArn("arn:aws:iam::000000000000:role/node-one");
+        when(imagePulls.pull(eq(job), eq("arn:aws:iam::000000000000:role/node-one"), eq("test-image"), any()))
+                .thenAnswer(invocation -> {
+                    Function<Supplier<AuthConfig>, String> create = invocation.getArgument(3);
+                    return create.apply(null);
+                });
+
+        pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, node, null);
+
+        verify(imagePulls).pull(eq(job), eq("arn:aws:iam::000000000000:role/node-one"), eq("test-image"), any());
+    }
+
+    private ContainerLifecycleManager pullingLifecycleManager() {
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.startCreated(eq("container-id"), any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+        when(dockerClient.inspectContainerCmd("container-id").exec().getState().getRunning()).thenReturn(false);
+        when(dockerClient.inspectContainerCmd("container-id").exec().getState().getExitCodeLong()).thenReturn(0L);
+        return lifecycleManager;
+    }
+
+    private BatchDockerRunner pullingRunner(ContainerLifecycleManager lifecycleManager, ContainerSpec spec,
+                                            BatchImagePullService imagePulls) {
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(spec);
+        return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
+                batchConfig(), mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM,
+                imagePulls);
     }
 
     private BatchJob job() {
