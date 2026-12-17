@@ -160,6 +160,7 @@ An operation AWS starts paging later needs `make aws-data-sync`, not new handler
 | UntagRole | Removes tags from an IAM role. |
 | ListRoleTags | Lists tags stored for an IAM role. |
 
+A principal the built-in service-linked role table (`iam/service-linked-roles.tsv`) does not cover gets a derived role name and no policies. To give a service of your own a fixed name and policies, set `FLOCI_SERVICES_IAM_SERVICE_LINKED_ROLES_FILE` to a tab-separated file in the same five-column format (principal, role name, suffix support, source, policies). A row may not repeat a principal the built-in table covers or one of the file's own, and a role name must begin with `AWSServiceRoleFor`; a file that breaks either rule fails the start.
 `CreateRole` and every action that takes a `RoleName` (`GetRole`, `DeleteRole`, `UpdateRole`, `TagRole`, `AttachRolePolicy`, `PutRolePolicy` and the rest) check it as AWS does: 1-64 characters of `[\w+=,.@-]`, otherwise `ValidationError`. A colon is never valid, so no role can take the name of the EC2 instance identity role, `aws:ec2-instance`.
 
 `UpdateRoleDescription` is the description half of `UpdateRole`, which is what AWS's own reference tells callers to use instead. Both of its members are required, so a request without `Description` answers `ValidationError` rather than leaving the role as it is, an empty `Description` is a value that clears the description, and the modified role comes back in the response, which `UpdateRole` does not answer at all.

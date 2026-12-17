@@ -688,6 +688,9 @@ floci:
       seed-deployer-principal: false
       seed-deployer-access-key-id: floci   # floci, or 16 to 128 word characters to deactivate or delete
       # bootstrap-principals-file: /run/secrets/floci-bootstrap.json  # explicit owner-only local IAM administrators
+      # service-linked-roles-file: /config/service-linked-roles.tsv
+      # FLOCI_SERVICES_IAM_SERVICE_LINKED_ROLES_FILE; optional extra service-linked role rows (principal, role name, suffix
+      # support, source, policies; tab-separated, as iam/service-linked-roles.tsv) for principals the built-in table lacks.
       # service-principal-memberships-path: /config/service-principals.json
       # FLOCI_SERVICES_IAM_SERVICE_PRINCIPAL_MEMBERSHIPS_PATH; optional local fixture, read at startup.
       # account-alias: ""  # When set, seeds the account alias at startup so callers can read one

@@ -7,6 +7,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,6 +35,10 @@ import java.util.Optional;
  * Both are deliberate: inventing a refusal for a service no recording covers would be worse than
  * accepting one AWS might reject, and the derived name is at least what this emulator has always
  * returned.
+ *
+ * <p>An operator whose own services have principals AWS does not publish may add rows with
+ * {@code floci.services.iam.service-linked-roles-file} ({@link #extendFrom}); the built-in rows cannot be
+ * overridden that way.
  */
 public final class ServiceLinkedRoles {
 
@@ -66,6 +72,8 @@ public final class ServiceLinkedRoles {
     /** The policies column of a row with none. */
     private static final String NO_POLICIES = "-";
     private static final Map<String, Entry> BY_PRINCIPAL = load();
+    /** The rows an operator's file adds ({@link #extendFrom}); empty unless one is configured. */
+    private static volatile Map<String, Entry> operatorRows = Map.of();
 
     /**
      * The AWS managed permissions policy IAM attaches when it creates a service's role, by the
@@ -90,7 +98,9 @@ public final class ServiceLinkedRoles {
         if (awsServiceName == null) {
             return Optional.empty();
         }
-        return Optional.ofNullable(BY_PRINCIPAL.get(ServicePrincipals.canonical(awsServiceName)));
+        String principal = ServicePrincipals.canonical(awsServiceName);
+        Entry entry = BY_PRINCIPAL.get(principal);
+        return Optional.ofNullable(entry != null ? entry : operatorRows.get(principal));
     }
 
     /**
@@ -170,33 +180,83 @@ public final class ServiceLinkedRoles {
                 throw new IllegalStateException(
                         "service-linked role table not found on the classpath: " + RESOURCE_NAME);
             }
-            Map<String, Entry> rows = new LinkedHashMap<>();
-            BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(in, StandardCharsets.UTF_8));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                String trimmed = line.strip();
-                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
-                    continue;
-                }
-                String[] columns = trimmed.split("\t");
-                if (columns.length != 5) {
-                    throw new IllegalStateException(
-                            RESOURCE_NAME + " needs five tab-separated columns, got: " + trimmed);
-                }
-                // A space separates policies: neither an IAM path nor a policy name can hold one.
-                List<String> policies = NO_POLICIES.equals(columns[4])
-                        ? List.of() : List.of(columns[4].split(" "));
-                Entry entry = new Entry(columns[0], columns[1],
-                        CustomSuffixSupport.valueOf(columns[2].toUpperCase(Locale.ROOT)), columns[3],
-                        policies);
-                rows.put(entry.principal(), entry);
-            }
             // Not Map.copyOf: that does not keep insertion order, and the table is sorted
             // by principal, so iterating it in file order keeps a failure message readable.
-            return Collections.unmodifiableMap(rows);
+            return Collections.unmodifiableMap(parse(new BufferedReader(
+                    new InputStreamReader(in, StandardCharsets.UTF_8)), RESOURCE_NAME));
         } catch (IOException e) {
             throw new IllegalStateException("cannot read " + RESOURCE_NAME, e);
         }
+    }
+
+    /**
+     * Adds the rows of an operator's table to the built-in one, for a service the built-in table does not cover
+     * (a service of the operator's own, whose principal AWS does not publish). The file has the built-in table's
+     * five tab-separated columns, with the same comment and blank-line rules. A row may not name a principal
+     * the built-in table already covers, nor repeat one of the file's own, and a role name must begin with
+     * {@code AWSServiceRoleFor}; a file that breaks any of these fails the start rather than being half applied.
+     * Calling this again replaces the operator's rows, so the result depends on the file alone.
+     *
+     * @throws IllegalStateException when the file cannot be read or a row is refused
+     */
+    public static void extendFrom(String file) {
+        Map<String, Entry> rows;
+        try (BufferedReader reader = Files.newBufferedReader(Path.of(file), StandardCharsets.UTF_8)) {
+            rows = parse(reader, file);
+        } catch (IOException | RuntimeException e) {
+            throw new IllegalStateException("cannot read the service-linked role table " + file + ": "
+                    + e.getMessage(), e);
+        }
+        for (Entry entry : rows.values()) {
+            if (BY_PRINCIPAL.containsKey(ServicePrincipals.canonical(entry.principal()))) {
+                throw new IllegalStateException(file + " names " + entry.principal()
+                        + ", which the built-in service-linked role table already covers");
+            }
+            if (!entry.roleName().startsWith(ROLE_NAME_PREFIX)) {
+                throw new IllegalStateException(file + " gives " + entry.principal() + " the role name "
+                        + entry.roleName() + ", which does not begin with " + ROLE_NAME_PREFIX);
+            }
+        }
+        operatorRows = Collections.unmodifiableMap(rows);
+    }
+
+    /** The principals of the rows an operator's file added, in the file's order. */
+    static Map<String, Entry> operatorRows() {
+        return operatorRows;
+    }
+
+    /** Drops the rows an operator's file added. */
+    static void clearOperatorRows() {
+        operatorRows = Map.of();
+    }
+
+    private static Map<String, Entry> parse(BufferedReader reader, String origin) throws IOException {
+        Map<String, Entry> rows = new LinkedHashMap<>();
+        String line;
+        while ((line = reader.readLine()) != null) {
+            String trimmed = line.strip();
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                continue;
+            }
+            String[] columns = trimmed.split("\t");
+            if (columns.length != 5) {
+                throw new IllegalStateException(origin + " needs five tab-separated columns, got: " + trimmed);
+            }
+            // A space separates policies: neither an IAM path nor a policy name can hold one.
+            List<String> policies = NO_POLICIES.equals(columns[4])
+                    ? List.of() : List.of(columns[4].split(" "));
+            Entry entry;
+            try {
+                entry = new Entry(ServicePrincipals.canonical(columns[0]), columns[1],
+                        CustomSuffixSupport.valueOf(columns[2].toUpperCase(Locale.ROOT)), columns[3], policies);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException(origin + " has an unknown suffix support '" + columns[2]
+                        + "' in: " + trimmed, e);
+            }
+            if (rows.put(entry.principal(), entry) != null) {
+                throw new IllegalStateException(origin + " names " + entry.principal() + " twice");
+            }
+        }
+        return rows;
     }
 }

@@ -704,6 +704,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                     .documentsByArn(),
             clock
         );
+        config.services().iam().serviceLinkedRolesFile().ifPresent(ServiceLinkedRoles::extendFrom);
         config.services().iam().bootstrapPrincipalsFile().ifPresent(file -> {
             if (!config.services().iam().enabled() || !config.services().iam().enforcementEnabled()
                     || !config.auth().validateSignatures() || config.services().iam().seedDeployerPrincipal()) {

@@ -2112,6 +2112,13 @@ public interface EmulatorConfig {
         Optional<String> bootstrapPrincipalsFile();
 
         /**
+         * Local tab-separated file adding service-linked role rows for service principals the built-in table
+         * ({@code iam/service-linked-roles.tsv}) does not cover, in its five-column format. It cannot override a
+         * built-in row; a malformed row, a repeated principal or a built-in one fails the start.
+         */
+        Optional<String> serviceLinkedRolesFile();
+
+        /**
          * Access key ID of the seeded deployer's key. The default {@code floci} is shorter than
          * the 16 characters IAM requires of an AccessKeyId, so DeleteAccessKey and UpdateAccessKey
          * refuse it; an ID of 16 to 128 word characters lets the key be retired like any other.

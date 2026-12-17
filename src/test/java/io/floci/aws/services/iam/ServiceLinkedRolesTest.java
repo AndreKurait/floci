@@ -1,8 +1,13 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.ServicePrincipals;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -12,6 +17,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -225,5 +231,93 @@ class ServiceLinkedRolesTest {
             }
         }
         assertTrue(malformed.isEmpty(), "every role name starts with the AWS prefix: " + malformed);
+    }
+
+    @TempDir
+    Path directory;
+
+    @AfterEach
+    void dropOperatorRows() {
+        ServiceLinkedRoles.clearOperatorRows();
+    }
+
+    private String tableFile(String... lines) throws IOException {
+        Path file = directory.resolve("service-linked-roles.tsv");
+        Files.write(file, List.of(lines));
+        return file.toString();
+    }
+
+    @Test
+    void anOperatorRowGivesAnUncoveredPrincipalItsName() throws IOException {
+        assertEquals("AWSServiceRoleForExampleInternal", ServiceLinkedRoles.roleName("example.internal").orElseThrow(),
+                "without a row the name is derived from the principal");
+        ServiceLinkedRoles.extendFrom(tableFile("# an operator's own service", "",
+                "example.internal\tAWSServiceRoleForExampleInternalService\trefused\tlocal\t"
+                        + "/aws-service-role/AmazonSESServiceRolePolicy"));
+        assertEquals("AWSServiceRoleForExampleInternalService",
+                ServiceLinkedRoles.roleName("example.internal").orElseThrow());
+        assertEquals(List.of("/aws-service-role/AmazonSESServiceRolePolicy"),
+                ServiceLinkedRoles.policies("example.internal"));
+        assertEquals(ServiceLinkedRoles.CustomSuffixSupport.REFUSED,
+                ServiceLinkedRoles.customSuffixSupport("example.internal"));
+        assertEquals(1, ServiceLinkedRoles.operatorRows().size());
+    }
+
+    @Test
+    void anOperatorRowLeavesTheBuiltInTableAsItWas() throws IOException {
+        int builtIn = ServiceLinkedRoles.all().size();
+        ServiceLinkedRoles.extendFrom(tableFile(
+                "example.internal\tAWSServiceRoleForExampleInternalService\tunknown\tlocal\t-"));
+        assertEquals(builtIn, ServiceLinkedRoles.all().size());
+        assertEquals("AWSServiceRoleForAmazonOpenSearchService",
+                ServiceLinkedRoles.roleName(ServicePrincipals.of("opensearchservice")).orElseThrow());
+    }
+
+    @Test
+    void aLaterFileReplacesTheEarlierOperatorRows() throws IOException {
+        ServiceLinkedRoles.extendFrom(tableFile(
+                "example.internal\tAWSServiceRoleForExampleInternalService\tunknown\tlocal\t-"));
+        ServiceLinkedRoles.extendFrom(tableFile(
+                "other.internal\tAWSServiceRoleForOtherInternalService\tunknown\tlocal\t-"));
+        assertEquals("AWSServiceRoleForExampleInternal", ServiceLinkedRoles.roleName("example.internal").orElseThrow());
+        assertEquals("AWSServiceRoleForOtherInternalService", ServiceLinkedRoles.roleName("other.internal").orElseThrow());
+    }
+
+    @Test
+    void anOperatorRowCannotOverrideABuiltInOne() throws IOException {
+        String file = tableFile(ServicePrincipals.of("opensearchservice")
+                + "\tAWSServiceRoleForSomethingElse\tunknown\tlocal\t-");
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> ServiceLinkedRoles.extendFrom(file));
+        assertTrue(refused.getMessage().contains("already covers"), refused.getMessage());
+        assertTrue(ServiceLinkedRoles.operatorRows().isEmpty(), "a refused file adds nothing");
+    }
+
+    @Test
+    void aPartitionFormOfABuiltInPrincipalCannotOverrideItEither() throws IOException {
+        String file = tableFile("opensearchservice.amazonaws.com.cn"
+                + "\tAWSServiceRoleForSomethingElse\tunknown\tlocal\t-");
+        assertThrows(IllegalStateException.class, () -> ServiceLinkedRoles.extendFrom(file));
+    }
+
+    @Test
+    void aMalformedOperatorFileFailsAndAddsNothing() throws IOException {
+        String repeated = tableFile(
+                "example.internal\tAWSServiceRoleForExampleInternalService\tunknown\tlocal\t-",
+                "example.internal\tAWSServiceRoleForExampleInternalTwo\tunknown\tlocal\t-");
+        assertTrue(assertThrows(IllegalStateException.class, () -> ServiceLinkedRoles.extendFrom(repeated))
+                .getMessage().contains("twice"));
+        String fourColumns = tableFile("example.internal\tAWSServiceRoleForExampleInternalService\tunknown\tlocal");
+        assertTrue(assertThrows(IllegalStateException.class, () -> ServiceLinkedRoles.extendFrom(fourColumns))
+                .getMessage().contains("five tab-separated columns"));
+        String badSuffix = tableFile("example.internal\tAWSServiceRoleForExampleInternalService\tmaybe\tlocal\t-");
+        assertTrue(assertThrows(IllegalStateException.class, () -> ServiceLinkedRoles.extendFrom(badSuffix))
+                .getMessage().contains("unknown suffix support"));
+        String badName = tableFile("example.internal\tExampleInternalService\tunknown\tlocal\t-");
+        assertTrue(assertThrows(IllegalStateException.class, () -> ServiceLinkedRoles.extendFrom(badName))
+                .getMessage().contains("AWSServiceRoleFor"));
+        assertThrows(IllegalStateException.class,
+                () -> ServiceLinkedRoles.extendFrom(directory.resolve("missing.tsv").toString()));
+        assertTrue(ServiceLinkedRoles.operatorRows().isEmpty(), "no refused file adds a row");
     }
 }

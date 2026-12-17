@@ -833,6 +833,10 @@
     "Path",
     "RoleName"
   ],
+  "AWS::IAM::ServiceLinkedRole": [
+    "CustomSuffix",
+    "AWSServiceName"
+  ],
   "AWS::IAM::User": [
     "UserName"
   ],
