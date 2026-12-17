@@ -1,4 +1,5 @@
 AWS::ACMPCA::CertificateAuthority	provisioner
+AWS::ACMPCA::Permission	provisioner
 AWS::ApiGateway::Account	unchecked:not read yet
 AWS::ApiGateway::ApiKey	unchecked:not read yet
 AWS::ApiGateway::Authorizer	own:Recreating a missing authorizer changes its id without displacing an authorizer.
