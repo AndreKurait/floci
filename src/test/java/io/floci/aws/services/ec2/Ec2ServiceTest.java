@@ -8139,16 +8139,39 @@ class Ec2ServiceTest {
         assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
     }
 
-    @Test
-    void twoSpellingsOfOneBlockInOneRequestAreADuplicateAndWriteNothing() {
+    // As AWS answers it (measured in us-east-1): a rule a request names twice, by two spellings of one block or by the
+    // same one, is a malformed request rather than a duplicate of the group's rules.
+    @ParameterizedTest
+    @ValueSource(strings = {"10.2.0.1/16", "10.2.0.0/16"})
+    void aRuleNamedTwiceInOneRequestIsRefusedAsARepeatAndWritesNothing(String second) {
         Ec2Service service = mockModeService();
         String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
 
         AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
-                "us-east-1", groupId, List.of(ipv4Permission("10.2.0.0/16"), ipv4Permission("10.2.0.1/16"))));
-        assertEquals("InvalidPermission.Duplicate", e.getErrorCode());
+                "us-east-1", groupId, List.of(ipv4Permission("10.2.0.0/16"), ipv4Permission(second))));
+        assertEquals("InvalidParameterValue", e.getErrorCode());
+        assertEquals("The same permission must not appear multiple times", e.getMessage());
         assertEquals(List.of(), ingressCidrs(service, groupId));
         assertEquals(List.of(), ingressRuleIds(service, groupId));
+    }
+
+    // AWS answers a DryRun before it checks the permissions: a repeated or malformed CIDR still "would have
+    // succeeded" (measured in us-east-1).
+    @ParameterizedTest
+    @ValueSource(strings = {"10.2.0.1/16", "10.6.0.0/33", "not-a-cidr"})
+    void aDryRunIsAnsweredBeforeTheCidrsAreChecked(String second) {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        List<IpPermission> request = List.of(ipv4Permission("10.2.0.0/16"), ipv4Permission(second));
+
+        AwsException ingress = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, request, true));
+        AwsException egress = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupEgress("us-east-1", groupId, request, true));
+
+        assertEquals("DryRunOperation", ingress.getErrorCode());
+        assertEquals("DryRunOperation", egress.getErrorCode());
+        assertEquals(List.of(), ingressCidrs(service, groupId));
     }
 
     @Test
