@@ -246,6 +246,8 @@ AWS::ServiceDiscovery::Service	own
 AWS::Signer::SigningProfile	own
 AWS::StepFunctions::Activity	own
 AWS::StepFunctions::StateMachine	own
+AWS::StepFunctions::StateMachineAlias	own
+AWS::StepFunctions::StateMachineVersion	own
 AWS::Transfer::Server	own
 AWS::Transfer::User	own
 AWS::VerifiedPermissions::Policy	own

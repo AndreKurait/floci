@@ -246,6 +246,8 @@ AWS::ServiceDiscovery::Service	provisioner
 AWS::Signer::SigningProfile	provisioner
 AWS::StepFunctions::Activity	engine
 AWS::StepFunctions::StateMachine	own:The state machine snapshot tracks the previous ARN and cleanup attempts.
+AWS::StepFunctions::StateMachineAlias	provisioner
+AWS::StepFunctions::StateMachineVersion	provisioner
 AWS::Transfer::Server	unchecked:not read yet
 AWS::Transfer::User	provisioner
 AWS::VerifiedPermissions::Policy	provisioner
