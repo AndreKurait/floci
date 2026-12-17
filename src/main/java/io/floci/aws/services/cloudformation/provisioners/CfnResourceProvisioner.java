@@ -104,6 +104,11 @@ public interface CfnResourceProvisioner {
         return null;
     }
 
+    /** Reads missing output attributes without changing the physical entity or its lifecycle metadata. */
+    default Map<String, String> recoverMissingAttributes(StackResource resource, String region, String accountId) {
+        return Map.of();
+    }
+
     /** Whether a stored resource lacks ownership metadata needed for its next lifecycle operation. */
     default boolean requiresOwnershipRecovery(StackResource resource) {
         return false;

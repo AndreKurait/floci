@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -88,6 +89,26 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     public Set<String> resourceTypes() {
         return Set.of(SUBNET, INTERNET_GATEWAY, EGRESS_ONLY_INTERNET_GATEWAY, ROUTE_TABLE, ROUTE, NAT_GATEWAY, EIP,
                 PREFIX_LIST, SUBNET_ROUTE_TABLE_ASSOCIATION);
+    }
+
+    @Override
+    public Map<String, String> recoverMissingAttributes(StackResource resource, String region, String accountId) {
+        if (!SUBNET.equals(resource.getResourceType())
+                || resource.getAttributes().containsKey("AvailabilityZoneId")) {
+            return Map.of();
+        }
+        Subnet subnet = findSubnet(resource.getPhysicalId(), region);
+        if (subnet == null || !Objects.equals(resource.getPhysicalId(), subnet.getSubnetId())
+                || !region.equals(subnet.getRegion()) || !accountId.equals(subnet.getOwnerId())) {
+            throw new AwsException("ValidationError", "Cannot recover subnet attributes for "
+                    + resource.getLogicalId() + " from its physical resource", 400);
+        }
+        String zoneId = subnet.getAvailabilityZoneId();
+        if (zoneId == null || zoneId.isBlank()) {
+            throw new AwsException("ValidationError", "Subnet " + resource.getLogicalId()
+                    + " has no availability zone ID", 400);
+        }
+        return Map.of("AvailabilityZoneId", zoneId);
     }
 
     @Override
@@ -509,20 +530,23 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         String vpcId = ctx.resolveOptional(props, "VpcId");
         String cidr = ctx.resolveOptional(props, "CidrBlock");
         String az = ctx.resolveOptional(props, "AvailabilityZone");
+        String azId = ctx.resolveOptional(props, "AvailabilityZoneId");
         String mapPublicIpOnLaunch = ctx.resolveOptional(props, "MapPublicIpOnLaunch");
         require(SUBNET, "VpcId", vpcId);
-        // VpcId, CidrBlock and AvailabilityZone are createOnly: unchanged, the subnet is kept and
+        // VpcId, CidrBlock and zone selectors are createOnly: unchanged, the subnet is kept and
         // only MapPublicIpOnLaunch is applied; changed, a new subnet replaces it.
         Subnet existing = ctx.isUpdate() ? findSubnet(ctx.priorPhysicalId(), ctx.region()) : null;
         boolean reuse = existing != null && Objects.equals(vpcId, existing.getVpcId())
                 // Both sides canonical: a subnet saved before canonicalization may still hold host bits.
                 && CidrCanonicalizer.sameBlock(cidr, existing.getCidrBlock())
-                && (az == null || az.equals(existing.getAvailabilityZone()));
-        Subnet subnet = reuse ? existing : ec2Service.createSubnet(ctx.region(), vpcId, cidr, az);
+                && (az == null || az.equals(existing.getAvailabilityZone()))
+                && matchesSubnetZoneId(ctx.region(), azId, existing.getAvailabilityZoneId());
+        Subnet subnet = reuse ? existing : ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId);
         r.setPhysicalId(subnet.getSubnetId());
         r.getAttributes().put("SubnetId", subnet.getSubnetId());
         r.getAttributes().put("VpcId", subnet.getVpcId());
         r.getAttributes().put("AvailabilityZone", subnet.getAvailabilityZone());
+        r.getAttributes().put("AvailabilityZoneId", subnet.getAvailabilityZoneId());
         CfnRollback.guarded(r, ctx, !reuse, () -> ec2Service.deleteSubnet(ctx.region(), subnet.getSubnetId()),
                 () -> undoInPlace(r), () -> {
             applyTags(r, reuse, subnet.getSubnetId(), reuse ? existing.getTags() : List.of(), props, ctx);
@@ -538,6 +562,14 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 ec2Service.modifySubnetAttribute(ctx.region(), subnet.getSubnetId(), "mapPublicIpOnLaunch", desiredMapPublicIp);
             }
         });
+    }
+
+    private static boolean matchesSubnetZoneId(String region, String requested, String current) {
+        if (requested == null || requested.isBlank()) {
+            return true;
+        }
+        int index = AvailabilityZoneIds.indexOf(region, requested);
+        return index > 0 && AvailabilityZoneIds.forIndex(region, index).equals(current);
     }
 
     /**
