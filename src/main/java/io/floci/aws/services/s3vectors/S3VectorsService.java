@@ -59,9 +59,9 @@ public class S3VectorsService implements StoredResourceArns {
     private static final ObjectReader STRICT_JSON_READER =
             JacksonConfig.jsonMapper().reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     /** What a vector bucket's ARN resource starts with, its name following. */
-    private static final String BUCKET_RESOURCE = "bucket/";
+    private static final String BUCKET_RESOURCE = S3VectorsResourceType.BUCKET.prefix();
     /** What follows a bucket's ARN in the ARN of one of its indexes, the index's name following. */
-    private static final String INDEX_SEGMENT = "/index/";
+    private static final String INDEX_SEGMENT = S3VectorsResourceType.INDEX.prefix();
 
     private final AccountAwareStorageBackend<VectorBucket> store;
     private final RegionResolver regionResolver;
@@ -369,8 +369,8 @@ public class S3VectorsService implements StoredResourceArns {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
             String[] parts = parsed.resource().split("/", -1);
             if (!"s3vectors".equals(parsed.service()) || parts.length != (index ? 4 : 2)
-                    || !"bucket".equals(parts[0]) || parts[1].isBlank()
-                    || (index && (!"index".equals(parts[2]) || parts[3].isBlank()))) {
+                    || !S3VectorsResourceType.BUCKET.kind().equals(parts[0]) || parts[1].isBlank()
+                    || (index && (!S3VectorsResourceType.INDEX.kind().equals(parts[2]) || parts[3].isBlank()))) {
                 throw new AwsException(errorCode, "Invalid S3 Vectors ARN: " + arn, 400);
             }
             return parts;

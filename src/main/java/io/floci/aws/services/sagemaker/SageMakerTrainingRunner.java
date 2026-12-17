@@ -65,11 +65,22 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     // must not be relabeled a training failure.
     private final Set<String> stopRequested = ConcurrentHashMap.newKeySet();
 
+    /** Authorizes private ECR image pulls; null only where a test builds the runner without enforcement. */
+    private final SageMakerImagePullService imagePulls;
+
+    SageMakerTrainingRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                            ContainerLogStreamer logStreamer, EmulatorConfig config,
+                            ContainerDetector containerDetector, S3Service s3Service, ObjectMapper mapper,
+                            SageMakerGpuResolver gpuResolver) {
+        this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector, s3Service, mapper,
+                gpuResolver, null);
+    }
+
     @Inject
     public SageMakerTrainingRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                    ContainerLogStreamer logStreamer, EmulatorConfig config,
                                    ContainerDetector containerDetector, S3Service s3Service, ObjectMapper mapper,
-                                   SageMakerGpuResolver gpuResolver) {
+                                   SageMakerGpuResolver gpuResolver, SageMakerImagePullService imagePulls) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
@@ -78,6 +89,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         this.s3Service = s3Service;
         this.mapper = mapper;
         this.gpuResolver = gpuResolver;
+        this.imagePulls = imagePulls;
     }
 
     public void runAsync(TrainingJobResource job, SageMakerService service) {
@@ -110,7 +122,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
             // on CPU and producing an artifact that looks legitimate.
             gpuResolver.applyTo(builder, instanceType(job), instanceCount(job));
             ContainerSpec spec = builder.build();
-            containerId = lifecycleManager.create(spec);
+            containerId = createContainer(job, spec);
             containers.put(job.trainingJobName, containerId);
             job.containerId = containerId;
             copyTrainingInput(containerId, job, backoffMillis);
@@ -167,6 +179,19 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
                 Thread.currentThread().interrupt();
             }
         }
+    }
+
+    /**
+     * Creates the container, pulling a private ECR image with the credentials of the job's execution role when IAM
+     * enforcement is on; any other image is created as before.
+     */
+    private String createContainer(TrainingJobResource job, ContainerSpec spec) {
+        if (imagePulls == null) {
+            return lifecycleManager.create(spec);
+        }
+        return imagePulls.pull(job.accountId, job.roleArn, job.trainingJobArn, spec.image(),
+                credentials -> credentials == null ? lifecycleManager.create(spec)
+                        : lifecycleManager.createWithCredentials(spec, null, credentials));
     }
 
     public void stop(TrainingJobResource job) {

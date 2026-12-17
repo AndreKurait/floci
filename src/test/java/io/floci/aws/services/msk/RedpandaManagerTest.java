@@ -135,7 +135,8 @@ class RedpandaManagerTest {
 
         manager.startContainer(cluster);
 
-        verify(lifecycleManager).ensureVolume("floci-aws-msk-abc123");
+        verify(lifecycleManager).ensureOwnedVolume("floci-aws-msk-abc123", Map.of());
+        verify(lifecycleManager, never()).ensureVolume(any());
         assertEquals("floci-aws-msk-abc123", cluster.getDockerVolumeName(),
                 "a persisted volume name must never be rewritten");
     }
@@ -153,8 +154,8 @@ class RedpandaManagerTest {
 
         manager.startContainer(cluster);
 
-        verify(lifecycleManager).ensureVolume("floci-msk-abc123");
-        verify(lifecycleManager, never()).ensureVolume("floci-aws-msk-abc123");
+        verify(lifecycleManager).ensureOwnedVolume("floci-msk-abc123", Map.of());
+        verify(lifecycleManager, never()).ensureOwnedVolume(eq("floci-aws-msk-abc123"), any());
         assertEquals("floci-msk-abc123", cluster.getDockerVolumeName(),
                 "the legacy name must be backfilled onto the record, not recomputed each start");
     }
@@ -167,7 +168,7 @@ class RedpandaManagerTest {
 
         manager.removeClusterStorage(cluster);
 
-        verify(lifecycleManager).removeVolume("floci-msk-abc123");
+        verify(lifecycleManager).removeOwnedVolume("floci-msk-abc123");
     }
 
     private MskCluster newCluster() {
@@ -563,12 +564,32 @@ class RedpandaManagerTest {
         when(containerDetector.isRunningInContainer()).thenReturn(true);
         when(portAllocator.allocate(9300, 9399)).thenReturn(9306);
         doThrow(new RuntimeException("Docker unreachable"))
-                .when(lifecycleManager).ensureVolume("floci-aws-msk-abc123");
+                .when(lifecycleManager).ensureOwnedVolume("floci-aws-msk-abc123", Map.of());
 
-        assertThrows(RuntimeException.class, () -> manager.startContainer(newCluster()));
+        MskCluster cluster = newCluster();
+        cluster.setDockerVolumeName("floci-aws-msk-abc123");
+
+        assertThrows(RuntimeException.class, () -> manager.startContainer(cluster));
 
         verify(portAllocator).release(9306);
         verify(lifecycleManager, never()).createAndStart(any());
+    }
+
+    @Test
+    void aClusterVolumeThatIsNotThisFlocisIsNotMountedAndTheHostPortIsReleased() {
+        when(config.storage().hostPersistentPath()).thenReturn("");
+        when(containerDetector.isRunningInContainer()).thenReturn(true);
+        when(portAllocator.allocate(9300, 9399)).thenReturn(9307);
+        doThrow(new IllegalStateException("held by a volume Floci did not create"))
+                .when(lifecycleManager).ensureOwnedVolume("floci-aws-msk-abc123", Map.of());
+
+        MskCluster cluster = newCluster();
+        cluster.setDockerVolumeName("floci-aws-msk-abc123");
+
+        assertThrows(IllegalStateException.class, () -> manager.startContainer(cluster));
+
+        verify(lifecycleManager, never()).createAndStart(any());
+        verify(portAllocator).release(9307);
     }
 
     @Test

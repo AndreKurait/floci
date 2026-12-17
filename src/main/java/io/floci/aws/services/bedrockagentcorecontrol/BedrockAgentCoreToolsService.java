@@ -2,6 +2,7 @@ package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -58,12 +59,12 @@ public class BedrockAgentCoreToolsService {
                     || !clientToken.matches("[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}")) {
                 throw new AwsException("ValidationException", "clientToken does not satisfy length or pattern constraints", 400);
             }
-            ObjectNode existing = findByClientToken("browser", region, clientToken);
+            ObjectNode existing = findByClientToken(BedrockAgentCoreResourceType.BROWSER, region, clientToken);
             if (existing != null) {
                 return existing.deepCopy();
             }
         }
-        if (findByName("browser", region, name) != null) {
+        if (findByName(BedrockAgentCoreResourceType.BROWSER, region, name) != null) {
             throw new AwsException("ConflictException", "Browser already exists: " + name, 409);
         }
 
@@ -71,11 +72,11 @@ public class BedrockAgentCoreToolsService {
         Instant now = Instant.now();
         ObjectNode browser = request.deepCopy();
         browser.put("browserId", id);
-        browser.put("browserArn", regionResolver.buildArn("bedrock-agentcore", region, "browser-custom/" + id));
+        browser.put("browserArn", regionResolver.buildArn("bedrock-agentcore", region, BedrockAgentCoreResourceType.BROWSER_CUSTOM.resource(id)));
         browser.put("status", "READY");
         browser.put("createdAt", now.toString());
         browser.put("lastUpdatedAt", now.toString());
-        storage.put(key("browser", region, id), browser);
+        storage.put(key(BedrockAgentCoreResourceType.BROWSER, region, id), browser);
         return browser.deepCopy();
     }
 
@@ -83,7 +84,7 @@ public class BedrockAgentCoreToolsService {
         if ("aws.browser.v1".equals(browserId)) {
             ObjectNode browser = JsonNodeFactory.instance.objectNode();
             browser.put("browserId", browserId);
-            browser.put("browserArn", regionResolver.buildArn("bedrock-agentcore", region, "browser/" + browserId));
+            browser.put("browserArn", regionResolver.buildArn("bedrock-agentcore", region, BedrockAgentCoreResourceType.BROWSER.resource(browserId)));
             browser.put("name", browserId);
             browser.put("status", "READY");
             browser.put("createdAt", "1970-01-01T00:00:00Z");
@@ -94,7 +95,7 @@ public class BedrockAgentCoreToolsService {
         if (browserId == null || !browserId.matches("[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}")) {
             throw new AwsException("ValidationException", "browserId does not satisfy the required pattern", 400);
         }
-        return storage.get(key("browser", region, browserId))
+        return storage.get(key(BedrockAgentCoreResourceType.BROWSER, region, browserId))
                 .map(ObjectNode::deepCopy)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Browser not found: " + browserId, 404));
@@ -114,23 +115,23 @@ public class BedrockAgentCoreToolsService {
                     || !clientToken.matches("[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}")) {
                 throw new AwsException("ValidationException", "clientToken does not satisfy length or pattern constraints", 400);
             }
-            ObjectNode existing = findByClientToken("browser-profile", region, clientToken);
+            ObjectNode existing = findByClientToken(BedrockAgentCoreResourceType.BROWSER_PROFILE, region, clientToken);
             if (existing != null) {
                 return existing.deepCopy();
             }
         }
-        if (findByName("browser-profile", region, name) != null) {
+        if (findByName(BedrockAgentCoreResourceType.BROWSER_PROFILE, region, name) != null) {
             throw new AwsException("ConflictException", "Browser profile already exists: " + name, 409);
         }
         String id = name + "-" + BedrockAgentCoreControllerSupport.randomAlphanumeric(10);
         Instant now = Instant.now();
         ObjectNode profile = request.deepCopy();
         profile.put("profileId", id);
-        profile.put("profileArn", regionResolver.buildArn("bedrock-agentcore", region, "browser-profile/" + id));
+        profile.put("profileArn", regionResolver.buildArn("bedrock-agentcore", region, BedrockAgentCoreResourceType.BROWSER_PROFILE.resource(id)));
         profile.put("status", "READY");
         profile.put("createdAt", now.toString());
         profile.put("lastUpdatedAt", now.toString());
-        storage.put(key("browser-profile", region, id), profile);
+        storage.put(key(BedrockAgentCoreResourceType.BROWSER_PROFILE, region, id), profile);
         return profile.deepCopy();
     }
 
@@ -152,12 +153,12 @@ public class BedrockAgentCoreToolsService {
                     || !clientToken.matches("[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}")) {
                 throw new AwsException("ValidationException", "clientToken does not satisfy length or pattern constraints", 400);
             }
-            ObjectNode existing = findByClientToken("code-interpreter", region, clientToken);
+            ObjectNode existing = findByClientToken(BedrockAgentCoreResourceType.CODE_INTERPRETER, region, clientToken);
             if (existing != null) {
                 return existing.deepCopy();
             }
         }
-        if (findByName("code-interpreter", region, name) != null) {
+        if (findByName(BedrockAgentCoreResourceType.CODE_INTERPRETER, region, name) != null) {
             throw new AwsException("ConflictException", "Code interpreter already exists: " + name, 409);
         }
         String id = name + "-" + BedrockAgentCoreControllerSupport.randomAlphanumeric(10);
@@ -165,11 +166,11 @@ public class BedrockAgentCoreToolsService {
         ObjectNode interpreter = request.deepCopy();
         interpreter.put("codeInterpreterId", id);
         interpreter.put("codeInterpreterArn", regionResolver.buildArn(
-                "bedrock-agentcore", region, "code-interpreter-custom/" + id));
+                "bedrock-agentcore", region, BedrockAgentCoreResourceType.CODE_INTERPRETER_CUSTOM.prefix() + id));
         interpreter.put("status", "READY");
         interpreter.put("createdAt", now.toString());
         interpreter.put("lastUpdatedAt", now.toString());
-        storage.put(key("code-interpreter", region, id), interpreter);
+        storage.put(key(BedrockAgentCoreResourceType.CODE_INTERPRETER, region, id), interpreter);
         return interpreter.deepCopy();
     }
 
@@ -178,7 +179,7 @@ public class BedrockAgentCoreToolsService {
             ObjectNode interpreter = JsonNodeFactory.instance.objectNode();
             interpreter.put("codeInterpreterId", codeInterpreterId);
             interpreter.put("codeInterpreterArn", AwsArnUtils.Arn.of("bedrock-agentcore", region, "aws",
-                    "code-interpreter/aws.codeinterpreter.v1").toString());
+                    BedrockAgentCoreResourceType.CODE_INTERPRETER.resource("aws.codeinterpreter.v1")).toString());
             interpreter.put("name", codeInterpreterId);
             interpreter.put("status", "READY");
             interpreter.put("createdAt", "1970-01-01T00:00:00Z");
@@ -191,7 +192,7 @@ public class BedrockAgentCoreToolsService {
             throw new AwsException("ValidationException",
                     "codeInterpreterId does not satisfy the required pattern", 400);
         }
-        return storage.get(key("code-interpreter", region, codeInterpreterId))
+        return storage.get(key(BedrockAgentCoreResourceType.CODE_INTERPRETER, region, codeInterpreterId))
                 .map(ObjectNode::deepCopy)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Code interpreter not found: " + codeInterpreterId, 404));
@@ -207,7 +208,7 @@ public class BedrockAgentCoreToolsService {
             interpreters.add(getCodeInterpreter("aws.codeinterpreter.v1", region));
         }
         if (type == null || type.isBlank() || "CUSTOM".equals(type)) {
-            storage.scan(k -> k.startsWith(prefix("code-interpreter", region))).stream()
+            storage.scan(k -> k.startsWith(prefix(BedrockAgentCoreResourceType.CODE_INTERPRETER, region))).stream()
                     .map(ObjectNode::deepCopy)
                     .forEach(interpreters::add);
         }
@@ -225,13 +226,13 @@ public class BedrockAgentCoreToolsService {
                 || !clientToken.matches("[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}"))) {
             throw new AwsException("ValidationException", "clientToken does not satisfy length or pattern constraints", 400);
         }
-        String replayKey = deleteReplayKey("code-interpreter", region, codeInterpreterId, clientToken);
+        String replayKey = deleteReplayKey(BedrockAgentCoreResourceType.CODE_INTERPRETER, region, codeInterpreterId, clientToken);
         ObjectNode replay = replayKey == null ? null : storage.get(replayKey).map(ObjectNode::deepCopy).orElse(null);
         if (replay != null) {
             return replay.deepCopy();
         }
         ObjectNode interpreter = getCodeInterpreter(codeInterpreterId, region);
-        storage.delete(key("code-interpreter", region, codeInterpreterId));
+        storage.delete(key(BedrockAgentCoreResourceType.CODE_INTERPRETER, region, codeInterpreterId));
         interpreter.put("status", "DELETING");
         interpreter.put("lastUpdatedAt", Instant.now().toString());
         if (replayKey != null) {
@@ -244,7 +245,7 @@ public class BedrockAgentCoreToolsService {
         if (profileId == null || !profileId.matches("[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}")) {
             throw new AwsException("ValidationException", "profileId does not satisfy the required pattern", 400);
         }
-        return storage.get(key("browser-profile", region, profileId))
+        return storage.get(key(BedrockAgentCoreResourceType.BROWSER_PROFILE, region, profileId))
                 .map(ObjectNode::deepCopy)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Browser profile not found: " + profileId, 404));
@@ -256,7 +257,7 @@ public class BedrockAgentCoreToolsService {
             throw new AwsException("ValidationException",
                     "name must match [a-zA-Z][a-zA-Z0-9_]{0,47}", 400);
         }
-        List<ObjectNode> profiles = storage.scan(k -> k.startsWith(prefix("browser-profile", region))).stream()
+        List<ObjectNode> profiles = storage.scan(k -> k.startsWith(prefix(BedrockAgentCoreResourceType.BROWSER_PROFILE, region))).stream()
                 .map(ObjectNode::deepCopy)
                 .filter(node -> name == null || name.isBlank() || name.equals(optionalText(node, "name")))
                 .toList();
@@ -271,13 +272,13 @@ public class BedrockAgentCoreToolsService {
                 || !clientToken.matches("[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}"))) {
             throw new AwsException("ValidationException", "clientToken does not satisfy length or pattern constraints", 400);
         }
-        String replayKey = deleteReplayKey("browser-profile", region, profileId, clientToken);
+        String replayKey = deleteReplayKey(BedrockAgentCoreResourceType.BROWSER_PROFILE, region, profileId, clientToken);
         ObjectNode replay = replayKey == null ? null : storage.get(replayKey).map(ObjectNode::deepCopy).orElse(null);
         if (replay != null) {
             return replay.deepCopy();
         }
         ObjectNode profile = getBrowserProfile(profileId, region);
-        storage.delete(key("browser-profile", region, profileId));
+        storage.delete(key(BedrockAgentCoreResourceType.BROWSER_PROFILE, region, profileId));
         profile.put("status", "DELETING");
         profile.put("lastUpdatedAt", Instant.now().toString());
         if (replayKey != null) {
@@ -295,13 +296,13 @@ public class BedrockAgentCoreToolsService {
                 || !clientToken.matches("[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}"))) {
             throw new AwsException("ValidationException", "clientToken does not satisfy length or pattern constraints", 400);
         }
-        String replayKey = deleteReplayKey("browser", region, browserId, clientToken);
+        String replayKey = deleteReplayKey(BedrockAgentCoreResourceType.BROWSER, region, browserId, clientToken);
         ObjectNode replay = replayKey == null ? null : storage.get(replayKey).map(ObjectNode::deepCopy).orElse(null);
         if (replay != null) {
             return replay.deepCopy();
         }
         ObjectNode browser = getBrowser(browserId, region);
-        storage.delete(key("browser", region, browserId));
+        storage.delete(key(BedrockAgentCoreResourceType.BROWSER, region, browserId));
         browser.put("status", "DELETING");
         browser.put("lastUpdatedAt", Instant.now().toString());
         if (replayKey != null) {
@@ -319,7 +320,7 @@ public class BedrockAgentCoreToolsService {
             browsers.add(getBrowser("aws.browser.v1", region));
         }
         if (type == null || type.isBlank() || "CUSTOM".equals(type)) {
-            storage.scan(k -> k.startsWith(prefix("browser", region))).stream()
+            storage.scan(k -> k.startsWith(prefix(BedrockAgentCoreResourceType.BROWSER, region))).stream()
                     .map(ObjectNode::deepCopy)
                     .forEach(browsers::add);
         }
@@ -328,7 +329,7 @@ public class BedrockAgentCoreToolsService {
                 100, 100, "ValidationException");
     }
 
-    private ObjectNode findByClientToken(String family, String region, String clientToken) {
+    private ObjectNode findByClientToken(BedrockAgentCoreResourceType family, String region, String clientToken) {
         return storage.scan(k -> k.startsWith(prefix(family, region))).stream()
                 .filter(node -> clientToken.equals(optionalText(node, "clientToken")))
                 .findFirst()
@@ -336,7 +337,7 @@ public class BedrockAgentCoreToolsService {
                 .orElse(null);
     }
 
-    private ObjectNode findByName(String family, String region, String name) {
+    private ObjectNode findByName(BedrockAgentCoreResourceType family, String region, String name) {
         return storage.scan(k -> k.startsWith(prefix(family, region))).stream()
                 .filter(node -> name.equals(optionalText(node, "name")))
                 .findFirst()
@@ -354,7 +355,8 @@ public class BedrockAgentCoreToolsService {
             }
             String arn = JsonNodes.asText(executionRoleArn);
             if (arn.length() < 1 || arn.length() > 2048
-                    || !arn.matches("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::([0-9]{12})?:role/.+")) {
+                    || !arn.matches("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::([0-9]{12})?:"
+                        + IamResourceType.ROLE.prefix() + ".+")) {
                 throw new AwsException("ValidationException", "executionRoleArn is invalid", 400);
             }
         }
@@ -424,11 +426,11 @@ public class BedrockAgentCoreToolsService {
         }
     }
 
-    private String deleteReplayKey(String family, String region, String id, String clientToken) {
+    private String deleteReplayKey(BedrockAgentCoreResourceType family, String region, String id, String clientToken) {
         if (clientToken == null || clientToken.isBlank()) {
             return null;
         }
-        return "delete-replay:" + family + ":" + regionResolver.getAccountId() + ":"
+        return "delete-replay:" + family.stem() + ":" + regionResolver.getAccountId() + ":"
                 + region + ":" + id + ":" + clientToken;
     }
 
@@ -446,11 +448,11 @@ public class BedrockAgentCoreToolsService {
     }
 
 
-    private static String key(String family, String region, String id) {
+    private static String key(BedrockAgentCoreResourceType family, String region, String id) {
         return prefix(family, region) + id;
     }
 
-    private static String prefix(String family, String region) {
-        return family + ":" + region + ":";
+    private static String prefix(BedrockAgentCoreResourceType family, String region) {
+        return family.stem() + ":" + region + ":";
     }
 }
