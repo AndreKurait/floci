@@ -22,11 +22,13 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.RunLabelledContainers;
 import io.floci.aws.core.common.docker.StreamingDocker;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.codebuild.BuildspecParser.ParsedArtifacts;
 import io.floci.aws.services.codebuild.BuildspecParser.ParsedBuildspec;
 import io.floci.aws.services.codebuild.model.Build;
 import io.floci.aws.services.codebuild.model.BuildPhase;
 import io.floci.aws.services.codebuild.model.Project;
+import io.floci.aws.services.codebuild.model.ProjectEnvironment;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcContainerLeases;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
@@ -60,6 +62,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -78,6 +81,13 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
 
     private static final Logger LOG = Logger.getLogger(CodeBuildRunner.class);
     private static final int FAILURE_OUTPUT_CHARS = 512;
+    /**
+     * What an image pull refused by authorization, or naming a repository or image that is not there, answers: the pull
+     * service's own denial, the registry's denial (a repository policy, an identity policy or a role that may not pull)
+     * and its missing repository or image.
+     */
+    private static final Set<String> IMAGE_PULL_REFUSALS = Set.of("AccessDeniedException", "DENIED", "UNAUTHORIZED",
+            "NAME_UNKNOWN", "MANIFEST_UNKNOWN");
 
     private final DockerClient dockerClient;
     /** Carries a phase's output, a stream that stays open for as long as the phase runs. */
@@ -97,9 +107,30 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
     /** This run's build containers, so a later run knows the ones a crash leaves for leftovers. */
     private final RunLabelledContainers runContainers;
     private final CodeBuildRoleCredentials roleCredentials;
+    /** Authorizes private ECR image pulls; null only where a test builds the runner without enforcement. */
+    private final CodeBuildImagePullService imagePulls;
 
     private final ConcurrentHashMap<String, String> runningContainers = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, AtomicBoolean> stopFlags = new ConcurrentHashMap<>();
+
+    CodeBuildRunner(DockerClient dockerClient,
+                    DockerClient streamingDockerClient,
+                    ContainerBuilder containerBuilder,
+                    ContainerLifecycleManager lifecycleManager,
+                    ContainerLogStreamer logStreamer,
+                    S3Service s3Service,
+                    SsmService ssmService,
+                    SecretsManagerService secretsManagerService,
+                    EmulatorConfig config,
+                    ContainerDetector containerDetector,
+                    RegionResolver regionResolver,
+                    ContainerReachableEndpoint containerEndpoint,
+                    Ec2Service ec2Service,
+                    CodeBuildRoleCredentials roleCredentials) {
+        this(dockerClient, streamingDockerClient, containerBuilder, lifecycleManager, logStreamer, s3Service,
+                ssmService, secretsManagerService, config, containerDetector, regionResolver, containerEndpoint,
+                ec2Service, roleCredentials, null);
+    }
 
     @Inject
     public CodeBuildRunner(DockerClient dockerClient,
@@ -115,7 +146,8 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                            RegionResolver regionResolver,
                            ContainerReachableEndpoint containerEndpoint,
                            Ec2Service ec2Service,
-                           CodeBuildRoleCredentials roleCredentials) {
+                           CodeBuildRoleCredentials roleCredentials,
+                           CodeBuildImagePullService imagePulls) {
         this.dockerClient = dockerClient;
         this.streamingDockerClient = streamingDockerClient;
         this.containerBuilder = containerBuilder;
@@ -131,6 +163,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         this.vpcLeases = new VpcContainerLeases(ec2Service, "CodeBuild build", () -> dockerClient);
         this.runContainers = new RunLabelledContainers(lifecycleManager, config, "codebuild", RUN_LABEL, LOG);
         this.roleCredentials = roleCredentials;
+        this.imagePulls = imagePulls;
     }
 
     /**
@@ -203,7 +236,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             Optional<String> network = containerBuilder.resolveDockerNetwork(config.services().codebuild().dockerNetwork());
             CodeBuildRoleCredentials.BuildCredentials credentials;
             try {
-                credentials = roleCredentials.provision(executionId, buildId, project.getServiceRole(),
+                credentials = roleCredentials.provision(executionId, buildId, serviceRoleOf(build, project),
                         accountOf(project), network);
             } catch (CodeBuildRoleCredentials.RoleNotFoundException e) {
                 completePhaseWithError(build, "PROVISIONING", "FAILED", "CLIENT_ERROR", e.getMessage());
@@ -243,11 +276,11 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
 
             if (stopFlag.get()) { finishStopped(build); return; }
 
+            String accountId = AwsArnUtils.parse(build.getArn()).accountId();
             String logGroup = "/aws/codebuild/" + project.getName();
             String logStream = logStreamer.generateLogStreamName(buildId.replace(":", "/"));
             // The build runs on a thread of its own after StartBuild returned, where no request names an account, so
             // its log group and stream are put in the project's account explicitly rather than the default one.
-            String accountId = accountOf(project);
 
             String image = build.getEnvironment() != null && build.getEnvironment().getImage() != null
                     ? build.getEnvironment().getImage()
@@ -260,7 +293,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             Map<String, Object> logsMap = new HashMap<>();
             logsMap.put("groupName", logGroup);
             logsMap.put("streamName", logStream);
-            logsMap.put("cloudWatchLogsArn", AwsArnUtils.Arn.of("logs", region, accountId, "log-group:" + logGroup + ":log-stream:" + logStream).toString());
+            logsMap.put("cloudWatchLogsArn", AwsArnUtils.Arn.of("logs", region, accountId, CloudWatchLogsResourceType.LOG_GROUP.prefix() + logGroup + ":" + CloudWatchLogsResourceType.LOG_STREAM.resource(logStream)).toString());
             build.setLogs(logsMap);
 
             List<String> envList = buildEnvList(region, build, project, buildspec, logStream, credentials.env());
@@ -285,7 +318,18 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
 
             // Build state does not outlive the process, so a crash's build containers have nothing left to finish.
             runContainers.removeLeftovers();
-            ContainerLifecycleManager.ContainerInfo info = lifecycleManager.createAndStart(spec);
+            ContainerLifecycleManager.ContainerInfo info;
+            try {
+                info = createAndStart(project, build, spec);
+            } catch (AwsException denied) {
+                if (!IMAGE_PULL_REFUSALS.contains(denied.getErrorCode())) {
+                    throw denied;
+                }
+                // The image pull is part of PROVISIONING on AWS, and a refused one is the caller's error.
+                completePhaseWithError(build, "PROVISIONING", "FAILED", "CLIENT_ERROR", denied.getMessage());
+                finishFailed(build);
+                return;
+            }
             containerId = info.containerId();
             runningContainers.put(executionId, containerId);
             joinVpcNetwork(region, build, containerId);
@@ -543,6 +587,27 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
     }
 
     /** The account the project is in, which its role is looked up and its session minted in. */
+    /**
+     * Creates and starts the build container, pulling a private ECR image as the build's environment says its
+     * credentials are chosen when IAM enforcement is on; any other image is created as before.
+     */
+    private ContainerLifecycleManager.ContainerInfo createAndStart(Project project, Build build, ContainerSpec spec) {
+        if (imagePulls == null) {
+            return lifecycleManager.createAndStart(spec);
+        }
+        ProjectEnvironment environment = build.getEnvironment() != null ? build.getEnvironment()
+                : project.getEnvironment();
+        return imagePulls.pull(project, serviceRoleOf(build, project), environment, spec.image(),
+                credentials -> credentials == null
+                ? lifecycleManager.createAndStart(spec)
+                : lifecycleManager.createAndStartWithCredentials(spec, credentials));
+    }
+
+    /** The service role the build was started with, which a later change to the project does not move. */
+    private static String serviceRoleOf(Build build, Project project) {
+        return build.getServiceRole() != null ? build.getServiceRole() : project.getServiceRole();
+    }
+
     private String accountOf(Project project) {
         try {
             return AwsArnUtils.parse(project.getArn()).accountId();
@@ -717,6 +782,11 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         return tar;
     }
 
+    PhaseResult runPhase(String containerId, String workDir, List<String> env,
+                                 List<String> commands, int timeoutMinutes, AtomicBoolean stopFlag) {
+        return runPhase(containerId, workDir, env, commands, timeoutMinutes, stopFlag, null);
+    }
+
     /**
      * Runs a phase's commands as one exec. Its output goes to {@code phaseLog}, which is completed once whatever way
      * the phase ends so it sends on a last line without a newline, and its tail to the failure message. A null
@@ -760,10 +830,10 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             CountDownLatch latch = new CountDownLatch(1);
             OutputTail outputCapture = new OutputTail();
 
-            phaseOutput = streamingDockerClient.execStartCmd(execId).exec(new ResultCallback.Adapter<Frame>() {
+            try (ResultCallback.Adapter<Frame> callback = new ResultCallback.Adapter<>() {
                 @Override
                 public void onNext(Frame frame) {
-                    if (frame.getPayload() != null) {
+                    if (frame != null && frame.getPayload() != null) {
                         outputCapture.write(frame.getPayload());
                         if (phaseLog != null) {
                             phaseLog.onNext(frame);
@@ -771,31 +841,40 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                     }
                 }
                 @Override
-                public void onComplete() { latch.countDown(); }
-                @Override
-                public void onError(Throwable t) { latch.countDown(); }
-            });
-
-            boolean completed = latch.await(timeoutMinutes, TimeUnit.MINUTES);
-            if (!completed) {
-                // Its output would otherwise hold a streaming connection for as long as the command runs on.
-                closePhaseOutput(phaseOutput);
-                return PhaseResult.ofFailure("Phase timed out after " + timeoutMinutes + " minutes");
-            }
-            if (stopFlag.get()) {
-                return PhaseResult.ofStopped();
-            }
-
-            Long exitCode = dockerClient.inspectExecCmd(execId).exec().getExitCodeLong();
-            if (exitCode != null && exitCode != 0) {
-                String output = outputCapture.asString().stripTrailing();
-                String msg = "Exit code " + exitCode;
-                if (!output.isBlank()) {
-                    msg += ": " + output.substring(Math.max(0, output.length() - FAILURE_OUTPUT_CHARS));
+                public void onComplete() {
+                    latch.countDown();
                 }
-                return PhaseResult.ofFailure(msg);
+                @Override
+                public void onError(Throwable t) {
+                    if (phaseLog != null) {
+                        phaseLog.onError(t);
+                    }
+                    latch.countDown();
+                }
+            }) {
+                phaseOutput = streamingDockerClient.execStartCmd(execId).exec(callback);
+
+                boolean completed = latch.await(timeoutMinutes, TimeUnit.MINUTES);
+                if (!completed) {
+                    return PhaseResult.ofFailure("Phase timed out after " + timeoutMinutes + " minutes");
+                }
+                if (stopFlag.get()) {
+                    return PhaseResult.ofStopped();
+                }
+
+                Long exitCode = dockerClient.inspectExecCmd(execId).exec().getExitCodeLong();
+                if (exitCode != null && exitCode != 0) {
+                    String output = outputCapture.asString().stripTrailing();
+                    String msg = "Exit code " + exitCode;
+                    if (!output.isBlank()) {
+                        msg += ": " + output.substring(Math.max(0, output.length() - FAILURE_OUTPUT_CHARS));
+                    }
+                    return PhaseResult.ofFailure(msg);
+                }
+                return PhaseResult.ofSuccess();
+            } finally {
+                closePhaseOutput(phaseOutput);
             }
-            return PhaseResult.ofSuccess();
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

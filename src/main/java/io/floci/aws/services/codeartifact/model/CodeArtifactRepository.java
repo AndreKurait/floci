@@ -22,7 +22,7 @@ public class CodeArtifactRepository {
     private List<String> upstreams = new ArrayList<>();
     private List<ExternalConnection> externalConnections = new ArrayList<>();
     private long createdTime;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private String policyDocument;
     private String policyRevision;
     /**

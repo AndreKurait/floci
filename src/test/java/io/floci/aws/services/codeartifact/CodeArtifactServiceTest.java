@@ -50,8 +50,10 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -110,6 +112,7 @@ class CodeArtifactServiceTest {
 
     private CodeArtifactService service;
     private RegionResolver regionResolver;
+    private AccountAwareStorageBackend<CodeArtifactDomain> domainStore;
     private AccountAwareStorageBackend<CodeArtifactRepository> repoStore;
     private AccountAwareStorageBackend<PackageOriginConfig> packageOriginConfigStore;
     private AccountAwareStorageBackend<PackageGroup> packageGroupStore;
@@ -120,8 +123,8 @@ class CodeArtifactServiceTest {
 
     @BeforeEach
     void setUp() {
-        AccountAwareStorageBackend<CodeArtifactDomain> domainStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
-        repoStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
+        domainStore = spy(AccountAwareStorageBackend.<CodeArtifactDomain>inMemory(ACCOUNT_ID));
+        repoStore = spy(AccountAwareStorageBackend.<CodeArtifactRepository>inMemory(ACCOUNT_ID));
         AccountAwareStorageBackend<CodeArtifactPackageVersion> packageVersionStore =
                 AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
         packageOriginConfigStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
@@ -1587,6 +1590,34 @@ class CodeArtifactServiceTest {
 
         service.tagResource(repo.getArn(), Map.of("team", "data"));
         assertEquals(Map.of("team", "data"), service.listTagsForResource(repo.getArn()));
+    }
+
+    /** Tags are an authorization input: a store that refuses the write leaves the tags the next reader sees. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfADomainRepositoryAndPackageGroup() {
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        DomainView domain = service.createDomain(REGION, "dom", null, tags);
+        CodeArtifactRepository repo = service.createRepository(REGION, "dom", null, "repo", null, null, tags);
+        service.createPackageGroup(REGION, "dom", null, "/npm/*", null, null, tags);
+        String domainArn = domain.domain().getArn();
+        String groupArn = service.describePackageGroup(REGION, "dom", null, "/npm/*").arn();
+        for (String arn : List.of(domainArn, repo.getArn(), groupArn)) {
+            assertEquals(tags, service.listTagsForResource(arn));
+        }
+        doThrow(new IllegalStateException("storage unavailable")).when(domainStore)
+                .putForAccount(anyString(), anyString(), any());
+        doThrow(new IllegalStateException("storage unavailable")).when(repoStore)
+                .putForAccount(anyString(), anyString(), any());
+        doThrow(new IllegalStateException("storage unavailable")).when(packageGroupStore)
+                .putForAccount(anyString(), anyString(), any());
+
+        for (String arn : List.of(domainArn, repo.getArn(), groupArn)) {
+            assertThrows(IllegalStateException.class,
+                    () -> service.tagResource(arn, Map.of("env", "dev", "extra", "x")));
+            assertEquals(tags, service.listTagsForResource(arn));
+            assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("owner", "env")));
+            assertEquals(tags, service.listTagsForResource(arn));
+        }
     }
 
     @Test
@@ -3694,6 +3725,7 @@ class CodeArtifactServiceTest {
         AwsException e = assertThrows(AwsException.class, () -> service.copyPackageVersions(REGION, "dom", null,
                 "src", "dst", "generic", "ns", "my-pkg", List.of("1.0.0"), Map.of("1.0.0", "rev"), false, false));
         assertEquals("ValidationException", e.getErrorCode());
+        assertEquals("Exactly one of versions or versionRevisions must be specified.", e.getMessage());
     }
 
     @Test
@@ -3705,6 +3737,9 @@ class CodeArtifactServiceTest {
         AwsException e = assertThrows(AwsException.class, () -> service.copyPackageVersions(REGION, "dom", null,
                 "src", "dst", "generic", "ns", "my-pkg", List.of(), Map.of(), false, false));
         assertEquals("ValidationException", e.getErrorCode());
+        // AWS's own text.
+        assertEquals("1 validation error detected: Must provide either version list or version revision map.",
+                e.getMessage());
     }
 
     @Test
@@ -3733,10 +3768,14 @@ class CodeArtifactServiceTest {
         service.createRepository(REGION, "dom", null, "src", null, null, Map.of());
         service.createRepository(REGION, "dom", null, "dst", null, null, Map.of());
 
+        // Each sidecar mock reports the package absent from the source, which AWS answers with a 404 rather than
+        // a NOT_FOUND batch; reaching that answer still goes through each format's sidecar.
         for (String format : List.of("npm", "pypi", "nuget")) {
-            CodeArtifactService.CopyPackageVersionsResult result = service.copyPackageVersions(REGION, "dom", null,
-                    "src", "dst", format, null, "my-pkg", List.of("1.0.0"), null, false, false);
-            assertEquals("NOT_FOUND", result.failedVersions().get("1.0.0").errorCode());
+            AwsException e = assertThrows(AwsException.class, () -> service.copyPackageVersions(REGION, "dom", null,
+                    "src", "dst", format, null, "my-pkg", List.of("1.0.0"), null, false, false));
+            assertEquals("ResourceNotFoundException", e.getErrorCode());
+            assertEquals(404, e.getHttpStatus());
+            assertEquals("The " + format + " package 'my-pkg' does not exist in repository 'src'.", e.getMessage());
         }
     }
 
@@ -4054,6 +4093,8 @@ class CodeArtifactServiceTest {
         service.createDomain(REGION, "dom", null, Map.of());
         service.createRepository(REGION, "dom", null, "src", null, null, Map.of());
         service.createRepository(REGION, "dom", null, "dst", null, null, Map.of());
+        // The package exists at the source with other versions; only the requested one is missing.
+        when(reposiliteClient.packageExists(any(), eq("dom"), eq("src"), eq("com.example"), eq("a"))).thenReturn(true);
 
         CodeArtifactService.CopyPackageVersionsResult result = service.copyPackageVersions(REGION, "dom", null,
                 "src", "dst", "maven", "com.example", "a", List.of("1.0"), null, false, false);
@@ -4180,7 +4221,7 @@ class CodeArtifactServiceTest {
     }
 
     @Test
-    void copyPackageVersionsTreatsAByteIdenticalMavenVersionAsANoOpNotListedEitherWay() {
+    void copyPackageVersionsReportsAByteIdenticalMavenVersionAsPublishedWithoutCopyingIt() {
         service.createDomain(REGION, "dom", null, Map.of());
         CodeArtifactRepository src = service.createRepository(REGION, "dom", null, "src", null, null, Map.of());
         CodeArtifactRepository dst = service.createRepository(REGION, "dom", null, "dst", null, null, Map.of());
@@ -4211,7 +4252,11 @@ class CodeArtifactServiceTest {
         CodeArtifactService.CopyPackageVersionsResult result = service.copyPackageVersions(REGION, "dom", null,
                 "src", "dst", "maven", "com.example", "a", List.of("1.0"), null, false, false);
 
-        assertTrue(result.successfulVersions().isEmpty());
+        // AWS lists an identical version as successful, with the destination's revision.
+        assertEquals(Set.of("1.0"), result.successfulVersions().keySet());
+        assertEquals("Published", result.successfulVersions().get("1.0").status());
+        assertEquals(service.describePackageVersion(REGION, "dom", null, "dst", "maven", "com.example", "a", "1.0")
+                .getRevision(), result.successfulVersions().get("1.0").revision());
         assertTrue(result.failedVersions().isEmpty());
         verify(reposiliteClient, never()).copyPackageVersionAsset(any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), any());
@@ -4545,6 +4590,8 @@ class CodeArtifactServiceTest {
         service.createDomain(REGION, "dom", null, Map.of());
         service.createRepository(REGION, "dom", null, "src", null, null, Map.of());
         service.createRepository(REGION, "dom", null, "dst", null, null, Map.of());
+        // The package exists at the source; only the requested version is missing.
+        publishGeneric("src", "my-pkg", "1.0.0", "x".getBytes(StandardCharsets.UTF_8));
 
         CodeArtifactService.CopyPackageVersionsResult result = service.copyPackageVersions(REGION, "dom", null,
                 "src", "dst", "generic", "ns", "my-pkg", List.of("9.9.9"), null, false, false);
@@ -4565,10 +4612,76 @@ class CodeArtifactServiceTest {
         service.createRepository(REGION, "dom", null, "dst", null, null, Map.of());
         publishGeneric("parent", "my-pkg", "1.0.0", "x".getBytes(StandardCharsets.UTF_8));
 
-        CodeArtifactService.CopyPackageVersionsResult result = service.copyPackageVersions(REGION, "dom", null,
-                "src", "dst", "generic", "ns", "my-pkg", List.of("1.0.0"), null, false, false);
-        assertTrue(result.successfulVersions().isEmpty());
-        assertEquals("NOT_FOUND", result.failedVersions().get("1.0.0").errorCode());
+        // Only the upstream has the package: without includeFromUpstream it is absent from the source, a 404.
+        AwsException e = assertThrows(AwsException.class, () -> service.copyPackageVersions(REGION, "dom", null,
+                "src", "dst", "generic", "ns", "my-pkg", List.of("1.0.0"), null, false, false));
+        assertEquals("ResourceNotFoundException", e.getErrorCode());
+        assertEquals("The generic package 'my-pkg' with namespace 'ns' does not exist in repository 'src'.",
+                e.getMessage());
+        assertEquals("my-pkg", e.getExtendedData().get("resourceId"));
+    }
+
+    /**
+     * Measured against AWS: a package with no version at all in the source repository is a 404
+     * ResourceNotFoundException naming it, not a NOT_FOUND batch; a missing version of a package that exists stays a
+     * per-version NOT_FOUND (see the test above).
+     */
+    @Test
+    void copyPackageVersionsAnswersAPackageAbsentFromTheSourceWithResourceNotFound() {
+        service.createDomain(REGION, "dom", null, Map.of());
+        service.createRepository(REGION, "dom", null, "src", null, null, Map.of());
+        service.createRepository(REGION, "dom", null, "dst", null, null, Map.of());
+
+        AwsException generic = assertThrows(AwsException.class, () -> service.copyPackageVersions(REGION, "dom", null,
+                "src", "dst", "generic", "ns", "left-pad", List.of("1.0.0"), null, false, false));
+        assertEquals("ResourceNotFoundException", generic.getErrorCode());
+        assertEquals(404, generic.getHttpStatus());
+        assertEquals("The generic package 'left-pad' with namespace 'ns' does not exist in repository 'src'.",
+                generic.getMessage());
+        assertEquals("left-pad", generic.getExtendedData().get("resourceId"));
+        assertEquals("package", generic.getExtendedData().get("resourceType"));
+
+        AwsException npm = assertThrows(AwsException.class, () -> service.copyPackageVersions(REGION, "dom", null,
+                "src", "dst", "npm", null, "left-pad", List.of("1.0.0"), null, false, false));
+        assertEquals("The npm package 'left-pad' does not exist in repository 'src'.", npm.getMessage());
+    }
+
+    /**
+     * Measured against AWS: the absent-package 404 names AWS's normalized package name, in the
+     * message and in {@code resourceId}, adds a "with namespace" clause when there is one, and never puts the
+     * namespace in {@code resourceId}. A generic copy without a namespace is AWS's own 400 text for this action.
+     */
+    @Test
+    void copyPackageVersionsAbsentPackageTextIsNormalizedAndNamespaced() {
+        service.createDomain(REGION, "dom", null, Map.of());
+        service.createRepository(REGION, "dom", null, "src", null, null, Map.of());
+        service.createRepository(REGION, "dom", null, "dst", null, null, Map.of());
+
+        Map<List<String>, List<String>> cases = new LinkedHashMap<>();
+        cases.put(Arrays.asList("pypi", null, "Absent_Name"), List.of("absent-name",
+                "The pypi package 'absent-name' does not exist in repository 'src'."));
+        cases.put(Arrays.asList("nuget", null, "Absent.Name"), List.of("absent.name",
+                "The nuget package 'absent.name' does not exist in repository 'src'."));
+        cases.put(Arrays.asList("npm", "scope", "name"), List.of("name",
+                "The npm package 'name' with namespace 'scope' does not exist in repository 'src'."));
+        cases.put(Arrays.asList("maven", "com.example", "a"), List.of("a",
+                "The maven package 'a' with namespace 'com.example' does not exist in repository 'src'."));
+        for (Map.Entry<List<String>, List<String>> entry : cases.entrySet()) {
+            List<String> request = entry.getKey();
+            AwsException e = assertThrows(AwsException.class, () -> service.copyPackageVersions(REGION, "dom", null,
+                    "src", "dst", request.get(0), request.get(1), request.get(2), List.of("1.0.0"), null, false,
+                    false));
+            assertEquals("ResourceNotFoundException", e.getErrorCode(), request.toString());
+            assertEquals(404, e.getHttpStatus(), request.toString());
+            assertEquals(entry.getValue().get(1), e.getMessage());
+            assertEquals(entry.getValue().get(0), e.getExtendedData().get("resourceId"), request.toString());
+        }
+
+        AwsException generic = assertThrows(AwsException.class, () -> service.copyPackageVersions(REGION, "dom", null,
+                "src", "dst", "generic", null, "name", List.of("1.0.0"), null, false, false));
+        assertEquals("ValidationException", generic.getErrorCode());
+        assertEquals(400, generic.getHttpStatus());
+        assertEquals("'namespace' is required when 'format' is 'generic'.", generic.getMessage());
     }
 
     @Test
@@ -4777,19 +4890,27 @@ class CodeArtifactServiceTest {
      * no-op, not copied again and not listed in either response map.
      */
     @Test
-    void copyPackageVersionsTreatsAByteIdenticalAlreadyPresentVersionAsANoOpNotListedEitherWay() {
+    void copyPackageVersionsReportsAByteIdenticalAlreadyPresentVersionAsSuccessfulWithItsDestinationRevision() {
         service.createDomain(REGION, "dom", null, Map.of());
         service.createRepository(REGION, "dom", null, "src", null, null, Map.of());
         service.createRepository(REGION, "dom", null, "dst", null, null, Map.of());
         byte[] content = "same-bytes".getBytes(StandardCharsets.UTF_8);
         publishGeneric("src", "my-pkg", "1.0.0", content);
         publishGeneric("dst", "my-pkg", "1.0.0", content);
+        String destinationRevision = service.describePackageVersion(REGION, "dom", null, "dst", "generic", "ns",
+                "my-pkg", "1.0.0").getRevision();
 
-        CodeArtifactService.CopyPackageVersionsResult result = service.copyPackageVersions(REGION, "dom", null,
-                "src", "dst", "generic", "ns", "my-pkg", List.of("1.0.0"), null, false, false);
+        for (boolean allowOverwrite : List.of(false, true)) {
+            CodeArtifactService.CopyPackageVersionsResult result = service.copyPackageVersions(REGION, "dom", null,
+                    "src", "dst", "generic", "ns", "my-pkg", List.of("1.0.0"), null, allowOverwrite, false);
 
-        assertTrue(result.successfulVersions().isEmpty());
-        assertTrue(result.failedVersions().isEmpty());
+            assertEquals(Set.of("1.0.0"), result.successfulVersions().keySet());
+            assertEquals("Published", result.successfulVersions().get("1.0.0").status());
+            assertEquals(destinationRevision, result.successfulVersions().get("1.0.0").revision());
+            assertTrue(result.failedVersions().isEmpty());
+        }
+        assertEquals(destinationRevision, service.describePackageVersion(REGION, "dom", null, "dst", "generic", "ns",
+                "my-pkg", "1.0.0").getRevision());
     }
 
     /**
@@ -5836,68 +5957,87 @@ class CodeArtifactServiceTest {
         verify(pypiserverClient).endUse(repoId);
     }
 
-    /**
-     * {@code listPackageVersions} and {@code deleteRepository} can never interleave: resolving
-     * {@code repoId} and calling {@code beginUse} happen under the same lock {@code
-     * deleteRepository} holds for its own sidecar cleanup. Parks {@code beginUse} while it still
-     * holds that lock, confirms a concurrently-started delete cannot even begin until it is
-     * released, then confirms the delete's {@code release} call never runs until {@code beginUse}
-     * has returned.
-     */
     @Test
-    void listPackageVersionsNeverRegistersUseWhileADeleteIsStillCleaningUpTheSameRepository()
-            throws InterruptedException {
+    void deletionRejectsAnAdmissionWaitingOutsideTheServiceMonitor() throws Exception {
         service.createDomain(REGION, "dom", null, Map.of());
         service.createRepository(REGION, "dom", null, "repo", null, null, Map.of());
-
-        List<String> events = new CopyOnWriteArrayList<>();
-        CountDownLatch beginUseStarted = new CountDownLatch(1);
-        CountDownLatch beginUseMayFinish = new CountDownLatch(1);
-        doAnswer(invocation -> {
-            events.add("beginUse-start");
-            beginUseStarted.countDown();
-            beginUseMayFinish.await(5, TimeUnit.SECONDS);
-            events.add("beginUse-end");
+        SidecarRepositoryLease lease = new SidecarRepositoryLease("test", mock(PerKeyContainerPool.class));
+        CountDownLatch admissionStarted = new CountDownLatch(1);
+        CountDownLatch admit = new CountDownLatch(1);
+        doAnswer(call -> {
+            lease.registerRepository(call.getArgument(0));
+            return null;
+        }).when(pypiserverClient).registerRepository(anyString());
+        doAnswer(call -> {
+            admissionStarted.countDown();
+            assertTrue(admit.await(5, TimeUnit.SECONDS));
+            lease.beginUse(call.getArgument(0));
             return null;
         }).when(pypiserverClient).beginUse(anyString());
-        doAnswer(invocation -> {
-            events.add("release");
+        doAnswer(call -> {
+            lease.release(call.getArgument(0));
             return null;
         }).when(pypiserverClient).release(anyString());
-
-        AtomicReference<Throwable> listingFailure = new AtomicReference<>();
-        Thread lister = new Thread(() -> {
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            Future<String> admission = executor.submit(() -> service.resolveContainerIdAndBeginUse(
+                    "pypi", REGION, "dom", null, "repo", pypiserverClient));
             try {
-                service.listPackageVersions(REGION, "dom", null, "repo", "pypi", null, "my-pkg", null, null, null,
-                        null, null);
-            } catch (Throwable t) {
-                listingFailure.set(t);
+                assertTrue(admissionStarted.await(5, TimeUnit.SECONDS));
+                executor.submit(() -> service.deleteRepository(REGION, "dom", null, "repo"))
+                        .get(2, TimeUnit.SECONDS);
+            } finally {
+                admit.countDown();
             }
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> admission.get(5, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof IllegalStateException);
+        }
+    }
+
+    @Test
+    void repositoryReadinessDoesNotBlockUnrelatedServiceOperations() throws Exception {
+        service.createDomain(REGION, "dom", null, Map.of());
+        service.createRepository(REGION, "dom", null, "repo", null, null, Map.of());
+        PerKeyContainerPool pool = mock(PerKeyContainerPool.class);
+        PerKeyContainerPool.Starter starter = mock(PerKeyContainerPool.Starter.class);
+        SidecarRepositoryLease lease = new SidecarRepositoryLease("test", pool);
+        CountDownLatch checking = new CountDownLatch(1);
+        CountDownLatch ready = new CountDownLatch(1);
+        CountDownLatch admitting = new CountDownLatch(1);
+        doAnswer(call -> {
+            lease.registerRepository(call.getArgument(0));
+            return null;
+        }).when(pypiserverClient).registerRepository(anyString());
+        doAnswer(call -> {
+            admitting.countDown();
+            lease.beginUse(call.getArgument(0));
+            return null;
+        }).when(pypiserverClient).beginUse(anyString());
+        String id = service.ensureFormatContainerId("pypi", REGION, "dom", null, "repo");
+        lease.registerRepository(id);
+        when(pool.ensureReady(eq(id), eq(starter), anyBoolean())).thenAnswer(call -> {
+            checking.countDown();
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            return "ready";
         });
-        lister.start();
-        assertTrue(beginUseStarted.await(5, TimeUnit.SECONDS), "expected listPackageVersions to reach beginUse "
-                + "while still holding the service's lock");
-
-        Thread deleter = new Thread(() -> service.deleteRepository(REGION, "dom", null, "repo"));
-        deleter.start();
-        deleter.join(200);
-        assertTrue(deleter.isAlive(), "expected deleteRepository to block trying to acquire the service's lock "
-                + "while listPackageVersions still holds it inside beginUse");
-        assertFalse(events.contains("release"), "expected deleteRepository to not have reached its sidecar "
-                + "release call while listPackageVersions still holds the lock");
-
-        beginUseMayFinish.countDown();
-        lister.join(5_000);
-        deleter.join(5_000);
-
-        assertTrue(listingFailure.get() == null || listingFailure.get() instanceof AwsException,
-                "expected listPackageVersions to either succeed or fail with a real error, got "
-                        + listingFailure.get());
-        int beginUseEndIndex = events.indexOf("beginUse-end");
-        int releaseIndex = events.indexOf("release");
-        assertTrue(beginUseEndIndex != -1 && releaseIndex != -1 && releaseIndex > beginUseEndIndex,
-                "expected the delete's release call to only ever run after beginUse had fully finished; recorded "
-                        + "order was " + events);
+        try (ExecutorService executor = Executors.newFixedThreadPool(3)) {
+            Future<String> readiness = executor.submit(() -> lease.ensureReady(id, starter));
+            try {
+                assertTrue(checking.await(5, TimeUnit.SECONDS));
+                Future<String> admission = executor.submit(() -> service.resolveContainerIdAndBeginUse(
+                        "pypi", REGION, "dom", null, "repo", pypiserverClient));
+                assertTrue(admitting.await(5, TimeUnit.SECONDS));
+                executor.submit(() -> service.createDomain(REGION, "unrelated", null, Map.of()))
+                        .get(2, TimeUnit.SECONDS);
+                assertFalse(admission.isDone());
+                ready.countDown();
+                assertEquals(id, admission.get(5, TimeUnit.SECONDS));
+                lease.endUse(id);
+            } finally {
+                ready.countDown();
+            }
+            assertEquals("ready", readiness.get(5, TimeUnit.SECONDS));
+        }
     }
 
     @Test

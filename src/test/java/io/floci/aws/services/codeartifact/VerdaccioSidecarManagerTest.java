@@ -6,13 +6,25 @@ import com.github.dockerjava.api.command.StopContainerCmd;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PerKeyContainerPool;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 import java.lang.reflect.Field;
 import java.net.http.HttpClient;
+import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -25,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -36,6 +49,7 @@ import static org.mockito.Mockito.when;
  * Checks Verdaccio's container teardown and use accounting without a Docker daemon. Containers
  * are seeded into its pool by reflection; only the removal-failure test uses the real lifecycle.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class VerdaccioSidecarManagerTest {
 
     private final ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
@@ -43,7 +57,7 @@ class VerdaccioSidecarManagerTest {
     private final EmulatorConfig config = mock(EmulatorConfig.class);
 
     @Test
-    void implementsContainerTeardownSoStateResetCanFindIt() {
+    void implementsContainerTeardownSoStateResetAndNukeCanFindIt() {
         assertInstanceOf(ContainerTeardown.class, manager());
     }
 
@@ -264,5 +278,60 @@ class VerdaccioSidecarManagerTest {
         ConcurrentHashMap<String, PerKeyContainerPool.StartedContainer> containers =
                 (ConcurrentHashMap<String, PerKeyContainerPool.StartedContainer>) containersField.get(pool);
         containers.put(key, new PerKeyContainerPool.StartedContainer(containerId, url));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void containerSpecCarriesOnlyConfiguredLimits(boolean bounded) {
+        EmulatorConfig deepConfig = limitedConfig(bounded ? Optional.of(512) : Optional.empty(),
+                bounded ? Optional.of(512) : Optional.empty());
+        // The config copy into the created container fails without Docker, before any start.
+        when(lifecycleManager.getDockerClient()).thenThrow(new IllegalStateException("no Docker here"));
+        VerdaccioSidecarManager manager = realManager(deepConfig);
+
+        assertThrows(IllegalStateException.class, () -> manager.ensureReady("npm-repo-1", "http://localhost:4566"));
+
+        ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).create(spec.capture());
+        assertEquals(bounded ? Long.valueOf(512L * 1024 * 1024) : null, spec.getValue().memoryBytes());
+        assertEquals(bounded ? Long.valueOf(500_000_000L) : null, spec.getValue().nanoCpus());
+        assertEquals(List.of(4873), spec.getValue().loopbackPortBindings());
+        assertTrue(spec.getValue().env().contains("VERDACCIO_PUBLIC_URL=http://localhost:4566"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"npm-container-memory-mb,0", "npm-container-memory-mb,-1",
+            "npm-container-cpu-units,0", "npm-container-cpu-units,-1"})
+    void invalidLimitCannotRemoveLeftoversOrCreateAContainer(String property, int limit) {
+        EmulatorConfig deepConfig = property.endsWith("memory-mb")
+                ? limitedConfig(Optional.of(limit), Optional.empty())
+                : limitedConfig(Optional.empty(), Optional.of(limit));
+        VerdaccioSidecarManager manager = realManager(deepConfig);
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> manager.ensureReady("npm-repo-1", "http://localhost:4566"));
+
+        assertTrue(failure.getMessage().contains("floci.services.codeartifact." + property));
+        // No leftover reconcile (it lists containers through the lifecycle manager) and no create.
+        verifyNoInteractions(lifecycleManager);
+    }
+
+    private EmulatorConfig limitedConfig(Optional<Integer> memoryMb, Optional<Integer> cpuUnits) {
+        EmulatorConfig deepConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(deepConfig.services().codeartifact().npmImage()).thenReturn("verdaccio/verdaccio:6.10.4");
+        when(deepConfig.services().codeartifact().npmContainerMemoryMb()).thenReturn(memoryMb);
+        when(deepConfig.services().codeartifact().npmContainerCpuUnits()).thenReturn(cpuUnits);
+        when(deepConfig.services().dockerNetwork()).thenReturn(Optional.empty());
+        when(deepConfig.docker().resourceNamespace()).thenReturn(Optional.empty());
+        when(deepConfig.docker().logMaxSize()).thenReturn("10m");
+        when(deepConfig.docker().logMaxFile()).thenReturn("3");
+        return deepConfig;
+    }
+
+    private VerdaccioSidecarManager realManager(EmulatorConfig deepConfig) {
+        ContainerBuilder realBuilder = new ContainerBuilder(
+                deepConfig, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class));
+        return new VerdaccioSidecarManager(realBuilder, lifecycleManager, deepConfig,
+                new CodeArtifactContainerRuns(lifecycleManager, deepConfig).containers());
     }
 }

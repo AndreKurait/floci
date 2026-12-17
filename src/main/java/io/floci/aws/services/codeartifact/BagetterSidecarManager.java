@@ -15,6 +15,7 @@ import jakarta.inject.Inject;
 import jakarta.inject.Named;
 import org.jboss.logging.Logger;
 
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -73,7 +74,7 @@ public class BagetterSidecarManager implements ContainerTeardown {
      * internal, client-unreachable address to leak into.
      */
     public String ensureReady(String nugetRepositoryId, String publicUrl) {
-        return pool.ensureReady(nugetRepositoryId, () -> startContainer(nugetRepositoryId));
+        return lease.ensureReady(nugetRepositoryId, () -> startContainer(nugetRepositoryId));
     }
 
     /** Stops and removes the container for one nuget repository, if one was ever started. */
@@ -106,6 +107,10 @@ public class BagetterSidecarManager implements ContainerTeardown {
     }
 
     private PerKeyContainerPool.StartedContainer startContainer(String nugetRepositoryId) {
+        Optional<Integer> memoryMb = config.services().codeartifact().nugetContainerMemoryMb();
+        Optional<Integer> cpuUnits = config.services().codeartifact().nugetContainerCpuUnits();
+        requirePositiveLimit(memoryMb, "nuget-container-memory-mb");
+        requirePositiveLimit(cpuUnits, "nuget-container-cpu-units");
         String image = config.services().codeartifact().nugetImage();
         runContainers.removeLeftovers();
         String containerName = ContainerStorageHelper.dockerName(config, "floci-bagetter-" + nugetRepositoryId
@@ -121,7 +126,7 @@ public class BagetterSidecarManager implements ContainerTeardown {
         // writable path under /data (confirmed directly against the image's build), so there is
         // no empty or unwritable default here to guard against the way pypiserver's "-P ." needs
         // an explicit path.
-        ContainerSpec spec = containerBuilder.newContainer(image)
+        ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels("codeartifact", nugetRepositoryId, null, null))
                 .withLabels(runContainers.labels())
@@ -135,8 +140,10 @@ public class BagetterSidecarManager implements ContainerTeardown {
                 .withLoopbackPortBinding(BAGETTER_PORT, 0)
                 .withDockerNetwork(config.services().dockerNetwork())
                 .withEmbeddedDns()
-                .withLogRotation()
-                .build();
+                .withLogRotation();
+        memoryMb.ifPresent(specBuilder::withMemoryMb);
+        cpuUnits.ifPresent(specBuilder::withCpuUnits);
+        ContainerSpec spec = specBuilder.build();
         String containerId = lifecycleManager.create(spec);
         try {
             ContainerInfo info = lifecycleManager.startCreated(containerId, spec);
@@ -145,8 +152,14 @@ public class BagetterSidecarManager implements ContainerTeardown {
             LOG.infov("BaGetter sidecar for nuget repository {0} is ready at {1}", nugetRepositoryId, url);
             return new PerKeyContainerPool.StartedContainer(containerId, url);
         } catch (RuntimeException e) {
-            lifecycleManager.stopAndRemove(containerId, null);
+            pool.removeFailedStart(nugetRepositoryId, containerId, e);
             throw e;
+        }
+    }
+
+    private static void requirePositiveLimit(Optional<Integer> limit, String property) {
+        if (limit.isPresent() && limit.get() <= 0) {
+            throw new IllegalArgumentException("floci.services.codeartifact." + property + " must be positive");
         }
     }
 
