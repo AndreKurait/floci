@@ -284,14 +284,14 @@ class IotAuthorizerServiceTest {
     void updateChangesOnlyTheFieldsSentAndBumpsLastModifiedDate() {
         Instant created = service.createAuthorizer("upd", unsigned(), REGION).getLastModifiedDate();
         assertEquals(time.now(), created);
-        time.advance(Duration.ofHours(1));
+        time.advance(Duration.ofMinutes(5));
 
         service.updateAuthorizer("upd", mapper.createObjectNode(), REGION);
         assertEquals(created, service.describeAuthorizer("upd", REGION).getLastModifiedDate());
 
         IotAuthorizer active = service.updateAuthorizer("upd", mapper.createObjectNode().put("status", "ACTIVE"), REGION);
         assertEquals("ACTIVE", active.getStatus());
-        assertEquals(time.now(), active.getLastModifiedDate());
+        assertEquals(created.plus(Duration.ofMinutes(5)), active.getLastModifiedDate());
         assertEquals(created, active.getCreationDate());
 
         time.advance(Duration.ofHours(1));
@@ -339,10 +339,11 @@ class IotAuthorizerServiceTest {
                 () -> service.updateAuthorizer("merge", keysOnly(Map.of("k1", ecKey)), REGION));
         assertEquals(Map.of("k1", rsaKey2, "k2", rsaKey2), service.describeAuthorizer("merge", REGION).getTokenSigningPublicKeys());
 
-        time.advance(Duration.ofHours(1));
+        Instant before = service.describeAuthorizer("merge", REGION).getLastModifiedDate();
+        time.advance(Duration.ofMillis(1));
         IotAuthorizer emptied = service.updateAuthorizer("merge", keysOnly(Map.of()), REGION);
         assertEquals(Map.of("k1", rsaKey2, "k2", rsaKey2), emptied.getTokenSigningPublicKeys());
-        assertEquals(time.now(), emptied.getLastModifiedDate());
+        assertEquals(before.plusMillis(1), emptied.getLastModifiedDate());
     }
 
     @Test
@@ -418,7 +419,7 @@ class IotAuthorizerServiceTest {
     void listOrdersByCreationFiltersByStatusAndPages() {
         for (String name : List.of("l2", "l3", "l1")) {
             service.createAuthorizer(name, unsigned(), REGION);
-            time.advance(Duration.ofSeconds(1));
+            time.advance(Duration.ofMillis(1));
         }
         service.updateAuthorizer("l3", mapper.createObjectNode().put("status", "ACTIVE"), REGION);
         service.createAuthorizer("elsewhere", unsigned(), "eu-west-1");
