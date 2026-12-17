@@ -95,6 +95,53 @@ class CloudFormationEc2NetworkingIntegrationTest {
         ec2("DeleteVpc", Map.of("VpcId", vpcId));
     }
 
+    /** A subnet placed by zone id, with the zone name and id it lands in as outputs. */
+    private static String zoneIdTemplate(String vpcId, String cidr, String zoneId) {
+        return """
+        {
+          "Resources": {
+            "Subnet": {"Type": "AWS::EC2::Subnet",
+                       "Properties": {"VpcId": "%s", "CidrBlock": "%s", "AvailabilityZoneId": "%s"}}
+          },
+          "Outputs": {
+            "SubnetId": {"Value": {"Ref": "Subnet"}},
+            "Zone": {"Value": {"Fn::GetAtt": ["Subnet", "AvailabilityZone"]}},
+            "ZoneId": {"Value": {"Fn::GetAtt": ["Subnet", "AvailabilityZoneId"]}}
+          }
+        }
+        """.formatted(vpcId, cidr, zoneId);
+    }
+
+    @Test
+    void aSubnetIsPlacedInTheZoneItsAvailabilityZoneIdNamesAndMovedWhenTheIdChanges() {
+        String stack = "ec2-subnet-zone-id-it";
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.51.0.0/16")), "<vpcId>", "</vpcId>");
+        cloudFormation(stack, "CreateStack", zoneIdTemplate(vpcId, "10.51.0.0/24", "use1-az2"));
+        Map<String, String> created = XmlParser.extractPairs(describeStacks(stack, "CREATE_COMPLETE"),
+                "Outputs", "OutputKey", "OutputValue");
+        assertEquals("us-east-1b", created.get("Zone"));
+        assertEquals("use1-az2", created.get("ZoneId"));
+        String subnet = subnetXml(created.get("SubnetId"));
+        assertTrue(subnet.contains("<availabilityZone>us-east-1b</availabilityZone>")
+                && subnet.contains("<availabilityZoneId>use1-az2</availabilityZoneId>"), subnet);
+
+        // The replacement is created before the old subnet is deleted, so it needs a CIDR of its own,
+        // as on AWS, where reusing the old block fails the update with a CIDR conflict.
+        cloudFormation(stack, "UpdateStack", zoneIdTemplate(vpcId, "10.51.1.0/24", "use1-az3"));
+
+        Map<String, String> moved = XmlParser.extractPairs(describeStacks(stack, "UPDATE_COMPLETE"),
+                "Outputs", "OutputKey", "OutputValue");
+        assertFalse(created.get("SubnetId").equals(moved.get("SubnetId")), "a new zone id replaces the subnet");
+        assertEquals("us-east-1c", moved.get("Zone"));
+        assertEquals("use1-az3", moved.get("ZoneId"));
+        assertFalse(ec2("DescribeSubnets", Map.of("Filter.1.Name", "vpc-id", "Filter.1.Value.1", vpcId))
+                .contains(created.get("SubnetId")), "the replaced subnet is deleted once the update commits");
+
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+        ec2("DeleteVpc", Map.of("VpcId", vpcId));
+    }
+
     private static final String REMOVAL_STACK = "ec2-networking-removal-it";
 
     /** A subnet, a route table and an internet gateway that declare their Tags, plus a route table that never does. */
