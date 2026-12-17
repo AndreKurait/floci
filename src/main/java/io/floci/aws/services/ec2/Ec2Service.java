@@ -10996,20 +10996,32 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             400);
                 }
                 String defaultVpc = resolveDefaultVpcId(region);
-                SecurityGroup named = securityGroups.scan(k -> true).stream()
-                        .filter(candidate -> candidate.getRegion().equals(region)
-                                && Objects.equals(defaultVpc, candidate.getVpcId())
-                                && pair.getGroupName().equals(candidate.getGroupName()))
-                        .findFirst()
+                String namedId = defaultVpcGroupIdByName(region, pair.getGroupName())
                         .orElseThrow(() -> new AwsException("InvalidGroup.NotFound", "The security group '"
                                 + pair.getGroupName() + "' does not exist in default VPC '" + defaultVpc + "'", 400));
                 if (!Objects.equals(defaultVpc, groupVpcId)) {
                     throw new AwsException("InvalidGroup.NotFound",
                             "You have specified two resources that belong to different networks.", 400);
                 }
-                pair.setGroupId(named.getGroupId());
+                pair.setGroupId(namedId);
             }
         }
+    }
+
+    /**
+     * The id of the group named {@code groupName} in the Region's default VPC, the only VPC AWS resolves a source group
+     * name in ({@link #resolveAuthorizedGroupNames}), or empty where it holds none. CloudFormation plans a security
+     * group's rules from the same lookup, so the rules it plans are the ones authorize records.
+     */
+    public Optional<String> defaultVpcGroupIdByName(String region, String groupName) {
+        String defaultVpc = resolveDefaultVpcId(region);
+        return securityGroups.scan(k -> true).stream()
+                .filter(candidate -> candidate.getRegion().equals(region)
+                        && Objects.equals(defaultVpc, candidate.getVpcId())
+                        && groupName.equals(candidate.getGroupName()))
+                .map(SecurityGroup::getGroupId)
+                .filter(Objects::nonNull)
+                .findFirst();
     }
 
     /**
