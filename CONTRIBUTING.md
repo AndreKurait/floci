@@ -289,6 +289,40 @@ To make sure every contribution gets a thorough, high-quality review in a reason
 
 Once your current pull requests are reviewed, merged, or closed, you are welcome to open new ones!
 
+### Fork workflow event policies (maintainers)
+
+Public forks need an explicit Actions event policy for `pull_request_target`.
+The [policy payloads](.github/actions-policies/) permit only the existing events of
+Welcome and PR Limit. An administrator applies them through the policy API.
+
+Before applying them, review the default branch's two workflows and PR Limit's
+pinned reusable workflow. They process GitHub metadata without checking out PR
+code. Keep that boundary, the pinned dependencies, checkout protections and the
+2-ready/4-total PR limits intact.
+
+Repository administration access is required. Replace `OWNER/REPO` below with your
+fork and inspect effective policies first, including inherited policies:
+
+```sh
+gh api -H 'X-GitHub-Api-Version: 2026-03-10' 'repos/OWNER/REPO/actions/policies?has_parents=true'
+```
+
+Create the policies only when no existing policy governs these events and paths.
+If a policy already applies, review it with the repository administrator.
+
+```sh
+gh api --method POST -H 'X-GitHub-Api-Version: 2026-03-10' repos/OWNER/REPO/actions/policies --input .github/actions-policies/welcome.json
+gh api --method POST -H 'X-GitHub-Api-Version: 2026-03-10' repos/OWNER/REPO/actions/policies --input .github/actions-policies/pr-limit.json
+```
+
+Read back the created policies and verify their exact workflow paths and event
+lists. Confirm execution on the next normal issue or PR event. GitHub may refuse
+to rerun a pre-start failure.
+
+See GitHub's [event policy guide](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)
+and [policy API](https://docs.github.com/en/rest/actions/policies) for the policy
+model and administration permissions.
+
 ## Release Process (maintainers)
 
 Stable releases ship on the **15th and the last day of each month**. Merging to `main`
