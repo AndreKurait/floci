@@ -4301,6 +4301,19 @@ class KmsServiceTest {
                 "arn:aws:sns:" + REGION + ":000000000000:alias/team:payments", REGION));
     }
 
+    @Test
+    void createAliasRefusesANameThatAlreadyExists() {
+        KmsKey keyA = kmsService.createKey(null, REGION);
+        KmsKey keyB = kmsService.createKey(null, REGION);
+        kmsService.createAlias("alias/taken", keyA.getKeyId(), REGION);
+
+        AwsException ex = assertThrows(AwsException.class, () ->
+                kmsService.createAlias("alias/taken", keyB.getKeyId(), REGION));
+
+        assertEquals("AlreadyExistsException", ex.getErrorCode());
+        assertEquals(keyA.getKeyId(), customerAliases(REGION).getFirst().getTargetKeyId());
+    }
+
     /**
      * A key's record holds the name of each alias pointing at it, as ListAliases answers for its key ID, sorted, and
      * none of another key's; a key with no alias has no such member.

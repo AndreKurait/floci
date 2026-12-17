@@ -36,7 +36,8 @@ public class KmsKey {
     private long deletionDate;
     private String policy;
     private boolean keyRotationEnabled = false;
-    private Map<String, String> tags = new HashMap<>();
+    /** Replaced whole, never changed in place once stored, so a reader that took it sees one complete set of tags. */
+    private volatile Map<String, String> tags = new HashMap<>();
     private String privateKeyEncoded;
     private String publicKeyEncoded;
     private int onDemandRotationCount;
