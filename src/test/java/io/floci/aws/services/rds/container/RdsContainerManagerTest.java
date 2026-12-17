@@ -26,6 +26,7 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.ExecInput;
 import io.floci.aws.services.rds.model.DatabaseEngine;
@@ -36,9 +37,13 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
+import org.mockito.MockMakers;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import java.io.Closeable;
@@ -56,9 +61,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -75,14 +83,18 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -266,7 +278,7 @@ class RdsContainerManagerTest {
 
         assertTrue(manager.refusedParameterGroup(runtimeId));
         assertNull(manager.getActiveHandle(runtimeId));
-        verify(lifecycleManager).stopAndRemoveStrict(eq("refused-container"), any());
+        verify(lifecycleManager).stopAndRemoveStrict(eq("refused-container"), any(), anyInt(), eq(true));
 
         RdsContainerHandle accepted = manager.tryStart(runtimeId, "db1", "db1", "floci-rds-db1",
                 DatabaseEngine.MYSQL, "mysql:8.0.36", "root", "password", "db",
@@ -955,7 +967,8 @@ class RdsContainerManagerTest {
                         "io.floci.service", "rds",
                         "io.floci.resource-id", "db1",
                         "io.floci.account", "222222222222",
-                        "io.floci.region", "us-west-2"),
+                        "io.floci.region", "us-west-2",
+                        "io.floci.owner", ContainerStorageHelper.ownerIdentity(config)),
                 spec.getValue().labels());
     }
 
@@ -985,7 +998,8 @@ class RdsContainerManagerTest {
                         "io.floci.service", "rds",
                         "io.floci.resource-id", "db1",
                         "io.floci.account", "000000000000",
-                        "io.floci.region", "us-east-1"),
+                        "io.floci.region", "us-east-1",
+                        "io.floci.owner", ContainerStorageHelper.ownerIdentity(config)),
                 spec.getValue().labels());
     }
 
@@ -1020,7 +1034,7 @@ class RdsContainerManagerTest {
         manager.stopAll();
 
         verify(lifecycleManager, times(2)).stopAndRemoveStrict(
-                any(), ArgumentMatchers.isNull());
+                any(), ArgumentMatchers.isNull(), anyInt(), eq(true));
     }
 
     @Test
@@ -1056,12 +1070,13 @@ class RdsContainerManagerTest {
         manager.start(runtimeB, "db1", "db-RESOURCE-B", volumeB, DatabaseEngine.MYSQL,
                 "mysql:8.0", "root", "password", "db");
 
-        verify(lifecycleManager).ensureVolume(volumeA);
-        verify(lifecycleManager).ensureVolume(volumeB);
+        verify(lifecycleManager).ensureOwnedVolume(eq(volumeA), any());
+        verify(lifecycleManager).ensureOwnedVolume(eq(volumeB), any());
+        verify(lifecycleManager, never()).ensureVolume(anyString());
         manager.stop(handleA);
         manager.removeVolume(runtimeA, "db-RESOURCE-A", volumeA);
-        verify(lifecycleManager).removeVolumeStrict(volumeA);
-        verify(lifecycleManager, never()).removeVolumeStrict(volumeB);
+        verify(lifecycleManager).removeOwnedVolumeStrict(volumeA);
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(volumeB);
     }
 
     @Test
@@ -1088,7 +1103,8 @@ class RdsContainerManagerTest {
         assertThrows(IllegalStateException.class, () -> manager.start(
                 "arn:aws:rds:us-east-1:111111111111:cluster:same", "same", null,
                 DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db"));
-        verify(lifecycleManager, times(1)).removeIfExistsStrict("floci-rds-same");
+        verify(lifecycleManager, times(1)).removeIfFlociCreatedExistsStrict(eq("floci-rds-same"), eq(true), any());
+        verify(lifecycleManager, never()).removeIfExistsStrict("floci-rds-same");
         verify(lifecycleManager, times(1)).create(any());
     }
 
@@ -1118,7 +1134,8 @@ class RdsContainerManagerTest {
                 "arn:aws:rds:us-east-1:111111111111:db:second", "second",
                 "second-storage", sharedLegacyName, DatabaseEngine.MYSQL,
                 "mysql:8.0", "root", "password", "db"));
-        verify(lifecycleManager, times(1)).removeIfExistsStrict(sharedLegacyName);
+        verify(lifecycleManager, times(1)).removeIfFlociCreatedExistsStrict(eq(sharedLegacyName), eq(true), any());
+        verify(lifecycleManager, never()).removeIfExistsStrict(sharedLegacyName);
         verify(lifecycleManager, times(1)).create(any());
     }
 
@@ -1148,11 +1165,11 @@ class RdsContainerManagerTest {
                 "mysql:8.0", "root", "password", "db");
         assertThrows(IllegalStateException.class, () ->
                 manager.removeVolume(runtime, "db1", volume));
-        verify(lifecycleManager, never()).removeVolumeStrict(volume);
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(volume);
 
         manager.stop(handle);
         manager.removeVolume(runtime, "db1", volume);
-        verify(lifecycleManager).removeVolumeStrict(volume);
+        verify(lifecycleManager).removeOwnedVolumeStrict(volume);
     }
 
     @Test
@@ -1160,10 +1177,8 @@ class RdsContainerManagerTest {
         // Floci running inside Docker without a mounted daemon socket: the RDS control plane must
         // keep working, so the failure is reported rather than propagated.
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
-        doThrow(new IllegalStateException("Failed to remove stale container floci-rds-db1"))
-                .when(lifecycleManager).removeIfExistsStrict(any());
-        doThrow(new IllegalStateException("Failed to remove container floci-rds-db1"))
-                .when(lifecycleManager).stopAndRemoveStrict(any(), any());
+        doThrow(new IllegalStateException("Failed to inspect stale container floci-aws-rds-db1"))
+                .when(lifecycleManager).removeIfFlociCreatedExistsStrict(any(), anyBoolean(), any());
         when(lifecycleManager.isDockerReachable()).thenReturn(false);
         RdsContainerManager manager = daemonlessCapableManager(lifecycleManager);
         String runtimeId = "arn:aws:rds:us-east-1:000000000000:db:db1";
@@ -1176,6 +1191,9 @@ class RdsContainerManagerTest {
         assertFalse(manager.isDockerReachable());
         // No container was created, so no cleanup identity is retained for the runtime.
         assertNull(manager.getActiveHandle(runtimeId));
+        verify(lifecycleManager, never()).create(any());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any(), anyInt(), anyBoolean());
     }
 
     @Test
@@ -1218,10 +1236,10 @@ class RdsContainerManagerTest {
     @Test
     void tryStartSucceedsForTheSameRuntimeOnceADaemonAppears() {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
-        doThrow(new IllegalStateException("Failed to remove stale container floci-rds-db1"))
-                .when(lifecycleManager).removeIfExistsStrict(any());
-        doThrow(new IllegalStateException("Failed to remove container floci-rds-db1"))
-                .when(lifecycleManager).stopAndRemoveStrict(any(), any());
+        // With the daemon away, the stale-name check and the cleanup after it each fail on their own.
+        doAnswer(invocation -> {
+            throw new IllegalStateException("Failed to inspect stale container floci-aws-rds-db1");
+        }).when(lifecycleManager).removeIfFlociCreatedExistsStrict(any(), anyBoolean(), any());
         when(lifecycleManager.isDockerReachable()).thenReturn(false);
         RdsContainerManager manager = daemonlessCapableManager(lifecycleManager);
         String runtimeId = "arn:aws:rds:us-east-1:000000000000:db:db1";
@@ -1252,7 +1270,7 @@ class RdsContainerManagerTest {
         when(lifecycleManager.startCreated(any(), any()))
                 .thenThrow(new IllegalStateException("java.net.SocketException: Connection reset"));
         doThrow(new IllegalStateException("Failed to remove container created-container"))
-                .when(lifecycleManager).stopAndRemoveStrict(any(), any());
+                .when(lifecycleManager).stopAndRemoveStrict(any(), any(), anyInt(), eq(true));
         when(lifecycleManager.isDockerReachable()).thenReturn(false);
         RdsContainerManager manager = daemonlessCapableManager(lifecycleManager);
         String runtimeId = "arn:aws:rds:us-east-1:000000000000:db:db1";
@@ -1278,7 +1296,7 @@ class RdsContainerManagerTest {
 
         assertEquals("late-container", handle.getContainerId());
         verify(lifecycleManager).stopAndRemoveStrict(
-                ArgumentMatchers.eq("created-container"), any());
+                ArgumentMatchers.eq("created-container"), any(), anyInt(), eq(true));
     }
 
     @Test
@@ -1286,8 +1304,10 @@ class RdsContainerManagerTest {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.create(any()))
                 .thenThrow(new IllegalStateException("connection reset after Docker create"));
-        doThrow(new IllegalStateException("fixed-name cleanup unavailable"))
-                .when(lifecycleManager).stopAndRemoveStrict(any(), any());
+        // The name is clear before the create; the cleanup after the lost response then fails.
+        doNothing()
+                .doThrow(new IllegalStateException("fixed-name cleanup unavailable"))
+                .when(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-aws-rds-db1"), eq(true), any());
         when(lifecycleManager.isDockerReachable()).thenReturn(false);
         RdsContainerManager manager = daemonlessCapableManager(lifecycleManager);
         String runtimeId = "arn:aws:rds:us-east-1:000000000000:db:db1";
@@ -1310,7 +1330,11 @@ class RdsContainerManagerTest {
                 DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db", Map.of());
 
         assertEquals("late-container", handle.getContainerId());
-        verify(lifecycleManager).stopAndRemoveStrict(eq("floci-aws-rds-db1"), any());
+        // The retained name is cleared through the label check, then checked again before the create.
+        verify(lifecycleManager, times(2))
+                .removeIfFlociCreatedExistsStrict(eq("floci-aws-rds-db1"), eq(true), any());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(eq("floci-aws-rds-db1"), any(), anyInt(), anyBoolean());
+        verify(lifecycleManager, never()).removeIfExistsStrict("floci-aws-rds-db1");
     }
 
     @Test
@@ -1329,7 +1353,7 @@ class RdsContainerManagerTest {
         doThrow(new IllegalStateException("Failed to remove container first-container"))
                 .doNothing()
                 .when(lifecycleManager).stopAndRemoveStrict(
-                        ArgumentMatchers.eq("first-container"), any());
+                        ArgumentMatchers.eq("first-container"), any(), anyInt(), eq(true));
         RdsContainerManager manager = daemonlessCapableManager(lifecycleManager);
         String runtimeId = "arn:aws:rds:us-east-1:000000000000:db:db1";
 
@@ -1344,7 +1368,7 @@ class RdsContainerManagerTest {
         assertEquals("second-container", retried.getContainerId());
         assertEquals(retried, manager.getActiveHandle(runtimeId));
         verify(lifecycleManager, times(2)).stopAndRemoveStrict(
-                ArgumentMatchers.eq("first-container"), any());
+                ArgumentMatchers.eq("first-container"), any(), anyInt(), eq(true));
     }
 
     @Test
@@ -1409,6 +1433,67 @@ class RdsContainerManagerTest {
         assertTrue(failure.getMessage().contains("has no active container"));
     }
 
+    @Test
+    void postgresStartupInitializesDatabaseFunctionsAfterIamReadiness() {
+        String containerId = "postgres-startup";
+        DockerClient docker = databaseDockerClient(containerId);
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        RdsContainerManager manager = postgresStartupManager(docker, lifecycle, containerId);
+
+        RdsContainerHandle handle = manager.start("pg-merge", "vol-pg-merge", DatabaseEngine.POSTGRES,
+                "postgres:16-alpine", "admin", "password", "appdb");
+
+        try {
+            ArgumentCaptor<String[]> commands = ArgumentCaptor.forClass(String[].class);
+            verify(docker.execCreateCmd(containerId), times(4)).withCmd(commands.capture());
+            List<String[]> calls = commands.getAllValues();
+            assertTrue(List.of(calls.get(0)).contains("psql"));
+            assertEquals(List.of(ExecInput.command("psql", "-h", "127.0.0.1", "-X", "-q", "-1", "-v",
+                    "ON_ERROR_STOP=1", "-U", "admin", "-d", "postgres", "-f", "-")), List.of(calls.get(1)));
+            assertTrue(execEnvironments(docker.execCreateCmd(containerId)).contains(
+                    ExecInput.environment(RdsContainerManager.postgresIamRoleInitSql())));
+            assertEquals(List.of("sh", "-c", RdsContainerManager.postgresDatabaseFunctionsScript(), "sh", "admin"),
+                    List.of(calls.get(2)));
+            assertEquals(List.of("sh", "-c", RdsContainerManager.postgresUntrustedExtensionControlsScript(),
+                    "sh", "admin"), List.of(calls.get(3)));
+            assertEquals("admin", manager.postgresSuperuser(containerId, "admin"));
+        } finally {
+            manager.stop(handle);
+        }
+    }
+
+    @Test
+    void postgresIamFailureAbortsStartupBeforeDatabaseFunctions() {
+        String containerId = "postgres-failed-startup";
+        DockerClient docker = databaseDockerClient(containerId);
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        RdsContainerManager manager = postgresStartupManager(docker, lifecycle, containerId);
+        IllegalStateException refused = new IllegalStateException("IAM initialization refused");
+
+        try (MockedStatic<PostgresIamReadiness> readiness = mockStatic(PostgresIamReadiness.class,
+                Mockito.withSettings().mockMaker(MockMakers.INLINE))) {
+            readiness.when(() -> PostgresIamReadiness.await(eq(docker), anyString(), eq(containerId), any(String[].class),
+                    ArgumentMatchers.<String>anyList()))
+                    .thenThrow(refused);
+            IllegalStateException failure = assertThrows(IllegalStateException.class,
+                    () -> manager.start("pg-failed-merge", "vol-pg-failed-merge", DatabaseEngine.POSTGRES,
+                            "postgres:16-alpine", "admin", "password", "appdb"));
+            assertSame(refused, failure);
+            verify(docker.execCreateCmd(containerId), times(1)).withCmd(any(String[].class));
+            assertNull(manager.getActiveHandle("pg-failed-merge"));
+        }
+    }
+
+    private RdsContainerManager postgresStartupManager(DockerClient docker, ContainerLifecycleManager lifecycle,
+                                                       String containerId) {
+        stubStarts(lifecycle, new ContainerLifecycleManager.ContainerInfo(containerId,
+                Map.of(5432, new ContainerLifecycleManager.EndpointInfo("postgres", 5432))));
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        when(docker.copyArchiveToContainerCmd(containerId))
+                .thenReturn(mock(CopyArchiveToContainerCmd.class, RETURNS_SELF));
+        return daemonlessCapableManager(lifecycle);
+    }
+
     private RdsContainerManager daemonlessCapableManager(ContainerLifecycleManager lifecycleManager) {
         EmulatorConfig config = config(tempDir.resolve("host-root"));
         ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
@@ -1454,7 +1539,12 @@ class RdsContainerManagerTest {
                 DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db");
 
         assertEquals("container-b", retried.getContainerId());
-        verify(lifecycleManager, times(2)).removeIfExistsStrict("floci-rds-legacy");
+        // Each start checks both names; the failed create's cleanup checks the current one again.
+        verify(lifecycleManager, times(2)).removeIfFlociCreatedExistsStrict(eq("floci-rds-legacy"), eq(true), any());
+        verify(lifecycleManager, times(3))
+                .removeIfFlociCreatedExistsStrict(eq("floci-aws-rds-legacy"), eq(true), any());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(eq("floci-aws-rds-legacy"), any(), anyInt(), anyBoolean());
     }
 
     @Test
@@ -1493,7 +1583,7 @@ class RdsContainerManagerTest {
         assertEquals("container-b", retried.getContainerId());
         verify(lifecycleManager).stopAndRemoveStrict(
                 ArgumentMatchers.eq("container-a"),
-                ArgumentMatchers.isNull());
+                ArgumentMatchers.isNull(), anyInt(), eq(true));
     }
 
     @Test
@@ -1510,7 +1600,7 @@ class RdsContainerManagerTest {
                 .thenThrow(new IllegalStateException("log attach failed"));
         doThrow(new IllegalStateException("Docker cleanup failed"))
                 .doNothing()
-                .when(lifecycleManager).stopAndRemoveStrict(any(), any());
+                .when(lifecycleManager).stopAndRemoveStrict(any(), any(), anyInt(), eq(true));
         RdsContainerManager manager = new RdsContainerManager(
                 new ContainerBuilder(config, mock(DockerHostResolver.class),
                         mock(EmbeddedDnsServer.class)),
@@ -1526,7 +1616,7 @@ class RdsContainerManagerTest {
         assertEquals("container-a", manager.getActiveHandle(runtimeId).getContainerId());
         manager.stopByRuntimeId(runtimeId);
         assertNull(manager.getActiveHandle(runtimeId));
-        verify(lifecycleManager, times(2)).stopAndRemoveStrict(any(), any());
+        verify(lifecycleManager, times(2)).stopAndRemoveStrict(any(), any(), anyInt(), eq(true));
     }
 
     @Test
@@ -1539,7 +1629,7 @@ class RdsContainerManagerTest {
                 .thenThrow(new IllegalStateException("Docker start failed"));
         doThrow(new IllegalStateException("Docker cleanup failed"))
                 .doNothing()
-                .when(lifecycleManager).stopAndRemoveStrict(any(), any());
+                .when(lifecycleManager).stopAndRemoveStrict(any(), any(), anyInt(), eq(true));
         RdsContainerManager manager = new RdsContainerManager(
                 new ContainerBuilder(config, mock(DockerHostResolver.class),
                         mock(EmbeddedDnsServer.class)),
@@ -1569,10 +1659,15 @@ class RdsContainerManagerTest {
         EmulatorConfig config = config(tempDir.resolve("host-root"));
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         doThrow(new IllegalStateException("stale removal failed"))
-                .when(lifecycleManager).removeIfExistsStrict("floci-rds-legacy-volume");
-        doThrow(new IllegalStateException("cleanup retry failed"))
                 .doNothing()
-                .when(lifecycleManager).stopAndRemoveStrict(any(), any());
+                .when(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                        eq("floci-rds-legacy-volume"), eq(true), any());
+        // The current name is clear before the create, its cleanup then fails, and the retry clears it.
+        doNothing()
+                .doThrow(new IllegalStateException("cleanup retry failed"))
+                .doNothing()
+                .when(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                        eq("floci-aws-rds-legacy-volume"), eq(true), any());
         RdsContainerManager manager = new RdsContainerManager(
                 new ContainerBuilder(config, mock(DockerHostResolver.class),
                         mock(EmbeddedDnsServer.class)),
@@ -1596,6 +1691,10 @@ class RdsContainerManagerTest {
 
         manager.stopByRuntimeId(runtimeId);
         assertNull(manager.getActiveHandle(runtimeId));
+        verify(lifecycleManager, times(3)).removeIfFlociCreatedExistsStrict(
+                eq("floci-aws-rds-legacy-volume"), eq(true), any());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any(), anyInt(), anyBoolean());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
     }
 
     @Test
@@ -1613,8 +1712,9 @@ class RdsContainerManagerTest {
         manager.stopForDelete("arn:aws:rds:us-east-1:111111111111:db:legacy",
                 "floci-rds-legacy-volume");
 
-        verify(lifecycleManager).removeIfExistsStrict("floci-aws-rds-legacy-volume");
-        verify(lifecycleManager).removeIfExistsStrict("floci-rds-legacy-volume");
+        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-aws-rds-legacy-volume"), eq(true), any());
+        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-rds-legacy-volume"), eq(true), any());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
     }
 
     @Test
@@ -1623,7 +1723,8 @@ class RdsContainerManagerTest {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         doThrow(new IllegalStateException("fixed-name removal failed"))
                 .doNothing()
-                .when(lifecycleManager).removeIfExistsStrict("floci-aws-rds-legacy-volume");
+                .when(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                        eq("floci-aws-rds-legacy-volume"), eq(true), any());
         RdsContainerManager manager = new RdsContainerManager(
                 new ContainerBuilder(config, mock(DockerHostResolver.class),
                         mock(EmbeddedDnsServer.class)),
@@ -1645,10 +1746,230 @@ class RdsContainerManagerTest {
 
         manager.stopForDelete(runtimeId, "floci-rds-legacy-volume");
         assertNull(manager.getActiveHandle(runtimeId));
-        verify(lifecycleManager).stopAndRemoveStrict(eq("floci-aws-rds-legacy-volume"),
-                ArgumentMatchers.isNull());
-        verify(lifecycleManager, times(2)).removeIfExistsStrict("floci-aws-rds-legacy-volume");
-        verify(lifecycleManager).removeIfExistsStrict("floci-rds-legacy-volume");
+        // The retained name is retried through the label check, then the delete checks both names again.
+        verify(lifecycleManager, times(3)).removeIfFlociCreatedExistsStrict(
+                eq("floci-aws-rds-legacy-volume"), eq(true), any());
+        verify(lifecycleManager, times(2)).removeIfFlociCreatedExistsStrict(
+                eq("floci-rds-legacy-volume"), eq(true), any());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(any(), any(), anyInt(), anyBoolean());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+    }
+
+    /** A label-checked removal that refuses the name while {@code foreign} holds it, as Docker would report it. */
+    private static void holdNameWhile(ContainerLifecycleManager lifecycleManager, String name, AtomicBoolean foreign) {
+        Map<String, String> foreignLabels = Map.of("com.example.app", "user-database");
+        doAnswer(invocation -> {
+            Predicate<Map<String, String>> createdByFloci = invocation.getArgument(2);
+            if (foreign.get() && !createdByFloci.test(foreignLabels)) {
+                throw new IllegalStateException(
+                        "Stale container " + name + ": name held by a container Floci did not create");
+            }
+            return null;
+        }).when(lifecycleManager).removeIfFlociCreatedExistsStrict(eq(name), eq(true), any());
+    }
+
+    @Test
+    void aStartWhoseNameIsHeldByAContainerFlociDidNotCreateFailsCreatesNothingAndKeepsTheName() {
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        stubStarts(lifecycleManager, new ContainerLifecycleManager.ContainerInfo(
+                "container-id", Map.of(3306, new ContainerLifecycleManager.EndpointInfo("db1", 3306))));
+        AtomicBoolean foreign = new AtomicBoolean(true);
+        holdNameWhile(lifecycleManager, "floci-aws-rds-db1", foreign);
+        RdsContainerManager manager = daemonlessCapableManager(lifecycleManager);
+        String runtimeId = "arn:aws:rds:us-east-1:000000000000:db:db1";
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> manager.start(
+                runtimeId, "db1", "db1", "floci-rds-db1", DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db"));
+
+        assertTrue(failure.getMessage().contains("Floci did not create"), failure.getMessage());
+        verify(lifecycleManager, never()).create(any());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), anyBoolean());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any(), anyInt(), anyBoolean());
+        // The runtime keeps the name and its storage until the name is clear, so no other runtime takes the volume.
+        assertEquals("floci-aws-rds-db1", manager.getActiveHandle(runtimeId).getContainerId());
+        assertThrows(IllegalStateException.class, () -> manager.start(
+                "arn:aws:rds:us-east-1:000000000000:db:other", "other", "db1", "floci-rds-db1",
+                DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db"));
+        verify(lifecycleManager, never()).create(any());
+
+        // Once its holder removes the foreign container, the runtime's next start clears the name and starts.
+        foreign.set(false);
+        RdsContainerHandle handle = manager.tryStart(runtimeId, "db1", "db1", "floci-rds-db1",
+                DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db", Map.of());
+
+        assertEquals("container-id", handle.getContainerId());
+        assertEquals(handle, manager.getActiveHandle(runtimeId));
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any(), anyInt(), anyBoolean());
+    }
+
+    @Test
+    void theStaleNameCheckAcceptsTheLabelsThisFlociWritesAndNoOtherOwner() {
+        EmulatorConfig config = config(tempDir.resolve("host-root"));
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        stubStarts(lifecycleManager, new ContainerLifecycleManager.ContainerInfo(
+                "container-id", Map.of(3306, new ContainerLifecycleManager.EndpointInfo("db1", 3306))));
+        Map<String, Predicate<Map<String, String>>> checks = new LinkedHashMap<>();
+        doAnswer(invocation -> {
+            String name = invocation.getArgument(0);
+            Predicate<Map<String, String>> createdByFloci = invocation.getArgument(2);
+            checks.put(name, createdByFloci);
+            return null;
+        }).when(lifecycleManager).removeIfFlociCreatedExistsStrict(anyString(), eq(true), any());
+        RdsContainerManager manager = new RdsContainerManager(
+                new ContainerBuilder(config, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class)),
+                lifecycleManager, mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class));
+
+        manager.start("arn:aws:rds:us-east-1:000000000000:db:db1", "db1", "db1", "floci-rds-db1",
+                DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db");
+
+        ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).create(spec.capture());
+        Map<String, String> written = spec.getValue().labels();
+        Map<String, String> otherOwner = new LinkedHashMap<>(written);
+        otherOwner.put("io.floci.owner", "other-namespace/4566");
+        Map<String, String> beforeOwnerLabels = new LinkedHashMap<>(written);
+        beforeOwnerLabels.remove("io.floci.owner");
+        Predicate<Map<String, String>> current = checks.get("floci-aws-rds-db1");
+        Predicate<Map<String, String>> legacy = checks.get("floci-rds-db1");
+        assertTrue(current.test(written));
+        assertFalse(current.test(otherOwner));
+        assertFalse(current.test(beforeOwnerLabels));
+        assertFalse(current.test(Map.of()));
+        assertTrue(legacy.test(beforeOwnerLabels));
+        assertFalse(legacy.test(otherOwner));
+    }
+
+    @Test
+    void aStartWhoseCreateResponseWasLostCleansUpOnlyThroughTheLabelCheckedName() {
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.create(any()))
+                .thenThrow(new IllegalStateException("connection reset after Docker create"));
+        when(lifecycleManager.isDockerReachable()).thenReturn(true);
+        RdsContainerManager manager = daemonlessCapableManager(lifecycleManager);
+        String runtimeId = "arn:aws:rds:us-east-1:000000000000:db:db1";
+
+        assertThrows(IllegalStateException.class, () -> manager.tryStart(runtimeId, "db1", "db1", "floci-rds-db1",
+                DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db", Map.of()));
+
+        // Once before the create, once for the container the lost response may have named.
+        verify(lifecycleManager, times(2))
+                .removeIfFlociCreatedExistsStrict(eq("floci-aws-rds-db1"), eq(true), any());
+        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-rds-db1"), eq(true), any());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any(), anyInt(), anyBoolean());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+        assertNull(manager.getActiveHandle(runtimeId));
+    }
+
+    @Test
+    void aHandleRebuiltWithTheFixedNameIsRemovedOnlyThroughTheLabelCheckAndOneWithAnIdByItsId() {
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        RdsContainerManager manager = daemonlessCapableManager(lifecycleManager);
+
+        // A record persisted from a retained name, rebuilt after a restart.
+        manager.stop(new RdsContainerHandle("floci-aws-rds-db1", "arn:aws:rds:us-east-1:000000000000:db:db1",
+                "db1", null, 0));
+        manager.stop(new RdsContainerHandle("abc123", "arn:aws:rds:us-east-1:000000000000:db:db2",
+                "db2", "db2", 3306));
+
+        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-aws-rds-db1"), eq(true), any());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(eq("floci-aws-rds-db1"), any(), anyInt(), anyBoolean());
+        verify(lifecycleManager, never()).removeIfExistsStrict("floci-aws-rds-db1");
+        verify(lifecycleManager).stopAndRemoveStrict("abc123", null, 5, true);
+    }
+
+    @Test
+    void stopForDeleteKeepsANameHeldByAContainerFlociDidNotCreateAndItsClaim() {
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        AtomicBoolean foreign = new AtomicBoolean(true);
+        holdNameWhile(lifecycleManager, "floci-rds-legacy-volume", foreign);
+        RdsContainerManager manager = daemonlessCapableManager(lifecycleManager);
+        String runtimeId = "arn:aws:rds:us-east-1:111111111111:db:legacy";
+
+        assertThrows(IllegalStateException.class, () ->
+                manager.stopForDelete(runtimeId, "floci-rds-legacy-volume"));
+
+        assertEquals("floci-aws-rds-legacy-volume", manager.getActiveHandle(runtimeId).getContainerId());
+        assertThrows(IllegalStateException.class, () -> manager.start(
+                "arn:aws:rds:us-east-1:222222222222:db:legacy", "legacy", "legacy",
+                "floci-rds-legacy-volume", DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db"));
+        verify(lifecycleManager, never()).create(any());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any(), anyInt(), anyBoolean());
+
+        foreign.set(false);
+        manager.stopForDelete(runtimeId, "floci-rds-legacy-volume");
+
+        assertNull(manager.getActiveHandle(runtimeId));
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any(), anyInt(), anyBoolean());
+    }
+
+    @Test
+    void exportContainersCarryTheOwnerAndOneRunLabelForTheWholeProcess() {
+        EmulatorConfig config = config(tempDir.resolve("host-root"));
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("create refused"));
+        RdsContainerManager manager = new RdsContainerManager(
+                new ContainerBuilder(config, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class)),
+                lifecycleManager, mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class));
+
+        assertThrows(IllegalStateException.class, () -> manager.startForExport(
+                "arn:aws:rds:us-east-1:000000000000:export-task:first", "first", "export-first",
+                "postgres:16", "admin", "password"));
+        assertThrows(IllegalStateException.class, () -> manager.startForExport(
+                "arn:aws:rds:us-east-1:000000000000:export-task:second", "second", "export-second",
+                "postgres:16", "admin", "password"));
+
+        ArgumentCaptor<ContainerSpec> specs = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager, times(2)).create(specs.capture());
+        String run = specs.getAllValues().getFirst().labels().get("io.floci.rds.export.run");
+        assertNotNull(run);
+        assertEquals(run, UUID.fromString(run).toString());
+        for (ContainerSpec spec : specs.getAllValues()) {
+            assertEquals(run, spec.labels().get("io.floci.rds.export.run"));
+            assertEquals(ContainerStorageHelper.ownerIdentity(config), spec.labels().get("io.floci.owner"));
+        }
+        // Once before the create, once for the container the failed create may have left.
+        verify(lifecycleManager, times(2))
+                .removeIfFlociCreatedExistsStrict(eq("floci-aws-rds-export-first"), eq(true), any());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+        verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any(), anyInt(), anyBoolean());
+        // Each export mounts a data volume of its own only when this Floci created it.
+        verify(lifecycleManager).ensureOwnedVolume(eq("floci-aws-rds-export-first"), any());
+        verify(lifecycleManager).ensureOwnedVolume(eq("floci-aws-rds-export-second"), any());
+        verify(lifecycleManager, never()).ensureVolume(anyString());
+    }
+
+    @Test
+    void discardExportRemovesOnlyAContainerFlociCreatedUnderTheNameThenItsVolume() {
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        RdsContainerManager manager = daemonlessCapableManager(lifecycleManager);
+
+        manager.discardExport("export-0123456789abcdef");
+
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                eq("floci-aws-rds-export-0123456789abcdef"), eq(true), any());
+        order.verify(lifecycleManager).removeOwnedVolumeStrict("floci-aws-rds-export-0123456789abcdef");
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+        verify(lifecycleManager, never()).removeIfFlociCreatedExistsStrict(eq("floci-rds-export-0123456789abcdef"),
+                anyBoolean(), any());
+    }
+
+    @Test
+    void discardExportKeepsAContainerFlociDidNotCreateAndTheVolume() {
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        holdNameWhile(lifecycleManager, "floci-aws-rds-export-0123456789abcdef", new AtomicBoolean(true));
+        RdsContainerManager manager = daemonlessCapableManager(lifecycleManager);
+
+        assertThrows(IllegalStateException.class, () -> manager.discardExport("export-0123456789abcdef"));
+
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
     }
 
     @Test
@@ -1709,7 +2030,7 @@ class RdsContainerManagerTest {
                 throw new IllegalStateException("Docker cleanup failed");
             }
             return null;
-        }).when(lifecycleManager).stopAndRemoveStrict(any(), any());
+        }).when(lifecycleManager).stopAndRemoveStrict(any(), any(), anyInt(), eq(true));
         ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
         lenient().when(logStreamer.generateLogStreamName(any())).thenReturn("log-stream");
         RdsContainerManager manager = new RdsContainerManager(
@@ -1728,9 +2049,9 @@ class RdsContainerManagerTest {
         assertDoesNotThrow(manager::stopAll);
 
         verify(lifecycleManager).stopAndRemoveStrict(
-                ArgumentMatchers.eq("container-a"), any());
+                ArgumentMatchers.eq("container-a"), any(), anyInt(), eq(true));
         verify(lifecycleManager).stopAndRemoveStrict(
-                ArgumentMatchers.eq("container-b"), any());
+                ArgumentMatchers.eq("container-b"), any(), anyInt(), eq(true));
         assertEquals("container-a", manager.getActiveHandle(runtimeA).getContainerId());
         assertNull(manager.getActiveHandle(runtimeB));
     }
@@ -1759,7 +2080,7 @@ class RdsContainerManagerTest {
                 "mysql:8.0", "root", "password", "db");
         doThrow(new IllegalStateException("Docker stop failed"))
                 .doNothing()
-                .when(lifecycleManager).stopAndRemoveStrict(any(), any());
+                .when(lifecycleManager).stopAndRemoveStrict(any(), any(), anyInt(), eq(true));
 
         assertThrows(IllegalStateException.class, () -> manager.stop(handle));
         assertThrows(IllegalStateException.class, () -> manager.start(
@@ -1776,7 +2097,7 @@ class RdsContainerManagerTest {
 
         assertEquals("container-a", retried.getContainerId());
         verify(lifecycleManager, times(2)).create(any());
-        verify(lifecycleManager, times(2)).stopAndRemoveStrict(any(), any());
+        verify(lifecycleManager, times(2)).stopAndRemoveStrict(any(), any(), anyInt(), eq(true));
     }
 
     @Test
@@ -1796,6 +2117,7 @@ class RdsContainerManagerTest {
                 "floci-rds-safe", DatabaseEngine.MYSQL, "mysql:8.0",
                 "root", "password", "db"));
         verify(lifecycleManager, never()).removeIfExistsStrict(any());
+        verify(lifecycleManager, never()).removeIfFlociCreatedExistsStrict(any(), anyBoolean(), any());
     }
 
     @Test
@@ -1820,9 +2142,127 @@ class RdsContainerManagerTest {
         manager.start("db1", "volume-a", DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db");
 
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
-        verify(lifecycleManager).removeIfExistsStrict("floci-rds-volume-a");
+        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-rds-volume-a"), eq(true), any());
+        verify(lifecycleManager, never()).removeIfExistsStrict("floci-rds-volume-a");
         verify(lifecycleManager).create(spec.capture());
         assertEquals("floci-aws-rds-volume-a", spec.getValue().name());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void configuredLimitsAreCarriedAndUnsetOnesKeepTheDaemonDefault(boolean bounded) {
+        EmulatorConfig config = config(tempDir.resolve("host-root"));
+        when(config.services().rds().containerMemoryMb()).thenReturn(bounded ? Optional.of(384) : Optional.empty());
+        when(config.services().rds().containerCpuUnits()).thenReturn(bounded ? Optional.of(256) : Optional.empty());
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop once the spec is built"));
+        RdsContainerManager manager = specManager(config, lifecycleManager, mock(ContainerDetector.class));
+
+        assertThrows(IllegalStateException.class, () -> manager.start(null, "db1", "db1", "floci-rds-db1",
+                DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db"));
+
+        ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).create(spec.capture());
+        if (bounded) {
+            assertEquals(384L * 1024 * 1024, spec.getValue().memoryBytes());
+            assertEquals(256L * 1_000_000_000L / 1024L, spec.getValue().nanoCpus());
+        } else {
+            assertNull(spec.getValue().memoryBytes());
+            assertNull(spec.getValue().nanoCpus());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void aNonPositiveLimitFailsBeforeAnythingIsRemovedOrCreated(int limit) {
+        EmulatorConfig config = config(tempDir.resolve("host-root"));
+        when(config.services().rds().containerMemoryMb()).thenReturn(Optional.empty());
+        when(config.services().rds().containerCpuUnits()).thenReturn(Optional.of(limit));
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        RdsContainerManager manager = specManager(config, lifecycleManager, mock(ContainerDetector.class));
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> manager.start(
+                null, "db1", "db1", "floci-rds-db1", DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db"));
+
+        assertEquals("floci.services.rds.container-cpu-units must be positive", failure.getMessage());
+        verify(lifecycleManager, never()).removeIfFlociCreatedExistsStrict(any(), anyBoolean(), any());
+        verify(lifecycleManager, never()).ensureOwnedVolume(any(), any());
+        verify(lifecycleManager, never()).create(any());
+        // Nothing of the runtime is kept: once the key is fixed, the same runtime starts.
+        when(config.services().rds().containerCpuUnits()).thenReturn(Optional.empty());
+        stubStarts(lifecycleManager, new ContainerLifecycleManager.ContainerInfo(
+                "container-id", Map.of(3306, new ContainerLifecycleManager.EndpointInfo("db1", 3306))));
+        assertEquals("container-id", manager.start(null, "db1", "db1", "floci-rds-db1",
+                DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db").getContainerId());
+    }
+
+    /** Only Floci's own proxy and exporter dial the database, so its port never leaves the host's loopback address. */
+    @Test
+    void theEnginePortIsPublishedOnLoopbackOnly() {
+        EmulatorConfig config = config(tempDir.resolve("host-root"));
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop once the spec is built"));
+        RdsContainerManager manager = specManager(config, lifecycleManager, mock(ContainerDetector.class));
+
+        assertThrows(IllegalStateException.class, () -> manager.start(null, "db1", "db1", "floci-rds-db1",
+                DatabaseEngine.POSTGRES, "postgres:16-alpine", "admin", "password", "db"));
+
+        ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).create(spec.capture());
+        assertEquals(List.of(5432), spec.getValue().loopbackPortBindings());
+        assertEquals(Map.of(5432, 0), spec.getValue().portBindings());
+    }
+
+    @Test
+    void inDockerTheEnginePortIsOnlyExposedToTheNetwork() {
+        EmulatorConfig config = config(tempDir.resolve("host-root"));
+        ContainerDetector containerDetector = mock(ContainerDetector.class);
+        when(containerDetector.isRunningInContainer()).thenReturn(true);
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop once the spec is built"));
+        RdsContainerManager manager = specManager(config, lifecycleManager, containerDetector);
+
+        assertThrows(IllegalStateException.class, () -> manager.start(null, "db1", "db1", "floci-rds-db1",
+                DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db"));
+
+        ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).create(spec.capture());
+        assertTrue(spec.getValue().portBindings().isEmpty());
+        assertTrue(spec.getValue().loopbackPortBindings().isEmpty());
+        assertEquals(List.of(3306), spec.getValue().exposedPorts());
+    }
+
+    @Test
+    void aDataVolumeFlociDidNotCreateIsNeverMountedAndTheStartFails() {
+        // A relative host-persistent-path selects named-volume storage.
+        EmulatorConfig config = config(Path.of("data"));
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        doThrow(new IllegalStateException("Volume floci-rds-db1 is held by a volume Floci did not create"))
+                .when(lifecycleManager).ensureOwnedVolume(eq("floci-rds-db1"), any());
+        RdsContainerManager manager = specManager(config, lifecycleManager, mock(ContainerDetector.class));
+
+        assertThrows(IllegalStateException.class, () -> manager.start(null, "db1", "db1", "floci-rds-db1",
+                DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db"));
+
+        verify(lifecycleManager, never()).create(any());
+        verify(lifecycleManager, never()).ensureVolume(anyString());
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+        // The refusal keeps nothing of the runtime: once the volume is sorted out, the same runtime starts.
+        doNothing().when(lifecycleManager).ensureOwnedVolume(eq("floci-rds-db1"), any());
+        stubStarts(lifecycleManager, new ContainerLifecycleManager.ContainerInfo(
+                "container-id", Map.of(3306, new ContainerLifecycleManager.EndpointInfo("db1", 3306))));
+        assertEquals("container-id", manager.start(null, "db1", "db1", "floci-rds-db1",
+                DatabaseEngine.MYSQL, "mysql:8.0", "root", "password", "db").getContainerId());
+    }
+
+    private static RdsContainerManager specManager(EmulatorConfig config, ContainerLifecycleManager lifecycleManager,
+                                                   ContainerDetector containerDetector) {
+        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
+        lenient().when(logStreamer.generateLogStreamName(any())).thenReturn("log-stream");
+        return new RdsContainerManager(
+                new ContainerBuilder(config, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class)),
+                lifecycleManager, logStreamer, containerDetector, config,
+                new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class));
     }
 
     @Test
@@ -1854,12 +2294,14 @@ class RdsContainerManagerTest {
         verify(lifecycleManager).create(spec.capture());
         assertEquals("floci-aws-rds-db1", spec.getValue().name(),
                 "the container is renamed to the current prefix");
-        verify(lifecycleManager).ensureVolume("floci-rds-db1");
-        verify(lifecycleManager, Mockito.never()).ensureVolume("floci-aws-rds-db1");
+        verify(lifecycleManager).ensureOwnedVolume(eq("floci-rds-db1"), any());
+        verify(lifecycleManager, Mockito.never()).ensureOwnedVolume(eq("floci-aws-rds-db1"), any());
+        verify(lifecycleManager, never()).ensureVolume(anyString());
         // A pre-migration container under the old name holds the volume's engine lock, so it is
-        // cleared too before the new one starts.
-        verify(lifecycleManager).removeIfExistsStrict("floci-rds-db1");
-        verify(lifecycleManager).removeIfExistsStrict("floci-aws-rds-db1");
+        // cleared too before the new one starts, each only when Floci created it.
+        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-rds-db1"), eq(true), any());
+        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-aws-rds-db1"), eq(true), any());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
     }
 
     @Test
@@ -1886,14 +2328,15 @@ class RdsContainerManagerTest {
                 "mysql:8.0", "root", "password", "db");
 
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
-        verify(lifecycleManager).removeIfExistsStrict("floci-rds-db1");
+        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-rds-db1"), eq(true), any());
+        verify(lifecycleManager, never()).removeIfExistsStrict("floci-rds-db1");
         verify(lifecycleManager).create(spec.capture());
         assertEquals("floci-aws-rds-db1", spec.getValue().name());
         assertEquals("db1", handle.getRuntimeId());
         manager.stop(handle);
         verify(lifecycleManager).stopAndRemoveStrict(
                 ArgumentMatchers.eq("container-id"),
-                ArgumentMatchers.isNull());
+                ArgumentMatchers.isNull(), anyInt(), eq(true));
     }
 
     @Test
@@ -1971,7 +2414,7 @@ class RdsContainerManagerTest {
         manager.stop(handle);
         InOrder order = inOrder(unpause, lifecycleManager);
         order.verify(unpause, times(2)).exec();
-        order.verify(lifecycleManager).stopAndRemoveStrict(eq("cluster-container"), any());
+        order.verify(lifecycleManager).stopAndRemoveStrict(eq("cluster-container"), any(), anyInt(), eq(true));
         assertSame(RdsBackendGate.Lease.NONE, manager.enterRuntime(runtimeId));
     }
 
