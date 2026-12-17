@@ -40,11 +40,8 @@ class CfnResourceInventoryTest {
             Path.of("src/test/resources/cloudformation/supported-resource-types.tsv");
     private static final Path SCHEMA_DIR = Path.of("local/aws/cfn-resource-schemas/us-east-1");
 
-    /**
-     * Types with no CloudFormation registry schema. {@code AWS::CDK::Metadata} is emitted by the
-     * CDK toolchain rather than published by AWS, so it has no schema to check against.
-     */
-    private static final Set<String> TYPES_WITHOUT_SCHEMA = Set.of("AWS::CDK::Metadata");
+    /** Types with no CloudFormation registry schema. AWS now publishes one for {@code AWS::CDK::Metadata}. */
+    private static final Set<String> TYPES_WITHOUT_SCHEMA = Set.of();
 
     @Inject
     CloudFormationResourceRegistry registry;

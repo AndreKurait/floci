@@ -4,8 +4,10 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.services.cloudformation.CloudFormationResourceType;
 import io.floci.aws.services.cloudformation.WaitConditionSignals;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -20,6 +22,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.LongSupplier;
 
 /**
  * Provisions {@code AWS::CloudFormation::WaitConditionHandle} and {@code AWS::CloudFormation::WaitCondition}.
@@ -35,8 +38,7 @@ import java.util.UUID;
  * ARN and the handle's logical id, as AWS reports it.
  *
  * <p>A wait condition without a {@code Handle} is the form a {@code CreationPolicy} governs, which waits for
- * {@code SignalResource} calls. Floci has no SignalResource, so it completes at once, as it did before this
- * provisioner, and says so in its status reason.
+ * {@code SignalResource} calls. The stack executor owns that collector and waits after this provisioner returns.
  *
  * <p>An update that gives either resource a new physical id keeps the one it had, so a later resource's failure rolls
  * it back; see {@link #rollbackUpdate}.
@@ -54,28 +56,69 @@ public class WaitConditionCfnProvisioner implements CfnResourceProvisioner {
     /** The longest Timeout AWS accepts: "The maximum time that you can specify is 43200 seconds (12 hours)." */
     static final long MAX_TIMEOUT_SECONDS = 43_200;
 
-    public static final String NO_SIGNALS_REASON = "Floci does not support SignalResource, so a wait condition without a"
-            + " Handle completes without waiting for the signals its CreationPolicy asks for.";
+    public static final String NO_SIGNALS_REASON = "CreationPolicy signals are handled by CloudFormation SignalResource.";
 
     private final WaitConditionSignals signals;
     private final ContainerReachableEndpoint reachableEndpoint;
     private final ObjectMapper objectMapper;
+    private final S3WaitCondition s3Wait;
+    private final boolean requireS3Handle;
 
     @Inject
-    public WaitConditionCfnProvisioner(WaitConditionSignals signals, ContainerReachableEndpoint reachableEndpoint,
-                                       ObjectMapper objectMapper) {
+    public WaitConditionCfnProvisioner(S3Service s3, ObjectMapper objectMapper,
+                                       ContainerReachableEndpoint endpoint, WaitConditionSignals signals) {
+        this(signals, endpoint, objectMapper, new S3WaitCondition(s3, objectMapper, endpoint,
+                System::nanoTime, Thread::sleep, signals), false);
+    }
+
+    public WaitConditionCfnProvisioner(S3Service s3, ObjectMapper mapper, ContainerReachableEndpoint endpoint) {
+        this(s3, mapper, endpoint, System::nanoTime, Thread::sleep);
+    }
+
+    WaitConditionCfnProvisioner(S3Service s3, ObjectMapper mapper, ContainerReachableEndpoint endpoint,
+                                LongSupplier nanoTime, Sleeper sleeper) {
+        this(new WaitConditionSignals(), s3, mapper, endpoint, nanoTime, sleeper);
+    }
+
+    WaitConditionCfnProvisioner(WaitConditionSignals signals, S3Service s3, ObjectMapper mapper,
+                                ContainerReachableEndpoint endpoint, LongSupplier nanoTime, Sleeper sleeper) {
+        this(signals, endpoint, mapper, new S3WaitCondition(s3, mapper, endpoint,
+                nanoTime, sleeper::sleep, signals), true);
+    }
+
+    public WaitConditionCfnProvisioner(WaitConditionSignals signals, ContainerReachableEndpoint endpoint,
+                                       ObjectMapper mapper) {
+        this(signals, endpoint, mapper, null, false);
+    }
+
+    private WaitConditionCfnProvisioner(WaitConditionSignals signals, ContainerReachableEndpoint endpoint,
+                                        ObjectMapper mapper, S3WaitCondition s3Wait, boolean requireS3Handle) {
         this.signals = signals;
-        this.reachableEndpoint = reachableEndpoint;
-        this.objectMapper = objectMapper;
+        this.reachableEndpoint = endpoint;
+        this.objectMapper = mapper;
+        this.s3Wait = s3Wait;
+        this.requireS3Handle = requireS3Handle;
+    }
+
+    @FunctionalInterface
+    interface Sleeper {
+        void sleep(Duration delay) throws InterruptedException;
     }
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(HANDLE_TYPE, WAIT_CONDITION_TYPE);
+        return Set.of(WAIT_CONDITION_TYPE);
     }
 
     @Override
     public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+        String handle = ctx.resolveOptional(properties, "Handle");
+        if (s3Wait != null && !HANDLE_TYPE.equals(resource.getResourceType())
+                && (requireS3Handle || handle != null && !handle.isBlank()
+                && WaitConditionSignals.tokenOf(handle).isEmpty())) {
+            s3Wait.provision(resource, properties, ctx);
+            return;
+        }
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         if (HANDLE_TYPE.equals(resource.getResourceType())) {
@@ -120,7 +163,12 @@ public class WaitConditionCfnProvisioner implements CfnResourceProvisioner {
         int count = count(properties, ctx);
         Duration timeout = timeout(properties, ctx);
         Optional<String> token = WaitConditionSignals.tokenOf(handleUrl);
-        String physicalId = token.flatMap(signals::handleId).orElseGet(() -> stackArn(ctx) + "/" + resource.getLogicalId());
+        Optional<String> knownId = token.flatMap(value -> signals.handleIdForAccountRegion(
+                value, ctx.accountId(), ctx.region()));
+        String physicalId = knownId.orElseGet(() -> stackArn(ctx) + "/" + resource.getLogicalId());
+        if (knownId.isEmpty()) {
+            token = Optional.empty();
+        }
         WaitConditionSignals.Outcome outcome = signals.await(token.orElse(null), count, timeout,
                 Objects.requireNonNullElse(ctx.engine().stackId(), ""));
         if (outcome.result() != WaitConditionSignals.Outcome.Result.SUCCESS) {
@@ -191,7 +239,7 @@ public class WaitConditionCfnProvisioner implements CfnResourceProvisioner {
             return stackId;
         }
         return AwsArnUtils.Arn.of("cloudformation", ctx.region(), ctx.accountId(),
-                "stack/" + Objects.requireNonNullElse(ctx.stackName(), "") + "/" + UUID.randomUUID()).toString();
+                CloudFormationResourceType.STACK.resource(Objects.requireNonNullElse(ctx.stackName(), "") + "/" + UUID.randomUUID())).toString();
     }
 
     private static String blankToNull(String value) {
