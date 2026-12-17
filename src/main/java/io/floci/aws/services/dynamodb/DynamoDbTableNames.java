@@ -158,7 +158,7 @@ public final class DynamoDbTableNames {
         return !arn.partition().equals(AwsRegions.partitionFor(region)) ? "AWS partition"
                 : !"dynamodb".equals(arn.service()) ? "vendor code"
                 : !arn.region().equals(region) ? "AWS region"
-                : !"table".equals(resource.substring(0, resource.indexOf('/'))) ? "resource type"
+                : !DynamoDbResourceType.TABLE.stem().equals(resource.substring(0, resource.indexOf('/'))) ? "resource type"
                 : null;
     }
 
@@ -292,11 +292,11 @@ public final class DynamoDbTableNames {
         if (!ACCOUNT_PATTERN.matcher(account).matches()) {
             throw invalid("Table ARN has invalid account id: " + input);
         }
-        if (!resource.startsWith("table/")) {
+        if (!resource.startsWith(DynamoDbResourceType.TABLE.prefix())) {
             throw invalid("Table ARN resource must start with 'table/': " + input);
         }
 
-        String tableResource = resource.substring("table/".length());
+        String tableResource = resource.substring(DynamoDbResourceType.TABLE.prefix().length());
         int slash = tableResource.indexOf('/');
         String tableName = slash >= 0 ? tableResource.substring(0, slash) : tableResource;
         if (tableName.isEmpty()) {
@@ -304,7 +304,7 @@ public final class DynamoDbTableNames {
         }
         if (slash >= 0) {
             String suffix = tableResource.substring(slash + 1);
-            if (suffix.startsWith("index/") || suffix.startsWith("stream/")) {
+            if (suffix.startsWith(DynamoDbResourceType.INDEX.prefix()) || suffix.startsWith(DynamoDbResourceType.STREAM.prefix())) {
                 throw invalid("TableName does not accept index or stream ARNs: " + input);
             }
             throw invalid("Invalid table ARN: " + input);

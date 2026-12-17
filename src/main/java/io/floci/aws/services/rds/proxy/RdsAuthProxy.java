@@ -9,6 +9,7 @@ import io.floci.aws.services.rds.model.DatabaseEngine;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -244,7 +245,13 @@ public class RdsAuthProxy {
     }
 
     public void start(int proxyPort) throws IOException {
-        serverSocket = listenSocket(proxyPort, ListenBacklog.ACCEPT);
+        start(proxyPort, null);
+    }
+
+    /** Starts on the given local address; null preserves the all-interface listener. */
+    public void start(int proxyPort, InetAddress bindAddress) throws IOException {
+        serverSocket = bindAddress == null ? listenSocket(proxyPort, ListenBacklog.ACCEPT)
+                : listenSocket(proxyPort, ListenBacklog.ACCEPT, bindAddress);
         running = true;
         acceptThread = Thread.ofVirtual().name("rds-proxy-accept-" + instanceId).unstarted(this::acceptLoop);
         acceptThread.start();
@@ -258,6 +265,10 @@ public class RdsAuthProxy {
      */
     ServerSocket listenSocket(int proxyPort, int backlog) throws IOException {
         return ListenBacklog.acceptSocket(proxyPort, backlog);
+    }
+
+    ServerSocket listenSocket(int proxyPort, int backlog, InetAddress bindAddress) throws IOException {
+        return ListenBacklog.acceptSocket(proxyPort, backlog, bindAddress);
     }
 
     /**
