@@ -17,6 +17,7 @@ import jakarta.inject.Named;
 import org.jboss.logging.Logger;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -92,7 +93,7 @@ public class VerdaccioSidecarManager implements ContainerTeardown {
      * returns point back through Floci's proxy.
      */
     public String ensureReady(String npmRepositoryId, String publicUrl) {
-        return pool.ensureReady(npmRepositoryId, () -> startContainer(npmRepositoryId, publicUrl));
+        return lease.ensureReady(npmRepositoryId, () -> startContainer(npmRepositoryId, publicUrl));
     }
 
     /** Stops and removes the container for one npm repository, if one was ever started. */
@@ -128,6 +129,10 @@ public class VerdaccioSidecarManager implements ContainerTeardown {
     }
 
     private PerKeyContainerPool.StartedContainer startContainer(String npmRepositoryId, String publicUrl) {
+        Optional<Integer> memoryMb = config.services().codeartifact().npmContainerMemoryMb();
+        Optional<Integer> cpuUnits = config.services().codeartifact().npmContainerCpuUnits();
+        requirePositiveLimit(memoryMb, "npm-container-memory-mb");
+        requirePositiveLimit(cpuUnits, "npm-container-cpu-units");
         String image = config.services().codeartifact().npmImage();
         runContainers.removeLeftovers();
         String containerName = ContainerStorageHelper.dockerName(config, "floci-verdaccio-" + npmRepositoryId
@@ -138,7 +143,7 @@ public class VerdaccioSidecarManager implements ContainerTeardown {
         // CodeArtifactNpmDataPlane is the only thing standing between a client and the backing
         // storage. Publishing this to every interface would let anyone who can reach the host
         // bypass that check entirely.
-        ContainerSpec spec = containerBuilder.newContainer(image)
+        ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels("codeartifact", npmRepositoryId, null, null))
                 .withLabels(runContainers.labels())
@@ -146,8 +151,10 @@ public class VerdaccioSidecarManager implements ContainerTeardown {
                 .withLoopbackPortBinding(VERDACCIO_PORT, 0)
                 .withDockerNetwork(config.services().dockerNetwork())
                 .withEmbeddedDns()
-                .withLogRotation()
-                .build();
+                .withLogRotation();
+        memoryMb.ifPresent(specBuilder::withMemoryMb);
+        cpuUnits.ifPresent(specBuilder::withCpuUnits);
+        ContainerSpec spec = specBuilder.build();
         String containerId = lifecycleManager.create(spec);
         try {
             copyConfig(containerId, RetryingTarCopier.DEFAULT_BACKOFF_MS);
@@ -157,8 +164,14 @@ public class VerdaccioSidecarManager implements ContainerTeardown {
             LOG.infov("Verdaccio sidecar for npm repository {0} is ready at {1}", npmRepositoryId, url);
             return new PerKeyContainerPool.StartedContainer(containerId, url);
         } catch (RuntimeException e) {
-            lifecycleManager.stopAndRemove(containerId, null);
+            pool.removeFailedStart(npmRepositoryId, containerId, e);
             throw e;
+        }
+    }
+
+    private static void requirePositiveLimit(Optional<Integer> limit, String property) {
+        if (limit.isPresent() && limit.get() <= 0) {
+            throw new IllegalArgumentException("floci.services.codeartifact." + property + " must be positive");
         }
     }
 
