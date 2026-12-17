@@ -78,6 +78,11 @@ public class LaunchedContainerAwsEnv {
         return reachableEndpoint.baseUrl(useEmbeddedDns);
     }
 
+    /** Uses the configured TLS transport for a workload receiving Floci's CA trust bundle. */
+    public String flociEndpointWithTls(boolean useEmbeddedDns) {
+        return reachableEndpoint.baseUrlWithTls(useEmbeddedDns);
+    }
+
     /**
      * {@link #flociEndpoint(boolean)} over https, when Floci serves TLS under a certificate that names its host:
      * what {@code ContainerBuilder.Builder.withHttpsFlociEndpoint} takes for a container that trusts Floci's CA.

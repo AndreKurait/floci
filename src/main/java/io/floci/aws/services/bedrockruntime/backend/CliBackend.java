@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.bedrock.BedrockResourceType;
 import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -52,7 +53,7 @@ public class CliBackend implements BedrockBackend {
     private static final Logger LOG = Logger.getLogger(CliBackend.class);
 
     private static final String BEDROCK = "bedrock";
-    private static final String APPLICATION_INFERENCE_PROFILE = "application-inference-profile";
+    private static final String APPLICATION_INFERENCE_PROFILE = BedrockResourceType.APPLICATION_INFERENCE_PROFILE.stem();
 
     private final ObjectMapper objectMapper;
     private final List<String> command;
