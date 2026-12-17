@@ -64,8 +64,11 @@ class RedshiftStaleContainerIntegrationTest {
         String image = imageCacheService.ensureImageExists(config.services().redshift().imageVersion());
         // An interrupted earlier run may have left its fixture under the same name
         lifecycleManager.removeIfExists(containerName);
+        // A leftover of an earlier run of this Floci carries its labels; Floci keeps a holder it did not create.
         String staleId = dockerClient.createContainerCmd(image)
                 .withName(containerName)
+                .withLabels(ContainerStorageHelper.ownedIdentityLabels(config, "redshift", CLUSTER_ID,
+                        config.defaultAccountId(), config.defaultRegion()))
                 .exec()
                 .getId();
         Response created = null;
