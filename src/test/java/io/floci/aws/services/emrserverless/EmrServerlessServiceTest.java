@@ -3,6 +3,7 @@ package io.floci.aws.services.emrserverless;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.ImageDetail;
 import io.floci.aws.services.emrserverless.model.Application;
@@ -38,11 +39,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -552,6 +556,30 @@ class EmrServerlessServiceTest {
         MaximumCapacity capacity = new MaximumCapacity();
         capacity.setCpu(cpu);
         return capacity;
+    }
+
+    /** The tags of an application are an authorization input: a store that refuses the write leaves the tags. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfAnApplication() {
+        AccountAwareStorageBackend<Application> applications = spy(AccountAwareStorageBackend.inMemory(ACCOUNT_ID));
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        when(config.defaultAccountId()).thenReturn(ACCOUNT_ID);
+        EmrServerlessService service = new EmrServerlessService(config, new InMemoryStorageFactory(ACCOUNT_ID)
+                .withStore("emr-serverless-applications.json", applications),
+                new RegionResolver(REGION, ACCOUNT_ID), new MutableClock());
+        CreateApplicationRequest create = createRequest();
+        create.setTags(Map.of("owner", "platform", "env", "prod"));
+        String arn = service.createApplication(create).getArn();
+        EmrServerlessService.ResourceArn resource = service.resourceArn(arn);
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        assertEquals(tags, service.listTags(resource));
+        doThrow(new IllegalStateException("the store refused the write")).when(applications).put(any(), any());
+
+        assertThrows(IllegalStateException.class,
+                () -> service.tagResource(resource, Map.of("env", "dev", "extra", "x")));
+        assertEquals(tags, service.listTags(resource));
+        assertThrows(IllegalStateException.class, () -> service.untagResource(resource, List.of("owner", "env")));
+        assertEquals(tags, service.listTags(resource));
     }
 
     private static EmrServerlessService service() {

@@ -26,6 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -110,7 +112,12 @@ class S3GlobalBucketNamespaceTest {
         S3AccessLogs.Log log = service.accessLog("logged-source").orElseThrow();
 
         assertEquals(new S3AccessLogs.Log(ACCOUNT_A, "eu-west-1", "logged-source",
-                new S3AccessLogTarget("logged-target", "p/", S3AccessLogTarget.KeyFormat.SIMPLE)), log);
+                new S3AccessLogTarget("logged-target", "p/", S3AccessLogTarget.KeyFormat.SIMPLE)),
+                new S3AccessLogs.Log(log.accountId(), log.region(), log.sourceBucket(), log.target()));
+        assertNotNull(log.capturedTarget());
+        assertEquals(ACCOUNT_A, log.capturedTarget().account());
+        assertSame(buckets.getForAccount(ACCOUNT_A, "logged-source").orElseThrow(), log.capturedTarget().source());
+        assertSame(buckets.getForAccount(ACCOUNT_A, "logged-target").orElseThrow(), log.capturedTarget().destination());
         assertFalse(service.ownsBucket("logged-target"));
     }
 
