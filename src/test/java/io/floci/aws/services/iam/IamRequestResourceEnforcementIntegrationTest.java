@@ -23,11 +23,16 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.applicationautoscaling.ApplicationAutoScalingClient;
 import software.amazon.awssdk.services.applicationautoscaling.model.ApplicationAutoScalingException;
 import software.amazon.awssdk.services.applicationautoscaling.model.PutScheduledActionRequest;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScalableTargetAction;
+import software.amazon.awssdk.services.ecr.EcrClient;
+import software.amazon.awssdk.services.ecr.model.DeleteRegistryPolicyRequest;
+import software.amazon.awssdk.services.ecr.model.RepositoryNotFoundException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -338,23 +343,17 @@ class IamRequestResourceEnforcementIntegrationTest {
         assertTrue(error.path("message").asString().contains("states:DescribeStateMachine"), error.toString());
     }
 
-    /**
-     * A Step Functions Local {@code <stateMachineArn>#<test case>} is checked as given: it is no ARN AWS has, and
-     * nothing botocore or the Service Reference says reads it otherwise. So a grant on the machine alone does not
-     * reach a start naming a test case, a grant covering it does, and a deny on the machine alone does not apply.
-     */
+    /** The Local test-case suffix selects execution behavior; authorization still checks the underlying state machine. */
     @Test
-    void aStateMachinesTestCaseIsCheckedAsGiven() {
+    void aStateMachinesTestCaseIsCheckedOnTheMachineItRuns() {
         String arn = createStateMachine("res-tc-" + suffix());
         User user = user("res-tc");
         user.policy(allowOn("states:StartExecution", arn));
-        refusedJson(startExecution(user, arn + "#"), "states:StartExecution");
-        user.policy(allowOn("states:StartExecution", arn + "*"));
         startExecution(user, arn + "#").statusCode(200);
 
         user.policy(allowOn("states:StartExecution", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"states:StartExecution\","
                 + "\"Resource\":\"" + arn + "\"}");
-        startExecution(user, arn + "#").statusCode(200);
+        refusedJson(startExecution(user, arn + "#"), "states:StartExecution");
     }
 
     /**
@@ -766,37 +765,110 @@ class IamRequestResourceEnforcementIntegrationTest {
     void aRepositoryIsCheckedInTheRegistryItsRequestNames() {
         String name = "res-repo-" + suffix();
         String other = "111122223333";
-        String inOther = "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name + "\"]}";
-        ownerJson(other, "ecr", "AmazonEC2ContainerRegistry_V20150921.CreateRepository")
-                .body("{\"repositoryName\":\"" + name + "\"}").post("/").then().statusCode(200);
-        cleanup.register(() -> ownerJson(other, "ecr", "AmazonEC2ContainerRegistry_V20150921.DeleteRepository")
-                .body("{\"repositoryName\":\"" + name + "\",\"force\":true}").post("/"));
+        String arn = "arn:aws:ecr:" + REGION + ":" + other + ":repository/" + name;
+        String request = "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name + "\"]}";
         User user = user("res-repo-registry");
-        user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + other + ":repository/" + name));
-        // The repository holds no policy, so the owner's side allows nothing.
-        String ownerSide = "on resource: arn:aws:ecr:" + REGION + ":" + other + ":repository/" + name
-                + " because no resource-based policy allows";
-        refusedJson(describeRepositoriesWith(user, inOther).body(containsString(ownerSide)), "ecr:DescribeRepositories");
+        user.policy(allowOn("ecr:DescribeRepositories", arn));
+        refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
+        when(ecrRegistry.internalRepoName(other, REGION, name)).thenReturn(other + "/" + REGION + "/" + name);
+        when(ecrRegistry.getRepositoryUri(other, REGION, name)).thenReturn("registry.example.test/" + name);
         refusedJson(describeRepositories(user, name), "ecr:DescribeRepositories");
-        String missing = "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name + "-missing\"]}";
-        user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + other + ":repository/*"));
-        describeRepositoriesWith(user, missing).statusCode(400).body(containsString("RepositoryNotFoundException"));
 
-        // Its policy allows another account, not the caller's, so the owner's side allows nothing.
-        allowDescribeRepositories(other, name, "444455556666");
-        refusedJson(describeRepositoriesWith(user, inOther).body(containsString(ownerSide)), "ecr:DescribeRepositories");
-        allowDescribeRepositories(other, name, ACCOUNT);
-        describeRepositoriesWith(user, inOther).statusCode(200)
-                .body("repositories[0].registryId", equalTo(other))
-                .body("repositories[0].repositoryName", equalTo(name));
+        try (EcrClient owner = ecrAccount(other)) {
+            String createdArn = owner.createRepository(r -> r.repositoryName(name)).repository().repositoryArn();
+            try {
+                assertEquals(arn, createdArn);
+                refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
+                // A repository grant to a third account does not authorize this caller.
+                allowDescribeRepositories(other, name, "444455556666");
+                refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
+                String policy = """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                          "Principal":{"AWS":"arn:aws:iam::%s:user/%s"},
+                          "Action":"ecr:DescribeRepositories","Resource":"%s"}]}
+                        """.formatted(ACCOUNT, user.name(), arn);
+                owner.setRepositoryPolicy(r -> r.repositoryName(name).policyText(policy));
+                describeRepositoriesWith(user, request).statusCode(200)
+                        .body("repositories[0].registryId", equalTo(other))
+                        .body("repositories[0].repositoryArn", equalTo(arn));
+                refusedJson(describeRepositories(user, name), "ecr:DescribeRepositories");
 
-        user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + ACCOUNT + ":repository/" + name));
-        refusedJson(describeRepositoriesWith(user, inOther), "ecr:DescribeRepositories");
-
-        // A listing names no repository, so it is checked on "*" alone and reads none of the other registry's.
+                user.policy(allowOn("ecr:DescribeRepositories",
+                        "arn:aws:ecr:" + REGION + ":" + ACCOUNT + ":repository/" + name));
+                refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
+                user.policy(allowOn("ecr:DescribeRepositories", arn));
+                owner.deleteRepositoryPolicy(r -> r.repositoryName(name));
+                refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
+            } finally {
+                owner.deleteRepository(r -> r.repositoryName(name).force(true));
+            }
+            assertThrows(RepositoryNotFoundException.class,
+                    () -> owner.describeRepositories(r -> r.repositoryNames(name)));
+        }
+        // Listing a foreign registry needs its owner's policy as well as the caller's permission.
         user.policy(allowOn("ecr:DescribeRepositories", "*"));
-        describeRepositoriesWith(user, "{\"registryId\":\"" + other + "\"}").statusCode(200)
-                .body("repositories", hasSize(0));
+        refusedJson(describeRepositoriesWith(user, "{\"registryId\":\"" + other + "\"}"),
+                "ecr:DescribeRepositories");
+    }
+
+    @Test
+    void aForeignRegistryListNeedsItsOwnersGrantAndTheCallersGrant() {
+        String other = String.format(Locale.ROOT, "%012d",
+                100_000_000_000L + Math.floorMod(System.nanoTime(), 900_000_000_000L));
+        String name = "res-registry-list-" + suffix();
+        User user = user("res-registry-list");
+        user.policy(allowOn("ecr:DescribeRepositories", "*"));
+        when(ecrRegistry.internalRepoName(other, REGION, name)).thenReturn(other + "/" + REGION + "/" + name);
+        when(ecrRegistry.getRepositoryUri(other, REGION, name)).thenReturn("registry.example.test/" + name);
+        String request = "{\"registryId\":\"" + other + "\"}";
+        String numericRequest = "{\"registryId\":" + other + "}";
+        try (EcrClient owner = ecrAccount(other)) {
+            assertTrue(owner.describeRepositories().repositories().isEmpty());
+            owner.createRepository(r -> r.repositoryName(name));
+            try {
+                describeRepositoriesWith(user, " ").statusCode(200)
+                        .body("repositories.findAll { it.registryId != '" + ACCOUNT + "' }", hasSize(0));
+                describeRepositoriesWith(user, "{\"registryId\":\"*\"}").statusCode(400)
+                        .body("__type", containsString("InvalidParameterException"));
+                refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
+                refusedJson(describeRepositoriesWith(user, numericRequest), "ecr:DescribeRepositories");
+                String statement = """
+                        {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:user/%s"},
+                         "Action":"ecr:DescribeRepositories","Resource":"*"}
+                        """.formatted(ACCOUNT, user.name());
+                String grant = "{\"Version\":\"2012-10-17\",\"Statement\":[" + statement + "]}";
+                owner.putRegistryPolicy(r -> r.policyText(grant));
+                try {
+                    describeRepositoriesWith(user, request).statusCode(200)
+                            .body("repositories", hasSize(1))
+                            .body("repositories[0].repositoryName", equalTo(name))
+                            .body("repositories[0].registryId", equalTo(other));
+                    describeRepositoriesWith(user, numericRequest).statusCode(200)
+                            .body("repositories[0].registryId", equalTo(other));
+                    user.policy(allowOn("ecr:ListTagsForResource", "*"));
+                    refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
+                    refusedJson(describeRepositoriesWith(user, numericRequest), "ecr:DescribeRepositories");
+                    user.policy(allowOn("ecr:DescribeRepositories", "*"));
+                    String deny = "{\"Version\":\"2012-10-17\",\"Statement\":[" + statement + ","
+                            + statement.replace("\"Allow\"", "\"Deny\"") + "]}";
+                    owner.putRegistryPolicy(r -> r.policyText(deny));
+                    refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
+                    refusedJson(describeRepositoriesWith(user, numericRequest), "ecr:DescribeRepositories");
+                } finally {
+                    owner.deleteRegistryPolicy(DeleteRegistryPolicyRequest.builder().build());
+                }
+                refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
+                refusedJson(describeRepositoriesWith(user, numericRequest), "ecr:DescribeRepositories");
+            } finally {
+                owner.deleteRepository(r -> r.repositoryName(name).force(true));
+            }
+        }
+    }
+
+    private static EcrClient ecrAccount(String account) {
+        return EcrClient.builder().endpointOverride(baseUri).region(Region.of(REGION))
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
+                .build();
     }
 
     /**
@@ -1789,6 +1861,122 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * CreateVolume is checked on the volume it makes with the keys the volume will hold, as the Service Reference
+     * lists them on volume for CreateVolume: a gp3 the request names no IOPS for holds its 3000, which a grant up to
+     * 3000 allows and one of io1 at 4000 does not; ec2:KmsKeyId is the key the request gives; ec2:AvailabilityZoneId is
+     * the id of the zone it names. A dry run makes nothing.
+     */
+    @Test
+    void aCreateVolumeIsCheckedOnTheKeysTheVolumeWillHold() {
+        User iops = createVolumeOnlyIf("res-cv-iops", "{\"NumericLessThanEquals\":{\"ec2:VolumeIops\":\"3000\"}}");
+        createVolumeDryRun(iops, Map.of("VolumeType", "gp3", "Size", "10"))
+                .statusCode(412).body(containsString("DryRunOperation"));
+        refused(createVolumeDryRun(iops, Map.of("VolumeType", "io1", "Size", "100", "Iops", "4000")),
+                "ec2:CreateVolume");
+        // A gp2 volume has no provisioned IOPS, so a numeric condition on them does not hold.
+        refused(createVolumeDryRun(iops, Map.of("VolumeType", "gp2", "Size", "10")), "ec2:CreateVolume");
+
+        String key = "arn:aws:kms:" + REGION + ":" + ACCOUNT + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        User byKey = createVolumeOnlyIf("res-cv-kms", "{\"StringEquals\":{\"ec2:KmsKeyId\":\"" + key + "\"}}");
+        createVolumeDryRun(byKey, Map.of("Size", "10", "Encrypted", "true", "KmsKeyId", key))
+                .statusCode(412).body(containsString("DryRunOperation"));
+        refused(createVolumeDryRun(byKey, Map.of("Size", "10")), "ec2:CreateVolume");
+
+        User byZone = createVolumeOnlyIf("res-cv-zone",
+                "{\"StringEquals\":{\"ec2:AvailabilityZoneId\":\"use1-az1\"}}");
+        createVolumeDryRun(byZone, Map.of("Size", "10")).statusCode(412).body(containsString("DryRunOperation"));
+        refused(createVolumeDryRun(byZone, Map.of("Size", "10", "AvailabilityZone", REGION + "b")),
+                "ec2:CreateVolume");
+    }
+
+    /** A user allowed to create volumes only under {@code condition}. */
+    private User createVolumeOnlyIf(String name, String condition) {
+        User user = user(name);
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:CreateVolume\",\"Resource\":\"arn:aws:ec2:*:*:volume/*\","
+                + "\"Condition\":" + condition + "}");
+        return user;
+    }
+
+    /** A dry run of a CreateVolume in the Region's first zone, unless {@code parameters} name another. */
+    private static ValidatableResponse createVolumeDryRun(User user, Map<String, String> parameters) {
+        RequestSpecification request = user.query("ec2", "CreateVolume").formParam("Version", "2016-11-15")
+                .formParam("DryRun", "true");
+        if (!parameters.containsKey("AvailabilityZone")) {
+            request.formParam("AvailabilityZone", REGION + "a");
+        }
+        parameters.forEach((name, value) -> request.formParam(name, value));
+        return request.post("/").then();
+    }
+
+    /**
+     * AttachVolume is checked on the volume it names with the keys EC2 holds for it, as the Service Reference lists
+     * them on volume for AttachVolume: a Deny on its type refuses an attach of a gp3 volume, while a Deny on
+     * ec2:KmsKeyId, "the ID of an AWS KMS key provided in the request" and listed on CreateVolume's volume alone,
+     * matches no attach, even of a volume encrypted with that key; the attach then goes on to its own failure, the
+     * instance being none. The volume keeps its type, IOPS and tags.
+     */
+    @Test
+    void anAttachIsCheckedOnTheKeysTheVolumeHoldsThatAttachVolumeLists() {
+        String key = "arn:aws:kms:" + REGION + ":" + ACCOUNT + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        String volume = admin("ec2").formParam("Action", "CreateVolume").formParam("Version", "2016-11-15")
+                .formParam("AvailabilityZone", REGION + "a").formParam("Size", "8").formParam("VolumeType", "gp3")
+                .formParam("Encrypted", "true").formParam("KmsKeyId", key)
+                .formParam("TagSpecification.1.ResourceType", "volume")
+                .formParam("TagSpecification.1.Tag.1.Key", "team").formParam("TagSpecification.1.Tag.1.Value", "data")
+                .post("/").then().statusCode(200).extract().path("CreateVolumeResponse.volumeId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteVolume").formParam("Version", "2016-11-15")
+                .formParam("VolumeId", volume).post("/").then().statusCode(200));
+
+        User byKey = user("res-attach-kms");
+        byKey.policy(allowOn("ec2:AttachVolume", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"ec2:AttachVolume\","
+                + "\"Resource\":\"arn:aws:ec2:*:*:volume/*\",\"Condition\":{\"StringEquals\":{\"ec2:KmsKeyId\":\""
+                + key + "\"}}}");
+        attach(byKey, volume).statusCode(400).body(not(containsString("not authorized")));
+
+        User byType = user("res-attach-type");
+        byType.policy(allowOn("ec2:AttachVolume", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"ec2:AttachVolume\","
+                + "\"Resource\":\"arn:aws:ec2:*:*:volume/*\",\"Condition\":{\"StringEquals\":{\"ec2:VolumeType\":"
+                + "\"gp3\"}}}");
+        refused(attach(byType, volume), "ec2:AttachVolume");
+
+        admin("ec2").formParam("Action", "DescribeVolumes").formParam("Version", "2016-11-15")
+                .formParam("VolumeId.1", volume).post("/").then().statusCode(200)
+                .body(containsString("<volumeType>gp3</volumeType>")).body(containsString("<iops>3000</iops>"))
+                .body(containsString("<key>team</key>")).body(containsString("<value>data</value>"));
+    }
+
+    private static ValidatableResponse attach(User user, String volume) {
+        return user.query("ec2", "AttachVolume").formParam("Version", "2016-11-15").formParam("VolumeId", volume)
+                .formParam("InstanceId", "i-0123456789abcdef0").formParam("Device", "/dev/sdf").post("/").then();
+    }
+
+    /**
+     * A launch is checked on its volumes with the keys the Service Reference lists on volume for RunInstances, which
+     * leave out ec2:KmsKeyId, "the ID of an AWS KMS key provided in the request" listed on CreateVolume's volume alone:
+     * a Deny on it matches no launch, even one whose volume is encrypted with that key, while a Deny on the volume's
+     * type still refuses a launch making one of that type.
+     */
+    @Test
+    void aDenyOnAKeyTheLaunchDoesNotListOnItsVolumesMatchesNoLaunch() {
+        String key = "arn:aws:kms:" + REGION + ":" + ACCOUNT + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        User byKey = user("res-unlisted-kms");
+        byKey.policy(allowOn("ec2:RunInstances", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"ec2:RunInstances\","
+                + "\"Resource\":\"arn:aws:ec2:*:*:volume/*\",\"Condition\":{\"StringEquals\":{\"ec2:KmsKeyId\":\""
+                + key + "\"}}}");
+        rootDryRun(byKey, Map.of("Encrypted", "true", "KmsKeyId", key))
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+
+        User byType = user("res-listed-type");
+        byType.policy(allowOn("ec2:RunInstances", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"ec2:RunInstances\","
+                + "\"Resource\":\"arn:aws:ec2:*:*:volume/*\",\"Condition\":{\"StringEquals\":{\"ec2:VolumeType\":"
+                + "\"io1\"}}}");
+        refused(rootDryRun(byType, Map.of("VolumeType", "io1", "Iops", "3000", "VolumeSize", "100"))
+                .post("/").then(), "ec2:RunInstances");
+        rootDryRun(byType, Map.of("VolumeType", "gp3"))
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+    }
+
+    /**
      * A user allowed to launch, the volumes it makes only under {@code condition}, the launch's other resources and
      * the snapshots it reads freely.
      */
@@ -2037,6 +2225,47 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .formParam("Filter.1.Name", "resource-id").formParam("Filter.1.Value.1", other).post("/").then()
                 .statusCode(200).body(not(containsString("<key>team</key>")));
         ec2Tags(user, "CreateTags", other).statusCode(200);
+    }
+
+    /**
+     * CreateTags and DeleteTags check each volume their {@code ResourceId} list names on the volume's ARN, its
+     * {@code vol-} prefix taken from botocore, where they checked it on {@code *}: a deny on one volume holds against a
+     * grant on {@code *} before any member of the batch is tagged, a grant on one volume does not reach another, and
+     * CreateTags is checked on the volume's own keys, its type among them.
+     */
+    @Test
+    void aVolumeIsTaggedOnItsArn() {
+        String volume = adminVolume("gp3");
+        String other = adminVolume("gp2");
+        String arn = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":volume/" + volume;
+
+        User user = user("res-vol-tags");
+        user.policy(allowOn("ec2:CreateTags", "*") + "," + denyOn("ec2:CreateTags", arn));
+        refused(ec2Tags(user, "CreateTags", other, volume), "ec2:CreateTags");
+        admin("ec2").formParam("Action", "DescribeTags").formParam("Version", "2016-11-15")
+                .formParam("Filter.1.Name", "resource-id").formParam("Filter.1.Value.1", other).post("/").then()
+                .statusCode(200).body(not(containsString("<key>team</key>")));
+        ec2Tags(user, "CreateTags", other).statusCode(200);
+
+        user.policy(allowOn("ec2:CreateTags", arn) + "," + allowOn("ec2:DeleteTags", arn));
+        ec2Tags(user, "CreateTags", volume).statusCode(200);
+        ec2Tags(user, "DeleteTags", volume).statusCode(200);
+        refused(ec2Tags(user, "DeleteTags", other), "ec2:DeleteTags");
+
+        User byType = user("res-vol-tag-type");
+        byType.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:CreateTags\",\"Resource\":\"arn:aws:ec2:*:*:volume/*\","
+                + "\"Condition\":{\"StringEquals\":{\"ec2:VolumeType\":\"gp3\"}}}");
+        ec2Tags(byType, "CreateTags", volume).statusCode(200);
+        refused(ec2Tags(byType, "CreateTags", other), "ec2:CreateTags");
+    }
+
+    private String adminVolume(String type) {
+        String id = admin("ec2").formParam("Action", "CreateVolume").formParam("Version", "2016-11-15")
+                .formParam("AvailabilityZone", REGION + "a").formParam("Size", "8").formParam("VolumeType", type)
+                .post("/").then().statusCode(200).extract().path("CreateVolumeResponse.volumeId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteVolume").formParam("Version", "2016-11-15")
+                .formParam("VolumeId", id).post("/").then().statusCode(200));
+        return id;
     }
 
     private String vpcEndpoint(String vpc) {
@@ -3611,14 +3840,9 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /** An assignment of the permission set to a group, in the account. */
-    /**
-     * An IAM Identity Center permission set provisioned to all the accounts it is provisioned to, with no
-     * {@code TargetId} or a null one, is checked on its instance and itself: nothing botocore or the Service Reference
-     * says names those accounts, so a grant on the instance and the permission set lets it through and a deny on one of
-     * its accounts does not apply. One provisioned to an account is checked on that account too.
-     */
+    /** Bulk provisioning checks the instance, permission set and each account whose provisioning it changes. */
     @Test
-    void aPermissionSetProvisionedToAllItsAccountsIsCheckedOnItsInstanceAndItself() {
+    void aPermissionSetProvisionedToAllItsAccountsIsCheckedOnEachOfThem() {
         String instance = ssoInstance();
         String permissionSet = permissionSet(instance);
         for (String account : List.of("111111111111", "222222222222")) {
@@ -3634,18 +3858,25 @@ class IamRequestResourceEnforcementIntegrationTest {
 
         User user = user("res-sso-provision");
         user.policy(allowOn("sso:ProvisionPermissionSet", instance) + ","
-                + allowOn("sso:ProvisionPermissionSet", permissionSet));
-        ssoAdmin(user, "ProvisionPermissionSet", all).statusCode(200);
-        ssoAdmin(user, "ProvisionPermissionSet", provision + "\"TargetType\":\"ALL_PROVISIONED_ACCOUNTS\","
-                + "\"TargetId\":null}").statusCode(200);
-        refusedJson(ssoAdmin(user, "ProvisionPermissionSet", one), "sso:ProvisionPermissionSet");
-        user.policy(allowOn("sso:ProvisionPermissionSet", "*") + ",{\"Effect\":\"Deny\","
-                + "\"Action\":\"sso:ProvisionPermissionSet\",\"Resource\":\"arn:aws:sso:::account/222222222222\"}");
-        ssoAdmin(user, "ProvisionPermissionSet", all).statusCode(200);
-        user.policy(allowOn("sso:ProvisionPermissionSet", instance) + ","
                 + allowOn("sso:ProvisionPermissionSet", permissionSet) + ","
                 + allowOn("sso:ProvisionPermissionSet", "arn:aws:sso:::account/111111111111"));
         ssoAdmin(user, "ProvisionPermissionSet", one).statusCode(200);
+        refusedJson(ssoAdmin(user, "ProvisionPermissionSet", all), "sso:ProvisionPermissionSet");
+        user.policy(allowOn("sso:ProvisionPermissionSet", "*") + ",{\"Effect\":\"Deny\","
+                + "\"Action\":\"sso:ProvisionPermissionSet\",\"Resource\":\"arn:aws:sso:::account/222222222222\"}");
+        refusedJson(ssoAdmin(user, "ProvisionPermissionSet", all), "sso:ProvisionPermissionSet");
+        ssoAdmin(user, "ProvisionPermissionSet", one).statusCode(200);
+        // A grant on both accounts covers it, a null TargetId naming no account of its own.
+        user.policy(allowOn("sso:ProvisionPermissionSet", instance) + ","
+                + allowOn("sso:ProvisionPermissionSet", permissionSet) + ","
+                + allowOn("sso:ProvisionPermissionSet", "arn:aws:sso:::account/111111111111") + ","
+                + allowOn("sso:ProvisionPermissionSet", "arn:aws:sso:::account/222222222222"));
+        ssoAdmin(user, "ProvisionPermissionSet", provision + "\"TargetType\":\"ALL_PROVISIONED_ACCOUNTS\","
+                + "\"TargetId\":null}").statusCode(200);
+        String third = assignment(instance, permissionSet, "333333333333");
+        adminJson("sso", "SWBExternalService.CreateAccountAssignment").body(third).post("/").then().statusCode(200);
+        cleanup.register(() -> adminJson("sso", "SWBExternalService.DeleteAccountAssignment").body(third).post("/"));
+        refusedJson(ssoAdmin(user, "ProvisionPermissionSet", all), "sso:ProvisionPermissionSet");
     }
 
     /**

@@ -1,0 +1,3 @@
+# Service-linked role rows for a service of an operator's own, as FLOCI_SERVICES_IAM_SERVICE_LINKED_ROLES_FILE adds them.
+# Columns: principal, role name, suffix support, source, policies.
+example.internal	AWSServiceRoleForExampleInternalService	refused	local	/aws-service-role/AmazonSESServiceRolePolicy

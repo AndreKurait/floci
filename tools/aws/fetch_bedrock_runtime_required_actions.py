@@ -263,6 +263,11 @@ def operations(reference: dict) -> list[str]:
     return sorted(found)
 
 
+def specified_operations(reference: dict) -> list[str]:
+    """Compatibility name for the runtime operations whose pages identify inference targets."""
+    return runtime_operations(reference)
+
+
 def requirement(operation: str, page: str) -> list[str]:
     """The operation's sentence saying the action it requires permission for, and the sentences after it in its
     paragraph."""
