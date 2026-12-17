@@ -6,6 +6,7 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -30,6 +31,11 @@ class SecretsManagerJsonHandlerTest {
 
     private SecretsManagerService service;
     private SecretsManagerJsonHandler handler;
+
+    @AfterEach
+    void shutdownRotationExecutor() {
+        service.shutdown();
+    }
 
     @BeforeEach
     void setUp() {
@@ -1982,5 +1988,20 @@ class SecretsManagerJsonHandlerTest {
 
         assertThat(listed.get("SecretList").size(), is(1));
         assertThat(listed.get("SecretList").get(0).get("Name").asString(), is("database"));
+    }
+
+    @Test
+    void describeSecretReportsWhenTheSecretWasLastRead() {
+        ObjectNode createReq = MAPPER.createObjectNode();
+        createReq.put("Name", "read-secret");
+        createReq.put("SecretString", "value");
+        handler.handle("CreateSecret", createReq, REGION);
+        ObjectNode secretId = MAPPER.createObjectNode();
+        secretId.put("SecretId", "read-secret");
+        handler.handle("GetSecretValue", secretId, REGION);
+
+        ObjectNode body = (ObjectNode) handler.handle("DescribeSecret", secretId, REGION).getEntity();
+
+        assertThat(body.has("LastAccessedDate"), is(true));
     }
 }

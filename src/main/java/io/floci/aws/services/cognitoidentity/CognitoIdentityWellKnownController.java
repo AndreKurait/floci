@@ -44,14 +44,23 @@ public class CognitoIdentityWellKnownController {
     private final CognitoIdentityService cognitoIdentityService;
     private final RegionResolver regionResolver;
     private final EmulatorConfig config;
+    private final CognitoIdentityTokens tokens;
+
+    public CognitoIdentityWellKnownController(CognitoIdentityService cognitoIdentityService,
+                                              RegionResolver regionResolver,
+                                              EmulatorConfig config) {
+        this(cognitoIdentityService, regionResolver, config, null);
+    }
 
     @Inject
     public CognitoIdentityWellKnownController(CognitoIdentityService cognitoIdentityService,
                                               RegionResolver regionResolver,
-                                              EmulatorConfig config) {
+                                              EmulatorConfig config,
+                                              CognitoIdentityTokens tokens) {
         this.cognitoIdentityService = cognitoIdentityService;
         this.regionResolver = regionResolver;
         this.config = config;
+        this.tokens = tokens;
     }
 
     @GET
@@ -72,7 +81,11 @@ public class CognitoIdentityWellKnownController {
     @Path("/jwks_uri")
     public Response keys() {
         List<Map<String, Object>> keys = new ArrayList<>();
-        for (SigningKeyView key : cognitoIdentityService.listSigningKeys()) {
+        List<SigningKeyView> signingKeys = new ArrayList<>(cognitoIdentityService.listSigningKeys());
+        if (tokens != null) {
+            signingKeys.addAll(tokens.listSigningKeys());
+        }
+        for (SigningKeyView key : signingKeys) {
             Map<String, Object> jwk = new LinkedHashMap<>();
             jwk.put("kty", "RSA");
             jwk.put("use", "sig");

@@ -1,5 +1,19 @@
 # KMS
 
+## CloudFormation keys
+
+`AWS::KMS::Key` honors `KeySpec`, `KeyUsage`, `KeyPolicy`, `MultiRegion`,
+`Origin`, `Description`, `Enabled`, `EnableKeyRotation`, and `Tags`. Key policies
+resolve CloudFormation intrinsic functions. Updates preserve key identity and
+cryptographic material. Changes to immutable `KeySpec`, `KeyUsage`, `Origin`, or
+`MultiRegion` fail before mutable properties are applied. Omitting the key spec
+and usage creates a symmetric encryption key. Dropping a previously declared
+`KeyPolicy` restores the account default; a policy the template never declared
+stays unchanged. A retained `floci:override-id` must equal the key's ID and any
+other `floci:` reserved tag is rejected before the update changes the key.
+Failed updates restore the prior key settings and stack-owned tags, preserving
+tags added outside the stack.
+
 **Protocol:** JSON 1.1 (`X-Amz-Target: TrentService.*`)
 **Endpoint:** `POST http://localhost:4566/`
 
@@ -247,7 +261,7 @@ there.
 
 ## Grant Support Scope
 
-Grant lifecycle operations (`CreateGrant`, `ListGrants`, `ListRetirableGrants`, `RevokeGrant`, `RetireGrant`) are supported. With IAM enforcement on (see [IAM Enforcement](#iam-enforcement)), a grant is evaluated as the [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/grants.html) says: "When you create a grant for a KMS key, the grant allows the grantee principal to call the specified grant operations on the KMS key provided that all conditions specified in the grant are met." A grant naming a user or a role allows it, and that role's sessions, the operations the grant names on its key with no permission of their own, from another account too. A grant naming an account leaves the decision to that account's IAM policies. An explicit `Deny` in the key policy or in the caller's own policies still refuses the request. An encryption context constraint is met as the [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/create-grant-overview.html) says: `EncryptionContextEquals` by exactly the encryption context the request carries, `EncryptionContextSubset` by one including its pairs, keys and values compared case-sensitively. It is ignored for an operation whose request carries no encryption context, such as `DescribeKey`. A `SourceArn` constraint is checked only on a request a service makes. A `CreateGrant` a grant allows may give only that grant's operations, under constraints as strict as its own or stricter. The [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/grant-delete.html) says "Principals specified in the grant can retire a grant without the kms:RetireGrant permission", so a grant's retiring principal, and its grantee where the grant includes `RetireGrant`, retire it with no permission of their own. "The kms:RetireGrant permission is not effective in a key policy or resource control policy", so a key policy does not decide `RetireGrant`, and the caller's own policies do. Both rules are vendored in `src/main/resources/aws/resource-policy-requirements.json`. `CreateGrant` refuses a `GranteePrincipal` or `RetiringPrincipal` the pattern of botocore's `PrincipalIdType` (`^[\w+=,.@:/-]+$`) does not match, such as `*`, with `ValidationException` "Member must satisfy regular expression pattern", the pattern read from `kms-request-shapes.json`.
+Grant lifecycle operations (`CreateGrant`, `ListGrants`, `ListRetirableGrants`, `RevokeGrant`, `RetireGrant`) are supported. With IAM enforcement on (see [IAM Enforcement](#iam-enforcement)), a grant is evaluated as the [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/grants.html) says: "When you create a grant for a KMS key, the grant allows the grantee principal to call the specified grant operations on the KMS key provided that all conditions specified in the grant are met." A grant naming a user or a role allows it, and that role's sessions, the operations the grant names on its key with no permission of their own, from another account too. A grant naming an account leaves the decision to that account's IAM policies. An explicit `Deny` in the key policy or in the caller's own policies still refuses the request. Cryptographic grant constraints match encryption-context keys without regard to case; values remain case-sensitive and literal. Ciphertext encryption-context authentication remains case-sensitive for both keys and values. A constraint is ignored for an operation whose request carries no encryption context, such as `DescribeKey`. A `SourceArn` constraint is checked only on a request a service makes. A `CreateGrant` a grant allows may give only that grant's operations, under constraints as strict as its own or stricter. The [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/grant-delete.html) says "Principals specified in the grant can retire a grant without the kms:RetireGrant permission", so a grant's retiring principal, and its grantee where the grant includes `RetireGrant`, retire it with no permission of their own. "The kms:RetireGrant permission is not effective in a key policy or resource control policy", so a key policy does not decide `RetireGrant`, and the caller's own policies do. Both rules are vendored in `src/main/resources/aws/resource-policy-requirements.json`. `CreateGrant` refuses a `GranteePrincipal` or `RetiringPrincipal` the pattern of botocore's `PrincipalIdType` (`^[\w+=,.@:/-]+$`) does not match, such as `*`, with `ValidationException` "Member must satisfy regular expression pattern", the pattern read from `kms-request-shapes.json`.
 
 ## Key identifiers
 
@@ -279,7 +293,8 @@ Every member botocore's model gives an operation as a boolean (`DryRun`, `MultiR
 
 ## IAM Enforcement
 
-With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, a KMS request is checked as AWS checks it, read from the generated tables like other services' requests. An operation that names a key is evaluated against that key's ARN. A `KeyId` given as a key id, an alias name, an alias ARN or a key ARN resolves to the key it names, whatever the key's state, so a policy scoped to one key ARN allows that key and no other, and a `Deny` scoped to one fires for that key. A request reads an alias once, so the operation acts on the key the check found the alias pointing at, even when another request moves the alias with `UpdateAlias` between the two. An `UpdateAlias` or `DeleteAlias` that finds its alias moved or deleted since its check answers `NotFoundException`, one of the errors the [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/accessing-kms.html#programming-eventual-consistency) says a change not yet visible throughout AWS KMS can cause, rather than take the alias off a key it was not checked on. Work that is no request a client sent, such as a Step Functions execution, reads an alias as it stands each time. The check and the operation read an identifier the same way (see [Key identifiers](#key-identifiers)), so a key ARN with more path before the key's ID names no key to either and cannot reach a key a `Deny` covers. A key KMS holds none of is checked on its id in the request's partition. A `Decrypt` that names no `KeyId` is evaluated against the key that encrypted its `CiphertextBlob`, as the [API reference](https://docs.aws.amazon.com/kms/latest/APIReference/API_Decrypt.html) says KMS reads it from the ciphertext's metadata. A request whose ciphertext names no key KMS holds is checked on `*`.
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, a KMS request is checked as AWS checks it, read from the generated tables like other services' requests. An operation that names a key is evaluated against that key's ARN. A `KeyId` given as a key id, an alias name, an alias ARN or a key ARN resolves to the key it names, whatever the key's state, so a policy scoped to one key ARN allows that key and no other, and a `Deny` scoped to one fires for that key. A request reads an alias once, so the operation acts on the key the check found the alias pointing at, even when another request moves the alias with `UpdateAlias` between the two. An `UpdateAlias` or `DeleteAlias` that finds its alias moved or deleted since its check answers `NotFoundException`, one of the errors the [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/accessing-kms.html#programming-eventual-consistency) says a change not yet visible throughout AWS KMS can cause, rather than take the alias off a key it was not checked on. Work that is no request a client sent, such as a Step Functions execution, reads an alias as it stands each time. The check and the operation read an identifier the same way (see [Key identifiers](#key-identifiers)), so a key ARN with more path before the key's ID names no key to either and cannot reach a key a `Deny` covers. A key KMS holds none of is checked on its id in the request's partition. A `Decrypt` that names no `KeyId` is evaluated against the key that encrypted its `CiphertextBlob`, as the [API reference](https://docs.aws.amazon.com/kms/latest/APIReference/API_Decrypt.html) says KMS reads it from the ciphertext's metadata. A request whose ciphertext names no key KMS holds is checked on `*`. A ciphertext owned by another account is evaluated against its owning key ARN and requires that account's grant.
+
 
 Where an operation acts on several resources, the developer guide's [permissions table](https://docs.aws.amazon.com/kms/latest/developerguide/kms-api-permissions-reference.html) says which:
 
@@ -310,6 +325,7 @@ The same check applies when another service asks KMS, as the caller, to use a ke
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_KMS_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_KMS_LISTED_GRANTEE_SERVICE_PRINCIPALS` | unset | Comma-separated `<account-id>=<service principal>` entries. `ListGrants` and `ListRetirableGrants` list a grant's `GranteePrincipal` or `RetiringPrincipal` that is an IAM or STS principal of that account as that service principal, as KMS lists an AWS service's grantees ("if the grantee principal is an AWS service, the `GranteePrincipal` field contains an AWS service principal", GrantListEntry). The grant keeps the principal it was created with; the `GranteePrincipal` and `RetiringPrincipal` filters and authorization use it. |
 
 ## Examples
 
@@ -348,3 +364,15 @@ aws kms generate-data-key \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
 `CreateKey` also accepts a reserved creation-time tag key, `floci:override-id`, when tests need a deterministic `KeyId`. Floci uses the tag value as the created key id, strips the reserved tag from stored resource tags, and rejects attempts to add `floci:*` tags later via `TagResource`.
+
+### Managed-key grant compatibility flag
+
+`FLOCI_SERVICES_KMS_BLOCK_AWS_MANAGED_KEY_GRANTS` defaults to `true`, preserving the refusal of direct
+`CreateGrant` on AWS-managed keys. Set it to `false` only when a local client needs an explicit emulator-only
+exception. Normal KMS clients can then create grants on their own managed keys, including `DryRun` requests.
+IAM authorization, explicit denials, grant validation, account and Region isolation, and other managed-key
+administration restrictions still apply. Customer-managed keys are unaffected.
+
+This flag does not change alias creation rules or infer AWS service identity. On AWS, use a customer-managed
+key and its key policy; AWS does not provide this exception. The flag is deployment configuration, not a KMS
+request parameter.
