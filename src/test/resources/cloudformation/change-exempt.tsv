@@ -208,6 +208,8 @@ AWS::ServiceDiscovery::Service	update not yet on the engine's changes (#6606)
 AWS::Signer::SigningProfile	update not yet on the engine's changes (#6606)
 AWS::StepFunctions::Activity	compares the native activity name; reconciles tags in place or creates a replacement with cleanup
 AWS::StepFunctions::StateMachine	update not yet on the engine's changes (#6606)
+AWS::StepFunctions::StateMachineAlias	compares the alias name; updates description and routing in place or creates a replacement with cleanup
+AWS::StepFunctions::StateMachineVersion	publishes a version; every property is create-only, so a change publishes a new version and displaces the old one with cleanup
 AWS::Transfer::Server	update not yet on the engine's changes (#6606)
 AWS::Transfer::User	update not yet on the engine's changes (#6606)
 AWS::WAFv2::IPSet	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
