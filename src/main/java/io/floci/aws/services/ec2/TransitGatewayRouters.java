@@ -550,8 +550,8 @@ public class TransitGatewayRouters extends VpcRouters {
                 boolean narrower = via.keySet().stream().map(Cidr4::parse).flatMap(Optional::stream)
                         .anyMatch(other -> !other.equals(route.getKey()) && !other.equals(block)
                                 && route.getKey().contains(other) && other.contains(block));
-                if (!narrower) {
-                    via.putIfAbsent(block.toString(), route.getValue());
+                if (!narrower && !via.containsKey(block.toString())) {
+                    via.put(block.toString(), route.getValue());
                 }
             }
             tables.put(routeTableId, via);
