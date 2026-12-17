@@ -112,6 +112,7 @@ AWS::EC2::Subnet	provisioner
 AWS::EC2::SubnetNetworkAclAssociation	unchecked:not read yet
 AWS::EC2::SubnetRouteTableAssociation	provisioner
 AWS::EC2::VPC	provisioner
+AWS::EC2::VPCCidrBlock	provisioner
 AWS::EC2::VPCDHCPOptionsAssociation	provisioner
 AWS::EC2::VPCEndpoint	inline:Provision deletes the previous endpoint after creating its replacement.
 AWS::EC2::VPCEndpointService	own:Every property updates in place, so no resource is displaced.
