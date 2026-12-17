@@ -103,7 +103,7 @@ class FlociDuckManagerTest {
     }
 
     @Test
-    void containerUsesInitSoSigtermReachesTheServer() {
+    void containerUsesInitAndKeepsTheBackendPortOnLoopback() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().duck().url()).thenReturn(Optional.empty());
         when(config.services().duck().defaultImage()).thenReturn("duck-test-image");
@@ -124,6 +124,8 @@ class FlociDuckManagerTest {
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycle).createAndStart(spec.capture());
         assertTrue(spec.getValue().init());
+        assertEquals(0, spec.getValue().portBindings().get(3000));
+        assertEquals(List.of(3000), spec.getValue().loopbackPortBindings());
     }
 
     @Test

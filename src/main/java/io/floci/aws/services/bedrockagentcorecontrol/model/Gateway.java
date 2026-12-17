@@ -28,7 +28,7 @@ public class Gateway {
     private Instant createdAt;
     private Instant updatedAt;
     private String accountId;
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
     private List<GatewayTarget> targets = new ArrayList<>();
 
     public String getGatewayId() {

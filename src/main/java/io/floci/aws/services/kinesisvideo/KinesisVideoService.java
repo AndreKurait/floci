@@ -6,6 +6,7 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kinesisvideo.model.KinesisVideoStream;
+import io.floci.aws.services.kms.KmsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -29,7 +30,7 @@ public class KinesisVideoService implements Resettable {
     // does not say: the parts of a stream ARN, and the stream name a NextToken carries.
     private static final Pattern NAME_PATTERN = Pattern.compile("[a-zA-Z0-9_.-]{1,256}");
     private static final int DEFAULT_LIST_RESULTS = 10000;
-    private static final String DEFAULT_KMS_ALIAS = "alias/aws/kinesisvideo";
+    private static final String DEFAULT_KMS_ALIAS = KmsResourceType.ALIAS.resource("aws/kinesisvideo");
 
     private final AccountAwareStorageBackend<KinesisVideoStream> streams;
     private long lastCreationTimeMillis;
@@ -72,7 +73,7 @@ public class KinesisVideoService implements Resettable {
         long creationTimeMillis = Math.max(System.currentTimeMillis(), lastCreationTimeMillis + 1);
         lastCreationTimeMillis = creationTimeMillis;
         String arn = AwsArnUtils.Arn.of("kinesisvideo", region, accountId,
-                "stream/" + streamName + "/" + creationTimeMillis).toString();
+                KinesisVideoResourceType.STREAM.prefix() + streamName + "/" + creationTimeMillis).toString();
         String resolvedKmsKeyId = request.kmsKeyId() != null
                 ? request.kmsKeyId()
                 : AwsArnUtils.Arn.of("kms", region, accountId, DEFAULT_KMS_ALIAS).toString();
@@ -177,7 +178,7 @@ public class KinesisVideoService implements Resettable {
             return Optional.empty();
         }
         String[] resource = arn.resource().split("/", -1);
-        if (!"kinesisvideo".equals(arn.service()) || resource.length != 3 || !"stream".equals(resource[0])
+        if (!"kinesisvideo".equals(arn.service()) || resource.length != 3 || !KinesisVideoResourceType.STREAM.stem().equals(resource[0])
                 || !NAME_PATTERN.matcher(resource[1]).matches() || !resource[2].matches("[0-9]+")) {
             return Optional.empty();
         }

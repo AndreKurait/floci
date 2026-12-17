@@ -61,7 +61,7 @@ public class MskConfiguration {
     // Tags live only in the store: AWS's Configuration/DescribeConfigurationResponse shape has
     // no tags member, so they are reachable through ListTagsForResource only.
     @JsonProperty("tags")
-    private Map<String, String> tags;
+    private volatile Map<String, String> tags;
 
     // Persisted so an async path can write back to the right account partition after a reload.
     @JsonProperty("accountId")

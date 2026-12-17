@@ -17,7 +17,7 @@ public class SwfDomain {
     private String workflowExecutionRetentionPeriodInDays;
     private double creationDate;
     private Double deprecationDate;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public String getName() {
         return name;
