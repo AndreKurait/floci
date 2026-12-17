@@ -499,7 +499,7 @@ class IotDomainConfigurationServiceTest {
                 mapper.createObjectNode().put("domainConfigurationStatus", "DISABLED"), REGION);
 
         assertEquals("DISABLED", updated.getDomainConfigurationStatus());
-        assertEquals(time.now(), updated.getLastStatusChangeDate());
+        assertEquals(createdAt.plus(Duration.ofHours(1)), updated.getLastStatusChangeDate());
         assertEquals("DISABLED", service.describeDomainConfiguration("iot-domain", REGION).getDomainConfigurationStatus());
     }
 
