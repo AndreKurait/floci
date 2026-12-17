@@ -71,6 +71,8 @@ public final class ServiceLinkedRoles {
     private static final String RESOURCE_NAME = "iam/service-linked-roles.tsv";
     /** The policies column of a row with none. */
     private static final String NO_POLICIES = "-";
+    /** The source of every row an operator's file adds ({@link #extendFrom}). */
+    static final String OPERATOR_SOURCE = "operator";
     private static final Map<String, Entry> BY_PRINCIPAL = load();
     /** The rows an operator's file adds ({@link #extendFrom}); empty unless one is configured. */
     private static volatile Map<String, Entry> operatorRows = Map.of();
@@ -192,7 +194,7 @@ public final class ServiceLinkedRoles {
     /**
      * Adds the rows of an operator's table to the built-in one, for a service the built-in table does not cover
      * (a service of the operator's own, whose principal AWS does not publish). The file has the built-in table's
-     * five tab-separated columns, with the same comment and blank-line rules. A row may not name a principal
+     * five tab-separated columns, with the same comment and blank-line rules, and gives every row the source {@code operator}. A row may not name a principal
      * the built-in table already covers, nor repeat one of the file's own, and a role name must begin with
      * {@code AWSServiceRoleFor}; a file that breaks any of these fails the start rather than being half applied.
      * Calling this again replaces the operator's rows, so the result depends on the file alone.
@@ -217,7 +219,11 @@ public final class ServiceLinkedRoles {
                         + entry.roleName() + ", which does not begin with " + ROLE_NAME_PREFIX);
             }
         }
-        operatorRows = Collections.unmodifiableMap(rows);
+        // Whatever the file says in the source column, a row an operator supplied is the operator's.
+        Map<String, Entry> stamped = new LinkedHashMap<>();
+        rows.forEach((principal, entry) -> stamped.put(principal, new Entry(entry.principal(), entry.roleName(),
+                entry.customSuffix(), OPERATOR_SOURCE, entry.policies())));
+        operatorRows = Collections.unmodifiableMap(stamped);
     }
 
     /** The principals of the rows an operator's file added, in the file's order. */

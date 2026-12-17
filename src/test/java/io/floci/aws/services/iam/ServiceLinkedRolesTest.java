@@ -261,6 +261,8 @@ class ServiceLinkedRolesTest {
         assertEquals(ServiceLinkedRoles.CustomSuffixSupport.REFUSED,
                 ServiceLinkedRoles.customSuffixSupport("example.internal"));
         assertEquals(1, ServiceLinkedRoles.operatorRows().size());
+        assertEquals("operator", ServiceLinkedRoles.find("example.internal").orElseThrow().source(),
+                "whatever the file's source column says, the row is the operator's");
     }
 
     @Test
