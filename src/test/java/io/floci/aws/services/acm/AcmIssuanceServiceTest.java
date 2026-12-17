@@ -10,6 +10,7 @@ import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.acm.model.ResourceRecord;
 import io.floci.aws.services.acm.model.RevocationReason;
 import io.floci.aws.services.acm.model.ValidationMethod;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
@@ -23,10 +24,12 @@ import java.security.Security;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -177,6 +180,34 @@ class AcmIssuanceServiceTest {
 
         assertEquals(CertificateStatus.REVOKED, repaired.getStatus());
         assertEquals("SUCCESS", repaired.getDomainValidationOptions().get(0).validationStatus());
+    }
+
+    /** The tags of a certificate are an authorization input: a store that refuses the write leaves the tags. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfACertificate(@TempDir Path dir) {
+        AtomicBoolean refuse = new AtomicBoolean();
+        StorageBackend<String, Certificate> store = new InMemoryStorage<>() {
+            @Override
+            public synchronized void put(String key, Certificate value) {
+                if (refuse.get()) {
+                    throw new IllegalStateException("the certificate store refused the write");
+                }
+                super.put(key, value);
+            }
+        };
+        AcmService service = newService(dir, store, 3600);
+        String arn = service.requestCertificate("example.com", List.of("www.example.com"), ValidationMethod.DNS,
+                null, KeyAlgorithm.RSA_2048, null, null, Map.of("owner", "platform", "env", "prod"), REGION).getArn();
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        assertEquals(tags, service.storedTags(arn));
+        refuse.set(true);
+
+        assertThrows(IllegalStateException.class,
+                () -> service.addTagsToCertificate(arn, Map.of("env", "dev", "extra", "x"), REGION));
+        assertEquals(tags, service.storedTags(arn));
+        assertThrows(IllegalStateException.class, () -> service.removeTagsFromCertificate(arn,
+                List.of(Map.of("Key", "owner"), Map.of("Key", "env")), REGION));
+        assertEquals(tags, service.storedTags(arn));
     }
 
     @Test
