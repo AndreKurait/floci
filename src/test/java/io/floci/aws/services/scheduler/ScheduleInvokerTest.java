@@ -857,6 +857,25 @@ class ScheduleInvokerTest {
     }
 
     @Test
+    void legacyConstructorAppliesEcsOverridesThroughTheConfiguredParser() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.baseUrl()).thenReturn("http://localhost:4566");
+        invoker = new ScheduleInvoker(sqsService, sqsJson, lambdaService, snsService, eventBridgeService, ecsService,
+                stepFunctionsService, redshiftDataService, JacksonConfig.jsonMapper(), config,
+                new RegionResolver("us-east-1", "000000000000"), mock(ServiceRegistry.class));
+        Target target = ecsTarget();
+        target.setInput("{\"cpu\":\"256\",\"containerOverrides\":[{\"name\":\"app\",\"command\":[\"echo\"]}]}");
+
+        invoke(target, "us-east-1");
+
+        RunTaskRequest request = deliveredRunTask("us-east-1");
+        assertEquals("256", request.getOverrides().getCpu());
+        assertEquals("app", request.getOverrides().getContainerOverrides().get(0).getName());
+        assertEquals(List.of("echo"), request.getOverrides().getContainerOverrides().get(0).getCommand());
+        assertEquals("chronos-schedule/test-schedule", request.getStartedBy());
+    }
+
+    @Test
     void ecsSchedulerTargetIsRefusedWhenTheExecutionRoleMayNotRunTheTask() {
         Target target = ecsTarget();
         when(executionRole.refusal(any(), eq("ecs:RunTask"), any(), eq("us-east-1")))
