@@ -23,7 +23,7 @@ public class BatchJobDefinition {
     private BatchRetryStrategy retryStrategy;
     private BatchTimeout timeout;
     private List<String> platformCapabilities = List.of();
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
     private long createdAt;
     private String region;
     private String accountId;
