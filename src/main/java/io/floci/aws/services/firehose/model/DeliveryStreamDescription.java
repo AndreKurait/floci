@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -491,8 +492,7 @@ public class DeliveryStreamDescription {
         /** Extracts bucket name from ARN: arn:aws:s3:::my-bucket → my-bucket */
         public String bucketName() {
             if (bucketArn == null) return null;
-            int last = bucketArn.lastIndexOf(':');
-            return last >= 0 ? bucketArn.substring(last + 1) : bucketArn;
+            return AwsArnUtils.afterLastColon(bucketArn);
         }
     }
 
