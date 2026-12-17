@@ -22,6 +22,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.Utf8;
 import io.floci.aws.core.common.XmlBuilder;
@@ -426,6 +427,13 @@ public class S3Service implements Resettable, ResourceProvider {
     private final IamPolicyEvaluator policyEvaluator;
     private final Clock clock;
     private final long restoreCompletionDelaySeconds;
+    /**
+     * Decides S3's own deliveries of object events to SQS queues and Lambda functions against the target's resource
+     * policy. Absent in the package-private test constructors, where every delivery is allowed, as with IAM
+     * enforcement off.
+     */
+    @Inject
+    Instance<ServiceCallAuthorizer> serviceCallAuthorizers;
 
     @Inject
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -8573,11 +8581,16 @@ public class S3Service implements Resettable, ResourceProvider {
         String requestId = UUID.randomUUID().toString();
         ObjectNode event = buildS3Event(bucketName, key, eventName, obj, region,
                 bucket.isVersioningEnabled(), sequencer, eventTime, requestId);
+        // The bucket a destination's resource policy must name: aws:SourceArn and aws:SourceAccount.
+        String sourceArn = AwsArnUtils.Arn.global(bucketPartition(bucketName), "s3", "", bucketName).toString();
+        String sourceAccount = resolveBucketEntry(bucketName)
+                .map(AccountAwareStorageBackend.OwnedEntry::account).orElseGet(this::ownerId);
 
         for (QueueNotification qn : config.getQueueConfigurations()) {
             if (qn.events().stream().anyMatch(p -> matchesEvent(p, eventName)) && qn.matchesKey(key)) {
                 try {
                     String eventJson = notificationEventJson(event, qn.id());
+                    requireServiceDelivery("sqs:SendMessage", qn.queueArn(), sourceArn, sourceAccount);
                     sqsService.sendMessage(sqsUrlFromArn(qn.queueArn()), eventJson, null,
                             extractRegionFromArn(qn.queueArn()));
                     LOG.debugv("Fired S3 event {0} to SQS {1}", eventName, qn.queueArn());
@@ -8591,6 +8604,7 @@ public class S3Service implements Resettable, ResourceProvider {
             if (tn.events().stream().anyMatch(p -> matchesEvent(p, eventName)) && tn.matchesKey(key)) {
                 try {
                     String eventJson = notificationEventJson(event, tn.id());
+                    requireServiceDelivery("sns:Publish", tn.topicArn(), sourceArn, sourceAccount);
                     snsService.publish(tn.topicArn(), null, eventJson, "Amazon S3 Notification",
                             extractRegionFromArn(tn.topicArn()));
                     LOG.debugv("Fired S3 event {0} to SNS {1}", eventName, tn.topicArn());
@@ -8611,6 +8625,7 @@ public class S3Service implements Resettable, ResourceProvider {
                                     "Invalid Lambda function ARN: " + ln.functionArn(), 400);
                         }
                         String eventJson = notificationEventJson(event, ln.id());
+                        requireServiceDelivery("lambda:InvokeFunction", ln.functionArn(), sourceArn, sourceAccount);
                         invokeLambda(lambdaRegion, ln.functionArn(), eventJson.getBytes(StandardCharsets.UTF_8));
                         LOG.debugv("Fired S3 event {0} to Lambda {1}", eventName, ln.functionArn());
                     } catch (Exception e) {
@@ -8749,6 +8764,28 @@ public class S3Service implements Resettable, ResourceProvider {
             return lambdaServiceProvider.get();
         }
         return null;
+    }
+
+    /**
+     * Refuses an object-event delivery the destination's resource policy does not allow S3 to make, as on AWS: the
+     * topic policy must allow {@code s3.amazonaws.com} sns:Publish, the queue policy sqs:SendMessage, the function
+     * policy lambda:InvokeFunction, for this bucket ({@code aws:SourceArn}) and its owner ({@code aws:SourceAccount}).
+     * Under IAM enforcement a delivery with no authorizer to ask is refused, never made unchecked.
+     */
+    private void requireServiceDelivery(String action, String targetArn, String sourceArn, String sourceAccount) {
+        if (serviceCallAuthorizers == null || !serviceCallAuthorizers.isResolvable()) {
+            if (enforceIam) {
+                LOG.errorv("IAM enforcement is on but no service-call authorizer is available: refusing S3 {0} on {1}",
+                        action, targetArn);
+                throw new AwsException("AccessDenied", "The destination's resource policy does not allow S3 " + action,
+                        403);
+            }
+            return;
+        }
+        if (serviceCallAuthorizers.get().authorize("s3", action, targetArn, sourceArn, sourceAccount)
+                != IamPolicyEvaluator.Decision.ALLOW) {
+            throw new AwsException("AccessDenied", "The destination's resource policy does not allow S3 " + action, 403);
+        }
     }
 
     private void invokeLambda(String region, String functionName, byte[] payload) {

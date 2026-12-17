@@ -5,6 +5,8 @@ import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -23,6 +25,7 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import io.floci.core.storage.HybridStorage;
 import io.floci.core.storage.InMemoryStorage;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -64,7 +67,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class S3ServiceTest {
@@ -996,6 +1001,38 @@ class S3ServiceTest {
                 lambdaInvoker.functionName);
         assertEquals(InvocationType.Event, lambdaInvoker.type);
         assertNotNull(lambdaInvoker.payload);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void lambdaNotificationIsInvokedOnlyWhenTheFunctionPolicyAllowsS3(boolean allowed) {
+        RecordingLambdaInvoker lambdaInvoker = new RecordingLambdaInvoker();
+        S3Service service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), tempDir.resolve("notif-grant"),
+                false, lambdaInvoker, new RegionResolver("us-east-1", "000000000000"));
+        ServiceCallAuthorizer authorizer = mock(ServiceCallAuthorizer.class);
+        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(allowed ? Decision.ALLOW : Decision.DENY);
+        @SuppressWarnings("unchecked")
+        Instance<ServiceCallAuthorizer> authorizers = mock(Instance.class);
+        when(authorizers.isResolvable()).thenReturn(true);
+        when(authorizers.get()).thenReturn(authorizer);
+        service.serviceCallAuthorizers = authorizers;
+        service.createBucket("test-bucket", "ap-northeast-1");
+        service.putBucketNotificationConfiguration("test-bucket", lambdaNotificationConfig("uploads/", ".json"), true);
+
+        service.putObject("test-bucket", "uploads/test.json", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8),
+                "application/json", null);
+
+        verify(authorizer).authorize("s3", "lambda:InvokeFunction",
+                "arn:aws:lambda:ap-northeast-1:000000000000:function:s3-notif-test",
+                "arn:aws:s3:::test-bucket", "000000000000");
+        if (allowed) {
+            assertEquals("arn:aws:lambda:ap-northeast-1:000000000000:function:s3-notif-test", lambdaInvoker.functionName);
+        } else {
+            assertNull(lambdaInvoker.functionName, "a function whose policy does not allow S3 must not be invoked");
+        }
+        assertArrayEquals("{\"ok\":true}".getBytes(StandardCharsets.UTF_8),
+                service.getObject("test-bucket", "uploads/test.json").getData(), "the write itself is never refused");
     }
 
     @Test
