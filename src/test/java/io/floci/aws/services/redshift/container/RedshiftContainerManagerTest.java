@@ -10,7 +10,6 @@ import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.StopContainerCmd;
-import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
@@ -21,6 +20,9 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
+import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.ExecInput;
 import io.floci.aws.services.redshift.model.Cluster;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -30,6 +32,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 
@@ -44,8 +47,10 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -69,17 +74,31 @@ class RedshiftContainerManagerTest {
 
     @Test
     void pauseStopsButNeverRemovesTheDataBearingContainer() {
+        // With nothing registered, pause looks the name up and stops only a container Floci created, by its ID.
+        when(lifecycleManager.flociCreatedContainerId(eq("floci-aws-redshift-" + ACCOUNT_ID + "-warehouse"), any()))
+                .thenReturn(Optional.of("cont-warehouse"));
         StopContainerCmd command = mock(StopContainerCmd.class, RETURNS_SELF);
-        when(dockerClient.stopContainerCmd("floci-aws-redshift-" + ACCOUNT_ID + "-warehouse"))
-                .thenReturn(command);
+        when(dockerClient.stopContainerCmd("cont-warehouse")).thenReturn(command);
         manager.pause(ACCOUNT_ID, "warehouse");
         verify(command).withTimeout(30);
         verify(command).exec();
+        verify(dockerClient, never()).stopContainerCmd("floci-aws-redshift-" + ACCOUNT_ID + "-warehouse");
         verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), eq(true));
     }
 
     @Test
+    void pauseNeverStopsAContainerFlociDidNotCreate() {
+        when(lifecycleManager.flociCreatedContainerId(eq("floci-aws-redshift-" + ACCOUNT_ID + "-warehouse"), any()))
+                .thenThrow(new IllegalStateException("name held by a container Floci did not create"));
+
+        assertThrows(IllegalStateException.class, () -> manager.pause(ACCOUNT_ID, "warehouse"));
+
+        verify(dockerClient, never()).stopContainerCmd(anyString());
+    }
+
+    @Test
     void pausePropagatesDockerFailure() {
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.of("cont-warehouse"));
         StopContainerCmd command = mock(StopContainerCmd.class, RETURNS_SELF);
         when(dockerClient.stopContainerCmd(anyString())).thenReturn(command);
         doThrow(new IllegalStateException("daemon unavailable")).when(command).exec();
@@ -88,16 +107,15 @@ class RedshiftContainerManagerTest {
 
     @Test
     void resumeNeverReplacesAMissingContainerWithAnEmptyDatabase() {
-        when(lifecycleManager.findByName(anyString())).thenReturn(Optional.empty());
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.empty());
         assertThrows(AwsException.class, () -> manager.resume(ACCOUNT_ID, "warehouse", "admin", "dev"));
         verify(lifecycleManager, never()).createAndStartEphemeral(any());
     }
 
     @Test
     void resumeAdoptsTheSameContainerAndRefreshesItsBackendEndpoint() {
-        Container existing = mock(Container.class);
-        when(existing.getId()).thenReturn("original");
-        when(lifecycleManager.findByName(anyString())).thenReturn(Optional.of(existing));
+        when(lifecycleManager.flociCreatedContainerId(eq("floci-aws-redshift-" + ACCOUNT_ID + "-warehouse"), any()))
+                .thenReturn(Optional.of("original"));
         when(lifecycleManager.adopt(eq("original"), eq(List.of(5432)), any())).thenReturn(
                 new ContainerInfo("original", Map.of(5432, new EndpointInfo("new-host", 5433))));
 
@@ -114,9 +132,7 @@ class RedshiftContainerManagerTest {
     @ValueSource(strings = {"adopt", "readiness", "proxy"})
     void startupRollbackPreservesAdoptedDataAndExplicitStopStillRemovesIt(String failureStage) throws IOException {
         String name = "floci-aws-redshift-" + ACCOUNT_ID + "-survivor";
-        Container existing = mock(Container.class);
-        when(existing.getId()).thenReturn("cont-survivor");
-        when(lifecycleManager.findByName(name)).thenReturn(Optional.of(existing));
+        when(lifecycleManager.flociCreatedContainerId(eq(name), any())).thenReturn(Optional.of("cont-survivor"));
         Closeable stream = mock(Closeable.class);
         if ("adopt".equals(failureStage)) {
             when(lifecycleManager.adopt(eq("cont-survivor"), any(), any()))
@@ -214,6 +230,58 @@ class RedshiftContainerManagerTest {
 
     private static final String ACCOUNT_ID = "111111111111";
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void backendSpecPreservesUnsetLimitsAndCarriesConfiguredQuotas(boolean bounded) {
+        when(config.services().redshift().containerMemoryMb()).thenReturn(bounded ? Optional.of(512) : Optional.empty());
+        when(config.services().redshift().containerCpuUnits()).thenReturn(bounded ? Optional.of(512) : Optional.empty());
+        when(config.docker().logMaxSize()).thenReturn("10m");
+        when(config.docker().logMaxFile()).thenReturn("3");
+        ContainerBuilder realBuilder = new ContainerBuilder(config, mock(DockerHostResolver.class), null);
+        RedshiftContainerManager realManager = new RedshiftContainerManager(
+                realBuilder, lifecycleManager, logStreamer, containerDetector, config);
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
+                new ContainerInfo("cont-123", Map.of(5432, new EndpointInfo("localhost", 5432))));
+
+        realManager.start(ACCOUNT_ID, "warehouse", "admin", "pass");
+
+        ArgumentCaptor<ContainerSpec> captured = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).createAndStartEphemeral(captured.capture());
+        ContainerSpec spec = captured.getValue();
+        assertEquals(bounded ? Long.valueOf(512L * 1024 * 1024) : null, spec.memoryBytes());
+        assertEquals(bounded ? Long.valueOf(500_000_000L) : null, spec.nanoCpus());
+        assertEquals(List.of(5432), spec.loopbackPortBindings());
+        assertTrue(spec.mounts().isEmpty());
+        assertTrue(spec.binds().isEmpty());
+        assertEquals("redshift", spec.labels().get("io.floci.service"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void invalidMemoryLimitCannotStopAnExistingBackend(int limit) {
+        when(config.services().redshift().containerMemoryMb()).thenReturn(Optional.of(limit));
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> manager.start(ACCOUNT_ID, "warehouse", "admin", "pass"));
+
+        assertTrue(failure.getMessage().contains("container-memory-mb"));
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), eq(true));
+        verify(lifecycleManager, never()).createAndStartEphemeral(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void invalidCpuLimitCannotStopAnExistingBackend(int limit) {
+        when(config.services().redshift().containerCpuUnits()).thenReturn(Optional.of(limit));
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> manager.start(ACCOUNT_ID, "warehouse", "admin", "pass"));
+
+        assertTrue(failure.getMessage().contains("container-cpu-units"));
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), eq(true));
+        verify(lifecycleManager, never()).createAndStartEphemeral(any());
+    }
+
     @Test
     void takeSnapshotContainerNotFound() {
         AwsException ex = assertThrows(AwsException.class, () ->
@@ -259,6 +327,54 @@ class RedshiftContainerManagerTest {
 
         verify(specBuilder).withLabels(argThat(labels -> "redshift".equals(labels.get("io.floci.service"))
                 && "test-cluster".equals(labels.get("io.floci.resource-id"))));
+    }
+
+    /** The owner label lets a later start remove this deployment's leftover, and only that, by its ID. */
+    @Test
+    void theClusterContainerCarriesThisDeploymentsOwnerLabel() {
+        ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
+                new ContainerInfo("cont-123", Map.of(5432, new EndpointInfo("localhost", 5432))));
+
+        manager.start(ACCOUNT_ID, "test-cluster", "admin", "pass");
+
+        verify(specBuilder).withLabels(argThat(labels ->
+                ContainerStorageHelper.ownerIdentity(config).equals(labels.get("io.floci.owner"))));
+    }
+
+    @Test
+    void startRefusesANameHeldByAContainerFlociDidNotCreate() {
+        doThrow(new IllegalStateException("name held by a container Floci did not create")).when(lifecycleManager)
+                .removeIfFlociCreatedExistsStrict(eq("floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster"), eq(true), any());
+
+        assertThrows(IllegalStateException.class, () -> manager.start(ACCOUNT_ID, "test-cluster", "admin", "pass"));
+
+        verify(lifecycleManager, never()).createAndStartEphemeral(any());
+        verify(lifecycleManager, never()).removeIfExistsStrict("floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster", true);
+    }
+
+    /** With no registered or adopted container, stop removes only a container this Floci created under the name. */
+    @Test
+    void stopWithNothingRegisteredRemovesOnlyAContainerFlociCreated() {
+        manager.stop(ACCOUNT_ID, "test-cluster");
+
+        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                eq("floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster"), eq(true), any());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), eq(true));
+    }
+
+    @Test
+    void standaloneFlociPublishesThePostgresBackendOnlyOnLoopback() {
+        ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
+                new ContainerInfo("cont-123", Map.of(5432, new EndpointInfo("localhost", 5432))));
+
+        manager.start(ACCOUNT_ID, "test-cluster", "admin", "pass");
+
+        verify(specBuilder).withLoopbackPortBinding(5432, 0);
+        verify(specBuilder, never()).withDynamicPort(5432);
     }
 
     @Test
@@ -443,9 +559,12 @@ class RedshiftContainerManagerTest {
         manager.start(ACCOUNT_ID, "test-cluster", "admin", "pass");
 
         // A container left under the fixed name by an earlier run would make createAndStart fail with a name conflict
+        // It goes only when this Floci created it, by its inspected ID, never by the name itself.
         InOrder order = inOrder(lifecycleManager);
-        order.verify(lifecycleManager).removeIfExistsStrict("floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster", true);
+        order.verify(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                eq("floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster"), eq(true), any());
         order.verify(lifecycleManager).createAndStartEphemeral(any());
+        verify(lifecycleManager, never()).removeIfExistsStrict("floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster", true);
         // A legacy-named container may still hold a cluster's data.
         verify(lifecycleManager, never()).removeIfExistsStrict("floci-redshift-" + ACCOUNT_ID + "-test-cluster", true);
     }
@@ -527,9 +646,7 @@ class RedshiftContainerManagerTest {
     @Test
     void adoptOrStartAdoptsExistingContainerInsteadOfRecreatingIt() {
         String containerName = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
-        Container existing = mock(Container.class);
-        when(existing.getId()).thenReturn("cont-existing");
-        when(lifecycleManager.findByName(containerName)).thenReturn(Optional.of(existing));
+        when(lifecycleManager.flociCreatedContainerId(eq(containerName), any())).thenReturn(Optional.of("cont-existing"));
         ContainerInfo adopted = new ContainerInfo("cont-existing", Map.of(5432, new EndpointInfo("localhost", 6000)));
         when(config.services().redshift().dockerNetwork()).thenReturn(Optional.of("redshift-net"));
         when(lifecycleManager.adopt(eq("cont-existing"), any(), eq(Optional.of("resolved:redshift-net")))).thenReturn(adopted);
@@ -545,10 +662,66 @@ class RedshiftContainerManagerTest {
         verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), eq(true));
     }
 
+    /**
+     * Adoption starts, execs into and later removes the container: only one this Floci created is adopted. A
+     * container whose labels say otherwise is refused and kept, never adopted, started or removed.
+     */
+    @Test
+    void adoptOrStartRefusesAContainerFlociDidNotCreate() {
+        String containerName = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
+        when(lifecycleManager.flociCreatedContainerId(eq(containerName), any()))
+                .thenThrow(new IllegalStateException("name held by a container Floci did not create"));
+
+        assertThrows(IllegalStateException.class, () -> manager.adoptOrStart(ACCOUNT_ID, "test-cluster", "admin", "pass"));
+
+        verify(lifecycleManager, never()).adopt(any(), any(), any());
+        verify(lifecycleManager, never()).createAndStartEphemeral(any());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), eq(true));
+        verify(lifecycleManager, never()).findByName(anyString());
+    }
+
+    @Test
+    void resumeRefusesAContainerFlociDidNotCreate() {
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any()))
+                .thenThrow(new IllegalStateException("name held by a container Floci did not create"));
+
+        assertThrows(IllegalStateException.class, () -> manager.resume(ACCOUNT_ID, "warehouse", "admin", "dev"));
+
+        verify(lifecycleManager, never()).adopt(any(), any(), any());
+        verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
+    }
+
+    /**
+     * The adoption rule, as EKS restore has it: Floci's redshift service label, no other deployment's owner (a
+     * node from before owner labels carries none and is still adopted), and this resource namespace when set.
+     */
+    @Test
+    void adoptionAcceptsOnlyThisFlocisRedshiftContainers() {
+        String containerName = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
+        when(lifecycleManager.flociCreatedContainerId(eq(containerName), any())).thenReturn(Optional.empty());
+        ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(
+                new ContainerInfo("cont-fresh", Map.of(5432, new EndpointInfo("localhost", 5432))));
+
+        manager.adoptOrStart(ACCOUNT_ID, "test-cluster", "admin", "pass");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Predicate<Map<String, String>>> adoptable = ArgumentCaptor.forClass(Predicate.class);
+        verify(lifecycleManager).flociCreatedContainerId(eq(containerName), adoptable.capture());
+        String owner = ContainerStorageHelper.ownerIdentity(config);
+        assertTrue(adoptable.getValue().test(Map.of("io.floci.service", "redshift")));
+        assertTrue(adoptable.getValue().test(Map.of("io.floci.service", "redshift", "io.floci.owner", owner)));
+        assertFalse(adoptable.getValue().test(Map.of()));
+        assertFalse(adoptable.getValue().test(Map.of("com.example.team", "payments")));
+        assertFalse(adoptable.getValue().test(Map.of("io.floci.service", "rds", "io.floci.owner", owner)));
+        assertFalse(adoptable.getValue().test(Map.of("io.floci.service", "redshift", "io.floci.owner", owner + "9")));
+    }
+
     @Test
     void adoptOrStartFallsBackToStartWhenNoExistingContainer() {
         String containerName = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
-        when(lifecycleManager.findByName(containerName)).thenReturn(Optional.empty());
+        when(lifecycleManager.flociCreatedContainerId(eq(containerName), any())).thenReturn(Optional.empty());
         ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
         when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
         ContainerInfo info = new ContainerInfo("cont-fresh", Map.of(5432, new EndpointInfo("localhost", 5432)));
@@ -729,9 +902,7 @@ class RedshiftContainerManagerTest {
     @Test
     void adoptOrStartAttachesLogStreamerAndToleratesFailure() throws Exception {
         String containerName = "floci-aws-redshift-" + ACCOUNT_ID + "-test-cluster";
-        Container existing = mock(Container.class);
-        when(existing.getId()).thenReturn("cont-adopt-stream");
-        when(lifecycleManager.findByName(containerName)).thenReturn(Optional.of(existing));
+        when(lifecycleManager.flociCreatedContainerId(eq(containerName), any())).thenReturn(Optional.of("cont-adopt-stream"));
         ContainerInfo adopted = new ContainerInfo("cont-adopt-stream", Map.of(5432, new EndpointInfo("localhost", 6000)));
         when(lifecycleManager.adopt(eq("cont-adopt-stream"), any(), eq(Optional.empty()))).thenReturn(adopted);
         Closeable stream = mock(Closeable.class);
@@ -835,7 +1006,7 @@ class RedshiftContainerManagerTest {
     @Test
     void staleRemovalFailurePreventsReplacementCreation() {
         doThrow(new IllegalStateException("Docker unavailable")).when(lifecycleManager)
-                .removeIfExistsStrict("floci-aws-redshift-" + ACCOUNT_ID + "-owned", true);
+                .removeIfFlociCreatedExistsStrict(eq("floci-aws-redshift-" + ACCOUNT_ID + "-owned"), eq(true), any());
         assertThrows(IllegalStateException.class, () -> manager.start(ACCOUNT_ID, "owned", "admin", "pass"));
         verify(lifecycleManager, never()).createAndStartEphemeral(any());
     }

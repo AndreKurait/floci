@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 @ApplicationScoped
@@ -117,7 +118,12 @@ public class DocDbContainerManager implements ShutdownHook {
         String accountId = regionResolver.getAccountId();
         String containerName = ContainerStorageHelper.resourceName(config, "docdb", null, clusterId,
                 accountId, region);
-        lifecycleManager.removeIfExists(containerName);
+        Optional<Integer> memoryMb = config.services().docdb().containerMemoryMb();
+        Optional<Integer> cpuUnits = config.services().docdb().containerCpuUnits();
+        ContainerStorageHelper.requirePositiveLimits("floci.services.docdb", memoryMb, cpuUnits);
+        // A stale container under the name goes only when this Floci created it, by its ID and with its anonymous
+        // volumes, as stop removes one; a name held by anything else fails the start and is kept.
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, containerName, true);
 
         List<String> envVars = List.of(
         "MONGO_INITDB_ROOT_USERNAME=" + masterUsername,
@@ -130,12 +136,13 @@ public class DocDbContainerManager implements ShutdownHook {
                 .withLogRotation()
                 .withPushedLogs()
                 .withEnv(envVars)
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "docdb", clusterId, accountId, region));
+                .withLabels(ContainerStorageHelper.ownedIdentityLabels(
+                        config, "docdb", clusterId, accountId, region));
+        ContainerStorageHelper.applyLimits(specBuilder, memoryMb, cpuUnits);
 
         if (volumeId != null) {
             if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-                ContainerStorageHelper.applyNamedVolume(specBuilder, lifecycleManager,
+                ContainerStorageHelper.applyOwnedNamedVolume(specBuilder, lifecycleManager,
                         volumeName(volumeId), DATA_PATH);
             } else {
                 String path = ContainerStorageHelper.hostResourcePath(config, "docdb", volumeId).toString();
@@ -152,7 +159,8 @@ public class DocDbContainerManager implements ShutdownHook {
 
 
         ContainerSpec spec = specBuilder.build();
-        ContainerInfo info = lifecycleManager.createAndStart(spec);
+        // A start that fails removes the container with its anonymous volumes, as stop does.
+        ContainerInfo info = lifecycleManager.createAndStartEphemeral(spec);
         DocDbContainerHandle handle = null;
         try {
             EndpointInfo endpoint = info.getEndpoint(MONGO_PORT);
@@ -185,7 +193,8 @@ public class DocDbContainerManager implements ShutdownHook {
             // The caller gets no container, so the one started goes, and with it its hold on the volume.
             activeContainers.remove(info.containerId());
             try {
-                lifecycleManager.stopAndRemove(info.containerId(), handle != null ? handle.getLogStream() : null);
+                lifecycleManager.stopAndConfirmRemoved(info.containerId(), handle != null ? handle.getLogStream() : null,
+                        5, true);
             } catch (RuntimeException cleanup) {
                 e.addSuppressed(cleanup);
             }
@@ -198,8 +207,9 @@ public class DocDbContainerManager implements ShutdownHook {
             return;
         }
         DocDbContainerHandle active = activeContainers.remove(handle.getContainerId());
-        lifecycleManager.stopAndRemove(handle.getContainerId(),
-                active == null ? handle.getLogStream() : active.getLogStream());
+        // With the image's anonymous volumes: nothing else would ever remove them.
+        lifecycleManager.stopAndConfirmRemoved(handle.getContainerId(),
+                active == null ? handle.getLogStream() : active.getLogStream(), 5, true);
     }
 
     /**
@@ -208,14 +218,14 @@ public class DocDbContainerManager implements ShutdownHook {
      */
     public void removeStorage(String volumeId) {
         if (volumeId != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
-            ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, volumeName(volumeId));
+            ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, volumeName(volumeId));
         }
     }
 
     /** Removes the data volume of a cluster that never reached its caller, whatever the storage policy. */
     public void discardStorage(String volumeId) {
         if (volumeId != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
-            lifecycleManager.removeVolume(volumeName(volumeId));
+            lifecycleManager.removeOwnedVolume(volumeName(volumeId));
         }
     }
 

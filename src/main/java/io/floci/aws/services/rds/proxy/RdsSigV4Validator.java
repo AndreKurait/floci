@@ -5,6 +5,7 @@ import io.floci.aws.core.common.auth.IamAuthTokenAuthorizer;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.rds.RdsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -90,8 +91,8 @@ public class RdsSigV4Validator {
             }
             return isAllowedToConnect(rawQuery, credential[0], clientUsername, binding);
         } catch (Exception e) {
-            LOG.debugv("RDS IAM token validation error: {0}",
-                    SigV4RequestValidator.sanitizeForLog(e.getMessage()));
+            // Only the class: a URI parser's message quotes the whole token, security token and signature included.
+            LOG.debugv("RDS IAM token validation error: {0}", e.getClass().getSimpleName());
             return false;
         }
     }
@@ -105,7 +106,7 @@ public class RdsSigV4Validator {
      */
     private boolean isAllowedToConnect(String rawQuery, String accessKeyId, String dbUser, RdsProxyBinding binding) {
         String resource = AwsArnUtils.Arn.of("rds-db", binding.region(), binding.accountId(),
-                "dbuser:" + binding.resourceId() + "/" + dbUser).toString();
+                RdsResourceType.DB_USER.prefix() + binding.resourceId() + "/" + dbUser).toString();
         Optional<String> refusal = authorizer.refusal(rawQuery, dbUser, List.of(resource), null);
         if (refusal.isPresent()) {
             LOG.warnv("Failed to authorize the connection request for user {0} because the IAM policy "

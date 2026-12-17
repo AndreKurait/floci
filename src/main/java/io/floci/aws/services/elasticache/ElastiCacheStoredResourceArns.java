@@ -42,7 +42,7 @@ public class ElastiCacheStoredResourceArns implements StoredResourceArns {
         if (!AwsArnUtils.isArnFor(arn, "elasticache")) {
             return Map.of();
         }
-        Map<String, String> tags = AwsArnUtils.parse(arn).resource().startsWith("serverlesscache:")
+        Map<String, String> tags = AwsArnUtils.parse(arn).resource().startsWith(ElastiCacheResourceType.SERVERLESS_CACHE.prefix())
                 ? serverless.storedTags(arn) : elastiCache.storedTags(arn);
         return StoredResourceArns.withEmptyValues(tags);
     }

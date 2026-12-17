@@ -56,7 +56,7 @@ public class DbCluster {
     private Instant createdAt;
     private int proxyPort;
     private Integer requestedPort;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private List<DbRoleAssociation> associatedRoles = new ArrayList<>();
     private String engineMode;
     private boolean storageEncrypted;

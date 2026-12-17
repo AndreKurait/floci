@@ -45,6 +45,7 @@ import java.math.BigDecimal;
 import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -90,42 +91,122 @@ public class NativeDynamoDbJsonHandler {
 
     private final DynamoDbService dynamoDbService;
     private final NativeDynamoDbTableService tableService;
+    private final DynamoDbReplicaAutoScalingService replicaAutoScalingService;
     private final ObjectMapper objectMapper;
     private final EmulatorConfig config;
     private final boolean randomizeOrder;
     private final DynamoDbPartiQLHandler partiQLHandler;
     private final DynamoDbBulkOperationService bulkOperations;
-    private final DynamoDbReplicaAutoScalingService replicaAutoScaling;
     private final Object importLock = new Object();
+    private final DynamoDbCapacityMetrics capacityMetrics;
 
     @Inject
     public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
                                      ObjectMapper objectMapper, EmulatorConfig config,
-                                     DynamoDbBulkOperationService bulkOperations,
-                                     DynamoDbReplicaAutoScalingService replicaAutoScaling) {
+                                     DynamoDbReplicaAutoScalingService replicaAutoScalingService,
+                                     DynamoDbCapacityMetrics capacityMetrics,
+                                     DynamoDbBulkOperationService bulkOperations) {
+        this(dynamoDbService, tableService, objectMapper, config, replicaAutoScalingService, capacityMetrics,
+                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations);
+    }
+
+    public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
+                                     ObjectMapper objectMapper, EmulatorConfig config,
+                                     DynamoDbReplicaAutoScalingService replicaAutoScalingService,
+                                     DynamoDbCapacityMetrics capacityMetrics) {
+        this(dynamoDbService, tableService, objectMapper, config, replicaAutoScalingService, capacityMetrics,
+                config.services().dynamodb().randomizeAttributeOrder());
+    }
+
+    public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
+                                     ObjectMapper objectMapper, EmulatorConfig config,
+                                     DynamoDbBulkOperationService bulkOperations) {
         this(dynamoDbService, tableService, objectMapper, config,
-                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations, replicaAutoScaling);
+                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations);
+    }
+
+    /** Upstream's constructor shape: bulk operations first, then replica auto scaling. */
+    public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
+                                     ObjectMapper objectMapper, EmulatorConfig config,
+                                     DynamoDbBulkOperationService bulkOperations,
+                                     DynamoDbReplicaAutoScalingService replicaAutoScalingService) {
+        this(dynamoDbService, tableService, objectMapper, config, replicaAutoScalingService, null,
+                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations);
     }
 
     private NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
                                       ObjectMapper objectMapper, EmulatorConfig config, boolean randomizeOrder,
-                                      DynamoDbBulkOperationService bulkOperations,
-                                      DynamoDbReplicaAutoScalingService replicaAutoScaling) {
+                                      DynamoDbBulkOperationService bulkOperations) {
+        this(dynamoDbService, tableService, objectMapper, config,
+                null, null, randomizeOrder, bulkOperations);
+    }
+
+    private NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
+                                      ObjectMapper objectMapper, EmulatorConfig config,
+                                      DynamoDbReplicaAutoScalingService replicaAutoScalingService,
+                                      DynamoDbCapacityMetrics capacityMetrics, boolean randomizeOrder) {
+        this(dynamoDbService, tableService, objectMapper, config, replicaAutoScalingService,
+                capacityMetrics, randomizeOrder, null);
+    }
+
+    private NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
+                                      ObjectMapper objectMapper, EmulatorConfig config,
+                                      DynamoDbReplicaAutoScalingService replicaAutoScalingService,
+                                      DynamoDbCapacityMetrics capacityMetrics, boolean randomizeOrder,
+                                      DynamoDbBulkOperationService bulkOperations) {
         this.dynamoDbService = dynamoDbService;
         this.tableService = tableService;
+        this.replicaAutoScalingService = replicaAutoScalingService;
+        this.capacityMetrics = capacityMetrics;
         this.objectMapper = objectMapper;
         this.config = config;
         this.randomizeOrder = randomizeOrder;
         this.partiQLHandler = new DynamoDbPartiQLHandler(dynamoDbService, objectMapper);
         this.bulkOperations = bulkOperations;
-        this.replicaAutoScaling = replicaAutoScaling;
+    }
+
+    public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
+                                     ObjectMapper objectMapper, EmulatorConfig config) {
+        this(dynamoDbService, tableService, objectMapper, config,
+                null, null,
+                config.services().dynamodb().randomizeAttributeOrder());
+    }
+
+    public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
+                                     ObjectMapper objectMapper, DynamoDbReplicaAutoScalingService replicaAutoScalingService,
+                                     DynamoDbCapacityMetrics capacityMetrics) {
+        this(dynamoDbService, tableService, objectMapper, null, replicaAutoScalingService, capacityMetrics, false);
+    }
+
+    private NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
+                                      ObjectMapper objectMapper, EmulatorConfig config, boolean randomizeOrder) {
+        this(dynamoDbService, tableService, objectMapper, config,
+                null, null, randomizeOrder);
+    }
+
+    public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
+                                     ObjectMapper objectMapper) {
+        this(dynamoDbService, tableService, objectMapper,
+                (DynamoDbReplicaAutoScalingService) null, (DynamoDbCapacityMetrics) null);
+    }
+
+    public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
+                                     ObjectMapper objectMapper,
+                                     DynamoDbReplicaAutoScalingService replicaAutoScalingService) {
+        this(dynamoDbService, tableService, objectMapper, replicaAutoScalingService, null);
+    }
+
+    public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
+                                     ObjectMapper objectMapper, DynamoDbCapacityMetrics capacityMetrics) {
+        this(dynamoDbService, tableService, objectMapper,
+                null, capacityMetrics);
     }
 
     /** Package-private constructor for testing. */
     NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, DynamoDbStreamService dynamoDbStreamService,
                               KinesisService kinesisService, ObjectMapper objectMapper) {
         this(dynamoDbService, new NativeDynamoDbTableService(dynamoDbService, dynamoDbStreamService, kinesisService),
-                objectMapper, null, false, null, null);
+                objectMapper, null, false, null);
     }
 
     private <T> T withShuffledFailureItem(Supplier<T> call) {
@@ -135,12 +216,38 @@ public class NativeDynamoDbJsonHandler {
             if (e.getItem() == null || !randomizeOrder) {
                 throw e;
             }
-            throw new ConditionalCheckFailedException(DynamoDbAttributeOrder.shuffled(e.getItem(), true));
+            ConditionalCheckFailedException shuffled =
+                    new ConditionalCheckFailedException(DynamoDbAttributeOrder.shuffled(e.getItem(), true));
+            shuffled.recordCapacityUsage(e.capacityUsage());
+            throw shuffled;
         }
     }
 
     public Response handle(String action, JsonNode request, String region) throws Exception {
+        try {
+            return handleOperation(action, request, region);
+        } catch (ConditionalCheckFailedException failure) {
+            publishCapacity(failure.capacityUsage());
+            throw failure;
+        }
+    }
+
+    private void publishCapacity(DynamoDbCapacityUsage usage) {
+        if (capacityMetrics != null && usage != null) {
+            capacityMetrics.record(usage);
+        }
+    }
+
+    private Response handleOperation(String action, JsonNode request, String region) throws Exception {
         return switch (action) {
+            case "DescribeTableReplicaAutoScaling" -> {
+                dynamoDbService.requireTableCallArn(textOrNull(request, "TableName"), region);
+                yield Response.ok(replicaAutoScalingService.describe(request, region)).build();
+            }
+            case "UpdateTableReplicaAutoScaling" -> {
+                dynamoDbService.requireTableCallArn(textOrNull(request, "TableName"), region);
+                yield Response.ok(replicaAutoScalingService.update(request, region)).build();
+            }
             case "CreateTable" -> handleCreateTable(request, region);
             case "DeleteTable" -> handleDeleteTable(request, region);
             case "DescribeTable" -> handleDescribeTable(request, region);
@@ -187,10 +294,6 @@ public class NativeDynamoDbJsonHandler {
             case "DescribeGlobalTable" -> handleDescribeGlobalTable(request, region);
             case "UpdateGlobalTable" -> handleUpdateGlobalTable(request, region);
             case "ListGlobalTables" -> handleListGlobalTables(request, region);
-            case "DescribeTableReplicaAutoScaling" ->
-                    Response.ok(replicaAutoScaling.describe(request, region)).build();
-            case "UpdateTableReplicaAutoScaling" ->
-                    Response.ok(replicaAutoScaling.update(request, region)).build();
             case "DescribeExport" -> handleDescribeExport(request, region);
             case "ListExports" -> handleListExports(request, region);
             case "ImportTable" -> handleImportTable(request, region);
@@ -503,8 +606,8 @@ public class NativeDynamoDbJsonHandler {
         TableDefinition table = dynamoDbService.describeTable(tableName, region);
         if (table.isDeletionProtectionEnabled()) {
             throw new AwsException("ValidationException",
-                    "Table " + tableName + " is protected against deletion. To delete the table, "
-                    + "DeletionProtectionEnabled must be set to false.", 400);
+                    "Resource cannot be deleted as it is currently protected against deletion. "
+                    + "Disable deletion protection first.", 400);
         }
         ObjectNode response = objectMapper.createObjectNode();
         response.set("TableDescription", deletingTableNode(table));
@@ -958,16 +1061,18 @@ public class NativeDynamoDbJsonHandler {
 
         Consumer<JsonNode> expectedCheck = legacyExpectedCheck(tableName, region, item, false, expected,
                 conditionalOperator, returnValuesOnConditionCheckFailure);
-        JsonNode previousItem = withShuffledFailureItem(() -> dynamoDbService.putItem(tableName,
-                DynamoDbMapOrder.sortedItem(item), conditionExpression, exprAttrNames, exprAttrValues, region,
+        DynamoDbService.ItemWriteResult outcome = withShuffledFailureItem(() -> dynamoDbService.putItemWithCapacity(tableName, DynamoDbMapOrder.sortedItem(item),
+                conditionExpression, exprAttrNames, exprAttrValues, region,
                 returnValuesOnConditionCheckFailure, expectedCheck));
+        publishCapacity(outcome.usage());
+        JsonNode previousItem = outcome.oldItem();
 
         ObjectNode response = objectMapper.createObjectNode();
         if ("ALL_OLD".equals(returnValues) && previousItem != null) {
             response.set("Attributes", DynamoDbAttributeOrder.shuffled(previousItem, randomizeOrder));
         }
         addItemCollectionMetrics(response, request, tableName, item, region);
-        addWriteConsumedCapacity(response, request, tableName, region, previousItem, item);
+        addWriteConsumedCapacity(response, request, tableName, outcome.cost());
         return Response.ok(response).build();
     }
 
@@ -1039,10 +1144,10 @@ public class NativeDynamoDbJsonHandler {
         }
 
         DynamoDbTableNames.requireItemCallName(tableName);
-        JsonNode item = dynamoDbService.getItem(tableName, key, region);
-        int itemBytes = item != null
-                ? DynamoDbItemSize.billedItemSize(dynamoDbService.requireTableForItemCall(tableName, region), item)
-                : 0;
+        DynamoDbService.ItemReadResult outcome = dynamoDbService.getItemWithCapacity(tableName, key, region,
+                JsonNodes.asBoolean(request.path("ConsistentRead"), false));
+        publishCapacity(outcome.usage());
+        JsonNode item = outcome.item();
         if (item != null && projectionExpression != null) {
             item = ProjectionEvaluator.project(item, projectionExpression, exprAttrNames);
         } else if (item != null && attributesToGet != null) {
@@ -1056,7 +1161,7 @@ public class NativeDynamoDbJsonHandler {
             response.set("Item", item);
         }
         addConsumedCapacity(response, request, tableName,
-                readCapacityUnits(itemBytes, JsonNodes.asBoolean(request.path("ConsistentRead"), false)), 0.0, null);
+                outcome.usage().tableRead(), null);
         return Response.ok(response).build();
     }
 
@@ -1089,16 +1194,18 @@ public class NativeDynamoDbJsonHandler {
                 ? JsonNodes.asText(request.get("ConditionalOperator")) : "AND";
         Consumer<JsonNode> expectedCheck = legacyExpectedCheck(tableName, region, key, true, expectedDel,
                 condOpDel, returnValuesOnConditionCheckFailure);
-        JsonNode oldItem = withShuffledFailureItem(() -> dynamoDbService.deleteItem(tableName, key,
-                conditionExpression, exprAttrNames, exprAttrValues, region, returnValuesOnConditionCheckFailure,
-                expectedCheck));
+        DynamoDbService.ItemWriteResult outcome = withShuffledFailureItem(() -> dynamoDbService.deleteItemWithCapacity(tableName, key,
+                conditionExpression, exprAttrNames, exprAttrValues, region,
+                returnValuesOnConditionCheckFailure, expectedCheck));
+        publishCapacity(outcome.usage());
+        JsonNode oldItem = outcome.oldItem();
 
         ObjectNode response = objectMapper.createObjectNode();
         if ("ALL_OLD" .equals(returnValues) && oldItem != null) {
             response.set("Attributes", DynamoDbAttributeOrder.shuffled(oldItem, randomizeOrder));
         }
         addItemCollectionMetrics(response, request, tableName, key, region);
-        addWriteConsumedCapacity(response, request, tableName, region, oldItem, null);
+        addWriteConsumedCapacity(response, request, tableName, outcome.cost());
         return Response.ok(response).build();
     }
 
@@ -1198,10 +1305,11 @@ public class NativeDynamoDbJsonHandler {
 
         Consumer<JsonNode> expectedCheck = legacyExpectedCheck(tableName, region, key, true, expectedUpd,
                 conditionalOperatorUpd, returnValuesOnConditionCheckFailure);
-        DynamoDbService.UpdateResult result = withShuffledFailureItem(() -> dynamoDbService.updateItem(
+        DynamoDbService.UpdateResult result = withShuffledFailureItem(() -> dynamoDbService.updateItemWithCapacity(
                 tableName, key, DynamoDbMapOrder.sortedAttributeUpdates(updateData), updateExpression,
                 exprAttrNames, DynamoDbMapOrder.sortedItem(exprAttrValues), returnValues, conditionExpression, region,
                 returnValuesOnConditionCheckFailure, expectedCheck));
+        publishCapacity(result.usage());
 
         ObjectNode response = objectMapper.createObjectNode();
         if ("ALL_NEW" .equals(returnValues) && result.newItem() != null) {
@@ -1216,7 +1324,7 @@ public class NativeDynamoDbJsonHandler {
             }
         }
         addItemCollectionMetrics(response, request, tableName, key, region);
-        addWriteConsumedCapacity(response, request, tableName, region, result.oldItem(), result.newItem());
+        addWriteConsumedCapacity(response, request, tableName, result.cost());
         return Response.ok(response).build();
     }
 
@@ -1423,7 +1531,11 @@ public class NativeDynamoDbJsonHandler {
             for (JsonNode keyNode : entry.getValue()) {
                 JsonNode value = keyNode.get(pkName);
                 JsonNode normalized = normalizedKeyValue(pkName, value);
-                if (seen.add(normalized.toString())) {
+                JsonNode identity = normalized.has("B")
+                        ? objectMapper.createObjectNode().put("B",
+                                Base64.getEncoder().encodeToString(DynamoDbKeyHash.bytesOf(normalized)))
+                        : normalized;
+                if (seen.add(identity.toString())) {
                     entries.add(itemCollectionEntry(pkName, plainSpelling ? plainNumber(value) : normalized));
                 }
             }
@@ -1649,11 +1761,12 @@ public class NativeDynamoDbJsonHandler {
             DynamoDbAccessPathValidator.validateExclusiveStartKey(exclusiveStartKey, queryTable, queryAccessPath);
         }
 
-        boolean fetchItems = queryAccessPath.fetchesFromTable(queryTable, select,
-                DynamoDbAccessPathValidator.requestedAttributes(projectionExpression, attributesToGet, exprAttrNames));
-        DynamoDbService.QueryResult result = dynamoDbService.query(tableName, keyConditions,
+        DynamoDbService.QueryResult result = dynamoDbService.queryWithCapacity(tableName, keyConditions,
                 exprAttrValues, keyConditionExpr, filterExpr, limit, scanIndexForward, indexName,
-                exclusiveStartKey, exprAttrNames, region, DynamoDbService.MAX_RESPONSE_BYTES, fetchItems);
+                exclusiveStartKey, exprAttrNames, region, new DynamoDbService.ReadCapacityOptions(
+                        JsonNodes.asBoolean(request.path("ConsistentRead"), false), select, projectionExpression,
+                        attributesToGet, exprAttrNames, queryFilter, JsonNodes.asText(request.path("ConditionalOperator"), "AND")));
+        publishCapacity(result.usage());
 
         List<JsonNode> queryItems = result.items();
         // Apply QueryFilter (legacy API)
@@ -1809,13 +1922,13 @@ public class NativeDynamoDbJsonHandler {
             DynamoDbAccessPathValidator.validateScanExclusiveStartKey(exclusiveStartKey, scanTable, scanAccessPath);
         }
 
-        boolean fetchItems = scanAccessPath.fetchesFromTable(scanTable, select,
-                DynamoDbAccessPathValidator.requestedAttributes(
-                        projectionExpressionScan, attributesToGetScan, exprAttrNames));
-        DynamoDbService.ScanResult result = dynamoDbService.scan(
+        DynamoDbService.ScanResult result = dynamoDbService.scanWithCapacity(
                 tableName, filterExpr, exprAttrNames, exprAttrValues, scanFilter, limit,
                 exclusiveStartKey, indexNameScan, segment, totalSegments,
-                textOrNull(request, "ConditionalOperator"), region, fetchItems);
+                textOrNull(request, "ConditionalOperator"), region,
+                new DynamoDbService.ReadCapacityOptions(JsonNodes.asBoolean(request.path("ConsistentRead"), false),
+                        select, projectionExpressionScan, attributesToGetScan, exprAttrNames, null, "AND"));
+        publishCapacity(result.usage());
 
         List<JsonNode> scanItems = result.items();
         // Apply index projection (KEYS_ONLY / INCLUDE) when scanning a secondary index
@@ -2007,40 +2120,22 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
-        // The per-table write cost needs the stored images from before the batch runs.
         String returnCCBatch = JsonNodes.asText(request.path("ReturnConsumedCapacity"), "NONE");
-        Map<String, DynamoDbWriteCapacity.Cost> costs = null;
-        if (!"NONE".equals(returnCCBatch)) {
-            costs = new LinkedHashMap<>();
-            for (Map.Entry<String, List<JsonNode>> entry : items.entrySet()) {
-                TableDefinition costTable = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
-                DynamoDbWriteCapacity.Cost cost = DynamoDbWriteCapacity.Cost.zero();
-                for (JsonNode writeReq : entry.getValue()) {
-                    ObjectNode newItem = writeReq.hasNonNull("PutRequest")
-                            ? DynamoDbNumberUtils.normalizeNumbersInItem(writeReq.get("PutRequest").get("Item"))
-                            : null;
-                    JsonNode keyNode = writeReq.hasNonNull("PutRequest")
-                            ? writeReq.get("PutRequest").get("Item")
-                            : writeReq.get("DeleteRequest").get("Key");
-                    JsonNode previous = dynamoDbService.getItem(entry.getKey(),
-                            DynamoDbKeyAttributes.of(keyNode, costTable), region);
-                    cost = cost.plus(DynamoDbWriteCapacity.forWrite(costTable, previous, newItem));
-                }
-                costs.put(entry.getKey(), cost);
-            }
-        }
-
         ObjectNode collectionMetrics = wantsItemCollectionMetrics(request)
                 ? batchWriteItemCollectionMetrics(requestItems, region) : null;
-
-        dynamoDbService.batchWriteItem(withSortedPutItems(items), region);
+        DynamoDbService.BatchWriteResult result = dynamoDbService.batchWriteItemWithCapacity(withSortedPutItems(items), region);
+        result.usage().forEach(this::publishCapacity);
+        if (result.failure() != null) {
+            throw result.failure();
+        }
+        Map<String, DynamoDbWriteCapacity.Cost> costs = result.capacity();
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UnprocessedItems", objectMapper.createObjectNode());
         if (collectionMetrics != null) {
             response.set("ItemCollectionMetrics", collectionMetrics);
         }
-        if (costs != null) {
+        if (!"NONE".equals(returnCCBatch)) {
             ArrayNode ccArray = objectMapper.createArrayNode();
             for (Map.Entry<String, DynamoDbWriteCapacity.Cost> entry : costs.entrySet()) {
                 ccArray.add(writeCapacityNode(entry.getKey(), entry.getValue(),
@@ -2133,12 +2228,12 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
-        DynamoDbService.BatchGetResult result = dynamoDbService.batchGetItem(items, region);
+        DynamoDbService.BatchGetResult result = dynamoDbService.batchGetItemWithCapacity(items, region);
+        result.usage().forEach(this::publishCapacity);
 
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode responses = objectMapper.createObjectNode();
-        boolean capacityRequested = !"NONE".equals(JsonNodes.asText(request.path("ReturnConsumedCapacity"), "NONE"));
-        Map<String, Double> unitsByTable = new LinkedHashMap<>();
+        Map<String, Double> unitsByTable = result.readUnits();
         for (Map.Entry<String, List<JsonNode>> entry : result.responses().entrySet()) {
             String tblName = entry.getKey();
             JsonNode tableRequest = requestItems.get(tblName);
@@ -2165,9 +2260,6 @@ public class NativeDynamoDbJsonHandler {
                 tableItems.add(projected);
             }
             responses.set(tblName, tableItems);
-            if (capacityRequested) {
-                unitsByTable.put(tblName, batchGetReadUnits(tblName, tableRequest, entry.getValue(), region));
-            }
         }
         response.set("Responses", responses);
         response.set("UnprocessedKeys", objectMapper.createObjectNode());
@@ -3754,7 +3846,8 @@ public class NativeDynamoDbJsonHandler {
      */
     private static final Pattern DYNAMODB_TABLE_ARN_PATTERN =
             Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX
-                    + ":dynamodb:[a-z0-9-]+:\\d{12}:table/[a-zA-Z0-9._-]+$");
+                    + ":dynamodb:[a-z0-9-]+:\\d{12}:" + DynamoDbResourceType.TABLE.prefix()
+                    + "[a-zA-Z0-9._-]+$");
 
     private static boolean isValidDynamoDbTableArn(String arn) {
         return arn != null && DYNAMODB_TABLE_ARN_PATTERN.matcher(arn).matches();
@@ -4144,8 +4237,7 @@ public class NativeDynamoDbJsonHandler {
      * half-unit minimum DynamoDB charges even when nothing is found.
      */
     static double readCapacityUnits(long bytes, boolean consistentRead) {
-        double units = Math.max(1, (bytes + 4095) / 4096) * 0.5;
-        return consistentRead ? units * 2 : units;
+        return DynamoDbCapacityUsage.readUnits(bytes, consistentRead);
     }
 
     /** Each read DynamoDB charges on its own, such as each partition a scan page reads. */
@@ -4159,6 +4251,14 @@ public class NativeDynamoDbJsonHandler {
      * image is normalized the way storage normalizes it so an identical overwrite
      * compares equal.
      */
+    private void addWriteConsumedCapacity(ObjectNode response, JsonNode request, String tableName,
+                                           DynamoDbWriteCapacity.Cost cost) {
+        String returnCC = JsonNodes.asText(request.path("ReturnConsumedCapacity"), "NONE");
+        if (!"NONE".equals(returnCC)) {
+            response.set("ConsumedCapacity", writeCapacityNode(tableName, cost, "INDEXES".equals(returnCC)));
+        }
+    }
+
     private void addWriteConsumedCapacity(ObjectNode response, JsonNode request, String tableName,
                                            String region, JsonNode oldItem, JsonNode newItem) {
         String returnCC = JsonNodes.asText(request.path("ReturnConsumedCapacity"), "NONE");
@@ -4254,6 +4354,11 @@ public class NativeDynamoDbJsonHandler {
             node.put(unitsField, units);
         }
         return node;
+    }
+
+    private void addConsumedCapacity(ObjectNode response, JsonNode request, String tableName,
+                                      double cu, DynamoDbAccessPath accessPath) {
+        addConsumedCapacity(response, request, tableName, cu, 0, accessPath);
     }
 
     private void addConsumedCapacity(ObjectNode response, JsonNode request, String tableName,
@@ -4492,6 +4597,13 @@ public class NativeDynamoDbJsonHandler {
                 ObjectNode projection = objectMapper.createObjectNode();
                 projection.put("ProjectionType",
                         lsi.getProjectionType() != null ? lsi.getProjectionType() : "ALL");
+                if ("INCLUDE".equals(lsi.getProjectionType())) {
+                    ArrayNode nonKeyAttributes = objectMapper.createArrayNode();
+                    for (String attr : lsi.getNonKeyAttributes()) {
+                        nonKeyAttributes.add(attr);
+                    }
+                    projection.set("NonKeyAttributes", nonKeyAttributes);
+                }
                 lsiNode.set("Projection", projection);
 
                 lsiNode.put("IndexSizeBytes", lsi.getIndexSizeBytes());
@@ -4521,9 +4633,9 @@ public class NativeDynamoDbJsonHandler {
             streamSpecNode.put("StreamViewType", table.getStreamViewType());
             node.set("StreamSpecification", streamSpecNode);
             node.put("LatestStreamArn", table.getStreamArn());
-            String label = table.getStreamArn().contains("/stream/")
-                    ? table.getStreamArn().substring(table.getStreamArn().lastIndexOf("/stream/") + 8)
-                    : "";
+            String streamPrefix = DynamoDbResourceType.STREAM.nestedPrefix();
+            int labelPrefix = table.getStreamArn().lastIndexOf(streamPrefix);
+            String label = labelPrefix >= 0 ? table.getStreamArn().substring(labelPrefix + streamPrefix.length()) : "";
             node.put("LatestStreamLabel", label);
         }
 

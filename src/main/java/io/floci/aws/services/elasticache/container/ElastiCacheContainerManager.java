@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -170,9 +171,13 @@ public class ElastiCacheContainerManager implements ShutdownHook {
         boolean shellLess = isShellLessBackend();
 
         String containerName = containerName(groupId);
+        Optional<Integer> memoryMb = config.services().elasticache().containerMemoryMb();
+        Optional<Integer> cpuUnits = config.services().elasticache().containerCpuUnits();
+        ContainerStorageHelper.requirePositiveLimits("floci.services.elasticache", memoryMb, cpuUnits);
 
-        // Remove any stale container with the same name
-        lifecycleManager.removeIfExists(containerName);
+        // A stale container under the name goes only when this Floci created it, by its ID and with its anonymous
+        // volumes; a name held by anything else fails the start and is kept.
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, containerName, true);
 
         // Build container spec. Only publish the backend port to the host in
         // native mode — in Docker mode the JVM reaches the container via its
@@ -182,8 +187,8 @@ public class ElastiCacheContainerManager implements ShutdownHook {
                 .withDockerNetwork(config.services().elasticache().dockerNetwork())
                 .withLogRotation()
                 .withPushedLogs()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "elasticache", groupId, regionResolver.getAccountId(), region));
+                .withLabels(ContainerStorageHelper.ownedIdentityLabels(
+                        config, "elasticache", groupId, regionResolver.getAccountId(), region));
         if (shellLess) {
             // The server flags are the container's arguments, after the image's own entrypoint.
             // Replacing the image's default arguments drops whatever they set, so the listening
@@ -203,8 +208,10 @@ public class ElastiCacheContainerManager implements ShutdownHook {
             specBuilder.withEnv("VALKEY_EXTRA_FLAGS", serverFlags.toString());
         }
 
+        ContainerStorageHelper.applyLimits(specBuilder, memoryMb, cpuUnits);
         if (!containerDetector.isRunningInContainer()) {
-            specBuilder.withDynamicPort(BACKEND_PORT);
+            // Only Floci's proxy dials the backend: its port never leaves the host's loopback address.
+            specBuilder.withLoopbackPortBinding(BACKEND_PORT, 0);
         } else {
             specBuilder.withExposedPort(BACKEND_PORT);
         }
@@ -215,10 +222,12 @@ public class ElastiCacheContainerManager implements ShutdownHook {
         String seededDirectory = null;
         ContainerInfo info;
         if (seedRdbBase64 == null) {
-            info = lifecycleManager.createAndStart(spec);
+            // A start that fails removes the container with its anonymous volumes, as stop does.
+            info = lifecycleManager.createAndStartEphemeral(spec);
         } else {
             String[] placedIn = new String[1];
-            info = lifecycleManager.createAndStart(spec, id -> placedIn[0] = placeSnapshot(id, seedRdbBase64));
+            info = lifecycleManager.createAndStartEphemeral(spec, null,
+                    id -> placedIn[0] = placeSnapshot(id, seedRdbBase64));
             seededDirectory = placedIn[0];
         }
         EndpointInfo endpoint = info.getEndpoint(BACKEND_PORT);
@@ -527,7 +536,8 @@ public class ElastiCacheContainerManager implements ShutdownHook {
         ElastiCacheContainerHandle existing = activeContainers.remove(handle.getGroupId());
         Closeable logStream = handle.getLogStream() != null ? handle.getLogStream()
                 : (existing != null ? existing.getLogStream() : null);
-        lifecycleManager.stopAndRemove(handle.getContainerId(), logStream);
+        // With the image's anonymous /data volume, which nothing else would ever remove.
+        lifecycleManager.stopAndConfirmRemoved(handle.getContainerId(), logStream, 5, true);
     }
 
     /**
@@ -537,7 +547,8 @@ public class ElastiCacheContainerManager implements ShutdownHook {
      * timeout throws without ever returning the handle to the caller. In that case rollback
      * can't go through {@link #stop} (it has no handle), so it cleans up by id instead. Falls
      * back to the deterministic container name to catch a container that failed before it was
-     * registered. Idempotent — a no-op when nothing is running for the id.
+     * registered, removing it only when this Floci created it. Idempotent — a no-op when nothing
+     * is running for the id.
      */
     public void stopByGroupId(String groupId) {
         ElastiCacheContainerHandle handle = activeContainers.get(groupId);
@@ -545,7 +556,13 @@ public class ElastiCacheContainerManager implements ShutdownHook {
             stop(handle);
             return;
         }
-        lifecycleManager.removeIfExists(containerName(groupId));
+        try {
+            ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, containerName(groupId), true);
+        } catch (RuntimeException kept) {
+            // A rollback must not fail on a container it may not remove: one Floci did not create is kept.
+            LOG.warnv("ElastiCache rollback for group {0} left its container name alone: {1}", groupId,
+                    kept.getMessage());
+        }
     }
 
     private String containerName(String groupId) {

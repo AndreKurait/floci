@@ -8,6 +8,7 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.concurrent.WorkerResetFence;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.rds.RdsResourceType;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.ExportTask;
 import io.floci.aws.services.s3.S3Service;
@@ -49,6 +50,8 @@ public class RdsExportTaskService implements Resettable {
     private static final Logger LOG = Logger.getLogger(RdsExportTaskService.class);
 
     static final String RESTART_FAILURE_CAUSE = "The emulator restarted before the export finished";
+    static final long RESET_DRAIN_TIMEOUT_MILLIS = WorkerResetFence.DRAIN_TIMEOUT_MILLIS;
+    static final long RESET_ADMISSION_WAIT_MILLIS = WorkerResetFence.ADMISSION_WAIT_MILLIS;
     static final long GIB = 1_073_741_824L;
     private static final String KEY_PREFIX = "export-task::";
 
@@ -69,9 +72,7 @@ public class RdsExportTaskService implements Resettable {
     private final Object lock = new Object();
     // A running worker stops writing once a reset begins; a StartExportTask arriving meanwhile waits
     // for the reset to finish rather than being wiped by it.
-    private final WorkerResetFence resetFence = new WorkerResetFence(lock, "RDS export",
-            () -> new AwsException("Throttling",
-                    "Export tasks are not accepted while the emulator is resetting.", 429));
+    private final WorkerResetFence resetFence;
 
     @Inject
     public RdsExportTaskService(StorageFactory storageFactory, RdsService rdsService, S3Service s3Service,
@@ -86,6 +87,12 @@ public class RdsExportTaskService implements Resettable {
     RdsExportTaskService(StorageBackend<String, ExportTask> tasks, RdsService rdsService, S3Service s3Service,
                          SnapshotExporter exporter, RegionResolver regionResolver, boolean mock, Clock clock,
                          Executor workers) {
+        this(tasks, rdsService, s3Service, exporter, regionResolver, mock, clock, workers, ExportResetWait.SYSTEM);
+    }
+
+    RdsExportTaskService(StorageBackend<String, ExportTask> tasks, RdsService rdsService, S3Service s3Service,
+                         SnapshotExporter exporter, RegionResolver regionResolver, boolean mock, Clock clock,
+                         Executor workers, ExportResetWait resetWait) {
         this.tasks = tasks;
         this.rdsService = rdsService;
         this.s3Service = s3Service;
@@ -94,6 +101,10 @@ public class RdsExportTaskService implements Resettable {
         this.mock = mock;
         this.clock = clock;
         this.workers = workers;
+        this.resetFence = new WorkerResetFence(lock, "RDS export",
+            () -> new AwsException("Throttling",
+                    "Export tasks are not accepted while the emulator is resetting.", 429),
+                RESET_DRAIN_TIMEOUT_MILLIS, resetWait::nanoTime, resetWait::timedWait);
         recoverInterruptedTasks();
     }
 
@@ -135,7 +146,7 @@ public class RdsExportTaskService implements Resettable {
         task.setRegion(effectiveRegion);
         task.setAccountId(accountId);
         task.setRuntimeArn(regionResolver.buildArn("rds", effectiveRegion, accountId,
-                "export-task:" + exportTaskIdentifier));
+                RdsResourceType.EXPORT_TASK.prefix() + exportTaskIdentifier));
         task.setRuntimeVolumeId("export-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
 
         synchronized (lock) {
