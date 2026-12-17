@@ -14,8 +14,10 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -134,7 +136,12 @@ public class RdsProxyManager implements ShutdownHook {
                 () -> forceSsl.test(instanceId), handoverLogin(backendRuntimeId),
                 roleLogins.forBackend(backendRuntimeId), mysqlIamLogins);
         try {
-            proxy.start(proxyPort);
+            Optional<String> bindAddress = rdsConfig.proxyBindAddress();
+            if (bindAddress.isPresent()) {
+                proxy.start(proxyPort, InetAddress.getByName(bindAddress.get()));
+            } else {
+                proxy.start(proxyPort);
+            }
         } catch (IOException e) {
             RuntimeException failure = new RuntimeException(
                     "Failed to start RDS proxy for instance " + instanceId

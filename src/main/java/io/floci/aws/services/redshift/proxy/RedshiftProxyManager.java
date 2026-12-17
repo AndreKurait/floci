@@ -17,7 +17,9 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -127,7 +129,12 @@ public class RedshiftProxyManager {
                 credentialBroker, identityProvisioner);
         proxy.updateIamRoles(iamRoleArns, defaultIamRoleArn);
         try {
-            proxy.start(proxyPort);
+            Optional<String> bindAddress = redshiftConfig.proxyBindAddress();
+            if (bindAddress.isPresent()) {
+                proxy.start(proxyPort, InetAddress.getByName(bindAddress.get()));
+            } else {
+                proxy.start(proxyPort);
+            }
         } catch (IOException | RuntimeException e) {
             RuntimeException failure = new RuntimeException(
                     "Failed to start Redshift proxy for cluster " + relayKey + " on port " + proxyPort, e);

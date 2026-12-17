@@ -7,6 +7,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.dsql.model.DsqlCluster;
+import io.floci.core.docker.FlociLabels;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -16,8 +17,11 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 
 /**
  * The PostgreSQL 16 container behind each cluster, set up as DSQL's database is. The data is
@@ -37,6 +41,9 @@ public class DockerDsqlBackend implements DsqlBackend {
     private static final String SUPERUSER = "dbowner";
     private static final Duration READY_TIMEOUT = Duration.ofSeconds(90);
     private static final String DATA_PATH = "/var/lib/postgresql/data";
+    /** The Floci process run that created a cluster's database container; its data volume outlives runs. */
+    static final String RUN_LABEL = FlociLabels.key("dsql.run");
+    private static final String RUN_ID = UUID.randomUUID().toString();
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -56,17 +63,26 @@ public class DockerDsqlBackend implements DsqlBackend {
     @Override
     public DsqlDatabases.Backend start(DsqlCluster cluster) throws SQLException, IOException {
         String name = containerName(cluster);
+        Optional<Integer> memoryMb = config.services().dsql().containerMemoryMb();
+        Optional<Integer> cpuUnits = config.services().dsql().containerCpuUnits();
+        ContainerStorageHelper.requirePositiveLimits("floci.services.dsql", memoryMb, cpuUnits);
         Map<String, String> labels = ContainerStorageHelper.resourceIdentityLabels(
                 "dsql", cluster.getIdentifier(), cluster.getAccountId(), cluster.getRegion());
-        lifecycleManager.removeIfExistsStrict(name);
+        // A stale container under the name goes only when this Floci created it, by its ID; a name held by
+        // anything else fails the start and is kept.
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, name, true);
+        Map<String, String> containerLabels = new LinkedHashMap<>(ContainerStorageHelper.ownedIdentityLabels(
+                config, "dsql", cluster.getIdentifier(), cluster.getAccountId(), cluster.getRegion()));
+        containerLabels.put(RUN_LABEL, RUN_ID);
         ContainerBuilder.Builder spec = containerBuilder.newContainer(config.services().dsql().image())
                 .withName(name)
                 .withEnv(List.of("POSTGRES_USER=" + SUPERUSER, "POSTGRES_DB=" + DATABASE, "POSTGRES_HOST_AUTH_METHOD=trust"))
                 .withDockerNetwork(config.services().dsql().dockerNetwork())
                 .withLogRotation()
-                .withLabels(labels);
+                .withLabels(containerLabels);
+        ContainerStorageHelper.applyLimits(spec, memoryMb, cpuUnits);
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-            lifecycleManager.ensureVolume(name, labels);
+            lifecycleManager.ensureOwnedVolume(name, labels);
             spec.withNamedVolume(name, DATA_PATH);
         } else {
             String hostPath = ContainerStorageHelper.hostResourcePath(config, "dsql", cluster.getIdentifier()).toString();
@@ -94,7 +110,7 @@ public class DockerDsqlBackend implements DsqlBackend {
             // A database that never served does not keep running: its cluster is FAILED, and deleting
             // the cluster removes its data.
             try {
-                lifecycleManager.removeIfExistsStrict(name);
+                lifecycleManager.removeIfExistsStrict(containerId, true);
             } catch (RuntimeException removal) {
                 e.addSuppressed(removal);
             }
@@ -111,9 +127,10 @@ public class DockerDsqlBackend implements DsqlBackend {
     @Override
     public void stop(DsqlCluster cluster, boolean dropData) {
         String name = containerName(cluster);
-        lifecycleManager.removeIfExistsStrict(name);
+        // Only a container this Floci created under the name goes, by its ID; anything else fails the stop.
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, name, true);
         if (dropData && ContainerStorageHelper.isNamedVolumeMode(config)) {
-            ContainerStorageHelper.removeNamedVolumeStrict(config, lifecycleManager, name);
+            ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, lifecycleManager, name);
         }
     }
 

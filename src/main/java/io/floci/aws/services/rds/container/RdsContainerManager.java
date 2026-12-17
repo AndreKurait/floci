@@ -26,6 +26,7 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.rds.model.DatabaseEngine;
+import io.floci.core.docker.FlociLabels;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -52,6 +53,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -89,6 +91,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     private static final Map<String, String> MYSQL_OPTION_NAMES = Map.of("time_zone", "default-time-zone");
     /** How long a server started with a parameter group's options gets to start listening. */
     private static final int PARAMETER_GROUP_START_SECONDS = 120;
+    /** Seconds a database is given to stop before its container is removed: the default of stopAndRemoveStrict. */
+    private static final int STOP_TIMEOUT_SECONDS = 5;
     private static final long PARAMETER_GROUP_POLL_MILLIS = 200;
     /**
      * The role RDS for PostgreSQL runs its own management tasks as ("rdsadmin – A role that's created to handle
@@ -103,6 +107,10 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
 
     /** The bootstrap superuser of a PostgreSQL cluster, whatever initdb named it. */
     private static final String POSTGRES_SUPERUSER_SQL = "SELECT rolname FROM pg_catalog.pg_roles WHERE oid = 10";
+
+    /** The Floci process run that created a snapshot export's container, which never outlives its export. */
+    static final String EXPORT_RUN_LABEL = FlociLabels.key("rds.export.run");
+    private static final String EXPORT_RUN_ID = UUID.randomUUID().toString();
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -326,8 +334,11 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      */
     public void discardExport(String volumeId) {
         String volumeName = exportVolumeName(volumeId);
-        lifecycleManager.removeIfExistsStrict(ContainerStorageHelper.dockerName(config, volumeName));
-        lifecycleManager.removeVolumeStrict(volumeName);
+        // Only a container this Floci created under the name goes, by its ID; anything else fails the discard and
+        // is kept, with the volume it may be using.
+        ContainerStorageHelper.removeStaleExactNameStrict(
+                config, lifecycleManager, ContainerStorageHelper.dockerName(config, volumeName), true);
+        lifecycleManager.removeOwnedVolumeStrict(volumeName);
     }
 
     private String exportVolumeName(String volumeId) {
@@ -347,6 +358,9 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 containerStorageResourceId, "container storage resource ID");
         String exactVolumeName = requireSafeStorageComponent(
                 dockerVolumeName, "Docker volume name");
+        Optional<Integer> memoryMb = config.services().rds().containerMemoryMb();
+        Optional<Integer> cpuUnits = config.services().rds().containerCpuUnits();
+        ContainerStorageHelper.requirePositiveLimits("floci.services.rds", memoryMb, cpuUnits);
         int enginePort = engine.defaultPort();
         // The volume keeps whatever name it was persisted under, including a legacy one, because
         // it holds the data. The container is disposable, so it always takes the current prefix;
@@ -372,18 +386,17 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         }
 
         String cleanupContainerId = containerName;
+        boolean cleanupByName = true;
         boolean createAttempted = false;
         RdsContainerHandle handle = null;
         try {
             // Remove any stale container with the same name only after storage ownership is
             // secured. The legacy-named twin must go too: a container left by a pre-migration
             // version still holds this volume's engine lock, and failing to clear it must abort
-            // the start rather than surface later as a corrupt-looking database.
-            lifecycleManager.removeIfExistsStrict(containerName);
-            String legacyContainerName = ContainerStorageHelper.legacyDockerName(config, exactVolumeName);
-            if (!legacyContainerName.equals(containerName)) {
-                lifecycleManager.removeIfExistsStrict(legacyContainerName);
-            }
+            // the start rather than surface later as a corrupt-looking database. Either goes only
+            // when this Floci created it, by its ID; a name held by anything else fails the start
+            // and is kept.
+            ContainerStorageHelper.removeStaleContainerStrict(config, lifecycleManager, containerName, true);
             cleanupContainerId = null;
 
             // Build environment variables
@@ -399,22 +412,23 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                     .withEnv(envVars)
                     .withDockerNetwork(config.services().rds().dockerNetwork())
                     .withLogRotation()
-                    .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                            "rds", instanceId, runtimeIdentity.accountId(), runtimeIdentity.region()));
+                    .withLabels(containerLabels(instanceId, runtimeIdentity, ephemeral));
+            ContainerStorageHelper.applyLimits(specBuilder, memoryMb, cpuUnits);
             if (!ephemeral) {
                 // Only a container whose log is attached below gets it pushed; an ephemeral one is never read.
                 specBuilder.withPushedLogs();
             }
 
             if (!containerDetector.isRunningInContainer()) {
-                specBuilder.withDynamicPort(enginePort);
+                // Only Floci's proxy and exporter dial the database: its port never leaves the host's loopback address.
+                specBuilder.withLoopbackPortBinding(enginePort, 0);
             } else {
                 specBuilder.withExposedPort(enginePort);
             }
 
         // Handle persistence mounting
             if (ephemeral) {
-                ContainerStorageHelper.applyNamedVolume(specBuilder, lifecycleManager, exactVolumeName,
+                ContainerStorageHelper.applyOwnedNamedVolume(specBuilder, lifecycleManager, exactVolumeName,
                         engineDefaultDataPath(engine, image));
             } else {
                 addPersistenceMounts(
@@ -436,6 +450,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             createAttempted = true;
             String createdContainerId = lifecycleManager.create(spec);
             cleanupContainerId = createdContainerId;
+            cleanupByName = false;
             if (needsMasterGrant(engine, masterUsername)) {
                 installMasterGrantInitScript(createdContainerId, masterUsername);
             }
@@ -489,9 +504,17 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             boolean cleaned = cleanupContainerId == null;
             if (cleanupContainerId != null) {
                 try {
-                    lifecycleManager.stopAndRemoveStrict(
-                            cleanupContainerId,
-                            handle != null ? handle.getLogStream() : null);
+                    if (cleanupByName) {
+                        // No container ID yet: only a container this Floci created under the name
+                        // goes, by its ID, and anything else is kept.
+                        ContainerStorageHelper.removeStaleExactNameStrict(
+                                config, lifecycleManager, containerName, true);
+                    } else {
+                        lifecycleManager.stopAndRemoveStrict(
+                                cleanupContainerId,
+                                handle != null ? handle.getLogStream() : null,
+                                STOP_TIMEOUT_SECONDS, true);
+                    }
                     cleaned = true;
                 } catch (RuntimeException | Error cleanupFailure) {
                     e.addSuppressed(cleanupFailure);
@@ -544,6 +567,37 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
 
     private record RuntimeIdentity(String region, String accountId, String arnAccountId) {}
 
+    /**
+     * The identity labels plus this Floci's owner, which is what lets a later start or delete remove the container
+     * by its name; a snapshot export's container also carries the process run that created it.
+     */
+    private Map<String, String> containerLabels(String instanceId, RuntimeIdentity runtimeIdentity,
+                                                boolean ephemeral) {
+        Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.ownedIdentityLabels(
+                config, "rds", instanceId, runtimeIdentity.accountId(), runtimeIdentity.region()));
+        if (ephemeral) {
+            labels.put(EXPORT_RUN_LABEL, EXPORT_RUN_ID);
+        }
+        return labels;
+    }
+
+    /**
+     * Whether a handle holds its runtime's fixed container name rather than a container ID. A start that failed
+     * before Docker returned an ID, or a delete that could not clear the name, retains the name with the container
+     * key {@code container:<name>}. A record persisted from such a handle is rebuilt without that key after a
+     * restart, and still carries Floci's name prefix, which a hexadecimal Docker ID never does.
+     */
+    private static boolean holdsContainerName(RdsContainerHandle handle) {
+        String containerId = handle.getContainerId();
+        if (containerId == null) {
+            return false;
+        }
+        if (handle.getContainerKey() != null) {
+            return handle.getContainerKey().equals("container:" + containerId);
+        }
+        return containerId.startsWith(ContainerStorageHelper.NAME_PREFIX + "-");
+    }
+
     public void stop(RdsContainerHandle handle) {
         if (handle == null) {
             return;
@@ -552,8 +606,16 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         RdsContainerHandle effectiveHandle = active != null ? active : handle;
         releaseAutoPause(effectiveHandle.getRuntimeId());
         try {
-            lifecycleManager.stopAndRemoveStrict(
-                    effectiveHandle.getContainerId(), effectiveHandle.getLogStream());
+            if (holdsContainerName(effectiveHandle)) {
+                // Only a container this Floci created under the name or its legacy twin goes, by its
+                // ID; anything else fails the stop, and the handle stays retained for a retry.
+                ContainerStorageHelper.removeStaleContainerStrict(
+                        config, lifecycleManager, effectiveHandle.getContainerId(), true);
+            } else {
+                lifecycleManager.stopAndRemoveStrict(
+                        effectiveHandle.getContainerId(), effectiveHandle.getLogStream(),
+                        STOP_TIMEOUT_SECONDS, true);
+            }
         } catch (RuntimeException | Error e) {
             activeContainers.putIfAbsent(effectiveHandle.getRuntimeId(), effectiveHandle);
             claimedRuntimes.add(effectiveHandle.getRuntimeId());
@@ -595,21 +657,20 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             throw new IllegalStateException("RDS runtime " + runtimeId + " already has an active container");
         }
         boolean cleanupPendingForRetry = false;
-        String cleanupName = currentName;
         try {
             claimStorage(currentKey, runtimeId);
             if (legacyKey != null) {
                 claimStorage(legacyKey, runtimeId);
             }
             try {
-                lifecycleManager.removeIfExistsStrict(currentName);
-                if (legacyKey != null) {
-                    cleanupName = legacyName;
-                    lifecycleManager.removeIfExistsStrict(legacyName);
-                }
+                // Only a container this Floci created under either name goes, by its ID; anything
+                // else fails the delete and is kept.
+                ContainerStorageHelper.removeStaleContainerStrict(config, lifecycleManager, currentName, true);
             } catch (RuntimeException | Error e) {
+                // The retained handle holds the current name under its container key, so its retry
+                // clears both names through the same check.
                 activeContainers.put(runtimeId, new RdsContainerHandle(
-                        cleanupName, runtimeId, runtimeId, null, 0, currentKey, legacyKey));
+                        currentName, runtimeId, runtimeId, null, 0, legacyKey, currentKey));
                 cleanupPending.add(runtimeId);
                 cleanupPendingForRetry = true;
                 throw e;
@@ -876,7 +937,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             ContainerBuilder.Builder specBuilder, String storageResourceId,
             String exactVolumeName, DatabaseEngine engine, String image) {
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-            ContainerStorageHelper.applyNamedVolume(
+            ContainerStorageHelper.applyOwnedNamedVolume(
                     specBuilder, lifecycleManager, exactVolumeName,
                     engineDefaultDataPath(engine, image));
             return;
@@ -1512,8 +1573,10 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         String sql = postgresIamRoleInitSql() + (password == null ? ""
                 : "ALTER ROLE " + quotePostgresIdentifier(superuser) + " WITH PASSWORD " + postgresLiteral(password)
                 + ";\n");
-        execUntilSuccess(containerName, containerId, postgresScript(superuser, sql, "-h", "127.0.0.1"),
-                "PostgreSQL IAM role");
+        ExecCommand command = postgresScript(superuser, sql, "-h", "127.0.0.1");
+        PostgresIamReadiness.await(lifecycleManager.getDockerClient(), containerName, containerId, command.cmd(),
+                command.env());
+        LOG.infov("Initialized PostgreSQL IAM role in RDS container {0}", containerName);
         execUntilSuccess(containerName, containerId,
                 new String[]{"sh", "-c", postgresDatabaseFunctionsScript(), "sh", superuser},
                 "PostgreSQL database functions");
@@ -2124,8 +2187,17 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 # The dump holds every schema and account; leave none behind for FILE-privileged readers.
                 # Exit 2 means the server is not up: the caller retries, and needs the dump.
                 trap 'rc=$?; [ "$rc" = 2 ] || rm -f /tmp/dump.sql' EXIT
+                # The replay runs with the client's shell escape off where the client has the option:
+                # MySQL's --skip-system-command (8.0.40, 8.4.3) or MariaDB's --sandbox. An option the
+                # client does not know fails it before --version, so each is used only once accepted.
+                SAFE=
+                if "$C" --skip-system-command --version >/dev/null 2>&1; then
+                  SAFE=--skip-system-command
+                elif "$C" --sandbox --version >/dev/null 2>&1; then
+                  SAFE=--sandbox
+                fi
                 "$C" -h127.0.0.1 --protocol=TCP -u"$U" -e "SELECT 1" >/dev/null 2>&1 || exit 2
-                "$C" -h127.0.0.1 --protocol=TCP -u"$U" < /tmp/dump.sql || exit 1
+                "$C" ${SAFE:+"$SAFE"} -h127.0.0.1 --protocol=TCP -u"$U" < /tmp/dump.sql || exit 1
                 """;
     }
 
@@ -2259,7 +2331,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                         "Refusing to remove active RDS storage " + exactVolumeName
                                 + ", owned by " + owner);
             }
-            ContainerStorageHelper.removeNamedVolumeStrict(
+            ContainerStorageHelper.removeOwnedNamedVolumeStrict(
                     config, lifecycleManager, exactVolumeName);
         }
         // host-path mode: host directories are not removed automatically
