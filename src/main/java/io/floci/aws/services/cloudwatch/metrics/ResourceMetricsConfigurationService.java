@@ -50,7 +50,7 @@ public class ResourceMetricsConfigurationService implements Resettable {
     static final String MISSING_RESOURCE_TYPE = "ARN is missing resource type";
     static final String UNSUPPORTED_RESOURCE_TYPE = "Unsupported resource type";
     /** The model's pattern for {@code ResourceArn}, which AWS's message quotes as written here. */
-    static final String ARN_PATTERN = "arn:[a-zA-Z0-9-]+:[a-zA-Z0-9-]+:[a-zA-Z0-9-]*:\\d{12}:.+";
+    static final String ARN_PATTERN = "arn:[a-zA-Z0-9-]+:[a-zA-Z0-9-]+:[a-zA-Z0-9-]*:\\d{12}:.+"; // partition-literal[arn-regex]: accepts any partition id
     private static final Pattern ARN = Pattern.compile(ARN_PATTERN);
     /** The resource types that support detailed monitoring, as {@code <service>:<resource type>}. */
     private static final Set<String> SUPPORTED_TYPES = Set.of("elasticache:replicationgroup");
