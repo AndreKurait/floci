@@ -9,9 +9,11 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
+import io.floci.aws.services.ecs.container.HostVolumePolicy;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
+import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -26,6 +28,7 @@ import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.services.stepfunctions.StepFunctionsResourceType;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -61,13 +64,14 @@ import java.util.UUID;
 public class ScheduleInvoker {
 
     private static final Logger LOG = Logger.getLogger(ScheduleInvoker.class);
+    private static final String UNIVERSAL_TARGET_MARKER = ":" + SchedulerResourceType.AWS_SDK_TARGET.prefix();
 
     static final String CONTEXT_SCHEDULE_ARN = "<aws.scheduler.schedule-arn>";
     static final String CONTEXT_SCHEDULED_TIME = "<aws.scheduler.scheduled-time>";
     static final String CONTEXT_EXECUTION_ID = "<aws.scheduler.execution-id>";
     static final String CONTEXT_ATTEMPT_NUMBER = "<aws.scheduler.attempt-number>";
 
-    private static final String UNIVERSAL_TARGET = "aws-sdk";
+    private static final String UNIVERSAL_TARGET = SchedulerResourceType.AWS_SDK_TARGET.stem();
     private static final String ECS_STARTED_BY_PREFIX = "chronos-schedule/";
     private static final int ECS_STARTED_BY_MAX_LENGTH = 36;
 
@@ -85,6 +89,29 @@ public class ScheduleInvoker {
     private final RegionResolver regionResolver;
     private final ServiceRegistry serviceRegistry;
     private final SchedulerExecutionRole executionRole;
+
+    /**
+     * Retains construction without CDI while sharing the configured ECS parser. Its execution-role checks
+     * read IAM enforcement from {@code config}; with enforcement on, a non-CDI caller must use the full
+     * constructor, which is given the role lookups.
+     */
+    public ScheduleInvoker(SqsService sqsService,
+                           SqsJsonHandler sqsJson,
+                           LambdaService lambdaService,
+                           SnsService snsService,
+                           EventBridgeService eventBridgeService,
+                           EcsService ecsService,
+                           StepFunctionsService stepFunctionsService,
+                           RedshiftDataService redshiftDataService,
+                           ObjectMapper objectMapper,
+                           EmulatorConfig config,
+                           RegionResolver regionResolver,
+                           ServiceRegistry serviceRegistry) {
+        this(sqsService, sqsJson, lambdaService, snsService, eventBridgeService, ecsService,
+                new EcsJsonHandler(ecsService, objectMapper, new HostVolumePolicy(config)), stepFunctionsService,
+                redshiftDataService, objectMapper, config, regionResolver, serviceRegistry,
+                new SchedulerExecutionRole(config, null, null, null));
+    }
 
     @Inject
     public ScheduleInvoker(SqsService sqsService,
@@ -614,7 +641,7 @@ public class ScheduleInvoker {
     }
 
     private static boolean isEventBridgePutEventsArn(String arn) {
-        return AwsArnUtils.isArnFor(arn, "events", "event-bus");
+        return AwsArnUtils.isArnFor(arn, "events", EventBridgeResourceType.EVENT_BUS.stem());
     }
 
     private static boolean isStateMachineArn(String arn) {
@@ -622,7 +649,7 @@ public class ScheduleInvoker {
             return false;
         }
         String resource = AwsArnUtils.parse(arn).resource();
-        String prefix = "stateMachine:";
+        String prefix = StepFunctionsResourceType.STATE_MACHINE.prefix();
         return resource.startsWith(prefix) && resource.indexOf(':', prefix.length()) < 0;
     }
 

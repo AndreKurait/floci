@@ -35,7 +35,7 @@ import static org.hamcrest.Matchers.startsWith;
  * (floci-io/floci#4898, matrix S3, eu-west-1, 2026-10-02): on an {@code AWS_IAM} method the signing role session is
  * checked for {@code execute-api:Invoke} on the method's ARN once its signature holds, on a {@code NONE} method the
  * caller is anonymous, and a refusal is a 403 {@code AccessDeniedException} whose {@code Message} names the caller
- * and the method's ARN with its account masked. An API without a policy checks nothing. A MOCK integration stands in
+ * and the method's ARN with its account masked. An API without a resource policy still applies the method's identity authorization. A MOCK integration stands in
  * for the backend, so a 200 says the call got past the policy.
  */
 @QuarkusTest
@@ -253,11 +253,13 @@ class ApiGatewayResourcePolicyIntegrationTest {
     }
 
     @Test
-    void anApiWithoutAPolicyChecksNoCaller() throws Exception {
+    void anApiWithoutAResourcePolicyRetainsIdentityAuthorization() throws Exception {
         String roleB = role("policy-role-b", NO_EXECUTE_API_GRANT);
+        String roleA = role("policy-role-a", INVOKE_ANYTHING);
         String apiId = api(null);
 
-        signedGet(apiId, "x", session(roleB)).statusCode(200).body("reached", equalTo("integration"));
+        signedGet(apiId, "x", session(roleA)).statusCode(200).body("reached", equalTo("integration"));
+        signedGet(apiId, "x", session(roleB)).statusCode(403);
         given().when().get(executePath(apiId, "open")).then()
                 .statusCode(200).body("reached", equalTo("integration"));
         given().when().get(executePath(apiId, "x")).then()
