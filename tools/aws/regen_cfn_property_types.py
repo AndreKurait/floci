@@ -53,7 +53,8 @@ FETCH_TIMEOUT_SECONDS = 60
 
 # The resource types whose provisioners read their properties through CfnPropertyTypes.
 RESOURCE_TYPES = ["AWS::AutoScaling::LaunchConfiguration", "AWS::CloudWatch::OTelEnrichment",
-                  "AWS::CloudWatch::ResourceMetricsConfiguration", "AWS::DSQL::Cluster", "AWS::EC2::Instance",
+                  "AWS::CloudWatch::ResourceMetricsConfiguration", "AWS::CodeDeploy::DeploymentConfig",
+                  "AWS::DSQL::Cluster", "AWS::EC2::Instance",
                   "AWS::EC2::LaunchTemplate", "AWS::ECS::TaskDefinition", "AWS::EKS::Cluster",
                   "AWS::EMR::Cluster", "AWS::EMR::InstanceFleetConfig", "AWS::EMR::InstanceGroupConfig",
                   "AWS::EMR::SecurityConfiguration", "AWS::EMR::Step", "AWS::EMR::Studio",
@@ -71,6 +72,8 @@ SHAPE_TYPES = {"structure", "list", "map", *SCALAR_SHAPES}
 # Types the provisioners rely on, each measured on CloudFormation: (shape, member) -> member shape,
 # and for a list or a map the shape of its items or values.
 ANCHORS = {
+    ("AWS::CodeDeploy::DeploymentConfig/TimeBasedCanary", "CanaryPercentage"): "Integer",
+    ("AWS::CodeDeploy::DeploymentConfig/MinimumHealthyHosts", "Value"): "Integer",
     ("AWS::Events::Rule/RetryPolicy", "MaximumRetryAttempts"): "Integer",
     ("AWS::Events::Rule/EcsParameters", "EnableECSManagedTags"): "Boolean",
     ("AWS::Events::Rule/AwsVpcConfiguration", "Subnets"): ["String"],
