@@ -1,4 +1,20 @@
 {
+  "AWS::ACMPCA::CertificateAuthority": [
+    "Type",
+    "KeyAlgorithm",
+    "SigningAlgorithm",
+    "Subject",
+    "CsrExtensions",
+    "KeyStorageSecurityStandard",
+    "UsageMode",
+    "ServiceAffiliation"
+  ],
+  "AWS::ACMPCA::Permission": [
+    "Actions",
+    "CertificateAuthorityArn",
+    "Principal",
+    "SourceAccount"
+  ],
   "AWS::ApiGateway::Account": [],
   "AWS::ApiGateway::ApiKey": [
     "GenerateDistinctId",
@@ -87,12 +103,32 @@
     "LocationUri",
     "ApplicationId"
   ],
+  "AWS::AppConfig::Deployment": [
+    "ApplicationId",
+    "ConfigurationProfileId",
+    "DeploymentStrategyId",
+    "EnvironmentId",
+    "Description",
+    "ConfigurationVersion",
+    "KmsKeyIdentifier",
+    "DynamicExtensionParameters",
+    "Tags"
+  ],
   "AWS::AppConfig::DeploymentStrategy": [
     "Name",
     "ReplicateTo"
   ],
   "AWS::AppConfig::Environment": [
     "ApplicationId"
+  ],
+  "AWS::AppConfig::HostedConfigurationVersion": [
+    "ApplicationId",
+    "ConfigurationProfileId",
+    "Description",
+    "Content",
+    "ContentType",
+    "LatestVersionNumber",
+    "VersionLabel"
   ],
   "AWS::AppSync::ApiKey": [
     "ApiId"
@@ -240,6 +276,9 @@
   "AWS::CloudWatch::Dashboard": [
     "DashboardName"
   ],
+  "AWS::CloudWatch::InsightRule": [
+    "RuleName"
+  ],
   "AWS::CloudWatch::OTelEnrichment": [],
   "AWS::CloudWatch::ResourceMetricsConfiguration": [
     "ResourceArn"
@@ -326,6 +365,14 @@
   "AWS::DynamoDB::Table": [
     "TableName",
     "ImportSourceSpecification"
+  ],
+  "AWS::EC2::DHCPOptions": [
+    "NetbiosNameServers",
+    "NetbiosNodeType",
+    "NtpServers",
+    "DomainName",
+    "DomainNameServers",
+    "Ipv6AddressPreferredLeaseTime"
   ],
   "AWS::EC2::EIP": [
     "NetworkBorderGroup",
@@ -462,6 +509,22 @@
     "Ipv4NetmaskLength",
     "VpcEncryptionControl"
   ],
+  "AWS::EC2::VPCCidrBlock": [
+    "AmazonProvidedIpv6CidrBlock",
+    "CidrBlock",
+    "Ipv4IpamPoolId",
+    "Ipv4NetmaskLength",
+    "Ipv6CidrBlock",
+    "Ipv6CidrBlockNetworkBorderGroup",
+    "Ipv6IpamPoolId",
+    "Ipv6NetmaskLength",
+    "Ipv6Pool",
+    "VpcId"
+  ],
+  "AWS::EC2::VPCDHCPOptionsAssociation": [
+    "DhcpOptionsId",
+    "VpcId"
+  ],
   "AWS::EC2::VPCEndpoint": [
     "ServiceName",
     "VpcEndpointType",
@@ -471,6 +534,10 @@
     "ServiceRegion",
     "DnsOptions/PrivateDnsPreference",
     "DnsOptions/PrivateDnsSpecifiedDomains"
+  ],
+  "AWS::EC2::VPCEndpointService": [],
+  "AWS::EC2::VPCEndpointServicePermissions": [
+    "ServiceId"
   ],
   "AWS::EC2::VPCGatewayAttachment": [
     "VpcId"
@@ -688,6 +755,10 @@
   "AWS::ElastiCache::UserGroup": [
     "UserGroupId"
   ],
+  "AWS::ElasticLoadBalancing::LoadBalancer": [
+    "LoadBalancerName",
+    "Scheme"
+  ],
   "AWS::ElasticLoadBalancingV2::Listener": [
     "LoadBalancerArn"
   ],
@@ -709,7 +780,8 @@
     "Name",
     "VpcId",
     "Protocol",
-    "IpAddressType"
+    "IpAddressType",
+    "QuicCidEncryptionEnabled"
   ],
   "AWS::Events::ApiDestination": [
     "Name"
@@ -884,6 +956,10 @@
     "LogStreamName"
   ],
   "AWS::Logs::MetricFilter": [
+    "FilterName",
+    "LogGroupName"
+  ],
+  "AWS::Logs::SubscriptionFilter": [
     "FilterName",
     "LogGroupName"
   ],
@@ -1071,8 +1147,28 @@
     "QueueName"
   ],
   "AWS::SQS::QueuePolicy": [],
+  "AWS::SSM::Association": [
+    "InstanceId"
+  ],
+  "AWS::SSM::Document": [
+    "Name",
+    "DocumentType"
+  ],
   "AWS::SSM::Parameter": [
     "Name"
+  ],
+  "AWS::SSM::PatchBaseline": [
+    "OperatingSystem"
+  ],
+  "AWS::SSM::ResourceDataSync": [
+    "KMSKeyArn",
+    "SyncFormat",
+    "BucketPrefix",
+    "SyncName",
+    "BucketRegion",
+    "BucketName",
+    "S3Destination",
+    "SyncType"
   ],
   "AWS::SSO::Instance": [],
   "AWS::Scheduler::Schedule": [
@@ -1108,9 +1204,21 @@
     "PlatformId",
     "SignatureValidityPeriod"
   ],
+  "AWS::StepFunctions::Activity": [
+    "Name",
+    "EncryptionConfiguration"
+  ],
   "AWS::StepFunctions::StateMachine": [
     "StateMachineName",
     "StateMachineType"
+  ],
+  "AWS::StepFunctions::StateMachineAlias": [
+    "Name"
+  ],
+  "AWS::StepFunctions::StateMachineVersion": [
+    "StateMachineArn",
+    "StateMachineRevisionId",
+    "Description"
   ],
   "AWS::Transfer::Server": [
     "Domain"
