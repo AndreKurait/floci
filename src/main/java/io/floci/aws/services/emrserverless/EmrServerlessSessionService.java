@@ -15,6 +15,7 @@ import io.floci.aws.core.common.SparkConnectProxy;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.emrserverless.model.Application;
 import io.floci.aws.services.emrserverless.model.Session;
 import io.floci.aws.services.emrserverless.model.SessionRecord;
@@ -381,14 +382,18 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
 
     public synchronized void tagResource(EmrServerlessService.ResourceArn resource, Map<String, String> tags) {
         SessionRecord record = sessionFor(resource);
-        record.getSession().setTags(EmrServerlessService.withTags(record.getSession().getTags(), tags));
-        store.put(record.getSession().getSessionId(), record);
+        Session session = record.getSession();
+        Map<String, String> previous = session.getTags();
+        session.setTags(EmrServerlessService.withTags(previous, tags));
+        TagCommits.put(store, session.getSessionId(), record, previous, session::setTags);
     }
 
     public synchronized void untagResource(EmrServerlessService.ResourceArn resource, List<String> tagKeys) {
         SessionRecord record = sessionFor(resource);
-        record.getSession().setTags(EmrServerlessService.withoutTags(record.getSession().getTags(), tagKeys));
-        store.put(record.getSession().getSessionId(), record);
+        Session session = record.getSession();
+        Map<String, String> previous = session.getTags();
+        session.setTags(EmrServerlessService.withoutTags(previous, tagKeys));
+        TagCommits.put(store, session.getSessionId(), record, previous, session::setTags);
     }
 
     /** The session {@code sessionId} of {@code account} as stored, read in place, for IAM's lookup of stored tags. */
@@ -515,7 +520,7 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
         session.setApplicationId(app.getApplicationId());
         session.setSessionId(sessionId);
         session.setArn(AwsArnUtils.Arn.of("emr-serverless", applicationArn.region(), applicationArn.accountId(),
-                applicationArn.resource() + "/sessions/" + sessionId).toString());
+                applicationArn.resource() + EmrServerlessResourceType.SESSION.resource(sessionId)).toString());
         requested(session, request);
         session.setStateDetails("");
         session.setReleaseLabel(app.getReleaseLabel());

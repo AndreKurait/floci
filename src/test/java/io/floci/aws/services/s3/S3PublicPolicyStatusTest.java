@@ -137,12 +137,25 @@ class S3PublicPolicyStatusTest {
     }
 
     @Test
-    void aPrincipalOrgPathAloneIsPublic() {
-        // S3's page names its principal keys only by example, and the IAM user guide names the ones it reads,
-        // aws:PrincipalOrgID, aws:PrincipalAccount and aws:PrincipalArn; no AWS page names aws:PrincipalOrgPaths.
-        assertTrue(isPublic("""
+    void aFixedPrincipalOrgPathRetainsForkCompatibility() {
+        assertFalse(isPublic("""
                 {"Statement":[{"Principal":"*","Resource":"*","Action":"s3:GetObject","Effect":"Allow",
                 "Condition":{"ForAnyValue:StringLike":{"aws:PrincipalOrgPaths":
+                ["o-a1b2c3d4e5/r-ab12/ou-ab12-11111111/"]}}}]}
+                """));
+    }
+
+    @Test
+    void unsafePrincipalOrgPathConstraintsRemainPublic() {
+        for (String value : List.of("o-a1b2c3d4e5/*", "${aws:username}")) {
+            assertTrue(isPublic("""
+                    {"Statement":[{"Principal":"*","Resource":"*","Action":"s3:GetObject","Effect":"Allow",
+                    "Condition":{"ForAnyValue:StringLike":{"aws:PrincipalOrgPaths":["%s"]}}}]}
+                    """.formatted(value)));
+        }
+        assertTrue(isPublic("""
+                {"Statement":[{"Principal":"*","Resource":"*","Action":"s3:GetObject","Effect":"Allow",
+                "Condition":{"ForAllValues:StringLike":{"aws:PrincipalOrgPaths":
                 ["o-a1b2c3d4e5/r-ab12/ou-ab12-11111111/"]}}}]}
                 """));
     }
