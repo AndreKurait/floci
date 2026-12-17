@@ -67,8 +67,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -1101,6 +1103,56 @@ class S3ServiceTest {
         assertEquals(foreignArn + ", null", error.getExtendedData().get("ArgumentName1"));
         assertEquals(localArn, service.getBucketNotificationConfiguration("test-bucket")
                 .getLambdaFunctionConfigurations().getFirst().functionArn());
+    }
+
+    // As on AWS, PutBucketNotificationConfiguration refuses a function whose policy does not let S3 invoke it from
+    // this bucket and its owner, and keeps the previous configuration; SkipDestinationValidation stores it unchecked.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void lambdaNotificationConfigurationRequiresTheFunctionPolicyToAllowS3(boolean allowed) {
+        LambdaService lambdaService = mock(LambdaService.class);
+        String arn = "arn:aws:lambda:us-east-1:000000000000:function:validated";
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionArn(arn);
+        when(lambdaService.getFunction("us-east-1", arn, null)).thenReturn(function);
+        S3Service service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                tempDir.resolve("lambda-grant-validation"), false, lambdaService,
+                new RegionResolver("us-east-1", "000000000000"));
+        ServiceCallAuthorizer authorizer = mock(ServiceCallAuthorizer.class);
+        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(allowed ? Decision.ALLOW : Decision.DENY);
+        @SuppressWarnings("unchecked")
+        Instance<ServiceCallAuthorizer> authorizers = mock(Instance.class);
+        when(authorizers.isResolvable()).thenReturn(true);
+        when(authorizers.get()).thenReturn(authorizer);
+        service.serviceCallAuthorizers = authorizers;
+        service.createBucket("test-bucket", "us-east-1");
+        NotificationConfiguration config = new NotificationConfiguration();
+        config.getLambdaFunctionConfigurations().add(new LambdaNotification(
+                "validated", arn, List.of("s3:ObjectCreated:*"), List.of()));
+
+        if (allowed) {
+            service.putBucketNotificationConfiguration("test-bucket", config);
+            assertEquals(arn, service.getBucketNotificationConfiguration("test-bucket")
+                    .getLambdaFunctionConfigurations().getFirst().functionArn());
+        } else {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> service.putBucketNotificationConfiguration("test-bucket", config));
+            assertEquals("InvalidArgument", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            assertEquals(arn + ", null", error.getExtendedData().get("ArgumentName1"));
+            assertEquals("Not authorized to invoke function [" + arn + "]",
+                    error.getExtendedData().get("ArgumentValue1"));
+            assertTrue(service.getBucketNotificationConfiguration("test-bucket")
+                    .getLambdaFunctionConfigurations().isEmpty());
+
+            service.putBucketNotificationConfiguration("test-bucket", config, true);
+            assertEquals(arn, service.getBucketNotificationConfiguration("test-bucket")
+                    .getLambdaFunctionConfigurations().getFirst().functionArn());
+        }
+        verify(authorizer).authorize("s3", "lambda:InvokeFunction", arn, "arn:aws:s3:::test-bucket", "000000000000");
+        // AWS checks the function's policy without invoking it: no test event reaches a Lambda destination.
+        verify(lambdaService, never()).invoke(anyString(), anyString(), any(byte[].class), any(InvocationType.class));
     }
 
     @Test

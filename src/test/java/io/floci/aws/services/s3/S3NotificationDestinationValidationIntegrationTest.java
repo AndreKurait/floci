@@ -333,7 +333,8 @@ class S3NotificationDestinationValidationIntegrationTest {
             String missingArn = "arn:aws:sns:" + REGION + ":" + OTHER_ACCOUNT + ":notification-missing-"
                     + UUID.randomUUID();
             putNotification(notificationConfiguration(topicConfiguration(missingArn)), false)
-                    .statusCode(400).body(containsString("The destination topic does not exist"));
+                    .statusCode(400).body(containsString(
+                            "Permissions on the destination topic do not allow S3 to publish notifications from this bucket"));
             given().when().get("/" + bucket + "?notification")
                     .then().statusCode(200).body(containsString(topicArn)).body(not(containsString(missingArn)));
 

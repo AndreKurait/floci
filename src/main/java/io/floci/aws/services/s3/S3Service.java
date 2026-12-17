@@ -6619,10 +6619,18 @@ public class S3Service implements Resettable, ResourceProvider {
 
         List<NotificationDestination> destinations = notificationDestinations(config);
         if (!skipDestinationValidation) {
+            // As on AWS, every destination must exist and its resource policy must let S3 deliver from this bucket
+            // (aws:SourceArn) and its owner (aws:SourceAccount); one failure rejects the whole configuration.
+            String sourceArn = AwsArnUtils.Arn.global(bucketPartition(bucketName), "s3", "", bucketName).toString();
+            String sourceAccount = resolveBucketEntry(bucketName)
+                    .map(AccountAwareStorageBackend.OwnedEntry::account).orElseGet(this::ownerId);
             List<DestinationFailure> failures = new ArrayList<>();
             for (NotificationDestination destination : destinations) {
                 if (!notificationDestinationExists(destination)) {
                     failures.add(missingDestination(destination));
+                } else if (!serviceDeliveryAllowed(deliveryAction(destination), destination.arn(),
+                        sourceArn, sourceAccount)) {
+                    failures.add(ungrantedDestination(destination));
                 }
             }
             if (!failures.isEmpty()) {
@@ -6743,11 +6751,36 @@ public class S3Service implements Resettable, ResourceProvider {
     private static DestinationFailure missingDestination(NotificationDestination destination) {
         String reason = switch (destination.service()) {
             case "sqs" -> "The destination queue does not exist";
-            case "sns" -> "The destination topic does not exist";
+            // Measured on AWS: a topic that does not exist is reported with the
+            // same text as one whose policy refuses S3; only a queue is reported as missing.
+            case "sns" -> TOPIC_PERMISSIONS_REFUSED;
             case "lambda" -> "Not authorized to invoke function [" + destination.arn() + "]";
             default -> "The destination does not exist";
         };
         return new DestinationFailure(destination, reason);
+    }
+
+    private static final String QUEUE_PERMISSIONS_REFUSED =
+            "Permissions on the destination queue do not allow S3 to publish notifications from this bucket";
+    private static final String TOPIC_PERMISSIONS_REFUSED =
+            "Permissions on the destination topic do not allow S3 to publish notifications from this bucket";
+
+    /** An existing destination whose resource policy does not let S3 deliver from this bucket, worded as AWS does. */
+    private static DestinationFailure ungrantedDestination(NotificationDestination destination) {
+        String reason = switch (destination.service()) {
+            case "sqs" -> QUEUE_PERMISSIONS_REFUSED;
+            case "sns" -> TOPIC_PERMISSIONS_REFUSED;
+            default -> "Not authorized to invoke function [" + destination.arn() + "]";
+        };
+        return new DestinationFailure(destination, reason);
+    }
+
+    private static String deliveryAction(NotificationDestination destination) {
+        return switch (destination.service()) {
+            case "sqs" -> "sqs:SendMessage";
+            case "sns" -> "sns:Publish";
+            default -> "lambda:InvokeFunction";
+        };
     }
 
     private static AwsException invalidNotificationDestinations(List<DestinationFailure> failures) {
@@ -8773,19 +8806,22 @@ public class S3Service implements Resettable, ResourceProvider {
      * Under IAM enforcement a delivery with no authorizer to ask is refused, never made unchecked.
      */
     private void requireServiceDelivery(String action, String targetArn, String sourceArn, String sourceAccount) {
+        if (!serviceDeliveryAllowed(action, targetArn, sourceArn, sourceAccount)) {
+            throw new AwsException("AccessDenied", "The destination's resource policy does not allow S3 " + action, 403);
+        }
+    }
+
+    private boolean serviceDeliveryAllowed(String action, String targetArn, String sourceArn, String sourceAccount) {
         if (serviceCallAuthorizers == null || !serviceCallAuthorizers.isResolvable()) {
             if (enforceIam) {
                 LOG.errorv("IAM enforcement is on but no service-call authorizer is available: refusing S3 {0} on {1}",
                         action, targetArn);
-                throw new AwsException("AccessDenied", "The destination's resource policy does not allow S3 " + action,
-                        403);
+                return false;
             }
-            return;
+            return true;
         }
-        if (serviceCallAuthorizers.get().authorize("s3", action, targetArn, sourceArn, sourceAccount)
-                != IamPolicyEvaluator.Decision.ALLOW) {
-            throw new AwsException("AccessDenied", "The destination's resource policy does not allow S3 " + action, 403);
-        }
+        return serviceCallAuthorizers.get().authorize("s3", action, targetArn, sourceArn, sourceAccount)
+                == IamPolicyEvaluator.Decision.ALLOW;
     }
 
     private void invokeLambda(String region, String functionName, byte[] payload) {
