@@ -175,7 +175,7 @@ public class RabbitMqManager implements ShutdownHook {
         ContainerInfo info;
         try {
             if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-                ContainerStorageHelper.applyNamedVolume(specBuilder, lifecycleManager,
+                ContainerStorageHelper.applyOwnedNamedVolume(specBuilder, lifecycleManager,
                         resolveVolumeName(broker), "/var/lib/rabbitmq");
             } else {
                 String hostDataPath = ContainerStorageHelper.hostResourcePath(config, "amazonmq", broker.getBrokerId())
@@ -415,7 +415,7 @@ public class RabbitMqManager implements ShutdownHook {
     }
 
     public void removeBrokerStorage(Broker broker) {
-        ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, resolveVolumeName(broker));
+        ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, resolveVolumeName(broker));
     }
 
     /**

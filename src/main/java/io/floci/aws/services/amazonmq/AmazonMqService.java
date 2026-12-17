@@ -50,7 +50,6 @@ public class AmazonMqService implements ResourceProvider {
     private static final String DEPLOYMENT_SINGLE_INSTANCE = "SINGLE_INSTANCE";
     private static final String KEY_SEPARATOR = "::";
     /** The start of a broker's ARN resource, {@code broker:<name>:<id>}. */
-    private static final String BROKER_RESOURCE = "broker:";
 
     /** Brokers by {@code region::brokerId}, in their owner's account partition: brokers are Regional. */
     private final AccountAwareStorageBackend<Broker> storage;
@@ -149,7 +148,7 @@ public class AmazonMqService implements ResourceProvider {
 
             String brokerId = "b-" + UUID.randomUUID();
             String brokerArn = AwsArnUtils.Arn.of("mq", region, accountId,
-                    BROKER_RESOURCE + name + ":" + brokerId).toString();
+                    AmazonMqResourceType.BROKER.prefix() + name + ":" + brokerId).toString();
             String engineVersion = (params.engineVersion() == null || params.engineVersion().isBlank())
                     ? DEFAULT_ENGINE_VERSION : params.engineVersion();
 
@@ -235,7 +234,7 @@ public class AmazonMqService implements ResourceProvider {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith(BROKER_RESOURCE)) {
+        if (!parsed.resource().startsWith(AmazonMqResourceType.BROKER.prefix())) {
             return Map.of();
         }
         String brokerId = parsed.resource().substring(parsed.resource().lastIndexOf(':') + 1);
