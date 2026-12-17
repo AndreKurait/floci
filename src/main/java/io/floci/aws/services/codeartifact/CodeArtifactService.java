@@ -16,6 +16,7 @@ import io.floci.aws.core.common.StreamingResponses;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.codeartifact.model.CodeArtifactDomain;
 import io.floci.aws.services.codeartifact.model.CodeArtifactPackageVersion;
 import io.floci.aws.services.codeartifact.model.CodeArtifactRepository;
@@ -25,6 +26,7 @@ import io.floci.aws.services.codeartifact.model.PackageGroup;
 import io.floci.aws.services.codeartifact.model.PackageGroupRestriction;
 import io.floci.aws.services.codeartifact.model.PackageOriginConfig;
 import io.floci.aws.services.iam.TokenCreator;
+import io.floci.aws.services.kms.KmsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -539,22 +541,22 @@ public class CodeArtifactService implements Resettable {
         String owner = regionResolver.getAccountId();
         String key = domainKey(region, domain);
         if (domains.getForAccount(owner, key).isPresent()) {
-            throw conflict("Domain with name '" + domain + "' already exists.", domain, "domain");
+            throw conflict("Domain with name '" + domain + "' already exists.", domain, CodeArtifactResourceType.DOMAIN.stem());
         }
         if (domainCountForAccount(owner, region) >= MAX_DOMAINS_PER_ACCOUNT) {
             throw new AwsException("ServiceQuotaExceededException",
                     "An AWS account can have a maximum of " + MAX_DOMAINS_PER_ACCOUNT + " domains.", 402,
-                    resourceFields(domain, "domain"));
+                    resourceFields(domain, CodeArtifactResourceType.DOMAIN.stem()));
         }
         CodeArtifactDomain d = new CodeArtifactDomain();
         d.setName(domain);
         d.setOwner(owner);
         d.setRegion(region);
-        d.setArn(regionResolver.buildArn("codeartifact", region, "domain/" + domain));
+        d.setArn(regionResolver.buildArn("codeartifact", region, CodeArtifactResourceType.DOMAIN.prefix() + domain));
         d.setEncryptionKey(encryptionKey != null ? encryptionKey
-                : regionResolver.buildArn("kms", region, "alias/aws/codeartifact"));
+                : regionResolver.buildArn("kms", region, KmsResourceType.ALIAS.resource("aws/codeartifact")));
         d.setCreatedTime(Instant.now().getEpochSecond());
-        d.setTags(validateTags(tags, Map.of(), domain, "domain"));
+        d.setTags(validateTags(tags, Map.of(), domain, CodeArtifactResourceType.DOMAIN.stem()));
         domains.putForAccount(owner, key, d);
         try {
             packageGroups.putForAccount(owner, packageGroupKey(region, domain, ROOT_PACKAGE_GROUP),
@@ -575,7 +577,7 @@ public class CodeArtifactService implements Resettable {
      */
     private PackageGroup rootPackageGroup(String owner, CodeArtifactDomain d) {
         String arn = regionResolver.buildArn("codeartifact", d.getRegion(), owner,
-                "package-group/" + d.getName() + encodedPattern(ROOT_PACKAGE_GROUP));
+                CodeArtifactResourceType.PACKAGE_GROUP.prefix() + d.getName() + encodedPattern(ROOT_PACKAGE_GROUP));
         PackageGroup root = new PackageGroup(ROOT_PACKAGE_GROUP, arn, d.getName(), owner, d.getRegion(), null,
                 ROOT_PACKAGE_GROUP_DESCRIPTION, d.getCreatedTime());
         Map<String, PackageGroupRestriction> restrictions = new LinkedHashMap<>();
@@ -611,7 +613,7 @@ public class CodeArtifactService implements Resettable {
         int repoCount = repositoryCountForDomain(owner, region, domain);
         if (repoCount > 0) {
             throw conflict("Domain '" + domain + "' contains repositories and cannot be deleted "
-                    + "until they are deleted.", domain, "domain");
+                    + "until they are deleted.", domain, CodeArtifactResourceType.DOMAIN.stem());
         }
         domains.deleteForAccount(owner, key);
         // Unlike packageOriginConfigs/packageVersions (repository-scoped, already cleaned up by
@@ -665,7 +667,7 @@ public class CodeArtifactService implements Resettable {
         String owner = effectiveOwner(domainOwner);
         String key = domainKey(region, domain);
         CodeArtifactDomain d = requireDomain(owner, key, domain);
-        checkRevision(d.getPolicyRevision(), policyRevision, domain, "domain");
+        checkRevision(d.getPolicyRevision(), policyRevision, domain, CodeArtifactResourceType.DOMAIN.stem());
         validatePolicyDocument(policyDocument);
         d.setPolicyDocument(policyDocument);
         d.setPolicyRevision(newRevision());
@@ -677,7 +679,7 @@ public class CodeArtifactService implements Resettable {
         String owner = effectiveOwner(domainOwner);
         CodeArtifactDomain d = requireDomain(owner, domainKey(region, domain), domain);
         if (d.getPolicyDocument() == null) {
-            throw notFound("No resource policy is associated with domain '" + domain + "'.", domain, "domain");
+            throw notFound("No resource policy is associated with domain '" + domain + "'.", domain, CodeArtifactResourceType.DOMAIN.stem());
         }
         return new ResourcePolicy(d.getArn(), d.getPolicyRevision(), d.getPolicyDocument());
     }
@@ -688,9 +690,9 @@ public class CodeArtifactService implements Resettable {
         String key = domainKey(region, domain);
         CodeArtifactDomain d = requireDomain(owner, key, domain);
         if (d.getPolicyDocument() == null) {
-            throw notFound("No resource policy is associated with domain '" + domain + "'.", domain, "domain");
+            throw notFound("No resource policy is associated with domain '" + domain + "'.", domain, CodeArtifactResourceType.DOMAIN.stem());
         }
-        checkRevision(d.getPolicyRevision(), policyRevision, domain, "domain");
+        checkRevision(d.getPolicyRevision(), policyRevision, domain, CodeArtifactResourceType.DOMAIN.stem());
         ResourcePolicy removed = new ResourcePolicy(d.getArn(), d.getPolicyRevision(), d.getPolicyDocument());
         d.setPolicyDocument(null);
         d.setPolicyRevision(null);
@@ -709,12 +711,12 @@ public class CodeArtifactService implements Resettable {
         String key = repositoryKey(region, domain, repository);
         if (repositories.getForAccount(owner, key).isPresent()) {
             throw conflict("Repository with name '" + repository + "' already exists in domain '" + domain + "'.",
-                    repository, "repository");
+                    repository, CodeArtifactResourceType.REPOSITORY.stem());
         }
         if (repositoryCountForDomain(owner, region, domain) >= MAX_REPOSITORIES_PER_DOMAIN) {
             throw new AwsException("ServiceQuotaExceededException",
                     "A domain can have a maximum of " + MAX_REPOSITORIES_PER_DOMAIN + " repositories.", 402,
-                    resourceFields(repository, "repository"));
+                    resourceFields(repository, CodeArtifactResourceType.REPOSITORY.stem()));
         }
         validateUpstreams(owner, region, domain, repository, upstreams);
         validateDescription(description);
@@ -729,7 +731,7 @@ public class CodeArtifactService implements Resettable {
         r.setDescription(description);
         r.setUpstreams(upstreams != null ? new ArrayList<>(upstreams) : new ArrayList<>());
         r.setCreatedTime(Instant.now().getEpochSecond());
-        r.setTags(validateTags(tags, Map.of(), repository, "repository"));
+        r.setTags(validateTags(tags, Map.of(), repository, CodeArtifactResourceType.REPOSITORY.stem()));
         // A bare UUID per container-backed format, not a domain/repository-derived name:
         // Reposilite rejects any repository id over 64 characters, and CodeArtifact domain (max
         // 50) and repository (max 100) names can easily exceed that combined. Each id is purely
@@ -882,18 +884,17 @@ public class CodeArtifactService implements Resettable {
     }
 
     /**
-     * {@link #ensureFormatContainerId} plus {@link RepositorySidecarManager#beginUse}, both under
-     * this same {@code synchronized} monitor {@link #deleteRepository} also holds for its own
-     * sidecar cleanup, so a delete can never run its cleanup in the gap between resolving
-     * {@code repoId} and registering use of it. Used by every caller of {@link
-     * #ensureFormatContainerId} whose sidecar call is bracketed by {@code beginUse}/{@code
-     * endUse}. Exposed so the npm data plane can register use under this service's lock
-     * before its asynchronous fetch starts.
+     * Resolves and registers the lease under the repository deletion lock. Admission may wait
+     * for that repository's readiness, so it runs without holding the service-wide monitor.
+     * If deletion releases the registered lease first, beginUse rejects the stale admission.
      */
-    public synchronized String resolveContainerIdAndBeginUse(String format, String region, String domain,
+    public String resolveContainerIdAndBeginUse(String format, String region, String domain,
             String domainOwner, String repository, RepositorySidecarManager manager) {
-        String id = ensureFormatContainerId(format, region, domain, domainOwner, repository);
-        manager.registerRepository(id);
+        String id;
+        synchronized (this) {
+            id = ensureFormatContainerId(format, region, domain, domainOwner, repository);
+            manager.registerRepository(id);
+        }
         manager.beginUse(id);
         return id;
     }
@@ -909,12 +910,15 @@ public class CodeArtifactService implements Resettable {
         String owner = effectiveOwner(domainOwner);
         String key = repositoryKey(region, domain, repository);
         CodeArtifactRepository r = requireRepository(owner, key, repository);
-        validateDescription(description);
+        // Everything is validated before the stored repository is touched: a refused request changes nothing.
+        if (description != null) {
+            validateDescription(description);
+        }
         if (upstreams != null) {
             if (!upstreams.isEmpty() && !r.getExternalConnections().isEmpty()) {
                 throw conflict("Repository '" + repository + "' has an external connection; "
                         + "a repository cannot have both an external connection and upstream repositories.",
-                        repository, "repository");
+                        repository, CodeArtifactResourceType.REPOSITORY.stem());
             }
             validateUpstreams(owner, region, domain, repository, upstreams);
             r.setUpstreams(new ArrayList<>(upstreams));
@@ -975,7 +979,7 @@ public class CodeArtifactService implements Resettable {
         String owner = effectiveOwner(domainOwner);
         String key = repositoryKey(region, domain, repository);
         CodeArtifactRepository r = requireRepository(owner, key, repository);
-        checkRevision(r.getPolicyRevision(), policyRevision, repository, "repository");
+        checkRevision(r.getPolicyRevision(), policyRevision, repository, CodeArtifactResourceType.REPOSITORY.stem());
         validatePolicyDocument(policyDocument);
         r.setPolicyDocument(policyDocument);
         r.setPolicyRevision(newRevision());
@@ -990,7 +994,7 @@ public class CodeArtifactService implements Resettable {
         CodeArtifactRepository r = requireRepository(owner, repositoryKey(region, domain, repository), repository);
         if (r.getPolicyDocument() == null) {
             throw notFound("No resource policy is associated with repository '" + repository + "'.",
-                    repository, "repository");
+                    repository, CodeArtifactResourceType.REPOSITORY.stem());
         }
         return new ResourcePolicy(r.getArn(), r.getPolicyRevision(), r.getPolicyDocument());
     }
@@ -1004,9 +1008,9 @@ public class CodeArtifactService implements Resettable {
         CodeArtifactRepository r = requireRepository(owner, key, repository);
         if (r.getPolicyDocument() == null) {
             throw notFound("No resource policy is associated with repository '" + repository + "'.",
-                    repository, "repository");
+                    repository, CodeArtifactResourceType.REPOSITORY.stem());
         }
-        checkRevision(r.getPolicyRevision(), policyRevision, repository, "repository");
+        checkRevision(r.getPolicyRevision(), policyRevision, repository, CodeArtifactResourceType.REPOSITORY.stem());
         ResourcePolicy removed = new ResourcePolicy(r.getArn(), r.getPolicyRevision(), r.getPolicyDocument());
         r.setPolicyDocument(null);
         r.setPolicyRevision(null);
@@ -1027,12 +1031,12 @@ public class CodeArtifactService implements Resettable {
         CodeArtifactRepository r = requireRepository(owner, key, repository);
         if (!r.getExternalConnections().isEmpty()) {
             throw conflict("Repository '" + repository + "' already has an external connection; "
-                    + "a repository can only have one.", repository, "repository");
+                    + "a repository can only have one.", repository, CodeArtifactResourceType.REPOSITORY.stem());
         }
         if (!r.getUpstreams().isEmpty()) {
             throw conflict("Repository '" + repository + "' has upstream repositories; "
                     + "a repository cannot have both an external connection and upstream repositories.",
-                    repository, "repository");
+                    repository, CodeArtifactResourceType.REPOSITORY.stem());
         }
         List<ExternalConnection> connections = new ArrayList<>(r.getExternalConnections());
         connections.add(new ExternalConnection(externalConnection, format, "Available"));
@@ -1052,7 +1056,7 @@ public class CodeArtifactService implements Resettable {
         boolean removed = connections.removeIf(ec -> ec.getExternalConnectionName().equals(externalConnection));
         if (!removed) {
             throw notFound("Repository '" + repository + "' has no external connection named '"
-                    + externalConnection + "'.", repository, "repository");
+                    + externalConnection + "'.", repository, CodeArtifactResourceType.REPOSITORY.stem());
         }
         r.setExternalConnections(connections);
         repositories.putForAccount(owner, key, r);
@@ -1501,7 +1505,7 @@ public class CodeArtifactService implements Resettable {
         if (CONTAINER_BACKED_FORMATS.contains(format)) {
             RepositorySidecarManager manager = sidecarRegistry.forFormat(format)
                     .orElseThrow(() -> notFound("Package '" + packageName + "' was not found.", packageName,
-                            "package"));
+                            CodeArtifactResourceType.PACKAGE.stem()));
             // Resolves repoId and registers use of it atomically (see
             // resolveContainerIdAndBeginUse's own javadoc): a repository delete racing in between
             // those two steps must not be able to run a sidecar's own cleanup to completion before
@@ -1521,7 +1525,7 @@ public class CodeArtifactService implements Resettable {
                 overridesByVersion = containerBackedOverridesForPackage(owner, region, domain, repository, format,
                         namespace, packageName);
                 if (raw.isEmpty() && overridesByVersion.isEmpty() && !hasOriginConfig) {
-                    throw notFound("Package '" + packageName + "' was not found.", packageName, "package");
+                    throw notFound("Package '" + packageName + "' was not found.", packageName, CodeArtifactResourceType.PACKAGE.stem());
                 }
                 preferredDisplayVersion = manager.preferredDisplayVersion(repoId, domain, repository, namespace,
                         packageName).orElse(null);
@@ -1558,7 +1562,7 @@ public class CodeArtifactService implements Resettable {
             List<CodeArtifactPackageVersion> versions = genericPackageVersions(region, domain, owner, repository,
                     format, namespace, packageName);
             if (versions.isEmpty() && !hasOriginConfig) {
-                throw notFound("Package '" + packageName + "' was not found.", packageName, "package");
+                throw notFound("Package '" + packageName + "' was not found.", packageName, CodeArtifactResourceType.PACKAGE.stem());
             }
             entries = versions.stream()
                     .map(pv -> {
@@ -1888,7 +1892,7 @@ public class CodeArtifactService implements Resettable {
             List<String> requestedVersions, String expectedStatus) {
         String repoId = ensureFormatContainerId(format, region, domain, owner, repository);
         RepositorySidecarManager manager = sidecarRegistry.forFormat(format)
-                .orElseThrow(() -> notFound("Package '" + packageName + "' was not found.", packageName, "package"));
+                .orElseThrow(() -> notFound("Package '" + packageName + "' was not found.", packageName, CodeArtifactResourceType.PACKAGE.stem()));
         List<RepositorySidecarManager.PackageVersionTimestamp> raw;
         try {
             raw = manager.listPackageVersions(repoId, domain, repository, namespace, packageName);
@@ -2212,7 +2216,7 @@ public class CodeArtifactService implements Resettable {
             String targetStatus, boolean disposing) {
         String repoId = ensureFormatContainerId(format, region, domain, owner, repository);
         RepositorySidecarManager manager = sidecarRegistry.forFormat(format)
-                .orElseThrow(() -> notFound("Package '" + packageName + "' was not found.", packageName, "package"));
+                .orElseThrow(() -> notFound("Package '" + packageName + "' was not found.", packageName, CodeArtifactResourceType.PACKAGE.stem()));
         List<RepositorySidecarManager.PackageVersionTimestamp> raw;
         try {
             raw = manager.listPackageVersions(repoId, domain, repository, namespace, packageName);
@@ -2612,7 +2616,7 @@ public class CodeArtifactService implements Resettable {
                 .orElse("ALLOW");
         if ("BLOCK".equals(publishRestriction)) {
             throw conflict("Package '" + packageName + "' cannot be published because its origin configuration "
-                    + "blocks direct publish.", packageName, "package");
+                    + "blocks direct publish.", packageName, CodeArtifactResourceType.PACKAGE.stem());
         }
         // The package's own origin configuration isn't BLOCK (just enforced above), which the
         // User Guide describes as "effectively deferring to the associated package group's
@@ -2629,12 +2633,12 @@ public class CodeArtifactService implements Resettable {
             if (associatedGroup.get().strength() == PackageGroupPatterns.MatchStrength.WEAK) {
                 throw conflict("Package '" + packageName + "' cannot be published because it only weakly "
                         + "matches package group '" + associatedGroup.get().group().getPattern() + "', which "
-                        + "blocks direct publish for weak matches.", packageName, "package");
+                        + "blocks direct publish for weak matches.", packageName, CodeArtifactResourceType.PACKAGE.stem());
             }
             if (!groupAllowsPublish(groupsInDomain, associatedGroup.get().group(), repository)) {
                 throw conflict("Package '" + packageName + "' cannot be published because its associated "
                         + "package group '" + associatedGroup.get().group().getPattern() + "' blocks direct "
-                        + "publish for this repository.", packageName, "package");
+                        + "publish for this repository.", packageName, CodeArtifactResourceType.PACKAGE.stem());
             }
         }
     }
@@ -2760,7 +2764,7 @@ public class CodeArtifactService implements Resettable {
             String repoId = ensureFormatContainerId(format, region, domain, owner, repository);
             RepositorySidecarManager manager = sidecarRegistry.forFormat(format)
                     .orElseThrow(() -> notFound("Package '" + packageName + "' was not found.", packageName,
-                            "package"));
+                            CodeArtifactResourceType.PACKAGE.stem()));
             // Fresh, since the content to undo here is whatever the caller's own write just
             // restored, which the disposal that wrote this override could never itself have
             // known to list.
@@ -3273,7 +3277,7 @@ public class CodeArtifactService implements Resettable {
         if (originConfig.isEmpty()
                 && !packageExistsViaVersionsOrSidecar(region, domain, owner, repository, format, namespace,
                         packageName)) {
-            throw notFound("Package '" + packageName + "' was not found.", packageName, "package");
+            throw notFound("Package '" + packageName + "' was not found.", packageName, CodeArtifactResourceType.PACKAGE.stem());
         }
         String publishRestriction = originConfig.map(PackageOriginConfig::getPublishRestriction).orElse("ALLOW");
         String upstreamRestriction = originConfig.map(PackageOriginConfig::getUpstreamRestriction).orElse("BLOCK");
@@ -4107,7 +4111,7 @@ public class CodeArtifactService implements Resettable {
             }
         }
         if (!hadRealContent && originConfig.isEmpty()) {
-            throw notFound("Package '" + packageName + "' was not found.", packageName, "package");
+            throw notFound("Package '" + packageName + "' was not found.", packageName, CodeArtifactResourceType.PACKAGE.stem());
         }
         // DeletePackage removes the package entity itself, origin configuration included (AWS's
         // own doc: "Deletes a package and all associated package versions"), and the real
@@ -4165,7 +4169,7 @@ public class CodeArtifactService implements Resettable {
             String repository, String format, String namespace, String packageName) {
         String repoId = ensureFormatContainerId(format, region, domain, owner, repository);
         RepositorySidecarManager manager = sidecarRegistry.forFormat(format)
-                .orElseThrow(() -> notFound("Package '" + packageName + "' was not found.", packageName, "package"));
+                .orElseThrow(() -> notFound("Package '" + packageName + "' was not found.", packageName, CodeArtifactResourceType.PACKAGE.stem()));
         if (!manager.hasAnyContentToDelete(repoId, domain, repository, namespace, packageName)) {
             return false;
         }
@@ -4437,8 +4441,19 @@ public class CodeArtifactService implements Resettable {
      * <li>A {@code versionRevisions} entry whose expected revision doesn't match the source's
      * actual one fails {@code MISMATCHED_REVISION}.
      * <li>A version already present in the destination, byte- and metadata-identical to the
-     * source, is treated as an already-successful no-op: not copied, and not listed in either
-     * response map at all.
+     * source, is treated as an already-successful no-op: not copied, and listed in {@code
+     * successfulVersions} with the destination's own revision and status, as AWS answers it
+     * (measured on AWS: {@code {"revision": <same>, "status": "Published"}}, with or
+     * without {@code allowOverwrite}). When another version fails the batch it stays unlisted, as
+     * before: that combination is unmeasured.
+     * <li>A package with no version at all in the source repository is answered with {@code
+     * ResourceNotFoundException} "The <format> package '<name>'[ with namespace '<ns>'] does not
+     * exist in repository '<source>'." rather than a per-version {@code NOT_FOUND} batch (measured
+     * for every format, with the normalized name). A package only an
+     * upstream has is the same 404 without {@code includeFromUpstream}; with it, the upstream copy
+     * succeeds, and a missing version of that package fails {@code NOT_FOUND} (both measured). A
+     * package absent from the whole chain with {@code includeFromUpstream} keeps the per-version
+     * answer, since that case is unmeasured.
      * <li>A version already present in the destination with different content fails {@code
      * ALREADY_EXISTS} unless {@code allowOverwrite} is set, in which case the destination's
      * asset set is replaced outright with the source's.
@@ -4497,7 +4512,11 @@ public class CodeArtifactService implements Resettable {
         }
         boolean hasVersions = versions != null && !versions.isEmpty();
         boolean hasRevisions = versionRevisions != null && !versionRevisions.isEmpty();
-        if (hasVersions == hasRevisions) {
+        if (!hasVersions && !hasRevisions) {
+            // AWS's own text.
+            throw validation("1 validation error detected: Must provide either version list or version revision map.");
+        }
+        if (hasVersions && hasRevisions) {
             throw validation("Exactly one of versions or versionRevisions must be specified.");
         }
         // AWS's own wire model caps the versions array itself (and, by the same limit applied to
@@ -4514,6 +4533,10 @@ public class CodeArtifactService implements Resettable {
         // the wasted work, double-copying would also waste the per-call quota check below.
         List<String> requestedVersions = List.copyOf(
                 new LinkedHashSet<>(hasVersions ? versions : versionRevisions.keySet()));
+        if ("generic".equals(format) && (namespace == null || namespace.isBlank())) {
+            // AWS's own text for this action.
+            throw validation("'namespace' is required when 'format' is 'generic'.");
+        }
         validatePackageCoordinates(format, namespace, packageName, "copying");
         for (String requestedVersion : requestedVersions) {
             validatePackageToken("packageVersion", requestedVersion);
@@ -4557,6 +4580,8 @@ public class CodeArtifactService implements Resettable {
         // the literal sourceRepository): a direct copy from sourceRepository itself records no
         // claim at all, exactly as before this emulator had any upstream-repository mechanism.
         Map<String, String> resolvedUpstreamSourceByVersion = new LinkedHashMap<>();
+        Map<String, SuccessfulPackageVersionInfo> alreadyIdentical = new LinkedHashMap<>();
+        boolean anySourceVersionFound = false;
         for (String version : requestedVersions) {
             String sourceKey = packageVersionKey(region, domain, sourceRepository, format, namespace, packageName,
                     version);
@@ -4588,6 +4613,7 @@ public class CodeArtifactService implements Resettable {
                         + version));
                 continue;
             }
+            anySourceVersionFound = true;
             // Raised by Greptile's review: disposePackageVersions clears a generic version's
             // assets but keeps its record around (so DescribePackageVersion keeps answering, the
             // same reason the Disposed-destination check below exists), so a disposed source still
@@ -4626,10 +4652,10 @@ public class CodeArtifactService implements Resettable {
                     continue;
                 }
                 if (packageVersionContentMatches(sourcePv, destPv)) {
-                    // Identical in both repositories already: AWS's own documented behavior is to
-                    // treat this as an already-successful no-op, not copied and not listed in
-                    // either response map at all, so this requested version is simply dropped
-                    // here rather than added to either failures or pendingCopies.
+                    // Identical in both repositories already: an already-successful no-op, not
+                    // copied, reported with the destination's own revision and status.
+                    alreadyIdentical.put(version, new SuccessfulPackageVersionInfo(destPv.getRevision(),
+                            destPv.getStatus()));
                     continue;
                 }
                 if (!allowOverwrite) {
@@ -4642,6 +4668,10 @@ public class CodeArtifactService implements Resettable {
             pendingCopies.add(version);
         }
 
+        if (!anySourceVersionFound && !includeFromUpstream
+                && !genericPackageExists(region, domain, owner, sourceRepository, format, namespace, packageName)) {
+            throw packageAbsentFromSource(format, namespace, packageName, sourceRepository);
+        }
         if (!failures.isEmpty()) {
             for (String version : pendingCopies) {
                 failures.put(version, new PackageVersionError("SKIPPED", "Version " + version
@@ -4688,7 +4718,8 @@ public class CodeArtifactService implements Resettable {
                 }
                 successes.put(version, new SuccessfulPackageVersionInfo(copied.getRevision(), copied.getStatus()));
             }
-            return new CopyPackageVersionsResult(successes, Map.of());
+            return new CopyPackageVersionsResult(inRequestOrder(requestedVersions, successes, alreadyIdentical),
+                    Map.of());
         } finally {
             for (Path staged : stagedFiles) {
                 deleteStagedAssetBody(staged);
@@ -4750,6 +4781,8 @@ public class CodeArtifactService implements Resettable {
         Map<String, String> effectiveSourceRepositoryByVersion = new LinkedHashMap<>();
         Map<String, String> effectiveSourceRepoIdByVersion = new LinkedHashMap<>();
         Map<String, String> resolvedUpstreamSourceByVersion = new LinkedHashMap<>();
+        Map<String, SuccessfulPackageVersionInfo> alreadyIdentical = new LinkedHashMap<>();
+        boolean anySourceVersionFound = false;
         try {
             for (String version : requestedVersions) {
                 String effectiveSourceRepository = sourceRepository;
@@ -4782,6 +4815,7 @@ public class CodeArtifactService implements Resettable {
                             + version));
                     continue;
                 }
+                anySourceVersionFound = true;
                 // Raised by Greptile's review: a Maven dispose failing partway through its own
                 // asset-deletion loop (see deleteContainerBackedVersionAssets's own javadoc)
                 // leaves the override reading Disposed while real files genuinely still remain
@@ -4829,9 +4863,11 @@ public class CodeArtifactService implements Resettable {
                     if (containerBackedVersionContentMatches(manager, effectiveSourceRepoId, effectiveSourceRepository,
                             destRepoId, destinationRepository, domain, namespace, packageName, version,
                             sourceAssetNames, destAssetNames)) {
-                        // Identical in both repositories already: the same already-successful,
-                        // not-listed-anywhere no-op the generic path applies (see
-                        // #copyPackageVersions's own javadoc).
+                        // Identical in both repositories already: the same already-successful no-op the
+                        // generic path applies, reported with the destination's own revision and status
+                        // (see #copyPackageVersions's own javadoc).
+                        alreadyIdentical.put(version, new SuccessfulPackageVersionInfo(destOverride.revision(),
+                                destOverride.status()));
                         continue;
                     }
                     if (!allowOverwrite) {
@@ -4845,6 +4881,10 @@ public class CodeArtifactService implements Resettable {
                 effectiveSourceRepoIdByVersion.put(version, effectiveSourceRepoId);
                 sourceAssetNamesByVersion.put(version, sourceAssetNames);
                 pendingCopies.add(version);
+            }
+            if (!anySourceVersionFound && !includeFromUpstream
+                    && !manager.packageExists(sourceRepoId, domain, sourceRepository, namespace, packageName)) {
+                throw packageAbsentFromSource(format, namespace, packageName, sourceRepository);
             }
         } catch (UnsupportedOperationException e) {
             throw new AwsException("InternalServerException", "Copying a " + format + " package version is not "
@@ -4987,7 +5027,8 @@ public class CodeArtifactService implements Resettable {
                         version);
                 successes.put(version, new SuccessfulPackageVersionInfo(revision, "Published"));
             }
-            return new CopyPackageVersionsResult(successes, Map.of());
+            return new CopyPackageVersionsResult(inRequestOrder(requestedVersions, successes, alreadyIdentical),
+                    Map.of());
         } finally {
             for (Path staged : stagedFiles) {
                 deleteStagedAssetBody(staged);
@@ -5505,7 +5546,7 @@ public class CodeArtifactService implements Resettable {
 
     /** A repository's ARN resource, as CodeArtifact names one: {@code repository/<domain>/<repository>}. */
     private static String repositoryResource(String domain, String repository) {
-        return "repository/" + domain + "/" + repository;
+        return CodeArtifactResourceType.REPOSITORY.prefix() + domain + "/" + repository;
     }
 
     /**
@@ -5568,16 +5609,16 @@ public class CodeArtifactService implements Resettable {
         requireDomain(owner, domainKey(region, domain), domain);
         if (ROOT_PACKAGE_GROUP.equals(pattern) || packageGroups.getForAccount(owner, key).isPresent()) {
             throw conflict("A package group with pattern '" + pattern + "' already exists.", pattern,
-                    "package-group");
+                    CodeArtifactResourceType.PACKAGE_GROUP.stem());
         }
         // Unlike domains and repositories (MAX_DOMAINS_PER_ACCOUNT, repositoryCountForDomain's own
         // caller), the real CodeArtifact quotas page publishes no numbered "package groups per
         // domain" limit at all (confirmed against docs.aws.amazon.com/codeartifact/latest/ug/
         // service-limits.html's full table), so there is no documented threshold to enforce here.
-        String arn = regionResolver.buildArn("codeartifact", region, "package-group/" + domain + encodedPattern(pattern));
+        String arn = regionResolver.buildArn("codeartifact", region, CodeArtifactResourceType.PACKAGE_GROUP.prefix() + domain + encodedPattern(pattern));
         PackageGroup group = new PackageGroup(pattern, arn, domain, owner, region, contactInfo, description,
                 Instant.now().getEpochSecond());
-        group.setTags(validateTags(tags, Map.of(), pattern, "package-group"));
+        group.setTags(validateTags(tags, Map.of(), pattern, CodeArtifactResourceType.PACKAGE_GROUP.stem()));
         packageGroups.putForAccount(owner, key, group);
         List<PackageGroup> all = allPackageGroupsInDomain(owner, region, domain);
         return toDescriptionView(all, group);
@@ -5806,7 +5847,7 @@ public class CodeArtifactService implements Resettable {
         PackageGroupPatterns.PackagePath path = PackageGroupPatterns.packagePath(format, namespace, packageName);
         AssociatedGroupMatch match = findAssociatedGroup(all, path)
                 .orElseThrow(() -> notFound("No package group in domain '" + domain + "' is associated with "
-                        + "package '" + packageName + "'.", packageName, "package"));
+                        + "package '" + packageName + "'.", packageName, CodeArtifactResourceType.PACKAGE.stem()));
         return new GetAssociatedPackageGroupResult(toDescriptionView(all, match.group()), match.strength().name());
     }
 
@@ -5988,53 +6029,53 @@ public class CodeArtifactService implements Resettable {
 
     public synchronized void tagResource(String resourceArn, Map<String, String> newTags) {
         ResourceRef ref = parseResourceArn(resourceArn);
-        if ("package-group".equals(ref.type())) {
+        if (CodeArtifactResourceType.PACKAGE_GROUP.stem().equals(ref.type())) {
             String key = packageGroupKey(ref.region(), ref.domain(), ref.packageGroupPattern());
             PackageGroup g = requirePackageGroup(ref.owner(), key, ref.packageGroupPattern());
-            g.setTags(validateTags(newTags, g.getTags(), ref.packageGroupPattern(), "package-group"));
-            packageGroups.putForAccount(ref.owner(), key, g);
+            Map<String, String> previous = g.getTags();
+            g.setTags(validateTags(newTags, previous, ref.packageGroupPattern(), CodeArtifactResourceType.PACKAGE_GROUP.stem()));
+            TagCommits.commit(() -> packageGroups.putForAccount(ref.owner(), key, g), previous, g::setTags);
         } else if (ref.repository() == null) {
             String key = domainKey(ref.region(), ref.domain());
             CodeArtifactDomain d = requireDomain(ref.owner(), key, ref.domain());
-            d.setTags(validateTags(newTags, d.getTags(), ref.domain(), "domain"));
-            domains.putForAccount(ref.owner(), key, d);
+            Map<String, String> previous = d.getTags();
+            d.setTags(validateTags(newTags, previous, ref.domain(), CodeArtifactResourceType.DOMAIN.stem()));
+            TagCommits.commit(() -> domains.putForAccount(ref.owner(), key, d), previous, d::setTags);
         } else {
             String key = repositoryKey(ref.region(), ref.domain(), ref.repository());
             CodeArtifactRepository r = requireRepository(ref.owner(), key, ref.repository());
-            r.setTags(validateTags(newTags, r.getTags(), ref.repository(), "repository"));
-            repositories.putForAccount(ref.owner(), key, r);
+            Map<String, String> previous = r.getTags();
+            r.setTags(validateTags(newTags, previous, ref.repository(), CodeArtifactResourceType.REPOSITORY.stem()));
+            TagCommits.commit(() -> repositories.putForAccount(ref.owner(), key, r), previous, r::setTags);
         }
     }
 
     public synchronized void untagResource(String resourceArn, List<String> tagKeys) {
         ResourceRef ref = parseResourceArn(resourceArn);
-        if ("package-group".equals(ref.type())) {
+        if (CodeArtifactResourceType.PACKAGE_GROUP.stem().equals(ref.type())) {
             String key = packageGroupKey(ref.region(), ref.domain(), ref.packageGroupPattern());
             PackageGroup g = requirePackageGroup(ref.owner(), key, ref.packageGroupPattern());
-            Map<String, String> tags = new LinkedHashMap<>(g.getTags());
-            tagKeys.forEach(tags::remove);
-            g.setTags(tags);
-            packageGroups.putForAccount(ref.owner(), key, g);
+            Map<String, String> previous = g.getTags();
+            g.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.commit(() -> packageGroups.putForAccount(ref.owner(), key, g), previous, g::setTags);
         } else if (ref.repository() == null) {
             String key = domainKey(ref.region(), ref.domain());
             CodeArtifactDomain d = requireDomain(ref.owner(), key, ref.domain());
-            Map<String, String> tags = new LinkedHashMap<>(d.getTags());
-            tagKeys.forEach(tags::remove);
-            d.setTags(tags);
-            domains.putForAccount(ref.owner(), key, d);
+            Map<String, String> previous = d.getTags();
+            d.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.commit(() -> domains.putForAccount(ref.owner(), key, d), previous, d::setTags);
         } else {
             String key = repositoryKey(ref.region(), ref.domain(), ref.repository());
             CodeArtifactRepository r = requireRepository(ref.owner(), key, ref.repository());
-            Map<String, String> tags = new LinkedHashMap<>(r.getTags());
-            tagKeys.forEach(tags::remove);
-            r.setTags(tags);
-            repositories.putForAccount(ref.owner(), key, r);
+            Map<String, String> previous = r.getTags();
+            r.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.commit(() -> repositories.putForAccount(ref.owner(), key, r), previous, r::setTags);
         }
     }
 
     public Map<String, String> listTagsForResource(String resourceArn) {
         ResourceRef ref = parseResourceArn(resourceArn);
-        if ("package-group".equals(ref.type())) {
+        if (CodeArtifactResourceType.PACKAGE_GROUP.stem().equals(ref.type())) {
             return requirePackageGroup(ref.owner(), packageGroupKey(ref.region(), ref.domain(),
                     ref.packageGroupPattern()), ref.packageGroupPattern()).getTags();
         }
@@ -6090,17 +6131,20 @@ public class CodeArtifactService implements Resettable {
         // end in a '/' component (a namespace-less format's pattern, e.g. "/python//requests$"),
         // which the default split() would otherwise silently drop.
         String[] parts = arn.resource().split("/", -1);
-        if (parts.length == 2 && "domain".equals(parts[0])) {
-            return new ResourceRef("domain", arn.region(), arn.accountId(), parts[1], null, null);
+        if (parts.length == 2 && CodeArtifactResourceType.DOMAIN.stem().equals(parts[0])) {
+            return new ResourceRef(CodeArtifactResourceType.DOMAIN.stem(), arn.region(), arn.accountId(),
+                    parts[1], null, null);
         }
-        if (parts.length == 3 && "repository".equals(parts[0])) {
-            return new ResourceRef("repository", arn.region(), arn.accountId(), parts[1], parts[2], null);
+        if (parts.length == 3 && CodeArtifactResourceType.REPOSITORY.stem().equals(parts[0])) {
+            return new ResourceRef(CodeArtifactResourceType.REPOSITORY.stem(), arn.region(), arn.accountId(),
+                    parts[1], parts[2], null);
         }
-        if (parts.length >= 3 && "package-group".equals(parts[0])) {
+        if (parts.length >= 3 && CodeArtifactResourceType.PACKAGE_GROUP.stem().equals(parts[0])) {
             // The pattern's own literal '/' separators were split apart along with the ARN's;
             // rejoin everything after the domain and restore the pattern's leading '/'.
             String pattern = decodedPattern("/" + String.join("/", Arrays.asList(parts).subList(2, parts.length)));
-            return new ResourceRef("package-group", arn.region(), arn.accountId(), parts[1], null, pattern);
+            return new ResourceRef(CodeArtifactResourceType.PACKAGE_GROUP.stem(), arn.region(), arn.accountId(),
+                    parts[1], null, pattern);
         }
         throw validation("resourceArn must reference a domain, a repository, or a package group.");
     }
@@ -6121,7 +6165,7 @@ public class CodeArtifactService implements Resettable {
     public Optional<String> storedPackageGroupArn(String arn) {
         try {
             ResourceRef ref = parseResourceArn(arn);
-            if (!"package-group".equals(ref.type())) {
+        if (!CodeArtifactResourceType.PACKAGE_GROUP.stem().equals(ref.type())) {
                 return Optional.empty();
             }
             return Optional.of(requirePackageGroup(ref.owner(), packageGroupKey(ref.region(), ref.domain(),
@@ -6143,7 +6187,8 @@ public class CodeArtifactService implements Resettable {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] parts = parsed.resource().split("/", -1);
-        if (parts.length != 6 || !"package".equals(parts[0]) || parts[5].isEmpty() || parts[5].contains("*")) {
+        if (parts.length != 6 || !CodeArtifactResourceType.PACKAGE.stem().equals(parts[0])
+                || parts[5].isEmpty() || parts[5].contains("*")) {
             return Optional.empty();
         }
         String normalized = accountingPackageName(parts[3], parts[5]);
@@ -6532,7 +6577,7 @@ public class CodeArtifactService implements Resettable {
         if (upstreams.size() > 10) {
             throw new AwsException("ServiceQuotaExceededException",
                     "A repository can have a maximum of 10 direct upstream repositories.", 402,
-                    resourceFields(repository, "repository"));
+                    resourceFields(repository, CodeArtifactResourceType.REPOSITORY.stem()));
         }
         for (String upstream : upstreams) {
             if (upstream.equals(repository)) {
@@ -6540,7 +6585,7 @@ public class CodeArtifactService implements Resettable {
             }
             if (repositories.getForAccount(owner, repositoryKey(region, domain, upstream)).isEmpty()) {
                 throw notFound("Upstream repository '" + upstream + "' was not found in domain '" + domain + "'.",
-                        upstream, "repository");
+                        upstream, CodeArtifactResourceType.REPOSITORY.stem());
             }
             if (UpstreamRepositoryResolver.isReachable(upstream, repository,
                     upstreamsOfFunction(owner, region, domain))) {
@@ -6574,7 +6619,7 @@ public class CodeArtifactService implements Resettable {
             throw validation("domain is required.");
         }
         return domains.getForAccount(owner, key)
-                .orElseThrow(() -> notFound("Domain not found.", domainName, "domain"));
+                .orElseThrow(() -> notFound("Domain not found.", domainName, CodeArtifactResourceType.DOMAIN.stem()));
     }
 
     private CodeArtifactRepository requireRepository(String owner, String key, String repositoryName) {
@@ -6582,7 +6627,7 @@ public class CodeArtifactService implements Resettable {
             throw validation("repository is required.");
         }
         return repositories.getForAccount(owner, key)
-                .orElseThrow(() -> notFound("Repository not found.", repositoryName, "repository"));
+                .orElseThrow(() -> notFound("Repository not found.", repositoryName, CodeArtifactResourceType.REPOSITORY.stem()));
     }
 
     private PackageGroup requirePackageGroup(String owner, String key, String pattern) {
@@ -6591,7 +6636,7 @@ public class CodeArtifactService implements Resettable {
         }
         return packageGroups.getForAccount(owner, key)
                 .orElseThrow(() -> notFound("Package group with pattern '" + pattern + "' was not found.",
-                        pattern, "package-group"));
+                        pattern, CodeArtifactResourceType.PACKAGE_GROUP.stem()));
     }
 
     private static void validatePackageGroupPattern(String pattern) {
@@ -7100,6 +7145,33 @@ public class CodeArtifactService implements Resettable {
 
     private static AwsException conflict(String message, String resourceId, String resourceType) {
         return new AwsException("ConflictException", message, 409, resourceFields(resourceId, resourceType));
+    }
+
+    /**
+     * Measured for every format: one template, with a "with namespace" clause when the
+     * package has one. The name is AWS's normalized form in both the message and {@code resourceId} (pypi PEP 503,
+     * nuget lowercased; measured {@code Absent_Name} gives {@code absent-name}, {@code Absent.Name} gives {@code
+     * absent.name}), and {@code resourceId} never carries the namespace.
+     */
+    private static AwsException packageAbsentFromSource(String format, String namespace, String packageName,
+                                                        String sourceRepository) {
+        String name = accountingPackageName(format, packageName);
+        String scope = namespace == null || namespace.isBlank() ? "" : " with namespace '" + namespace + "'";
+        return notFound("The " + format + " package '" + name + "'" + scope + " does not exist in repository '"
+                + sourceRepository + "'.", name, "package");
+    }
+
+    /** Copied and already-identical versions together, in the order the request named them. */
+    private static Map<String, SuccessfulPackageVersionInfo> inRequestOrder(List<String> requestedVersions,
+            Map<String, SuccessfulPackageVersionInfo> copied, Map<String, SuccessfulPackageVersionInfo> identical) {
+        Map<String, SuccessfulPackageVersionInfo> ordered = new LinkedHashMap<>();
+        for (String version : requestedVersions) {
+            SuccessfulPackageVersionInfo info = copied.containsKey(version) ? copied.get(version) : identical.get(version);
+            if (info != null) {
+                ordered.put(version, info);
+            }
+        }
+        return ordered;
     }
 
     private static AwsException notFound(String message, String resourceId, String resourceType) {
