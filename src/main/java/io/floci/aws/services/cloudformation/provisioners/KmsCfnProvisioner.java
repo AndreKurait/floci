@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -39,6 +40,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
      */
     private static final List<String> IMMUTABLE = List.of("KeySpec", "KeyUsage", "MultiRegion", "Origin");
     private static final String PENDING_IMPORT = "PendingImport";
+    private static final String PENDING_DELETION = "PendingDeletion";
     /** KMS's shortest deletion window, used to retire a key a failed create or update left behind. */
     private static final int MIN_DELETION_WINDOW_DAYS = 7;
 
@@ -118,7 +120,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
                 });
     }
 
-    /** The template's KeyPolicy as JSON, or null when it has none, which keeps the key's current policy. */
+    /** The template's KeyPolicy as JSON, or null when it has none. */
     private static String keyPolicy(JsonNode props, ProvisionContext ctx) {
         String policy = props == null ? null : ctx.engine().resolveJsonAttributeStrict(props.path("KeyPolicy"));
         return policy == null || policy.isBlank() ? null : policy;
@@ -142,6 +144,13 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
      * so an update that changes one fails before anything is written.
      */
     private void updateInPlace(StackResource r, JsonNode props, ProvisionContext ctx, KmsKey key) {
+        // CloudFormation's handler finds a key scheduled for deletion gone: every update of one, whatever it changes,
+        // fails NotFound (measured in us-east-1) before it writes anything, and the stack rolls
+        // back with the key's policy and tags as they were.
+        if (PENDING_DELETION.equals(key.getKeyState())) {
+            throw new AwsException("NotFound", "Resource of type '" + KEY + "' with identifier '" + key.getKeyId()
+                    + "' was not found.", 404);
+        }
         PropertyChanges changes = ctx.changes(KEY, props);
         for (String name : IMMUTABLE) {
             PropertyChanges.Kind kind = changes.kindOf(name);
@@ -170,14 +179,25 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         if (rotation == null && dropped.contains("EnableKeyRotation")) {
             rotation = Boolean.FALSE;
         }
-        Map<String, String> desiredTags = ReservedTags.stripReservedTags(
-                parseCfnTags(props != null ? props.get("Tags") : null, ctx));
+        Map<String, String> requestedTags = parseCfnTags(props != null ? props.get("Tags") : null, ctx);
+        String overrideId = ReservedTags.extractOverrideKeyId(requestedTags);
+        if (overrideId != null && !overrideId.equals(keyId)) {
+            throw new AwsException("ValidationError", "The key ID override cannot be changed.", 400);
+        }
+        // The retained override is the key's own identity; any other reserved tag only means something at creation.
+        Map<String, String> desiredTags = new HashMap<>(requestedTags);
+        desiredTags.remove(ReservedTags.OVERRIDE_ID_KEY);
+        ReservedTags.rejectReservedTagsOnUpdate(desiredTags);
         // Only the keys the previous template or this one sets are the stack's to change or drop.
         Set<String> priorTagKeys = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         Set<String> managedTagKeys = new TreeSet<>(priorTagKeys);
         managedTagKeys.addAll(desiredTags.keySet());
         // Resolved before the snapshot: a template that cannot be read changes nothing.
-        String policy = keyPolicy(props, ctx);
+        String declaredPolicy = keyPolicy(props, ctx);
+        // AWS's KMS resource provider defaults both models before comparing their policies.
+        // Removing a managed policy restores the account default; omission in both models leaves live drift alone.
+        String policy = declaredPolicy == null && dropped.contains("KeyPolicy")
+                ? kmsService.buildDefaultKeyPolicy() : declaredPolicy;
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("keyId", keyId);
         snapshot.put("region", region);
@@ -193,7 +213,6 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         String finalDescription = description;
         Boolean finalEnabled = enabled;
         Boolean finalRotation = rotation;
-        // A dropped KeyPolicy keeps the current policy: no AWS documentation says it resets to the default.
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () ->
                 converge(key, finalDescription, policy, finalEnabled, finalRotation, desiredTags,
                         managedTagKeys, region));
@@ -336,6 +355,8 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
             KmsService.refuseAliases(retarget ? "UpdateAlias" : "CreateAlias",
                     member -> ctx.resolveOptional(props, member));
             if (retarget) {
+                // The alias keeps its name, so the stack already owns it: a changed TargetKeyId
+                // repoints it in place. CreateAlias refuses a name that exists.
                 kmsService.updateAlias(aliasName, targetKeyId, ctx.region());
             } else {
                 kmsService.createAlias(aliasName, targetKeyId, ctx.region());
@@ -343,7 +364,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         }
         r.setPhysicalId(aliasName != null
                 ? aliasName
-                : "alias/cfn-" + UUID.randomUUID().toString().substring(0, 8));
+                : KmsResourceType.ALIAS.resource("cfn-" + UUID.randomUUID().toString().substring(0, 8)));
     }
 
     @Override

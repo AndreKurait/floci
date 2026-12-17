@@ -84,7 +84,9 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         if ("AWS::SQS::Queue".equals(resourceType)) {
-            sqsService.deleteQueue(physicalId, region);
+            // A queue already deleted outside the stack is gone, as the delete asked.
+            CfnDeletes.safeDelete("SQS queue", physicalId, () -> sqsService.deleteQueue(physicalId, region),
+                    MISSING_QUEUE_CODES.toArray(String[]::new));
         }
         // AWS::SQS::QueuePolicy's physical id does not name its queues; see delete(StackResource, String).
     }
@@ -321,19 +323,24 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR);
         List<String> queues = ctx.resolveStringList(props, "Queues").stream()
                 .filter(q -> !q.isBlank())
+                .distinct()
                 .toList();
         if (queues.isEmpty()) {
-            throw new AwsException("ValidationError",
-                    "AWS::SQS::QueuePolicy requires at least one queue URL in Queues.", 400);
+            throw new AwsException("ValidationError", "AWS::SQS::QueuePolicy requires at least one queue URL.", 400);
         }
         if (props == null || !props.hasNonNull("PolicyDocument")) {
             throw new AwsException("ValidationError",
                     "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);
         }
         String policy = ctx.engine().resolveJsonAttribute(props.path("PolicyDocument"));
-        if (policy == null || policy.isBlank()) {
-            throw new AwsException("ValidationError",
-                    "AWS::SQS::QueuePolicy requires a PolicyDocument.", 400);
+        // SQS accepts only a JSON object as a queue policy; refuse anything else before any queue is written.
+        try {
+            JsonNode document = policy == null ? null : MAPPER.readTree(policy);
+            if (document == null || !document.isObject()) {
+                throw new AwsException("ValidationError", "PolicyDocument must be a JSON object.", 400);
+            }
+        } catch (JacksonException e) {
+            throw new AwsException("ValidationError", "PolicyDocument must be a JSON object.", 400);
         }
         List<String> priorQueues = ctx.isUpdate() ? readQueueUrls(r) : List.of();
         boolean create = !ctx.isUpdate();

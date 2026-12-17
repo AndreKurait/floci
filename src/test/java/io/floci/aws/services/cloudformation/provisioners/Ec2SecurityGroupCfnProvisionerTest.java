@@ -8,6 +8,7 @@ import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
@@ -18,12 +19,14 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -68,6 +71,53 @@ class Ec2SecurityGroupCfnProvisionerTest {
         assertEquals("sg-1", r.getAttributes().get("GroupId"));
         assertEquals("sg-1", r.getAttributes().get("Id"));
         assertEquals("vpc-1", r.getAttributes().get("VpcId"));
+    }
+
+    @Test
+    void initialDescribedIpv4AllowAllAvoidsTwoFirewallRefreshes() throws Exception {
+        SecurityGroup group = group("sg-1", "worker", "worker tier", "vpc-1");
+        IpPermission permission = new IpPermission();
+        permission.setIpProtocol("-1");
+        IpRange range = new IpRange("0.0.0.0/0");
+        range.setDescription("outbound");
+        permission.getIpRanges().add(range);
+        group.getIpPermissionsEgress().add(permission);
+        when(ec2.createSecurityGroupWithIpv4AllowAllEgress("us-east-1", "worker", "worker tier", "vpc-1",
+                "outbound")).thenReturn(group);
+
+        provisioner.provision(resource("WorkerSg"), props("""
+                {"GroupName":"worker","GroupDescription":"worker tier","VpcId":"vpc-1",
+                 "SecurityGroupEgress":[{"IpProtocol":"-1","CidrIp":"0.0.0.0/0","Description":"outbound"}]}
+                """), ctx(null));
+        verify(ec2, never()).revokeSecurityGroupEgress(anyString(), anyString(), any());
+        verify(ec2, never()).authorizeSecurityGroupEgress(anyString(), anyString(), any());
+    }
+
+    /**
+     * YAML's plain {@code IpProtocol: -1} is a number, not the string {@code "-1"}. IpProtocol is a String property
+     * that the ordinary rule path already reads as "-1" for either form, so the allow-all fast path treats both alike.
+     */
+    @Test
+    void numericIpv4AllowAllProtocolTakesTheSameFastPathAsItsStringForm() throws Exception {
+        SecurityGroup group = group("sg-1", "worker", "worker tier", "vpc-1");
+        IpPermission permission = new IpPermission();
+        permission.setIpProtocol("-1");
+        IpRange range = new IpRange("0.0.0.0/0");
+        range.setDescription("outbound");
+        permission.getIpRanges().add(range);
+        group.getIpPermissionsEgress().add(permission);
+        when(ec2.createSecurityGroupWithIpv4AllowAllEgress("us-east-1", "worker", "worker tier", "vpc-1",
+                "outbound")).thenReturn(group);
+
+        provisioner.provision(resource("WorkerSg"), props("""
+                {"GroupName":"worker","GroupDescription":"worker tier","VpcId":"vpc-1",
+                 "SecurityGroupEgress":[{"IpProtocol":-1,"CidrIp":"0.0.0.0/0","Description":"outbound"}]}
+                """), ctx(null));
+        verify(ec2).createSecurityGroupWithIpv4AllowAllEgress("us-east-1", "worker", "worker tier", "vpc-1",
+                "outbound");
+        verify(ec2, never()).createSecurityGroup(anyString(), anyString(), anyString(), any());
+        verify(ec2, never()).revokeSecurityGroupEgress(anyString(), anyString(), any());
+        verify(ec2, never()).authorizeSecurityGroupEgress(anyString(), anyString(), any());
     }
 
     @Test
@@ -184,6 +234,58 @@ class Ec2SecurityGroupCfnProvisionerTest {
     }
 
     @Test
+    void failedRuleAuthorizationRetiresTheGroupAllocatedByThisCreate() throws Exception {
+        when(ec2.createSecurityGroup("us-east-1", "web", "web tier", "vpc-1"))
+                .thenReturn(group("sg-new", "web", "web tier", "vpc-1"));
+        AwsException failure = new AwsException("InvalidPermission.Malformed", "invalid rule", 400);
+        doThrow(failure).when(ec2).authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-new"), anyList());
+        StackResource r = resource("WebSg");
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> provisioner.provision(r, inlineIngress(), ctx(null))));
+
+        verify(ec2).deleteSecurityGroup("us-east-1", "sg-new");
+        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
+    @Test
+    void failedReplacementCleanupRemainsOwnedAndTrackedForRetry() throws Exception {
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-old"), List.of(), Map.of()))
+                .thenReturn(List.of(group("sg-old", "old", "web tier", "vpc-1")));
+        when(ec2.createSecurityGroup("us-east-1", "web", "web tier", "vpc-1"))
+                .thenReturn(group("sg-new", "web", "web tier", "vpc-1"));
+        AwsException failure = new AwsException("InvalidPermission.Malformed", "invalid rule", 400);
+        AwsException cleanupFailure = new AwsException("DependencyViolation", "still in use", 400);
+        doThrow(failure).when(ec2).authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-new"), anyList());
+        doThrow(cleanupFailure).when(ec2).deleteSecurityGroup("us-east-1", "sg-new");
+        StackResource r = resource("WebSg");
+        r.setPhysicalId("sg-old");
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> provisioner.provision(r, inlineIngress(), ctx("sg-old"))));
+
+        assertEquals(List.of(cleanupFailure), List.of(failure.getSuppressed()));
+        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+        assertTrue(r.getAttributes().get(CfnRollback.REPLACEMENT_CLEANUP_ATTR).contains("sg-new"));
+        assertTrue(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR).contains("still in use"));
+        verify(ec2, never()).deleteSecurityGroup("us-east-1", "sg-old");
+    }
+
+    @Test
+    void failedInPlaceRuleAuthorizationNeverDeletesTheExistingGroup() throws Exception {
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-old"), List.of(), Map.of()))
+                .thenReturn(List.of(group("sg-old", "web", "web tier", "vpc-1")));
+        AwsException failure = new AwsException("InvalidPermission.Malformed", "invalid rule", 400);
+        doThrow(failure).when(ec2).authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-old"), anyList());
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("WebSg"), inlineIngress(), ctx("sg-old"))));
+
+        verify(ec2, never()).deleteSecurityGroup(anyString(), anyString());
+        verify(ec2, never()).createSecurityGroup(anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
     void inlineRuleTheGroupAlreadyCarriesIsNotAuthorizedAgain() throws Exception {
         SecurityGroup existing = group("sg-1", "web", "web tier", "vpc-1");
         existing.getIpPermissions().add(tcp(80, "0.0.0.0/0"));
@@ -206,6 +308,67 @@ class Ec2SecurityGroupCfnProvisionerTest {
         assertEquals(1, authorized.getAllValues().size());
         assertEquals(443, authorized.getValue().get(0).getFromPort());
         verify(ec2, never()).authorizeSecurityGroupEgress(anyString(), anyString(), anyList());
+    }
+
+    /**
+     * A peer named by SourceSecurityGroupName is looked up in the Region's default VPC, as EC2 resolves it on
+     * authorize ("For security groups in a nondefault VPC, you must specify the group ID"). A same-named group in the
+     * nondefault VPC of the group being authorized is not that peer, so a rule naming it is not taken for the id rule
+     * the group carries: it goes to authorize, which refuses it, where AWS does too.
+     */
+    @Test
+    void aPeerNameIsResolvedInTheDefaultVpcNotTheGroupsOwn() throws Exception {
+        SecurityGroup existing = group("sg-1", "web", "web tier", "vpc-1");
+        existing.getIpPermissions().add(fromPeer(80, "sg-peer"));
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-1"), List.of(), Map.of()))
+                .thenReturn(List.of(existing));
+        // The lookup the provisioner used to make: the same-named peer in the group's own VPC.
+        when(ec2.describeSecurityGroups("us-east-1", List.of(), List.of("peer"), Map.of()))
+                .thenReturn(List.of(group("sg-peer", "peer", "peer tier", "vpc-1")));
+        when(ec2.defaultVpcGroupIdByName("us-east-1", "peer")).thenReturn(Optional.empty());
+        StackResource r = resource("WebSg");
+        r.setPhysicalId("sg-1");
+
+        provisioner.provision(r, props(PEER_BY_NAME), ctx("sg-1"));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<IpPermission>> authorized = ArgumentCaptor.forClass(List.class);
+        verify(ec2).authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-1"), authorized.capture());
+        assertEquals("peer", authorized.getValue().getFirst().getUserIdGroupPairs().getFirst().getGroupName());
+    }
+
+    /** The default VPC holds the named peer: the rule is the id rule the group carries, so nothing is authorized. */
+    @Test
+    void aPeerNameTheDefaultVpcHoldsIsTheIdRuleTheGroupCarries() throws Exception {
+        SecurityGroup existing = group("sg-1", "web", "web tier", "vpc-default");
+        existing.getIpPermissions().add(fromPeer(80, "sg-peer"));
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-1"), List.of(), Map.of()))
+                .thenReturn(List.of(existing));
+        when(ec2.defaultVpcGroupIdByName("us-east-1", "peer")).thenReturn(Optional.of("sg-peer"));
+        StackResource r = resource("WebSg");
+        r.setPhysicalId("sg-1");
+
+        provisioner.provision(r, props(PEER_BY_NAME.replace("vpc-1", "vpc-default")), ctx("sg-1"));
+
+        verify(ec2, never()).authorizeSecurityGroupIngress(anyString(), anyString(), anyList());
+    }
+
+    private static final String PEER_BY_NAME = """
+            {"GroupName": "web", "GroupDescription": "web tier", "VpcId": "vpc-1",
+             "SecurityGroupIngress": [
+               {"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "SourceSecurityGroupName": "peer"}
+             ]}
+            """;
+
+    private static IpPermission fromPeer(int port, String peerGroupId) {
+        IpPermission permission = new IpPermission();
+        permission.setIpProtocol("tcp");
+        permission.setFromPort(port);
+        permission.setToPort(port);
+        UserIdGroupPair pair = new UserIdGroupPair();
+        pair.setGroupId(peerGroupId);
+        permission.setUserIdGroupPairs(new ArrayList<>(List.of(pair)));
+        return permission;
     }
 
     @Test
@@ -540,7 +703,7 @@ class Ec2SecurityGroupCfnProvisionerTest {
     }
 
     @Test
-    void aReplacedGroupIsNotReportedAsRolledBack() throws Exception {
+    void aReplacedGroupRestoresItsPriorIdentityOnRollback() throws Exception {
         StackResource r = createdWeb();
         when(ec2.describeSecurityGroups("us-east-1", List.of("sg-1"), List.of(), Map.of()))
                 .thenReturn(List.of(webBeforeUpdate()));
@@ -552,7 +715,11 @@ class Ec2SecurityGroupCfnProvisionerTest {
                 """), ctx("sg-1"));
 
         assertEquals("sg-2", r.getPhysicalId());
-        assertFalse(provisioner.rollbackUpdate(r), "a replacement is not rolled back here");
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals("sg-1", r.getPhysicalId());
+        assertEquals("sg-1", r.getAttributes().get("GroupId"));
+        verify(ec2).deleteSecurityGroup("us-east-1", "sg-2");
+        verify(ec2, never()).deleteSecurityGroup("us-east-1", "sg-1");
     }
 
     @Test
@@ -599,6 +766,15 @@ class Ec2SecurityGroupCfnProvisionerTest {
 
     private JsonNode props(String json) throws Exception {
         return mapper.readTree(json);
+    }
+
+    private JsonNode inlineIngress() throws Exception {
+        return props("""
+                {"GroupName":"web","GroupDescription":"web tier","VpcId":"vpc-1",
+                 "SecurityGroupIngress":[
+                   {"IpProtocol":"tcp","FromPort":443,"ToPort":443,"CidrIp":"192.0.2.1/32"}
+                 ]}
+                """);
     }
 
     private static StackResource resource(String logicalId) {

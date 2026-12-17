@@ -1,3 +1,5 @@
+AWS::ACMPCA::CertificateAuthority	provisioner
+AWS::ACMPCA::Permission	engine
 AWS::ApiGateway::Account	unchecked:not read yet
 AWS::ApiGateway::ApiKey	unchecked:not read yet
 AWS::ApiGateway::Authorizer	own:Recreating a missing authorizer changes its id without displacing an authorizer.
@@ -24,8 +26,10 @@ AWS::ApiGatewayV2::Stage	unchecked:not read yet
 AWS::ApiGatewayV2::VpcLink	provisioner
 AWS::AppConfig::Application	provisioner
 AWS::AppConfig::ConfigurationProfile	provisioner
+AWS::AppConfig::Deployment	provisioner
 AWS::AppConfig::DeploymentStrategy	provisioner
 AWS::AppConfig::Environment	provisioner
+AWS::AppConfig::HostedConfigurationVersion	provisioner
 AWS::AppSync::ApiKey	unchecked:not read yet
 AWS::AppSync::DataSource	unchecked:not read yet
 AWS::AppSync::FunctionConfiguration	unchecked:not read yet
@@ -66,6 +70,7 @@ AWS::CloudTrail::Trail	unchecked:not read yet
 AWS::CloudWatch::Alarm	unchecked:not read yet
 AWS::CloudWatch::CompositeAlarm	provisioner
 AWS::CloudWatch::Dashboard	provisioner
+AWS::CloudWatch::InsightRule	provisioner
 AWS::CloudWatch::OTelEnrichment	unchecked:not read yet
 AWS::CloudWatch::ResourceMetricsConfiguration	engine
 AWS::CodeBuild::Project	unchecked:not read yet
@@ -87,6 +92,7 @@ AWS::Config::ConfigRule	inline:Provision attempts to delete the previous rule on
 AWS::DSQL::Cluster	unchecked:not read yet
 AWS::DynamoDB::GlobalTable	own:Only the ordinary table arm sets the replacement flag. Both table arms track adoption.
 AWS::DynamoDB::Table	own:The create-only change decides replacement and rollback preserves an adopted table.
+AWS::EC2::DHCPOptions	provisioner
 AWS::EC2::EIP	provisioner
 AWS::EC2::EgressOnlyInternetGateway	provisioner
 AWS::EC2::FlowLog	unchecked:not read yet
@@ -107,7 +113,10 @@ AWS::EC2::Subnet	provisioner
 AWS::EC2::SubnetNetworkAclAssociation	unchecked:not read yet
 AWS::EC2::SubnetRouteTableAssociation	provisioner
 AWS::EC2::VPC	engine
+AWS::EC2::VPCDHCPOptionsAssociation	provisioner
 AWS::EC2::VPCEndpoint	inline:Provision deletes the previous endpoint after creating its replacement.
+AWS::EC2::VPCEndpointService	own:Every property updates in place, so no resource is displaced.
+AWS::EC2::VPCEndpointServicePermissions	inline:Provision revokes the previous service's permissions when ServiceId changes.
 AWS::EC2::VPCGatewayAttachment	unchecked:not read yet
 AWS::ECR::Repository	provisioner
 AWS::ECS::CapacityProvider	unchecked:not read yet
@@ -135,6 +144,7 @@ AWS::ElastiCache::ServerlessCache	provisioner
 AWS::ElastiCache::SubnetGroup	provisioner
 AWS::ElastiCache::User	provisioner
 AWS::ElastiCache::UserGroup	provisioner
+AWS::ElasticLoadBalancing::LoadBalancer	provisioner
 AWS::ElasticLoadBalancingV2::Listener	provisioner
 AWS::ElasticLoadBalancingV2::ListenerCertificate	provisioner
 AWS::ElasticLoadBalancingV2::ListenerRule	provisioner
@@ -181,6 +191,7 @@ AWS::Lambda::WebFunctionRevision	provisioner
 AWS::Logs::LogGroup	engine
 AWS::Logs::LogStream	own:Cleanup addresses the stream by both group and stream name.
 AWS::Logs::MetricFilter	unchecked:not read yet
+AWS::Logs::SubscriptionFilter	inline:Provision deletes the old filter before creating its replacement, even with Retain.
 AWS::ObservabilityAdmin::TelemetryEnrichment	unchecked:not read yet
 AWS::Organizations::Account	unchecked:not read yet
 AWS::Organizations::Organization	unchecked:not read yet
@@ -219,7 +230,11 @@ AWS::SNS::Topic	own:Rollback preserves a topic the update adopted.
 AWS::SNS::TopicPolicy	unchecked:not read yet
 AWS::SQS::Queue	provisioner
 AWS::SQS::QueuePolicy	unchecked:not read yet
+AWS::SSM::Association	provisioner
+AWS::SSM::Document	provisioner
 AWS::SSM::Parameter	provisioner
+AWS::SSM::PatchBaseline	provisioner
+AWS::SSM::ResourceDataSync	provisioner
 AWS::SSO::Instance	engine
 AWS::Scheduler::Schedule	own:Cleanup addresses a schedule by group and name. Moving groups can keep the name.
 AWS::Scheduler::ScheduleGroup	provisioner
@@ -230,6 +245,7 @@ AWS::ServiceDiscovery::PrivateDnsNamespace	provisioner
 AWS::ServiceDiscovery::PublicDnsNamespace	provisioner
 AWS::ServiceDiscovery::Service	provisioner
 AWS::Signer::SigningProfile	engine
+AWS::StepFunctions::Activity	engine
 AWS::StepFunctions::StateMachine	own:The state machine snapshot tracks the previous ARN and cleanup attempts.
 AWS::Transfer::Server	unchecked:not read yet
 AWS::Transfer::User	provisioner

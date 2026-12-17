@@ -8,14 +8,22 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -92,10 +100,33 @@ class CloudFormationLambdaAliasProvisionedConcurrencyIntegrationTest {
     @InjectMock
     ProvisionedConcurrencyPool pool;
 
+    private final Map<List<String>, Integer> requestedAllocations = new ConcurrentHashMap<>();
+
     @BeforeEach
     void allocationsBecomeReady() {
-        when(pool.get(anyString(), anyString(), anyString(), anyString()))
-                .thenReturn(new ProvisionedConcurrencyPool.Status(1, 1, 1, "READY", null, "2026-12-10T00:00:00Z"));
+        requestedAllocations.clear();
+        when(pool.put(anyString(), anyString(), anyString(), anyInt(), anyString())).thenAnswer(call -> {
+            List<String> key = List.of(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(4));
+            int requested = call.getArgument(3);
+            requestedAllocations.put(key, requested);
+            return new ProvisionedConcurrencyPool.Status(requested, 0, 0, "IN_PROGRESS", null,
+                    "2026-12-10T00:00:00Z");
+        });
+        when(pool.get(anyString(), anyString(), anyString(), anyString())).thenAnswer(call -> {
+            List<String> key = List.of(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3));
+            Integer requested = requestedAllocations.get(key);
+            if (requested == null) {
+                throw new AwsException("ProvisionedConcurrencyConfigNotFoundException",
+                        "No Provisioned Concurrency Config found for this function", 404);
+            }
+            return new ProvisionedConcurrencyPool.Status(requested, requested, requested, "READY", null,
+                    "2026-12-10T00:00:00Z");
+        });
+        doAnswer(call -> {
+            List<String> key = List.of(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3));
+            requestedAllocations.remove(key);
+            return null;
+        }).when(pool).delete(anyString(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -103,10 +134,6 @@ class CloudFormationLambdaAliasProvisionedConcurrencyIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stack = "cfn-alias-pc-" + suffix;
         String fn = "alias-pc-fn-" + suffix;
-        when(pool.put(anyString(), anyString(), anyString(), anyInt(), anyString()))
-                .thenReturn(new ProvisionedConcurrencyPool.Status(1, 0, 0, "IN_PROGRESS", null,
-                        "2026-12-10T00:00:00Z"));
-
         cloudFormation(stack, "CreateStack", template(fn, provisioned(2)));
         assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
         verify(pool).put("us-east-1", fn, "live", 2, ACCOUNT);
@@ -203,8 +230,9 @@ class CloudFormationLambdaAliasProvisionedConcurrencyIntegrationTest {
         return ",\n\"ProvisionedConcurrencyConfig\": {\"ProvisionedConcurrentExecutions\": " + executions + "}";
     }
 
-    @Test
-    void anAllocationThatFailsToInitializeFailsTheAlias() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anAllocationThatFailsToInitializeFollowsTheStackRollbackPolicy(boolean disableRollback) {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stack = "cfn-alias-pc-init-" + suffix;
         String fn = "alias-pc-init-fn-" + suffix;
@@ -215,14 +243,23 @@ class CloudFormationLambdaAliasProvisionedConcurrencyIntegrationTest {
                 .thenReturn(new ProvisionedConcurrencyPool.Status(1, 0, 0, "FAILED",
                         "Runtime exited with error: exit status 1", "2026-12-10T00:00:00Z"));
 
-        cloudFormation(stack, "CreateStack", template(fn, provisioned(1)));
-        assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
-        assertThat(CfnStackWaits.failedResourceReason(stack, CFN_AUTH),
-                containsString("Runtime exited with error: exit status 1"));
+        cloudFormation(stack, "CreateStack", template(fn, provisioned(1)), null, disableRollback);
+        try {
+            assertEquals(disableRollback ? "CREATE_FAILED" : "ROLLBACK_COMPLETE",
+                    CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+            assertThat(CfnStackWaits.failedResourceReason(stack, CFN_AUTH),
+                    containsString("Runtime exited with error: exit status 1"));
+            if (disableRollback) {
+                given().when().get("/2015-03-31/functions/" + fn + "/aliases/live").then().statusCode(200)
+                        .body("FunctionVersion", equalTo("1"));
+            } else {
+                given().when().get("/2015-03-31/functions/" + fn + "/aliases/live").then().statusCode(404);
+            }
+        } finally {
+            CfnStackWaits.deleteStack(stack, CFN_AUTH);
+            CfnStackWaits.awaitStackDeleted(stack);
+        }
         given().when().get("/2015-03-31/functions/" + fn + "/aliases/live").then().statusCode(404);
-
-        CfnStackWaits.deleteStack(stack, CFN_AUTH);
-        CfnStackWaits.awaitStackDeleted(stack);
     }
 
     private static void cloudFormation(String stack, String action, String templateBody) {
@@ -230,6 +267,11 @@ class CloudFormationLambdaAliasProvisionedConcurrencyIntegrationTest {
     }
 
     private static void cloudFormation(String stack, String action, String templateBody, String provision) {
+        cloudFormation(stack, action, templateBody, provision, false);
+    }
+
+    private static void cloudFormation(String stack, String action, String templateBody, String provision,
+                                       boolean disableRollback) {
         RequestSpecification request = given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", CFN_AUTH)
@@ -238,6 +280,9 @@ class CloudFormationLambdaAliasProvisionedConcurrencyIntegrationTest {
             .formParam("Capabilities.member.1", "CAPABILITY_IAM");
         if (templateBody != null) {
             request.formParam("TemplateBody", templateBody);
+        }
+        if (disableRollback) {
+            request.formParam("DisableRollback", true);
         }
         if (provision != null) {
             request.formParam("Parameters.member.1.ParameterKey", "Provision");

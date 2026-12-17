@@ -64,6 +64,10 @@ public class CloudFormationTemplateEngine {
     @FunctionalInterface
     public interface AttributeValueResolver {
         JsonNode resolve(String logicalId, String attributeName, String value);
+
+        default String referenceValue(String logicalId, String physicalId) {
+            return physicalId;
+        }
     }
 
     private final String accountId;
@@ -81,6 +85,7 @@ public class CloudFormationTemplateEngine {
     private final StackOutputResolver stackOutputResolver;
     private final Map<String, String> parameterTypes;
     private final AttributeValueResolver attributeValueResolver;
+    private final boolean retainFailedResources;
     private final List<String> unresolvedIntrinsics = new ArrayList<>();
     /**
      * Above zero while an intrinsic-only property or {@code Fn::GetStackOutput}'s arguments resolve,
@@ -189,6 +194,23 @@ public class CloudFormationTemplateEngine {
                                  StackOutputResolver stackOutputResolver,
                                  Map<String, String> parameterTypes,
                                  AttributeValueResolver attributeValueResolver) {
+        this(accountId, region, stackName, stackId, parameters, physicalIds, resourceAttributes, conditions,
+                mappings, objectMapper, importValueResolver, dynamicReferenceResolver, stackOutputResolver,
+                parameterTypes, attributeValueResolver, false);
+    }
+
+    CloudFormationTemplateEngine(String accountId, String region, String stackName, String stackId,
+                                 Map<String, String> parameters,
+                                 Map<String, String> physicalIds,
+                                 Map<String, Map<String, String>> resourceAttributes,
+                                 Map<String, Boolean> conditions,
+                                 Map<String, JsonNode> mappings,
+                                 ObjectMapper objectMapper,
+                                 Function<String, String> importValueResolver,
+                                 UnaryOperator<String> dynamicReferenceResolver,
+                                 StackOutputResolver stackOutputResolver,
+                                 Map<String, String> parameterTypes,
+                                 AttributeValueResolver attributeValueResolver, boolean retainFailedResources) {
         this.accountId = accountId;
         this.region = region;
         this.stackName = stackName;
@@ -204,6 +226,11 @@ public class CloudFormationTemplateEngine {
         this.stackOutputResolver = stackOutputResolver;
         this.parameterTypes = parameterTypes;
         this.attributeValueResolver = attributeValueResolver;
+        this.retainFailedResources = retainFailedResources;
+    }
+
+    public boolean retainFailedResources() {
+        return retainFailedResources;
     }
 
     /** The id of the stack this engine resolves for, as {@code AWS::StackId} returns it. */
@@ -498,6 +525,17 @@ public class CloudFormationTemplateEngine {
         return resolved.isString() ? JsonNodes.asText(resolved) : resolved.toString();
     }
 
+    /** Resolves stored lifecycle metadata without accepting unresolved intrinsic placeholders. */
+    public JsonNode resolveNodeStrict(JsonNode node) {
+        int before = unresolvedIntrinsics.size();
+        JsonNode resolved = resolveNode(node);
+        if (unresolvedIntrinsics.size() > before) {
+            throw new AwsException("ValidationError", "Unresolved CloudFormation intrinsics: "
+                    + String.join(", ", unresolvedIntrinsics.subList(before, unresolvedIntrinsics.size())), 400);
+        }
+        return resolved;
+    }
+
     public String resolveJsonAttributeStrict(JsonNode node) {
         int before = unresolvedIntrinsics.size();
         String resolved = resolveJsonAttribute(node);
@@ -529,7 +567,9 @@ public class CloudFormationTemplateEngine {
             case "AWS::NoValue" -> "";
             default -> {
                 if (physicalIds.containsKey(name)) {
-                    yield physicalIds.get(name);
+                    String physicalId = physicalIds.get(name);
+                    yield attributeValueResolver == null ? physicalId
+                            : attributeValueResolver.referenceValue(name, physicalId);
                 }
                 if (parameters.containsKey(name)) {
                     yield parameters.get(name);
