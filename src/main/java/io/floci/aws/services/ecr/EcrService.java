@@ -580,7 +580,22 @@ public class EcrService implements ResourceProvider, Resettable {
                                        String kmsKey,
                                        Map<String, String> tags,
                                        String region) {
+        return createRepository(repositoryName, registryId, imageTagMutability, null, scanOnPush,
+                encryptionType, kmsKey, tags, region);
+    }
+
+    public Repository createRepository(String repositoryName,
+                                       String registryId,
+                                       String imageTagMutability,
+                                       List<RepositoryCreationTemplate.ExclusionFilter> exclusionFilters,
+                                       Boolean scanOnPush,
+                                       String encryptionType,
+                                       String kmsKey,
+                                       Map<String, String> tags,
+                                       String region) {
         validateRepoName(repositoryName);
+        boolean mutabilityGiven = imageTagMutability != null && !imageTagMutability.isBlank();
+        validateTagMutability(mutabilityGiven ? imageTagMutability : "MUTABLE", exclusionFilters);
         // Repository records are pure metadata: the ARN and the URI are derived from the
         // configured account, region and registry port, none of which need Docker. Start
         // the backing registry opportunistically so the URI reflects an already-adopted
@@ -601,9 +616,11 @@ public class EcrService implements ResourceProvider, Resettable {
         repo.setRepositoryArn(AwsArnUtils.Arn.of("ecr", region, account, "repository/" + repositoryName).toString());
         repo.setRepositoryUri(registryManager.getRepositoryUri(account, region, repositoryName));
         repo.setCreatedAt(Instant.now());
-        if (imageTagMutability != null && !imageTagMutability.isBlank()) {
+        if (mutabilityGiven) {
             repo.setImageTagMutability(imageTagMutability);
         }
+        repo.setImageTagMutabilityExclusionFilters(
+                exclusionFilters == null || exclusionFilters.isEmpty() ? null : List.copyOf(exclusionFilters));
         if (scanOnPush != null) {
             repo.setScanOnPush(scanOnPush);
         }
@@ -1265,7 +1282,7 @@ public class EcrService implements ResourceProvider, Resettable {
         String storage = registryRepositoryName(repo, region);
         RegistryHttpClient http = registryManager.httpClient();
 
-        String guarded = imageTag != null && "IMMUTABLE".equals(repo.getImageTagMutability())
+        String guarded = imageTag != null && repo.isTagImmutable(imageTag)
                 ? immutableTagKey(repo.getRegistryId(), region, repositoryName, imageTag) : null;
         if (guarded != null && !claimImmutableTag(guarded)) {
             throw imageTagAlreadyExists(imageTag, repositoryName);
@@ -1865,26 +1882,136 @@ public class EcrService implements ResourceProvider, Resettable {
 
     public Repository putImageTagMutability(String repositoryName, String registryId,
                                             String mutability, String region) {
-        if (mutability == null
-                || (!"MUTABLE".equals(mutability) && !"IMMUTABLE".equals(mutability))) {
-            throw new AwsException("InvalidParameterException",
-                    "imageTagMutability must be MUTABLE or IMMUTABLE", 400);
+        return putImageTagMutability(repositoryName, registryId, mutability, null, region);
+    }
+
+    /** Replaces the repository's mutability and its exclusion filters; no filters clears the stored ones. */
+    public Repository putImageTagMutability(String repositoryName, String registryId,
+                                            String mutability,
+                                            List<RepositoryCreationTemplate.ExclusionFilter> exclusionFilters,
+                                            String region) {
+        if (mutability == null) {
+            throw invalidMutability("Member must not be null");
         }
+        validateTagMutability(mutability, exclusionFilters);
         Repository repo = requireRepo(repositoryName, registryId, region);
         repo.setImageTagMutability(mutability);
+        repo.setImageTagMutabilityExclusionFilters(
+                exclusionFilters == null || exclusionFilters.isEmpty() ? null : List.copyOf(exclusionFilters));
         storeRepository(repo, region);
         return repo;
     }
 
+    // The order ECR itself lists the modes in, which is not the model's.
+    private static final List<String> TAG_MUTABILITIES =
+            List.of("IMMUTABLE", "MUTABLE", "MUTABLE_WITH_EXCLUSION", "IMMUTABLE_WITH_EXCLUSION");
+    private static final String EXCLUSION_FILTER_PATTERN = "^[0-9a-zA-Z._*-]{1,128}$";
+    private static final Pattern EXCLUSION_FILTER_VALUE = Pattern.compile(EXCLUSION_FILTER_PATTERN);
+    private static final String FILTERS_MEMBER = "imageTagMutabilityExclusionFilters";
+
+    private static AwsException invalidMutability(String rule) {
+        return invalidParameter("imageTagMutability", rule);
+    }
+
+    private static String constraint(String member, String rule) {
+        return "Invalid parameter at '" + member + "' failed to satisfy constraint: '" + rule + "'";
+    }
+
+    private static AwsException invalidParameter(String member, String rule) {
+        return new AwsException("InvalidParameterException", constraint(member, rule), 400);
+    }
+
     /**
-     * Returns whether the repository rejects a second manifest write for an existing tag. The registry data plane
-     * asks outside any request, so the repository is read in the account its registry host names.
+     * ECR's checks of {@code imageTagMutability} and {@code imageTagMutabilityExclusionFilters}, with the texts it
+     * answers (measured against ECR): the mode must be one of the four, an exclusion mode takes one to five filters
+     * and the other two modes none, each filter a {@code WILDCARD} of 1-128 characters from {@code [0-9a-zA-Z._*-]}
+     * (the members of a list are numbered from 1, a failing filter naming every rule it breaks, pattern first), and
+     * a filter that is only {@code *} would exclude every tag, which is what the other mode is for.
+     */
+    static void validateTagMutability(String mutability,
+                                      List<RepositoryCreationTemplate.ExclusionFilter> filters) {
+        if (!TAG_MUTABILITIES.contains(mutability)) {
+            throw invalidMutability("Member must satisfy enum value set: " + TAG_MUTABILITIES);
+        }
+        boolean exclusionMode = mutability.endsWith("_WITH_EXCLUSION");
+        if (filters == null) {
+            // An exclusion mode without filters behaves as its base mode. AWS refuses it, but
+            // AWS::ECR::Repository cannot pass filters yet, so it stays accepted until it can.
+            return;
+        }
+        if (filters.isEmpty()) {
+            throw invalidParameter(FILTERS_MEMBER, "Member must have length greater than or equal to 1");
+        }
+        if (filters.size() > 5) {
+            throw invalidParameter(FILTERS_MEMBER, "Member must have length less than or equal to 5");
+        }
+        List<String> problems = new ArrayList<>();
+        for (int i = 0; i < filters.size(); i++) {
+            RepositoryCreationTemplate.ExclusionFilter f = filters.get(i);
+            String at = FILTERS_MEMBER + "." + (i + 1) + ".member";
+            if (f == null || f.filterType() == null) {
+                problems.add(constraint(at + ".filterType", "Member must not be null"));
+            } else if (!"WILDCARD".equals(f.filterType())) {
+                problems.add(constraint(at + ".filterType", "Member must satisfy enum value set: [WILDCARD]"));
+            }
+            if (f == null || f.filter() == null) {
+                problems.add(constraint(at + ".filter", "Member must not be null"));
+            } else {
+                if (!EXCLUSION_FILTER_VALUE.matcher(f.filter()).matches()) {
+                    problems.add(constraint(at + ".filter",
+                            "Member must satisfy regular expression pattern: " + EXCLUSION_FILTER_PATTERN));
+                }
+                if (f.filter().length() > 128) {
+                    problems.add(constraint(at + ".filter", "Member must have length less than or equal to 128"));
+                }
+                if (f.filter().isEmpty()) {
+                    problems.add(constraint(at + ".filter", "Member must have length greater than or equal to 1"));
+                }
+            }
+        }
+        if (!problems.isEmpty()) {
+            throw new AwsException("InvalidParameterException", String.join("; ", problems), 400);
+        }
+        if (!exclusionMode) {
+            throw invalidParameter(FILTERS_MEMBER, "ImageTagMutabilityExclusionFilters are not allowed when "
+                    + "imageTagMutability is set as " + mutability);
+        }
+        List<String> everyTag = new ArrayList<>();
+        for (int i = 0; i < filters.size(); i++) {
+            if ("*".equals(filters.get(i).filter())) {
+                everyTag.add("ImageTagMutabilityExclusionFilter at index " + i + ": Invalid filter provided.'*' "
+                        + "intend to exclude all tags. Please change the ImageTagMutability to MUTABLE or "
+                        + "IMMUTABLE instead.");
+            }
+        }
+        if (!everyTag.isEmpty()) {
+            throw invalidParameter(FILTERS_MEMBER, "Found " + everyTag.size() + " invalid filters in "
+                    + FILTERS_MEMBER + ": " + String.join(" ", everyTag));
+        }
+    }
+
+    /**
+     * Returns whether the repository may reject a second manifest write for an existing tag: its mode is not
+     * {@code MUTABLE}. The registry data plane asks outside any request, so the repository is read in the account
+     * its registry host names.
      */
     public boolean isImageTagImmutable(String repositoryName, String registryId, String region) {
         String account = effectiveAccount(registryId);
         return dataPlaneRepository(repositoryName, account, region)
                 .map(Repository::getImageTagMutability)
-                .filter("IMMUTABLE"::equals)
+                .filter(mode -> !"MUTABLE".equals(mode))
+                .isPresent();
+    }
+
+    /**
+     * Whether {@code tag} may be written again though {@link #isImageTagImmutable} holds for the repository: a tag
+     * an {@code IMMUTABLE_WITH_EXCLUSION} filter matches, or one no {@code MUTABLE_WITH_EXCLUSION} filter matches.
+     */
+    public boolean isImageTagExemptFromImmutability(String repositoryName, String registryId, String region,
+                                                    String tag) {
+        String account = effectiveAccount(registryId);
+        return dataPlaneRepository(repositoryName, account, region)
+                .filter(repo -> !repo.isTagImmutable(tag))
                 .isPresent();
     }
 

@@ -29,6 +29,7 @@ OPERATIONS = (
     "CreateRepositoryCreationTemplate", "UpdateRepositoryCreationTemplate",
     "DescribeRepositoryCreationTemplates", "DeleteRepositoryCreationTemplate",
     "ListImages", "DescribeImages",
+    "CreateRepository", "PutImageTagMutability",
 )
 
 

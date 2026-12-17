@@ -404,6 +404,46 @@ class EcrRegistryDataPlaneTest {
     }
 
     @Test
+    void aTagAnExclusionFilterFreesMayBeReplacedInAnImmutableRepository() throws Exception {
+        AtomicInteger manifestWrites = new AtomicInteger();
+        HttpServer registry = vertx.createHttpServer()
+                .requestHandler(request -> {
+                    if (request.method() == HttpMethod.HEAD) {
+                        request.response().setStatusCode(manifestWrites.get() > 0 ? 200 : 404)
+                                .putHeader("Docker-Content-Digest", "sha256:existing").end();
+                    } else if (request.method() == HttpMethod.PUT) {
+                        request.bodyHandler(body -> {
+                            manifestWrites.incrementAndGet();
+                            request.response().setStatusCode(201)
+                                    .putHeader("Docker-Content-Digest", "sha256:" + "c".repeat(64)).end();
+                        });
+                    } else {
+                        request.response().setStatusCode(405).end();
+                    }
+                })
+                .listen(0, "127.0.0.1")
+                .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+
+        HttpServer dataPlane = null;
+        try {
+            dataPlane = dataPlane(registry, true);
+            // The repository protects its tags (an exclusion mode is not MUTABLE) but its filter frees this one.
+            when(ecrService.isImageTagExemptFromImmutability("platform/api", "000000000000", "us-east-1", "v1"))
+                    .thenReturn(true);
+
+            assertEquals(201, putManifest(dataPlane.actualPort()).statusCode());
+            assertEquals(201, putManifest(dataPlane.actualPort()).statusCode());
+            assertEquals(2, manifestWrites.get());
+            Mockito.verify(ecrService, Mockito.never()).claimImmutableTag(anyString());
+        } finally {
+            if (dataPlane != null) {
+                dataPlane.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            }
+            registry.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     void immutableTagRejectsReplacementOverTlsDataPlane() throws Exception {
         AtomicBoolean tagExists = new AtomicBoolean();
         HttpServer registry = vertx.createHttpServer()

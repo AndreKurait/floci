@@ -4,7 +4,9 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Mutable ECR repository entity for Jackson serialization/deserialization.
@@ -20,6 +22,7 @@ public class Repository {
     private String registryRepositoryName;
     private Instant createdAt;
     private String imageTagMutability = "MUTABLE";
+    private List<RepositoryCreationTemplate.ExclusionFilter> imageTagMutabilityExclusionFilters;
     private boolean scanOnPush;
     private String encryptionType = "AES256";
     private String kmsKey;
@@ -51,6 +54,48 @@ public class Repository {
 
     public String getImageTagMutability() { return imageTagMutability; }
     public void setImageTagMutability(String imageTagMutability) { this.imageTagMutability = imageTagMutability; }
+
+    public List<RepositoryCreationTemplate.ExclusionFilter> getImageTagMutabilityExclusionFilters() {
+        return imageTagMutabilityExclusionFilters;
+    }
+    public void setImageTagMutabilityExclusionFilters(
+            List<RepositoryCreationTemplate.ExclusionFilter> imageTagMutabilityExclusionFilters) {
+        this.imageTagMutabilityExclusionFilters = imageTagMutabilityExclusionFilters;
+    }
+
+    /**
+     * Whether a second write of {@code tag} is refused. {@code IMMUTABLE} refuses every tag and
+     * {@code MUTABLE} none; {@code IMMUTABLE_WITH_EXCLUSION} refuses the tags no filter matches and
+     * {@code MUTABLE_WITH_EXCLUSION} only the tags a filter matches. A {@code WILDCARD} filter matches
+     * the whole tag, {@code *} standing for any run of characters.
+     */
+    public boolean isTagImmutable(String tag) {
+        return switch (imageTagMutability == null ? "MUTABLE" : imageTagMutability) {
+            case "IMMUTABLE" -> true;
+            case "IMMUTABLE_WITH_EXCLUSION" -> !matchesExclusionFilter(tag);
+            case "MUTABLE_WITH_EXCLUSION" -> matchesExclusionFilter(tag);
+            default -> false;
+        };
+    }
+
+    private boolean matchesExclusionFilter(String tag) {
+        if (tag == null || imageTagMutabilityExclusionFilters == null) {
+            return false;
+        }
+        return imageTagMutabilityExclusionFilters.stream()
+                .anyMatch(f -> f.filter() != null && wildcard(f.filter()).matcher(tag).matches());
+    }
+
+    private static Pattern wildcard(String filter) {
+        StringBuilder regex = new StringBuilder();
+        for (String part : filter.split("\\*", -1)) {
+            if (regex.length() > 0) {
+                regex.append(".*");
+            }
+            regex.append(Pattern.quote(part));
+        }
+        return Pattern.compile(regex.toString(), Pattern.DOTALL);
+    }
 
     public boolean isScanOnPush() { return scanOnPush; }
     public void setScanOnPush(boolean scanOnPush) { this.scanOnPush = scanOnPush; }
