@@ -128,6 +128,10 @@ public class EcrRegistryManager implements ShutdownHook {
     private volatile String activeGcExecId;
     /** host:port Docker reports for the running registry; null until one is started or adopted. */
     private volatile String registryAddress;
+    private final Object clientLock = new Object();
+    /** The client {@link #httpClient()} hands out, and the endpoint it is bound to; guarded by clientLock. */
+    private RegistryHttpClient client;
+    private String clientBaseUrl;
     private volatile boolean unavailableLogged;
     private volatile int hostPort;
     private volatile String containerId;
@@ -391,15 +395,30 @@ public class EcrRegistryManager implements ShutdownHook {
         return "http://" + name + ":" + CONTAINER_INTERNAL_PORT;
     }
 
-    /** Returns a {@link RegistryHttpClient} bound to the current registry endpoint. */
+    /**
+     * Returns the {@link RegistryHttpClient} bound to the current registry endpoint: one client while the endpoint
+     * stays the same, so its connections are pooled and reused, and a new one only when the endpoint changes. A
+     * client per call left one idle keep-alive connection behind for every request, dozens within a second of a
+     * push, each with its own selector thread until it was collected.
+     */
     public RegistryHttpClient httpClient() {
+        String baseUrl;
         if (containerDetector.isRunningInContainer()) {
             // Not the container name: deleting the last repository replaces the container, and a
             // name lookup Floci cached for the old one keeps answering with its address.
             String address = registryAddress;
-            return new RegistryHttpClient(address != null ? "http://" + address : internalEndpoint());
+            baseUrl = address != null ? "http://" + address : internalEndpoint();
+        } else {
+            baseUrl = "http://localhost:" + effectivePort();
         }
-        return new RegistryHttpClient("http://localhost:" + effectivePort());
+        synchronized (clientLock) {
+            if (client == null || !baseUrl.equals(clientBaseUrl)) {
+                // A client for an endpoint that changed is left to finish its in-flight requests and be collected.
+                client = new RegistryHttpClient(baseUrl);
+                clientBaseUrl = baseUrl;
+            }
+            return client;
+        }
     }
 
     /**
