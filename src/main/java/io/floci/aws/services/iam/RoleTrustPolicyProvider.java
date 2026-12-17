@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -32,7 +33,7 @@ import java.util.Optional;
 public class RoleTrustPolicyProvider implements ResourcePolicyProvider {
 
     private static final Logger LOG = Logger.getLogger(RoleTrustPolicyProvider.class);
-    private static final String ROLE_PREFIX = "role/";
+    private static final String ROLE_PREFIX = IamResourceType.ROLE.prefix();
     private static final String STS_ACTION_PREFIX = "sts:";
 
     private final IamService iamService;
@@ -64,6 +65,7 @@ public class RoleTrustPolicyProvider implements ResourcePolicyProvider {
         String trustPolicy = iamService.findRole(arn.accountId(), roleName)
                 .filter(role -> IamService.roleArnMatches(resourceArn, role))
                 .map(IamRole::getAssumeRolePolicyDocument)
+                .map(iamService::renderAssumeRolePolicy)
                 .flatMap(document -> attachedTo(document, resourceArn))
                 .orElse(null);
         return List.of(new ResourcePolicy(trustPolicy, arn.accountId()));

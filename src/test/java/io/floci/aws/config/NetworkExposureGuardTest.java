@@ -19,6 +19,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -158,19 +159,84 @@ class NetworkExposureGuardTest {
         assertEquals("0.0.0.0", NetworkExposureGuard.publicHost(config));
     }
 
-    @Test
-    void publicHostIgnoresTheLoopbackPinTlsModeAppliesToQuarkus() {
+    @ParameterizedTest
+    @ValueSource(ints = {255, 400})
+    void publicHostIgnoresTheLoopbackPinTlsModeAppliesToQuarkus(int ordinal) {
         System.setProperty("floci.tls.enabled", "true");
         System.setProperty("floci.tls.self-signed", "true");
         System.setProperty("floci.storage.persistent-path", tempDir.toString());
         SmallRyeConfig config = new SmallRyeConfigBuilder()
                 .withSources(new TlsConfigSource())
-                .withSources(new PropertiesConfigSource(Map.of("quarkus.http.host", "0.0.0.0"), "yml", 255))
+                .withSources(new PropertiesConfigSource(Map.of(
+                        "quarkus.http.host", "0.0.0.0",
+                        "quarkus.http.port", "9000",
+                        "quarkus.http.ssl-port", "9001",
+                        "quarkus.http.proxy.use-proxy-protocol", "false"), "configured", ordinal))
                 .build();
 
         assertEquals("127.0.0.1", config.getValue("quarkus.http.host", String.class),
                 "precondition: TLS mode keeps Quarkus itself on loopback behind the proxy");
         assertEquals("0.0.0.0", NetworkExposureGuard.publicHost(config),
                 "the proxy must listen where the user asked, not on the internal pin");
+        assertEquals(TlsConfigSource.HTTP_INTERNAL_PORT, config.getValue("quarkus.http.port", Integer.class));
+        assertEquals(TlsConfigSource.HTTPS_INTERNAL_PORT, config.getValue("quarkus.http.ssl-port", Integer.class));
+        assertTrue(config.getValue("quarkus.http.proxy.use-proxy-protocol", Boolean.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"127.0.0.1", "127.0.0.2", "localhost", "::1"})
+    void anImdsHostOnLoopbackNeedsNoConsent(String host) {
+        assertDoesNotThrow(() -> NetworkExposureGuard.requireImdsConsent(host, security(false)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0.0.0.0", "192.0.2.10", "::"})
+    void anImdsHostOutsideLoopbackNeedsConsent(String host) {
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> NetworkExposureGuard.requireImdsConsent(host, security(false)));
+        assertTrue(refused.getMessage().contains("FLOCI_SERVICES_EC2_IMDS_HOST"), refused.getMessage());
+        assertDoesNotThrow(() -> NetworkExposureGuard.requireImdsConsent(host, security(true)));
+    }
+
+    @Test
+    void anUnsetImdsHostNeedsNothing() {
+        assertDoesNotThrow(() -> NetworkExposureGuard.requireImdsConsent(null, security(false)));
+    }
+
+    @Test
+    void startupRefusesAWideImdsHostWithoutConsent() {
+        Config config = mock(Config.class);
+        ConfigValue host = mock(ConfigValue.class);
+        when(host.getValue()).thenReturn("127.0.0.1");
+        when(config.getConfigValue("quarkus.http.host")).thenReturn(host);
+        EmulatorConfig emulatorConfig = mock(EmulatorConfig.class);
+        EmulatorConfig.SecurityConfig security = security(false);
+        when(emulatorConfig.security()).thenReturn(security);
+        EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
+        when(docker.publishedPortBindAddress()).thenReturn(Optional.empty());
+        when(emulatorConfig.docker()).thenReturn(docker);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
+        when(ec2.imdsHost()).thenReturn(Optional.of("0.0.0.0"));
+        when(services.ec2()).thenReturn(ec2);
+        when(emulatorConfig.services()).thenReturn(services);
+
+        NetworkExposureGuard guard = new NetworkExposureGuard(emulatorConfig, config);
+
+        IllegalStateException exception = assertThrows(IllegalStateException.class, () -> guard.onStart(null));
+        assertTrue(exception.getMessage().contains("Refusing to serve instance metadata on 0.0.0.0"),
+                exception.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0.0.0.0", "::", "[::]", "0:0:0:0:0:0:0:0"})
+    void wildcards(String host) {
+        assertTrue(NetworkExposureGuard.isWildcard(host));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"127.0.0.1", "192.0.2.10", "localhost", "::1", "floci", "0.0.0.1"})
+    void notWildcards(String host) {
+        assertFalse(NetworkExposureGuard.isWildcard(host));
     }
 }

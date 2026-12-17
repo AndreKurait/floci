@@ -8,8 +8,12 @@ import io.floci.core.storage.WalDialect;
 import io.floci.core.storage.WalStorage;
 import tools.jackson.core.type.TypeReference;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /** Real storage backends for tests that exercise writes and reload persisted state. */
 public final class StorageTestBackends {
@@ -36,6 +40,23 @@ public final class StorageTestBackends {
             wal.shutdown();
         } else {
             backend.flush();
+        }
+    }
+
+    /** Copies committed files without flushing or sharing the running factory's locked directory. */
+    public static Path copySnapshot(Path source, Path target) {
+        try (Stream<Path> paths = Files.walk(source)) {
+            for (Path path : paths.toList()) {
+                Path copy = target.resolve(source.relativize(path));
+                if (Files.isDirectory(path)) {
+                    Files.createDirectories(copy);
+                } else {
+                    Files.copy(path, copy);
+                }
+            }
+            return target;
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
         }
     }
 }

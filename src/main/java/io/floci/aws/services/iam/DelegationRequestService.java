@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -115,7 +116,7 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
     /** {@code summaryContentType} holds the content to 10000 characters. */
     private static final int SUMMARY_MAX_CONTENT = 10000;
     /** "At this time, the only supported entity type is delegation-request". */
-    private static final String SUMMARY_ENTITY_TYPE = "delegation-request";
+    private static final String SUMMARY_ENTITY_TYPE = IamResourceType.DELEGATION_REQUEST.stem();
 
     /** The service that registers one, which is the only service whose ARN names a request. */
     private static final String SUMMARY_ENTITY_SERVICE = "iam";

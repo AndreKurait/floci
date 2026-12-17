@@ -154,3 +154,25 @@ def test_verify_shows_the_actual_difference_without_writing(tmp_path, capsys, co
         assert output.read_text(encoding="utf-8") == committed
         if not committed.endswith("\n"):
             assert f"-{committed}\n\\ No newline at end of file\n+{committed}\n" in error
+
+
+def test_a_schemaless_type_is_skipped_even_when_the_archive_publishes_a_schema_for_it(tmp_path, monkeypatch):
+    # AWS::CDK::Metadata is not a registry resource; the archive published a schema for it on 2026-12-16 and
+    # dropped it a day later. A declared schemaless type gives the same surface whichever archive is read.
+    monkeypatch.setattr(r, "SCHEMALESS", frozenset({"AWS::Test::Marker"}))
+    source = tmp_path / "schemas"
+    source.mkdir()
+    (source / "aws-test-thing.json").write_text(json.dumps(SCHEMA), encoding="utf-8")
+    inventory = tmp_path / "inventory.tsv"
+    inventory.write_text("AWS::Test::Marker\tMarkerProvisioner\nAWS::Test::Thing\tThingProvisioner\n",
+                         encoding="utf-8")
+    output = tmp_path / "surface.tsv"
+    args = ["--source-dir", str(source), "--inventory", str(inventory), "--output", str(output)]
+    assert r.main(args) == 0
+    without = output.read_text(encoding="utf-8")
+
+    (source / "aws-test-marker.json").write_text(json.dumps({"properties": {"Analytics": {}}}), encoding="utf-8")
+
+    assert r.main(["--verify"] + args) == 0
+    assert r.main(args) == 0
+    assert output.read_text(encoding="utf-8") == without == "AWS::Test::Thing\tArn\tName,Nested,Secret\n"
