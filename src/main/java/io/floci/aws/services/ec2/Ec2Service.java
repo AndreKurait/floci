@@ -10681,6 +10681,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 if (dryRun) {
                     throw dryRunOperation();
                 }
+                resolveAuthorizedGroupNames(region, sg.getVpcId(), permissions, false);
                 canonicalizeCidrs(permissions);
                 requireSecurityGroupRuleQuota(region, sg.getIpPermissions(), permissions);
                 List<IpPermission> next = new ArrayList<>(sg.getIpPermissions());
@@ -10717,6 +10718,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 if (dryRun) {
                     throw dryRunOperation();
                 }
+                resolveAuthorizedGroupNames(region, sg.getVpcId(), permissions, true);
                 canonicalizeCidrs(permissions);
                 requireSecurityGroupRuleQuota(region, sg.getIpPermissionsEgress(), permissions);
                 List<IpPermission> next = new ArrayList<>(sg.getIpPermissionsEgress());
@@ -10976,13 +10978,50 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * Resolves a source group an authorize names by its name alone, as AWS does: only on ingress, and always in the
+     * Region's default VPC, whichever VPC the authorized group is in. Egress refuses a name with
+     * {@code InvalidParameterCombination}. A name the default VPC holds no group by answers
+     * {@code InvalidGroup.NotFound} "... does not exist in default VPC", and one it holds, named from a group in
+     * another VPC, answers that the two belong to different networks. Measured on AWS in us-east-1. A DryRun is
+     * answered before this, as AWS answers it before it checks the permissions.
+     */
+    private void resolveAuthorizedGroupNames(String region, String groupVpcId, List<IpPermission> permissions,
+                                             boolean egress) {
+        for (IpPermission permission : permissions) {
+            for (UserIdGroupPair pair : nullToEmpty(permission.getUserIdGroupPairs())) {
+                if (pair.getGroupId() != null || pair.getGroupName() == null) {
+                    continue;
+                }
+                if (egress) {
+                    throw new AwsException("InvalidParameterCombination",
+                            "An IP permission for a VPC security group may only include a group ID, not a group name.",
+                            400);
+                }
+                String defaultVpc = resolveDefaultVpcId(region);
+                SecurityGroup named = securityGroups.scan(k -> true).stream()
+                        .filter(candidate -> candidate.getRegion().equals(region)
+                                && Objects.equals(defaultVpc, candidate.getVpcId())
+                                && pair.getGroupName().equals(candidate.getGroupName()))
+                        .findFirst()
+                        .orElseThrow(() -> new AwsException("InvalidGroup.NotFound", "The security group '"
+                                + pair.getGroupName() + "' does not exist in default VPC '" + defaultVpc + "'", 400));
+                if (!Objects.equals(defaultVpc, groupVpcId)) {
+                    throw new AwsException("InvalidGroup.NotFound",
+                            "You have specified two resources that belong to different networks.", 400);
+                }
+                pair.setGroupId(named.getGroupId());
+            }
+        }
+    }
+
+    /**
      * Fills in the source details AWS returns but a caller may leave out: an absent {@code UserId}
      * is this account, and a reference made by group name is resolved to its group id so the
      * flattened rule can carry a {@code referencedGroupInfo} (the AWS shape has no group name).
      *
-     * <p>Group names are unique per VPC rather than per region, so resolution is confined to the
-     * VPC of the group being authorized. A name matching nothing there stays unresolved: Floci does
-     * not check that a referenced group exists, for ids either.
+     * <p>An authorize has already resolved its names in the default VPC ({@link #resolveAuthorizedGroupNames}); a
+     * revoke's are looked up in the VPC of the group it revokes from, where its stored references are. A name matching
+     * nothing there stays unresolved: Floci does not check that a referenced group exists, for ids either.
      */
     private void resolveGroupReferences(String region, String vpcId, IpPermission perm) {
         if (perm.getUserIdGroupPairs() == null) {
