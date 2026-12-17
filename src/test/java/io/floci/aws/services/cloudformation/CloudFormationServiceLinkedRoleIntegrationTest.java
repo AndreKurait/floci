@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.IamException;
 import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
 import software.amazon.awssdk.services.iam.model.Role;
+import software.amazon.awssdk.services.iam.model.UnmodifiableEntityException;
 
 import java.time.Duration;
 import java.util.List;
@@ -167,6 +168,57 @@ class CloudFormationServiceLinkedRoleIntegrationTest {
                         "{\"Resources\": {\"Linked\": {\"Type\": \"AWS::IAM::ServiceLinkedRole\","
                                 + " \"Properties\": {\"Description\": \"no principal\"}}}}",
                         "ROLLBACK_COMPLETE");
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
+    }
+
+    @Test
+    void theRoleAStackMadeIsProtectedAndOnlyDeleteServiceLinkedRoleRemovesIt() {
+        String account = ACCOUNT + "3";
+        String protectedMessage = "Cannot perform the operation on the protected role '" + OPEN_SEARCH_ROLE
+                + "' - this role is only modifiable by AWS";
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), account, Region.US_EAST_1);
+             IamClient iam = AwsTestClients.create(IamClient.builder(), account, Region.US_EAST_1)) {
+            String stack = "slr-protected";
+            CfnStackWaits.createStack(cfn, stack, template(OPEN_SEARCH, null, null, false), "CREATE_COMPLETE");
+            try {
+                IamException create = assertThrows(IamException.class, () -> iam.createRole(request -> request
+                        .roleName(OPEN_SEARCH_ROLE).assumeRolePolicyDocument(trust)));
+                assertEquals("InvalidInput", create.awsErrorDetails().errorCode());
+                assertEquals("Role name prefix AWSServiceRoleFor can only be used for AWS Service Linked Roles",
+                        create.awsErrorDetails().errorMessage());
+
+                UnmodifiableEntityException put = assertThrows(UnmodifiableEntityException.class,
+                        () -> iam.putRolePolicy(request -> request.roleName(OPEN_SEARCH_ROLE).policyName("inline")
+                                .policyDocument("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                                        + "\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}")));
+                assertEquals(protectedMessage, put.awsErrorDetails().errorMessage());
+
+                UnmodifiableEntityException attach = assertThrows(UnmodifiableEntityException.class,
+                        () -> iam.attachRolePolicy(request -> request.roleName(OPEN_SEARCH_ROLE)
+                                .policyArn("arn:aws:iam::aws:policy/ReadOnlyAccess")));
+                assertEquals(protectedMessage, attach.awsErrorDetails().errorMessage());
+
+                UnmodifiableEntityException assume = assertThrows(UnmodifiableEntityException.class,
+                        () -> iam.updateAssumeRolePolicy(request -> request.roleName(OPEN_SEARCH_ROLE)
+                                .policyDocument(trust)));
+                assertEquals(protectedMessage, assume.awsErrorDetails().errorMessage());
+
+                UnmodifiableEntityException delete = assertThrows(UnmodifiableEntityException.class,
+                        () -> iam.deleteRole(request -> request.roleName(OPEN_SEARCH_ROLE)));
+                assertEquals(protectedMessage, delete.awsErrorDetails().errorMessage());
+
+                assertTrue(roleExists(iam, OPEN_SEARCH_ROLE), "no refused call touched the role");
+                assertEquals(List.of("AmazonOpenSearchServiceRolePolicy"), attachedPolicies(iam, OPEN_SEARCH_ROLE));
+                assertEquals(List.of(), iam.listRolePolicies(request -> request.roleName(OPEN_SEARCH_ROLE))
+                        .policyNames());
+
+                iam.deleteServiceLinkedRole(request -> request.roleName(OPEN_SEARCH_ROLE));
+                assertTrue(!roleExists(iam, OPEN_SEARCH_ROLE), "DeleteServiceLinkedRole removes the role");
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
             }
