@@ -19,8 +19,8 @@ import static org.mockito.Mockito.when;
 
 class ContainerNetworkReachabilityTest {
 
-    /** An address in the documentation-only TEST-NET-1 range: reachable from nowhere. */
-    private static final String UNROUTABLE_IP = "192.0.2.1";
+    /** An address left unassigned by the isolated test network. */
+    private static final String UNROUTABLE_IP = "203.0.113.1";
 
     private static ContainerNetworkReachability reachability(Optional<Boolean> override,
                                                              boolean flociInContainer,
