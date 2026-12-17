@@ -199,8 +199,9 @@ public class SesCvetService implements SesTaggable {
         synchronized (cvetMutationLock) {
             CustomVerificationEmailTemplate template = cvetStore.get(key)
                     .orElseThrow(() -> tagTargetNotFound(templateName));
-            template.setTags(SesTags.merge(template.getTags(), newTags));
-            cvetStore.put(key, template);
+            List<Tag> previous = template.getTags();
+            template.setTags(SesTags.merge(previous, newTags));
+            SesTags.commit(() -> cvetStore.put(key, template), previous, template::setTags);
         }
         LOG.infov("Tagged custom verification email template {0} in region {1} (+{2} tags)",
                 templateName, region, newTags.size());
@@ -214,10 +215,11 @@ public class SesCvetService implements SesTaggable {
                     .orElseThrow(() -> tagTargetNotFound(templateName));
             Set<String> toRemove = new HashSet<>(tagKeys);
             // Copy-on-write: the stored list may be immutable, and unlocked readers iterate it.
-            List<Tag> remaining = new ArrayList<>(template.getTags());
+            List<Tag> previous = template.getTags();
+            List<Tag> remaining = new ArrayList<>(previous);
             remaining.removeIf(t -> toRemove.contains(t.key()));
             template.setTags(remaining);
-            cvetStore.put(key, template);
+            SesTags.commit(() -> cvetStore.put(key, template), previous, template::setTags);
         }
         LOG.infov("Untagged custom verification email template {0} in region {1} (-{2} keys)",
                 templateName, region, tagKeys.size());

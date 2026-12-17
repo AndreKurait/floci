@@ -16,7 +16,7 @@ enum TargetType {
     BUS("events", "EventBusV2Parameters", 100, 100, RawEvents.MAX_TOTAL_BYTES * 95L / 100, "events:PutRawEvents"),
     UNIVERSAL("events", "UniversalTargetParameters", 500, 500, Long.MAX_VALUE, null);
 
-    private static final String EVENT_BUS_V2 = "event-busv2";
+    private static final String EVENT_BUS_V2 = EventBridgeV2ResourceType.EVENT_BUS.stem();
 
     private final String service;
     private final String parametersBlock;
