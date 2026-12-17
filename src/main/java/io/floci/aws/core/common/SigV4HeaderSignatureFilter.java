@@ -202,7 +202,9 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
                 && config.services().iam().issuedSessionVerificationEnabled()
                 || resource == LambdaIssuedIdentityController.class
                 && config.services().iam().lambdaIdentityVerificationEnabled());
-        ctx.setProperty(LOCAL_LOOKUP_PROPERTY, localLookup);
+        if (localLookup) {
+            ctx.setProperty(LOCAL_LOOKUP_PROPERTY, true);
+        }
         boolean validateAll = config.auth().validateSignatures() || localLookup;
         boolean lambdaIdentity = config.services().iam().lambdaIdentityVerificationEnabled();
         boolean iamEnforcement = config.services().iam().enforcementEnabled();
