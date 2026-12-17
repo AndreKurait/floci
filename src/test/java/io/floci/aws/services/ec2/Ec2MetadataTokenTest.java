@@ -14,6 +14,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * IMDSv2 session tokens, as documented in the EC2 User Guide: the PUT must carry a TTL between
@@ -60,6 +61,34 @@ class Ec2MetadataTokenTest {
     }
 
     @Test
+    void refreshingARevokedSnapshotDoesNotRestoreMetadataAuthentication() throws Exception {
+        Ec2MetadataServer server = fixture.server();
+        String token = fixture.putToken("60").body();
+        assertEquals(200, getInstanceId(token).statusCode());
+        server.revokeInstanceCredentials(instance);
+        Instance current = Ec2MetadataTestFixture.instance(instance.getInstanceId());
+        server.refreshInstance(current);
+        assertEquals(current, server.registeredContainer("127.0.0.1").orElseThrow());
+        assertEquals(404, getInstanceId(token).statusCode());
+        assertEquals(404, getWithoutToken("/latest/meta-data/instance-id").statusCode());
+        assertEquals(404, getInstanceId(fixture.putToken("60").body()).statusCode());
+    }
+
+    @Test
+    void stoppingTheOriginalSnapshotRevokesTheRefreshedToken() throws Exception {
+        Ec2MetadataServer server = fixture.server();
+        String token = fixture.putToken("60").body();
+        Instance current = Ec2MetadataTestFixture.instance(instance.getInstanceId());
+        server.refreshInstance(current);
+        assertEquals(200, getInstanceId(token).statusCode());
+        server.revokeInstanceCredentials(instance);
+        assertEquals(current, server.registeredContainer("127.0.0.1").orElseThrow());
+        assertEquals(404, getInstanceId(token).statusCode());
+        assertEquals(404, getWithoutToken("/latest/meta-data/instance-id").statusCode());
+        assertEquals(404, getInstanceId(fixture.putToken("60").body()).statusCode());
+    }
+
+    @Test
     void tokenWithTheMaximumTtlIsIssued() throws Exception {
         HttpResponse<String> token = fixture.putToken("21600");
 
@@ -101,15 +130,17 @@ class Ec2MetadataTokenTest {
         assertEquals(401, getInstanceId(token).statusCode());
     }
 
+    /** A valid token is honoured only from the source registered to its instance; it does not stand in for one. */
     @Test
-    void tokenIdentifiesItsInstanceWhenTheCallerIpIsNotRegistered() throws Exception {
+    void aValidTokenFromASourceRegisteredToNoInstanceIsRefused() throws Exception {
         String token = fixture.putToken("60").body();
+        assertEquals(200, getInstanceId(token).statusCode());
         fixture.server().unregisterContainer(Ec2MetadataTestFixture.CALLER_IP, instance);
 
         HttpResponse<String> response = getInstanceId(token);
 
-        assertEquals(200, response.statusCode());
-        assertEquals("i-0123456789abcdef0", response.body());
+        assertEquals(404, response.statusCode());
+        assertFalse(response.body().contains("i-0123456789abcdef0"), response.body());
     }
 
     @Test
@@ -122,9 +153,14 @@ class Ec2MetadataTokenTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "/latest/meta-data/instance-id",
+            "/latest/meta-data/services",
+            "/latest/meta-data/services/",
+            "/latest/meta-data/services/partition",
+            "/latest/meta-data/services/domain",
             "/latest/dynamic/instance-identity/document",
             "/latest/user-data",
             "/latest/meta-data/iam/info",
+            "/latest/meta-data/iam/security-credentials",
             "/latest/meta-data/iam/security-credentials/",
             "/latest/meta-data/identity-credentials/ec2/security-credentials/ec2-instance",
             "/latest/meta-data/tags/instance/"
@@ -167,12 +203,21 @@ class Ec2MetadataTokenTest {
 
     /** The token check sits ahead of the routes without claiming the methods IMDS does not serve. */
     @Test
-    void aMethodImdsDoesNotServeIsStillNotFound() throws Exception {
+    void postingToAnUnknownMetadataDirectoryIsStillNotFound() throws Exception {
         setTokenRequirement("required");
         String token = fixture.putToken("60").body();
 
-        assertEquals(404, fixture.send("POST", "/latest/meta-data/", token).statusCode());
-        assertEquals(404, fixture.send("POST", "/latest/meta-data/", null).statusCode());
+        assertEquals(404, fixture.send("POST", "/latest/meta-data/no-such-directory/", token).statusCode());
+        assertEquals(404, fixture.send("POST", "/latest/meta-data/no-such-directory/", null).statusCode());
+    }
+
+    @Test
+    void postingToAnExistingDirectoryIsMethodNotAllowed() throws Exception {
+        setTokenRequirement("required");
+        String token = fixture.putToken("60").body();
+
+        assertEquals(405, fixture.send("POST", "/latest/meta-data/", token).statusCode());
+        assertEquals(405, fixture.send("POST", "/latest/meta-data/", null).statusCode());
     }
 
     @Test

@@ -276,9 +276,6 @@ class Ec2VpcDryRunIntegrationTest {
             "AuthorizeSecurityGroupIngress | GroupId=" + MISSING_GROUP + " IpPermissions.1.IpProtocol=-1"
                     + " | InvalidGroup.NotFound",
             "AuthorizeSecurityGroupIngress | GroupId={group} IpPermissions.1.IpProtocol=-1"
-                    + " IpPermissions.1.PrefixListIds.1.PrefixListId=pl-0123456789abcdef0"
-                    + " | InvalidPrefixListID.NotFound",
-            "AuthorizeSecurityGroupIngress | GroupId={group} IpPermissions.1.IpProtocol=-1"
                     + " TagSpecification.1.ResourceType=security-group-rule TagSpecification.1.Tag.1.Key=aws:dry-run"
                     + " | InvalidParameter",
             "AuthorizeSecurityGroupEgress | GroupId=" + MISSING_GROUP + " IpPermissions.1.IpProtocol=-1"
@@ -347,6 +344,11 @@ class Ec2VpcDryRunIntegrationTest {
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
+            // Measured on AWS (us-east-1): an unknown source prefix list. The dry run resolves the target group, not
+            // the permissions' sources.
+            "AuthorizeSecurityGroupIngress | GroupId={group} IpPermissions.1.IpProtocol=-1"
+                    + " IpPermissions.1.PrefixListIds.1.PrefixListId=pl-0123456789abcdef0"
+                    + " | InvalidPrefixListID.NotFound",
             // Measured on AWS: an unknown allocation, and an address in use.
             "ReleaseAddress | AllocationId=" + MISSING_ALLOCATION + " | InvalidAllocationID.NotFound",
             "ReleaseAddress | AllocationId={associatedAddress} | InvalidIPAddress.InUse",
