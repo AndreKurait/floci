@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.*;
 
 @QuarkusTest
@@ -181,6 +182,19 @@ class CodeDeployServerIntegrationTest {
                 .then().statusCode(200)
                 .body("deploymentId", notNullValue())
                 .extract().jsonPath().getString("deploymentId");
+    }
+
+    /** Polls the deployment until it succeeds or fails, for at most 5 s, and returns that status. */
+    private static String awaitFinalStatus(String id) {
+        return await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(25))
+                .until(() -> given()
+                        .contentType(CT)
+                        .header("X-Amz-Target", "CodeDeploy_20141006.GetDeployment")
+                        .body("{\"deploymentId\":\"" + id + "\"}")
+                        .when().post("/")
+                        .then().statusCode(200)
+                        .extract().jsonPath().getString("deploymentInfo.status"),
+                        reached -> "Succeeded".equals(reached) || "Failed".equals(reached));
     }
 
     @Test
