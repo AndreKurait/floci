@@ -1,0 +1,331 @@
+#!/usr/bin/python3 -I
+"""The guest's metadata hop: where HttpPutResponseHopLimit takes effect on real packets, as on EC2.
+
+On EC2 the metadata service is one network hop outside the instance's kernel, and the response to a token PUT leaves it
+with the instance's HttpPutResponseHopLimit as its IP TTL. The instance's own processes receive it directly; a container
+behind a bridge receives it only if the kernel's forwarding to the container leaves a TTL of at least one.
+
+A Floci guest VM reaches Floci's metadata service through user-mode networking, which writes its own TTL. So this
+service puts the hop back inside the guest, for the only traffic it can matter to, traffic forwarded from containers:
+
+  * a network namespace, floci-imds, holds 169.254.169.254 behind a veth pair, one hop from the guest's root namespace;
+  * a policy rule sends container traffic (the CNI subnet) for 169.254.169.254 there; processes of the root namespace,
+    including host-network containers, keep reaching the metadata service directly, as on EC2;
+  * this relay answers in that namespace. Each request goes on, unchanged, to the real metadata service from the root
+    namespace. Every PUT asks Floci for the instance's current hop limit, and every PUT response, and every response
+    that carries a token TTL header, is written with that IP TTL, so the guest kernel forwards it to the container or
+    drops it, as EC2's network does. Which path or form the PUT names does not matter: Floci decides what is a token
+    request, so the relay limits each one Floci could answer with a token. Every other response keeps the default TTL.
+
+The relay never answers for the metadata service: every status, header and body is the real one, less the one header
+Floci adds for it. It fails closed: a limited response whose hop limit it does not know is sent with TTL 1, a request it
+cannot relay exactly (malformed, chunked, too large) gets its connection closed with no answer, and the policy routing
+is set up by its own unit (--configure), which kubelet requires, before any container can run. With the relay down,
+container metadata traffic still takes the hop, to a namespace where nothing answers. With the policy routing gone (a
+network manager that removed it, or anything else), the guest firewall drops container metadata traffic that would leave
+any other way than the hop, so it never reaches the metadata service unlimited; systemd-networkd is told to leave the
+rule and route alone (networkd-floci-imds.conf).
+Python 3.9 standard library only.
+"""
+import ctypes
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+
+IMDS_ADDRESS = '169.254.169.254'
+NETNS = 'floci-imds'
+ROOT_VETH = 'fimds0'
+NS_VETH = 'fimds1'
+ROOT_VETH_ADDRESS = '169.254.0.1'
+NS_VETH_ADDRESS = '169.254.0.2'
+ROUTE_TABLE = '170'
+RULE_PRIORITY = '1000'
+NFT_TABLE = 'floci_imds_hop'
+CNI_CONFIG = '/etc/cni/net.d/10-floci-guest-bridge.conflist'
+HOP_LIMIT_REQUEST_HEADER = 'x-floci-put-response-hop-limit-request'
+HOP_LIMIT_HEADER = 'x-floci-put-response-hop-limit'
+TOKEN_TTL_HEADER = 'x-aws-ec2-metadata-token-ttl-seconds'
+MAX_HEAD = 16 * 1024
+MAX_BODY = 4 * 1024 * 1024
+HOP_BY_HOP = {'connection', 'keep-alive', 'proxy-connection', 'te', 'trailer', 'upgrade'}
+CLONE_NEWNET = 0x40000000
+
+
+def log(message):
+    sys.stderr.write('floci-imds-hop: ' + message + '\n')
+    sys.stderr.flush()
+
+
+def pod_subnets(config_path=CNI_CONFIG):
+    """The container subnets of the guest's CNI configuration, the sources whose metadata traffic takes the hop."""
+    with open(config_path) as handle:
+        config = json.load(handle)
+    subnets = []
+    for plugin in config.get('plugins', []):
+        for ranges in plugin.get('ipam', {}).get('ranges', []):
+            subnets.extend(entry['subnet'] for entry in ranges)
+    if not subnets:
+        raise ValueError('No container subnet in ' + config_path)
+    return subnets
+
+
+def network_commands(subnets):
+    """The guest network the hop needs, as `ip` invocations, applied in order; each is idempotent with `replace`."""
+    ns = ['ip', '-n', NETNS]
+    commands = [['ip', 'netns', 'add', NETNS]] if not os.path.exists('/run/netns/' + NETNS) else []
+    commands += [
+        ['ip', 'link', 'add', ROOT_VETH, 'type', 'veth', 'peer', 'name', NS_VETH, 'netns', NETNS],
+        ['ip', 'address', 'replace', ROOT_VETH_ADDRESS + '/30', 'dev', ROOT_VETH],
+        ['ip', 'link', 'set', ROOT_VETH, 'up'],
+        ns + ['link', 'set', 'lo', 'up'],
+        ns + ['address', 'replace', NS_VETH_ADDRESS + '/30', 'dev', NS_VETH],
+        ns + ['address', 'replace', IMDS_ADDRESS + '/32', 'dev', NS_VETH],
+        ns + ['link', 'set', NS_VETH, 'up'],
+        ['ip', 'route', 'replace', IMDS_ADDRESS + '/32', 'via', NS_VETH_ADDRESS, 'dev', ROOT_VETH, 'table', ROUTE_TABLE],
+    ]
+    for subnet in subnets:
+        commands.append(ns + ['route', 'replace', subnet, 'via', ROOT_VETH_ADDRESS, 'dev', NS_VETH])
+        commands.append(['ip', 'rule', 'add', 'from', subnet, 'to', IMDS_ADDRESS + '/32', 'lookup', ROUTE_TABLE,
+                         'priority', RULE_PRIORITY])
+    return commands
+
+
+def firewall_ruleset(subnets):
+    """The nft ruleset that makes the hop the only way container metadata traffic leaves: forwarded traffic from a
+    container subnet to the metadata address is dropped unless it goes out through the hop's interface. Replaced as a
+    whole, atomically, each time it is applied."""
+    sources = ', '.join(subnets)
+    return '\n'.join([
+        'add table inet %s' % NFT_TABLE,
+        'delete table inet %s' % NFT_TABLE,
+        'table inet %s {' % NFT_TABLE,
+        '  chain forward {',
+        '    type filter hook forward priority -10; policy accept;',
+        '    ip saddr { %s } ip daddr %s oifname != "%s" counter drop' % (sources, IMDS_ADDRESS, ROOT_VETH),
+        '  }',
+        '}',
+        ''])
+
+
+def configure_network(subnets):
+    # The drop comes first: no container metadata packet is forwarded unlimited while the routing is being set up.
+    subprocess.run(['nft', '-f', '-'], input=firewall_ruleset(subnets), text=True, check=True)
+    existing_link = subprocess.run(['ip', 'link', 'show', ROOT_VETH], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL).returncode == 0
+    rules = subprocess.run(['ip', 'rule', 'show'], stdout=subprocess.PIPE, text=True, check=True).stdout
+    for command in network_commands(subnets):
+        if command[:3] == ['ip', 'link', 'add'] and existing_link:
+            continue
+        if command[:3] == ['ip', 'rule', 'add'] and ('from %s to %s lookup %s' % (command[4], IMDS_ADDRESS, ROUTE_TABLE)
+                                                     in rules):
+            continue
+        subprocess.run(command, check=True)
+    with open('/proc/sys/net/ipv4/ip_forward', 'w') as handle:
+        handle.write('1')
+    for device, value in rp_filter_settings():
+        with open('/proc/sys/net/ipv4/conf/%s/rp_filter' % device, 'w') as handle:
+            handle.write(value)
+
+
+def rp_filter_settings():
+    """Loose reverse-path filtering on the hop's own interface only: metadata responses arrive there from an address the
+    main table routes elsewhere. The kernel applies the larger of 'all' and the interface's value, so 'all' is left as
+    the guest has it."""
+    return [(ROOT_VETH, '2')]
+
+
+def listener_in_namespace(netns=NETNS, port=80):
+    """A listening socket inside the hop's namespace, made by a thread that enters it, so this process stays in the
+    root namespace and its upstream connections leave from there."""
+    result = {}
+
+    def make():
+        libc = ctypes.CDLL(None, use_errno=True)
+        with open('/run/netns/' + netns) as handle:
+            if libc.setns(handle.fileno(), CLONE_NEWNET) != 0:
+                result['error'] = OSError(ctypes.get_errno(), 'setns ' + netns)
+                return
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind((IMDS_ADDRESS, port))
+        server.listen(128)
+        result['socket'] = server
+
+    thread = threading.Thread(target=make)
+    thread.start()
+    thread.join()
+    if 'error' in result:
+        raise result['error']
+    return result['socket']
+
+
+class HttpError(Exception):
+    pass
+
+
+def read_head(stream):
+    head = b''
+    while b'\r\n\r\n' not in head:
+        chunk = stream.recv(4096)
+        if not chunk:
+            if head:
+                raise HttpError('connection closed inside a request head')
+            return None, b''
+        head += chunk
+        if len(head) > MAX_HEAD:
+            raise HttpError('request head too large')
+    head, rest = head.split(b'\r\n\r\n', 1)
+    return head, rest
+
+
+def parse_head(head):
+    lines = head.decode('iso-8859-1').split('\r\n')
+    start = lines[0].split(' ')
+    if len(start) != 3:
+        raise HttpError('malformed start line')
+    headers = []
+    for line in lines[1:]:
+        name, separator, value = line.partition(':')
+        if not separator or not name or name != name.strip():
+            raise HttpError('malformed header line')
+        headers.append((name, value.strip()))
+    return start, headers
+
+
+def header(headers, name):
+    values = [value for key, value in headers if key.lower() == name]
+    return values[-1] if values else None
+
+
+def is_put(method):
+    return method.upper() == 'PUT'
+
+
+def upstream_request(start, headers, body):
+    """The request as the metadata service gets it: the client's, closed after one response, with the hop request
+    added to every PUT, whatever path or form it names. A client cannot supply either Floci header itself."""
+    method, target = start[0], start[1]
+    kept = [(k, v) for k, v in headers if k.lower() not in HOP_BY_HOP
+            and k.lower() not in (HOP_LIMIT_REQUEST_HEADER, HOP_LIMIT_HEADER, 'content-length')]
+    if body or method.upper() in ('PUT', 'POST'):
+        kept.append(('Content-Length', str(len(body))))
+    if is_put(method):
+        kept.append((HOP_LIMIT_REQUEST_HEADER, '1'))
+    kept.append(('Connection', 'close'))
+    lines = ['%s %s HTTP/1.1' % (method, target)] + ['%s: %s' % (k, v) for k, v in kept]
+    return ('\r\n'.join(lines) + '\r\n\r\n').encode('iso-8859-1') + body
+
+
+def client_response(raw, put):
+    """The metadata service's response for the client, and the IP TTL to send it with (None: the default). Limited: the
+    response to any PUT, and any response that carries a token TTL header, as only a token response does."""
+    head, separator, body = raw.partition(b'\r\n\r\n')
+    if not separator:
+        raise HttpError('incomplete upstream response')
+    lines = head.decode('iso-8859-1').split('\r\n')
+    status = lines[0].split(' ', 2)
+    headers = [line.partition(':') for line in lines[1:]]
+    hop_limit = None
+    kept = []
+    limited = put
+    for name, _, value in headers:
+        lowered = name.lower()
+        if lowered == TOKEN_TTL_HEADER:
+            limited = True
+        if lowered == HOP_LIMIT_HEADER:
+            hop_limit = value.strip()
+            continue
+        if lowered in HOP_BY_HOP or lowered in ('content-length', 'transfer-encoding'):
+            continue
+        kept.append('%s:%s' % (name, value))
+    kept.append('Content-Length: %d' % len(body))
+    kept.append('Connection: close')
+    ttl = None
+    if limited:
+        try:
+            ttl = int(hop_limit)
+        except (TypeError, ValueError):
+            ttl = 1
+        ttl = min(max(ttl, 1), 64)
+    response = ('\r\n'.join([lines[0]] + kept) + '\r\n\r\n').encode('iso-8859-1') + body
+    return response, ttl, status[1] if len(status) > 1 else ''
+
+
+def read_body(stream, rest, length):
+    body = rest
+    while len(body) < length:
+        chunk = stream.recv(min(65536, length - len(body)))
+        if not chunk:
+            raise HttpError('connection closed inside a request body')
+        body += chunk
+    return body[:length]
+
+
+def connect_upstream():
+    return socket.create_connection((IMDS_ADDRESS, 80), timeout=10)
+
+
+def relay_one(client, connect=connect_upstream):
+    """Relays one request of `client` to the metadata service and its response back; then closes."""
+    try:
+        client.settimeout(10)
+        head, rest = read_head(client)
+        if head is None:
+            return None
+        start, headers = parse_head(head)
+        if header(headers, 'transfer-encoding') is not None:
+            raise HttpError('chunked or encoded request bodies are not relayed')
+        length = header(headers, 'content-length')
+        size = int(length) if length else 0
+        if size < 0 or size > MAX_BODY:
+            raise HttpError('request body size out of range')
+        body = read_body(client, rest, size)
+        with connect() as upstream:
+            upstream.sendall(upstream_request(start, headers, body))
+            raw = b''
+            while True:
+                chunk = upstream.recv(65536)
+                if not chunk:
+                    break
+                raw += chunk
+                if len(raw) > MAX_BODY + MAX_HEAD:
+                    raise HttpError('upstream response too large')
+        response, ttl, status = client_response(raw, is_put(start[0]))
+        if ttl is not None:
+            client.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, ttl)
+        client.sendall(response)
+        return ttl
+    except (HttpError, OSError, ValueError) as error:
+        # Closed with no answer: the relay never makes up a response the metadata service did not give.
+        log('request failed: %s' % error)
+        return None
+    finally:
+        client.close()
+
+
+def serve(server):
+    while True:
+        client, _ = server.accept()
+        threading.Thread(target=relay_one, args=(client,), daemon=True).start()
+
+
+def main(argv):
+    """--configure sets up the hop's namespace and policy routing and exits (floci-imds-policy.service, which kubelet
+    requires); --serve configures again, idempotently, and relays (floci-imds-hop.service)."""
+    if argv not in (['--configure'], ['--serve']):
+        raise SystemExit('usage: floci-imds-hop --configure | --serve')
+    subnets = pod_subnets()
+    configure_network(subnets)
+    if argv == ['--configure']:
+        log('container metadata traffic of %s takes the hop through %s' % (', '.join(subnets), NETNS))
+        return
+    server = listener_in_namespace()
+    log('serving %s:80 in %s for %s' % (IMDS_ADDRESS, NETNS, ', '.join(subnets)))
+    serve(server)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])
