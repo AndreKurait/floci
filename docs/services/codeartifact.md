@@ -718,7 +718,15 @@ See the [CodeArtifact API Reference](https://docs.aws.amazon.com/codeartifact/la
 | `FLOCI_SERVICES_CODEARTIFACT_MAVEN_IMAGE` | `dzikoysk/reposilite:3.6.3` | Reposilite image used to serve the `maven` format |
 | `FLOCI_SERVICES_CODEARTIFACT_MAVEN_URL` | unset | When set, use this URL and skip Reposilite container management |
 | `FLOCI_SERVICES_CODEARTIFACT_MAVEN_TOKEN` | unset | `name:secret` access token for a pre-configured `MAVEN_URL` |
+| `FLOCI_SERVICES_CODEARTIFACT_MAVEN_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for the managed Reposilite container; unset preserves the Docker daemon default |
+| `FLOCI_SERVICES_CODEARTIFACT_MAVEN_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for the managed Reposilite container; 1024 is one CPU; unset preserves the Docker daemon default |
 | `FLOCI_SERVICES_CODEARTIFACT_NPM_IMAGE` | `verdaccio/verdaccio:6.10.4` | Verdaccio image used to serve the `npm` format |
+| `FLOCI_SERVICES_CODEARTIFACT_NPM_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for each newly created Verdaccio container; unset preserves the Docker daemon default |
+| `FLOCI_SERVICES_CODEARTIFACT_NPM_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for each newly created Verdaccio container; 1024 is one CPU; unset preserves the Docker daemon default. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
 | `FLOCI_SERVICES_CODEARTIFACT_PYPI_IMAGE` | `pypiserver/pypiserver:v2.4.2` | pypiserver image used to serve the `pypi` format |
+| `FLOCI_SERVICES_CODEARTIFACT_PYPI_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for each newly created pypiserver container; unset preserves the Docker daemon default |
+| `FLOCI_SERVICES_CODEARTIFACT_PYPI_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for each newly created pypiserver container; 1024 is one CPU; unset preserves the Docker daemon default. These limits apply to the `npm`, `pypi` and `nuget` containers; the managed Reposilite (`maven`) container has its own pair. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
 | `FLOCI_SERVICES_CODEARTIFACT_NUGET_IMAGE` | `bagetter/bagetter:1.6.5` | BaGetter image used to serve the `nuget` format |
+| `FLOCI_SERVICES_CODEARTIFACT_NUGET_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for each newly created BaGetter container; unset preserves the Docker daemon default |
+| `FLOCI_SERVICES_CODEARTIFACT_NUGET_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for each newly created BaGetter container; 1024 is one CPU; unset preserves the Docker daemon default |
 | `FLOCI_SERVICES_CODEARTIFACT_CARGO_IMAGE` | `ghcr.io/kellnr/kellnr:5.14.1` | Kellnr image used to serve the `cargo` format |
