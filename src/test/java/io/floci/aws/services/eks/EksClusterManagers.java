@@ -164,6 +164,17 @@ final class EksClusterManagers {
                 archiveRetryBackoffMillis, new Ec2ImageCatalog(), EksTestEndpoints.dockerHostEndpoint());
     }
 
+    /** As {@link #create(ContainerBuilder, ContainerLifecycleManager, ContainerDetector, PortAllocator,
+     * DockerHostResolver, EcrRegistryManager, EmulatorConfig, RegionResolver)}, reading images from {@code catalog}. */
+    static EksClusterManager create(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                                    EmulatorConfig config, Ec2ImageCatalog catalog) {
+        return new EksClusterManager(containerBuilder, lifecycleManager, Mockito.mock(ContainerDetector.class),
+                Mockito.mock(PortAllocator.class), Mockito.mock(DockerHostResolver.class),
+                Mockito.mock(EcrRegistryManager.class), config, new RegionResolver("us-east-1", "000000000000"), null,
+                null, null, null, null, RetryingTarCopier.DEFAULT_BACKOFF_MS, catalog,
+                EksTestEndpoints.dockerHostEndpoint());
+    }
+
     /**
      * A spied cluster manager on mocks whose cluster starts in the container {@code containerId}, with the mocks a
      * test stubs further: the EKS config has the default image, the API server port range, no Docker network, host

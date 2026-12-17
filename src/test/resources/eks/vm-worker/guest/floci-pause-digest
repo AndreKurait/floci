@@ -1,0 +1,69 @@
+#!/usr/bin/python3 -I
+"""Makes the cached sandbox image addressable by its manifest digest in containerd's k8s.io namespace, before kubelet
+starts.
+
+The worker image caches the sandbox image as localhost/kubernetes/pause:latest (nodeadm's sandboxImage), as the EKS
+optimized AMI does, but holds no record named by its digest. A pod naming the image by digest with imagePullPolicy
+Never then fails with ErrImageNeverPull, because CRI resolves only image record names (q5-kvm-12). A pull by digest
+leaves exactly that record, so this oneshot adds it: localhost/kubernetes/pause@<the cached image's own manifest
+digest>, tagged from the cached record with its labels. Nothing is pinned here: the digest is the cached manifest's,
+so a workload pinned to another digest still fails. Idempotent; fails closed when the cached image is missing.
+Python 3.9 standard library only.
+"""
+import re
+import subprocess
+import sys
+
+CTR = '/usr/bin/ctr'
+NAMESPACE = 'k8s.io'
+CACHED = 'localhost/kubernetes/pause:latest'
+DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
+
+
+def digests(listing):
+    """REF -> manifest digest from `ctr images ls` output (columns REF, TYPE, DIGEST, ...)."""
+    lines = listing.splitlines()
+    if not lines or lines[0].split()[:3] != ['REF', 'TYPE', 'DIGEST']:
+        raise ValueError('unexpected ctr images ls header')
+    found = {}
+    for line in lines[1:]:
+        fields = line.split()
+        if len(fields) >= 3 and DIGEST.fullmatch(fields[2]):
+            found[fields[0]] = fields[2]
+    return found
+
+
+def digest_name(reference, digest):
+    """repo@digest for a repo:tag reference."""
+    repository = reference.rsplit(':', 1)[0] if ':' in reference.rsplit('/', 1)[-1] else reference
+    return repository + '@' + digest
+
+
+def plan(listing, cached=CACHED):
+    """The ctr tag arguments that add the digest record, or None when it already names the cached manifest."""
+    found = digests(listing)
+    digest = found.get(cached)
+    if digest is None:
+        raise SystemExit('floci-pause-digest: %s is not in containerd namespace %s' % (cached, NAMESPACE))
+    name = digest_name(cached, digest)
+    return None if found.get(name) == digest else ['images', 'tag', '--force', cached, name]
+
+
+def ctr(*args):
+    return subprocess.run([CTR, '-n', NAMESPACE] + list(args), check=True, stdout=subprocess.PIPE,
+                          universal_newlines=True).stdout
+
+
+def main():
+    arguments = plan(ctr('images', 'ls'))
+    if arguments is not None:
+        ctr(*arguments)
+    after = digests(ctr('images', 'ls'))
+    name = digest_name(CACHED, after[CACHED])
+    if after.get(name) != after[CACHED]:
+        sys.exit('floci-pause-digest: %s was not created' % name)
+    print('floci-pause-digest: %s present' % name)
+
+
+if __name__ == '__main__':
+    main()
