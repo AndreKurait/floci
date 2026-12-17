@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.PartitionCleanup;
@@ -12,8 +13,12 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.net.URI;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -66,12 +71,26 @@ class S3CrossAccountWriteNotificationIntegrationTest {
         String topicQueueUrl = createQueue(cleanup, port, sqs, topicQueueName);
         String topicArn = EnforcementFixtures.createTopic(cleanup, port, auth(OWNER_ACCOUNT, "sns"),
                 "xacct-notify-" + suffix);
-        subscribe(topicArn, queueArn(topicQueueName));
+        subscribe(topicArn, queueArn(topicQueueName), topicQueueUrl);
         String ruleName = "xacct-notify-" + suffix;
         routeS3EventsTo(ruleName, queueArn(busQueueName));
 
         String bucket = "xacct-notify-" + suffix;
         cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), owner, bucket));
+        // S3 publishes on its own behalf: as on AWS, the topic policy must allow its service principal for this
+        // bucket and its owner (aws:SourceArn, aws:SourceAccount).
+        EnforcementFixtures.setTopicPolicy(port, auth(OWNER_ACCOUNT, "sns"), topicArn, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"s3.amazonaws.com"},
+                "Action":"sns:Publish","Resource":"%s","Condition":{"ArnEquals":{"aws:SourceArn":"arn:aws:s3:::%s"},
+                "StringEquals":{"aws:SourceAccount":"%s"}}}]}""".formatted(topicArn, bucket, OWNER_ACCOUNT));
+        // Likewise the queue S3 sends to directly: the queue policy must allow S3 sqs:SendMessage for this bucket.
+        try (SqsClient direct = AwsTestClients.create(SqsClient.builder(), OWNER_ACCOUNT, Region.US_EAST_1)) {
+            direct.setQueueAttributes(request -> request.queueUrl(queueUrl).attributes(Map.of(QueueAttributeName.POLICY, """
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"s3.amazonaws.com"},
+                    "Action":"sqs:SendMessage","Resource":"%s","Condition":{"ArnEquals":{"aws:SourceArn":"arn:aws:s3:::%s"},
+                    "StringEquals":{"aws:SourceAccount":"%s"}}}]}
+                    """.formatted(queueArn(queueName), bucket, OWNER_ACCOUNT))));
+        }
         given().filter(owner).put("/" + bucket).then().statusCode(200);
         given().filter(owner).body("""
                 {"Version":"2012-10-17","Statement":[{
@@ -79,15 +98,19 @@ class S3CrossAccountWriteNotificationIntegrationTest {
                   "Resource":"arn:aws:s3:::%s/*"}]}
                 """.formatted(writerArn, bucket))
                 .put("/" + bucket + "?policy").then().statusCode(200);
+        // One object event cannot match two entries (AWS refuses them as overlapping), so each destination
+        // watches its own prefix and the other account writes once under each.
         given().filter(owner).contentType("application/xml").body("""
                 <NotificationConfiguration>
                     <QueueConfiguration>
                         <Queue>%s</Queue>
                         <Event>s3:ObjectCreated:*</Event>
+                        <Filter><S3Key><FilterRule><Name>prefix</Name><Value>queue/</Value></FilterRule></S3Key></Filter>
                     </QueueConfiguration>
                     <TopicConfiguration>
                         <Topic>%s</Topic>
                         <Event>s3:ObjectCreated:*</Event>
+                        <Filter><S3Key><FilterRule><Name>prefix</Name><Value>topic/</Value></FilterRule></S3Key></Filter>
                     </TopicConfiguration>
                     <EventBridgeConfiguration/>
                 </NotificationConfiguration>
@@ -96,15 +119,17 @@ class S3CrossAccountWriteNotificationIntegrationTest {
         assertThat(receiveMessageBody(port, sqs, queueUrl, 5), containsString("s3:TestEvent"));
         assertThat(receiveMessageBody(port, sqs, topicQueueUrl, 5), containsString("s3:TestEvent"));
 
-        given().filter(writer).body("from another account").put("/" + bucket + "/foreign.txt")
+        given().filter(writer).body("from another account").put("/" + bucket + "/queue/foreign.txt")
+                .then().statusCode(200);
+        given().filter(writer).body("from another account").put("/" + bucket + "/topic/foreign.txt")
                 .then().statusCode(200);
 
         String queued = receiveMessageBody(port, sqs, queueUrl, 5);
         assertThat(queued, containsString("ObjectCreated:Put"));
-        assertThat(queued, containsString("foreign.txt"));
+        assertThat(queued, containsString("queue/foreign.txt"));
         String published = receiveMessageBody(port, sqs, topicQueueUrl, 5);
         assertThat(published, containsString("ObjectCreated:Put"));
-        assertThat(published, containsString("foreign.txt"));
+        assertThat(published, containsString("topic/foreign.txt"));
         String routed = receiveMessageBody(port, sqs, busQueueUrl, 5);
         assertThat(routed, containsString("Object Created"));
         assertThat(routed, containsString("foreign.txt"));
@@ -120,7 +145,14 @@ class S3CrossAccountWriteNotificationIntegrationTest {
         return S3RequestSigner.signedAs(credentials.accessKeyId(), credentials.secretAccessKey());
     }
 
-    private static void subscribe(String topicArn, String queueArn) {
+    private static void subscribe(String topicArn, String queueArn, String queueUrl) {
+        try (SqsClient queue = AwsTestClients.create(SqsClient.builder(), OWNER_ACCOUNT, Region.US_EAST_1)) {
+            queue.setQueueAttributes(request -> request.queueUrl(queueUrl).attributes(Map.of(QueueAttributeName.POLICY, """
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"sns.amazonaws.com"},
+                    "Action":"sqs:SendMessage","Resource":"%s","Condition":{"ArnEquals":{"aws:SourceArn":"%s"},
+                    "StringEquals":{"aws:SourceAccount":"%s"}}}]}
+                    """.formatted(queueArn, topicArn, OWNER_ACCOUNT))));
+        }
         given().header("Authorization", auth(OWNER_ACCOUNT, "sns"))
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "Subscribe").formParam("TopicArn", topicArn)
