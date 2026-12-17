@@ -1,11 +1,15 @@
 package io.floci.aws.services.lambda.launcher;
 
+import io.floci.aws.core.common.docker.ContainerExitWatcher;
+import io.floci.aws.services.lambda.launcher.ExtensionShutdownWait.ExtensionExec;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 
 import java.io.Closeable;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -20,11 +24,18 @@ public class ContainerHandle {
     private final boolean hotReload;
     private final String executionRoleAccessKeyId;
     private final String executionRoleSessionAccountId;
+    private final LambdaVpcNetworkManager.Attachment vpcNetwork;
     private volatile ContainerState state;
     private volatile long lastUsedMs;
     private Closeable logStream;
     private Function<Boolean, Supplier<String>> logTailReader = initialization -> () -> "";
     private final AtomicBoolean invoked = new AtomicBoolean();
+    private ContainerExitWatcher exitWatcher;
+    private Map<String, ExtensionExec> extensionExecs = Map.of();
+    private Long extensionShutdownStartedNanos;
+    private ExtensionShutdownWait extensionShutdownWait;
+    private String dnsResolverVolume;
+    private boolean runtimeApiReleased;
 
     public ContainerHandle(String containerId, String functionName,
                            RuntimeApiServer runtimeApiServer, ContainerState state) {
@@ -39,6 +50,14 @@ public class ContainerHandle {
     public ContainerHandle(String containerId, String functionName,
                            RuntimeApiServer runtimeApiServer, ContainerState state, boolean hotReload,
                            String executionRoleAccessKeyId, String executionRoleSessionAccountId) {
+        this(containerId, functionName, runtimeApiServer, state, hotReload, executionRoleAccessKeyId,
+                executionRoleSessionAccountId, null);
+    }
+
+    ContainerHandle(String containerId, String functionName,
+                    RuntimeApiServer runtimeApiServer, ContainerState state, boolean hotReload,
+                    String executionRoleAccessKeyId, String executionRoleSessionAccountId,
+                    LambdaVpcNetworkManager.Attachment vpcNetwork) {
         this.containerId = containerId;
         this.functionName = functionName;
         this.runtimeApiServer = runtimeApiServer;
@@ -46,6 +65,7 @@ public class ContainerHandle {
         this.hotReload = hotReload;
         this.executionRoleAccessKeyId = executionRoleAccessKeyId;
         this.executionRoleSessionAccountId = executionRoleSessionAccountId;
+        this.vpcNetwork = vpcNetwork;
         this.createdAt = System.currentTimeMillis();
         this.lastUsedMs = this.createdAt;
     }
@@ -55,6 +75,7 @@ public class ContainerHandle {
     public boolean isHotReload() { return hotReload; }
     public String getExecutionRoleAccessKeyId() { return executionRoleAccessKeyId; }
     public String getExecutionRoleSessionAccountId() { return executionRoleSessionAccountId; }
+    LambdaVpcNetworkManager.Attachment getVpcNetwork() { return vpcNetwork; }
     public RuntimeApiServer getRuntimeApiServer() { return runtimeApiServer; }
     public long getCreatedAt() { return createdAt; }
     public long getLastUsedMs() { return lastUsedMs; }
@@ -64,6 +85,42 @@ public class ContainerHandle {
 
     public Closeable getLogStream() { return logStream; }
     public void setLogStream(Closeable logStream) { this.logStream = logStream; }
+    String getDnsResolverVolume() { return dnsResolverVolume; }
+    void setDnsResolverVolume(String volume) { this.dnsResolverVolume = volume; }
+    boolean isRuntimeApiReleased() { return runtimeApiReleased; }
+    void markRuntimeApiReleased() { runtimeApiReleased = true; }
+
+    void setExitWatcher(ContainerExitWatcher exitWatcher) { this.exitWatcher = exitWatcher; }
+
+    void setExtensionExecs(Map<String, ExtensionExec> extensionExecs) {
+        this.extensionExecs = Map.copyOf(extensionExecs);
+    }
+
+    /** When the first stop of this container began; a cleanup retry keeps the same deadline. */
+    synchronized long beginExtensionShutdown(long nowNanos) {
+        if (extensionShutdownStartedNanos == null) {
+            extensionShutdownStartedNanos = nowNanos;
+        }
+        return extensionShutdownStartedNanos;
+    }
+
+    /**
+     * The extension processes a stop of this container waits for. Selected by the first stop,
+     * before it sends SHUTDOWN, and kept for cleanup retries like the deadline.
+     */
+    synchronized ExtensionShutdownWait extensionShutdownWait(Predicate<String> execExited) {
+        if (extensionShutdownWait == null) {
+            extensionShutdownWait = new ExtensionShutdownWait(
+                    runtimeApiServer.extensionShutdownSubscriptions(), extensionExecs, execExited);
+        }
+        return extensionShutdownWait;
+    }
+
+    void cancelExitWatcher() {
+        if (exitWatcher != null) {
+            exitWatcher.cancel();
+        }
+    }
 
     public void setLogTailReader(Function<Boolean, Supplier<String>> reader) { this.logTailReader = reader; }
 
