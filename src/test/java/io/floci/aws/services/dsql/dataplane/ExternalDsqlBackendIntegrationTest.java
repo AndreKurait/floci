@@ -535,7 +535,7 @@ class ExternalDsqlBackendIntegrationTest {
 
     private EmulatorConfig config() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.services().dsql().external().host()).thenReturn(Optional.of("127.0.0.1"));
+        when(config.services().dsql().external().host()).thenReturn(Optional.of(server.host()));
         when(config.services().dsql().external().port()).thenReturn(port);
         when(config.services().dsql().external().database()).thenReturn("postgres");
         when(config.services().dsql().external().username()).thenReturn("postgres");

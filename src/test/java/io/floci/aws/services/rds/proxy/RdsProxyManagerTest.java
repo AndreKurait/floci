@@ -17,12 +17,14 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketAddress;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -54,6 +56,52 @@ import static org.mockito.Mockito.when;
 class RdsProxyManagerTest {
 
     private static final InetSocketAddress LOOPBACK = new InetSocketAddress("127.0.0.1", 0);
+
+    @Test
+    void explicitBindAddressRestrictsTheActualRdsListener() throws Exception {
+        EmulatorConfig config = testConfig();
+        when(config.services().rds().proxyBindAddress()).thenReturn(Optional.of("127.0.0.1"));
+        RdsProxyManager manager = manager(config);
+        try {
+            start(manager, "proxy", 0);
+            Field listener = RdsAuthProxy.class.getDeclaredField("serverSocket");
+            listener.setAccessible(true);
+            ServerSocket socket = (ServerSocket) listener.get(registry(manager, "proxies").get("proxy"));
+            assertEquals(InetAddress.getByName("127.0.0.1"), socket.getInetAddress());
+            assertTrue(socket.isBound());
+            assertFalse(socket.getInetAddress().isAnyLocalAddress());
+        } finally {
+            manager.stopAll();
+        }
+    }
+
+    @Test
+    void unsetBindAddressPreservesTheAllInterfaceRdsListener() throws Exception {
+        RdsProxyManager manager = manager();
+        try {
+            start(manager, "proxy", 0);
+            Field listener = RdsAuthProxy.class.getDeclaredField("serverSocket");
+            listener.setAccessible(true);
+            ServerSocket socket = (ServerSocket) listener.get(registry(manager, "proxies").get("proxy"));
+            assertTrue(socket.getInetAddress().isAnyLocalAddress());
+        } finally {
+            manager.stopAll();
+        }
+    }
+
+    @Test
+    void unbindableExplicitRdsAddressDoesNotRegisterOrLeakAProxy() throws Exception {
+        EmulatorConfig config = testConfig();
+        when(config.services().rds().proxyBindAddress()).thenReturn(Optional.of("203.0.113.254"));
+        RdsProxyManager manager = manager(config);
+        try {
+            assertThrows(RuntimeException.class, () -> start(manager, "proxy", 0));
+            assertFalse(registry(manager, "proxies").containsKey("proxy"));
+            assertFalse(registry(manager, "pendingFailedStarts").containsKey("proxy"));
+        } finally {
+            manager.stopAll();
+        }
+    }
 
     @Test
     void interruptedRetirementRetainsOwnershipAndCanBeRetried() throws Exception {
@@ -468,13 +516,17 @@ class RdsProxyManagerTest {
     }
 
     private static RdsProxyManager manager() {
+        return manager(testConfig());
+    }
+
+    private static RdsProxyManager manager(EmulatorConfig config) {
         RdsContainerManager containerManager = mock(RdsContainerManager.class);
         when(containerManager.resolveBackendEndpoint(
                 anyString(), any(DatabaseEngine.class)))
                 .thenReturn(new EndpointInfo("localhost", 1));
         return new RdsProxyManager(
                 mock(RdsSigV4Validator.class), mock(RdsProxyTlsCertificates.class),
-                testConfig(), RdsBackendGate.OPEN, containerManager, RdsMysqlIamLogins.inMemory());
+                config, RdsBackendGate.OPEN, containerManager, RdsMysqlIamLogins.inMemory());
     }
 
     private static void start(RdsProxyManager manager, String key, int proxyPort) {

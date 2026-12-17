@@ -22,7 +22,7 @@ public class ElastiCacheUser {
     private Instant createdAt;
     // Minted once in the region of the CreateUser request; null for users persisted before it was stored.
     private String arn;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public ElastiCacheUser() {}
 

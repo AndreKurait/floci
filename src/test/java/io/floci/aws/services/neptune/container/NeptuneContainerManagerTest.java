@@ -10,6 +10,7 @@ import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.aws.testing.ParallelLocks;
 import org.jboss.logging.Logger;
@@ -17,6 +18,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
@@ -42,6 +45,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
@@ -64,10 +69,31 @@ class NeptuneContainerManagerTest {
                 mock(ContainerDetector.class), mock(EmulatorConfig.class), mock(RegionResolver.class));
 
         // No container was ever registered for this id (e.g. it failed before registration).
-        // Rollback must still fall back to the deterministic name so nothing is orphaned.
+        // Rollback still looks under the deterministic name, but removes only a container whose
+        // labels show this Floci created it, by its inspected ID.
         manager.stopByClusterId("my-cluster");
 
-        verify(lifecycleManager).removeIfExists("floci-aws-neptune-my-cluster");
+        // With the image's anonymous volumes, as stop removes a registered container.
+        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-aws-neptune-my-cluster"), eq(true), any());
+        verify(lifecycleManager, never()).removeIfExists(anyString());
+    }
+
+    @Test
+    void aRollbackByIdentityLooksUnderTheNameTheStartUsed() {
+        // NeptuneService rolls back by the identity it started with (account, Region and cluster id), so a create that
+        // failed before its container was registered is looked for under the very name the start gave it.
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        when(lifecycle.createAndStartEphemeral(any(ContainerSpec.class))).thenThrow(new IllegalStateException("create failed"));
+        NeptuneContainerManager manager = newManager(lifecycle);
+
+        assertThrows(IllegalStateException.class, () -> manager.start("cluster1", "tinkerpop/gremlin-server:3.7.3",
+                NeptuneDbType.GREMLIN, "000000000000", "us-east-1", null));
+        manager.stopByClusterId("000000000000-us-east-1-cluster1");
+
+        ArgumentCaptor<String> startName = ArgumentCaptor.forClass(String.class);
+        verify(lifecycle).stopAndRemoveIfFlociCreatedExistsStrict(startName.capture(), anyInt(), eq(true), any());
+        assertEquals("floci-aws-neptune-000000000000-us-east-1-cluster1", startName.getValue());
+        verify(lifecycle).removeIfFlociCreatedExistsStrict(eq(startName.getValue()), eq(true), any());
     }
 
     @Test
@@ -75,7 +101,7 @@ class NeptuneContainerManagerTest {
         // Floci running inside Docker without a mounted daemon socket: the Neptune control
         // plane must keep working, so the failure is reported rather than propagated.
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
-        when(lifecycleManager.createAndStart(any()))
+        when(lifecycleManager.createAndStartEphemeral(any()))
                 .thenThrow(new RuntimeException("java.net.SocketException: No such file or directory"));
         when(lifecycleManager.isDockerReachable()).thenReturn(false);
 
@@ -94,7 +120,7 @@ class NeptuneContainerManagerTest {
         // A reachable daemon that cannot start the container is a genuine failure, not a
         // degraded mode: CreateDBCluster must still surface it.
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
-        when(lifecycleManager.createAndStart(any()))
+        when(lifecycleManager.createAndStartEphemeral(any()))
                 .thenThrow(new RuntimeException("no such image: tinkerpop/gremlin-server:3.7.3"));
         when(lifecycleManager.isDockerReachable()).thenReturn(true);
 
@@ -126,7 +152,7 @@ class NeptuneContainerManagerTest {
             responder.start();
 
             ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
-            when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
+            when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
                     "container-id", Map.of(8182, new ContainerLifecycleManager.EndpointInfo(
                             "127.0.0.1", serverSocket.getLocalPort()))));
 
@@ -159,7 +185,7 @@ class NeptuneContainerManagerTest {
             responder.start();
 
             ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
-            when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
+            when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
                     "container-id", Map.of(8182, new ContainerLifecycleManager.EndpointInfo(
                             "127.0.0.1", serverSocket.getLocalPort()))));
 
@@ -187,7 +213,8 @@ class NeptuneContainerManagerTest {
                     "io.floci.service", "neptune",
                     "io.floci.resource-id", "cluster1",
                     "io.floci.account", "111111111111",
-                    "io.floci.region", "eu-west-1"));
+                    "io.floci.region", "eu-west-1",
+                    "io.floci.owner", ContainerStorageHelper.ownerIdentity(config)));
             verify(builder).withName("floci-aws-neptune-111111111111-eu-west-1-cluster1");
         }
     }
@@ -202,10 +229,11 @@ class NeptuneContainerManagerTest {
             manager.start("cluster1", "neo4j:5-community", NeptuneDbType.NEO4J, "000000000000", "us-east-1",
                     "vol-1");
 
-            verify(lifecycle).ensureVolume("floci-aws-neptune-vol-1");
+            verify(lifecycle).ensureOwnedVolume(eq("floci-aws-neptune-vol-1"), any());
+            verify(lifecycle, never()).ensureVolume(anyString());
             verify(builder).withNamedVolume("floci-aws-neptune-vol-1", "/data");
             verify(builder, never()).withUser(anyString());
-            verify(lifecycle).createAndStart(any(ContainerSpec.class));
+            verify(lifecycle).createAndStartEphemeral(any(ContainerSpec.class));
         }
     }
 
@@ -214,7 +242,7 @@ class NeptuneContainerManagerTest {
         try (ServerSocket backend = backend(GREMLIN_REPLY)) {
             ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
             ArgumentCaptor<Consumer<String>> beforeStart = ArgumentCaptor.captor();
-            when(lifecycle.createAndStart(any(ContainerSpec.class), beforeStart.capture()))
+            when(lifecycle.createAndStartEphemeral(any(ContainerSpec.class), any(), beforeStart.capture()))
                     .thenReturn(info(backend, 8182));
             DockerClient docker = mock(DockerClient.class);
             CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, Mockito.RETURNS_SELF);
@@ -250,7 +278,7 @@ class NeptuneContainerManagerTest {
         when(lifecycle.getDockerClient()).thenReturn(docker);
         when(docker.copyArchiveToContainerCmd("container-id"))
                 .thenThrow(new NotFoundException("Could not find the file /opt/gremlin-server/conf in container"));
-        when(lifecycle.createAndStart(any(ContainerSpec.class), beforeStart.capture()))
+        when(lifecycle.createAndStartEphemeral(any(ContainerSpec.class), any(), beforeStart.capture()))
                 .thenThrow(new IllegalStateException("stop after capturing the setup"));
         NeptuneContainerManager manager = newManager(lifecycle, mock(ContainerBuilder.Builder.class,
                 Mockito.RETURNS_SELF), storage("persistent", null, false));
@@ -266,7 +294,7 @@ class NeptuneContainerManagerTest {
     void aGremlinClusterUnderTheHostPathRunsAsRootToWriteItsGraph(@TempDir Path hostPath) throws IOException {
         try (ServerSocket backend = backend(GREMLIN_REPLY)) {
             ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
-            when(lifecycle.createAndStart(any(ContainerSpec.class), ArgumentMatchers.<Consumer<String>>any()))
+            when(lifecycle.createAndStartEphemeral(any(ContainerSpec.class), any(), ArgumentMatchers.<Consumer<String>>any()))
                     .thenReturn(info(backend, 8182));
             ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
             NeptuneContainerManager manager = newManager(lifecycle, builder,
@@ -311,8 +339,8 @@ class NeptuneContainerManagerTest {
 
             verify(builder, never()).withNamedVolume(anyString(), anyString());
             verify(builder, never()).withBind(anyString(), anyString());
-            verify(lifecycle).createAndStart(any(ContainerSpec.class));
-            verify(lifecycle, never()).createAndStart(any(ContainerSpec.class),
+            verify(lifecycle).createAndStartEphemeral(any(ContainerSpec.class));
+            verify(lifecycle, never()).createAndStartEphemeral(any(ContainerSpec.class), any(),
                     ArgumentMatchers.<Consumer<String>>any());
         }
     }
@@ -327,7 +355,7 @@ class NeptuneContainerManagerTest {
         assertTrue(manager.isShuttingDown());
         assertThrows(IllegalStateException.class, () -> manager.start("cluster1", "tinkerpop/gremlin-server:3.7.3",
                 NeptuneDbType.GREMLIN, "000000000000", "us-east-1", null));
-        verify(lifecycle, never()).createAndStart(any(ContainerSpec.class));
+        verify(lifecycle, never()).createAndStartEphemeral(any(ContainerSpec.class));
     }
 
     @Test
@@ -335,7 +363,7 @@ class NeptuneContainerManagerTest {
         try (ServerSocket backend = backend(GREMLIN_REPLY)) {
             ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
             AtomicReference<NeptuneContainerManager> shutDownBy = new AtomicReference<>();
-            when(lifecycle.createAndStart(any(ContainerSpec.class))).thenAnswer(call -> {
+            when(lifecycle.createAndStartEphemeral(any(ContainerSpec.class))).thenAnswer(call -> {
                 shutDownBy.get().stopAll();
                 return info(backend, 8182);
             });
@@ -346,7 +374,7 @@ class NeptuneContainerManagerTest {
                     "tinkerpop/gremlin-server:3.7.3", NeptuneDbType.GREMLIN, "000000000000", "us-east-1", null));
             manager.stopByClusterId("000000000000-us-east-1-cluster1");
 
-            verify(lifecycle).stopAndRemove(eq("container-id"), any(), eq(30));
+            verify(lifecycle).stopAndConfirmRemoved(eq("container-id"), any(), eq(30), eq(true));
         }
     }
 
@@ -361,10 +389,27 @@ class NeptuneContainerManagerTest {
                     "us-east-1", null);
 
             InOrder order = Mockito.inOrder(lifecycle);
-            order.verify(lifecycle).stopAndRemove("floci-aws-neptune-000000000000-us-east-1-cluster1", null, 30);
-            order.verify(lifecycle).createAndStart(any(ContainerSpec.class));
+            // Stopped cleanly first, then removed with the image's anonymous volumes, as stop removes one.
+            order.verify(lifecycle).stopAndRemoveIfFlociCreatedExistsStrict(
+                    eq("floci-aws-neptune-000000000000-us-east-1-cluster1"), eq(30), eq(true), any());
+            order.verify(lifecycle).createAndStartEphemeral(any(ContainerSpec.class));
             verify(lifecycle, never()).removeIfExists(anyString());
+            verify(lifecycle, never()).stopAndRemove("floci-aws-neptune-000000000000-us-east-1-cluster1", null, 30);
         }
+    }
+
+    @Test
+    void aStartRefusesANameHeldByAContainerFlociDidNotCreate() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        Mockito.doThrow(new IllegalStateException("name held by a container Floci did not create")).when(lifecycle)
+                .stopAndRemoveIfFlociCreatedExistsStrict(anyString(), eq(30), eq(true), any());
+        NeptuneContainerManager manager = newManager(lifecycle);
+
+        assertThrows(IllegalStateException.class, () -> manager.start("cluster1", "tinkerpop/gremlin-server:3.7.3",
+                NeptuneDbType.GREMLIN, "000000000000", "us-east-1", null));
+
+        verify(lifecycle, never()).createAndStartEphemeral(any(ContainerSpec.class));
+        verify(lifecycle, never()).stopAndRemove(anyString(), any(), ArgumentMatchers.anyInt());
     }
 
     @Test
@@ -374,7 +419,7 @@ class NeptuneContainerManagerTest {
 
         newManager(lifecycle).stop(handle);
 
-        verify(lifecycle).stopAndRemove("container-id", null, 30);
+        verify(lifecycle).stopAndConfirmRemoved("container-id", null, 30, true);
     }
 
     @Test
@@ -389,8 +434,8 @@ class NeptuneContainerManagerTest {
         pruning.removeStorage(null);
         pruning.removeStorage("pruned");
 
-        verify(lifecycle).removeVolume("floci-aws-neptune-pruned");
-        verify(lifecycle, times(1)).removeVolume(anyString());
+        verify(lifecycle).removeOwnedVolume("floci-aws-neptune-pruned");
+        verify(lifecycle, times(1)).removeOwnedVolume(anyString());
     }
 
     @Test
@@ -403,9 +448,9 @@ class NeptuneContainerManagerTest {
         newManager(lifecycle, mock(ContainerBuilder.Builder.class), storage("memory", null, null, false))
                 .removeStorage("all-in-memory");
 
-        verify(lifecycle, never()).removeVolume("floci-aws-neptune-kept-by-neptune");
-        verify(lifecycle).removeVolume("floci-aws-neptune-neptune-in-memory");
-        verify(lifecycle).removeVolume("floci-aws-neptune-all-in-memory");
+        verify(lifecycle, never()).removeOwnedVolume("floci-aws-neptune-kept-by-neptune");
+        verify(lifecycle).removeOwnedVolume("floci-aws-neptune-neptune-in-memory");
+        verify(lifecycle).removeOwnedVolume("floci-aws-neptune-all-in-memory");
     }
 
     @Test
@@ -419,8 +464,8 @@ class NeptuneContainerManagerTest {
         newManager(lifecycle, mock(ContainerBuilder.Builder.class), storage("persistent", hostPath.toString(), false))
                 .discardStorage("vol-2");
 
-        verify(lifecycle).removeVolume("floci-aws-neptune-vol-1");
-        verify(lifecycle, times(1)).removeVolume(anyString());
+        verify(lifecycle).removeOwnedVolume("floci-aws-neptune-vol-1");
+        verify(lifecycle, times(1)).removeOwnedVolume(anyString());
     }
 
     private static final byte[] GREMLIN_REPLY = "HTTP/1.1 400 Bad Request\r\n\r\n".getBytes(StandardCharsets.UTF_8);
@@ -451,7 +496,7 @@ class NeptuneContainerManagerTest {
 
     private static ContainerLifecycleManager startsOn(ServerSocket backend, int backendPort) {
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
-        when(lifecycle.createAndStart(any(ContainerSpec.class))).thenReturn(info(backend, backendPort));
+        when(lifecycle.createAndStartEphemeral(any(ContainerSpec.class))).thenReturn(info(backend, backendPort));
         return lifecycle;
     }
 
@@ -511,5 +556,94 @@ class NeptuneContainerManagerTest {
 
         return new NeptuneContainerManager(containerBuilder, lifecycleManager, logStreamer,
                 mock(ContainerDetector.class), config, new RegionResolver("us-east-1", "000000000000"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void configuredLimitsAreCarriedAndUnsetOnesKeepTheDaemonDefault(boolean bounded) {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.NeptuneServiceConfig limits = mock(EmulatorConfig.NeptuneServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.neptune()).thenReturn(limits);
+        when(limits.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.storage()).thenReturn(mock(EmulatorConfig.StorageConfig.class));
+        NeptuneContainerManager manager = new NeptuneContainerManager(containerBuilder, lifecycle,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"));
+        when(limits.containerMemoryMb()).thenReturn(bounded ? Optional.of(384) : Optional.empty());
+        when(limits.containerCpuUnits()).thenReturn(bounded ? Optional.of(256) : Optional.empty());
+        when(lifecycle.createAndStartEphemeral(any(ContainerSpec.class))).thenThrow(new IllegalStateException("stop once the spec is built"));
+
+        assertThrows(IllegalStateException.class, () -> manager.start("cluster1", "tinkerpop/gremlin-server:3.7.3", NeptuneDbType.GREMLIN, "000000000000",
+                "us-east-1", null));
+
+        if (bounded) {
+            verify(builder).withMemoryMb(384);
+            verify(builder).withCpuUnits(256);
+        } else {
+            verify(builder, never()).withMemoryMb(anyInt());
+            verify(builder, never()).withCpuUnits(anyInt());
+        }
+    }
+    /** Only Floci's own proxy dials the Neptune backend, so its port never leaves the host's loopback address. */
+    @Test
+    void theBackendPortIsPublishedOnLoopbackOnly() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.NeptuneServiceConfig limits = mock(EmulatorConfig.NeptuneServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.neptune()).thenReturn(limits);
+        when(limits.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.storage()).thenReturn(mock(EmulatorConfig.StorageConfig.class));
+        NeptuneContainerManager manager = new NeptuneContainerManager(containerBuilder, lifecycle,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"));
+        when(lifecycle.createAndStartEphemeral(any(ContainerSpec.class))).thenThrow(new IllegalStateException("stop once the spec is built"));
+
+        assertThrows(IllegalStateException.class, () -> manager.start("cluster1", "tinkerpop/gremlin-server:3.7.3", NeptuneDbType.GREMLIN, "000000000000",
+                "us-east-1", null));
+
+        verify(builder).withLoopbackPortBinding(8182, 0);
+        verify(builder, never()).withDynamicPort(anyInt());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void aNonPositiveLimitFailsBeforeAnythingIsRemovedOrCreated(int limit) {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.NeptuneServiceConfig limits = mock(EmulatorConfig.NeptuneServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.neptune()).thenReturn(limits);
+        when(limits.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.storage()).thenReturn(mock(EmulatorConfig.StorageConfig.class));
+        NeptuneContainerManager manager = new NeptuneContainerManager(containerBuilder, lifecycle,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"));
+        when(limits.containerMemoryMb()).thenReturn(Optional.of(limit));
+        when(limits.containerCpuUnits()).thenReturn(Optional.empty());
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> manager.start("cluster1", "tinkerpop/gremlin-server:3.7.3", NeptuneDbType.GREMLIN, "000000000000",
+                "us-east-1", null));
+
+        assertTrue(failure.getMessage().contains("container-memory-mb"), failure.getMessage());
+        verify(lifecycle, never()).stopAndRemoveIfFlociCreatedExistsStrict(anyString(), anyInt(), anyBoolean(), any());
+        verify(lifecycle, never()).createAndStartEphemeral(any(ContainerSpec.class));
     }
 }

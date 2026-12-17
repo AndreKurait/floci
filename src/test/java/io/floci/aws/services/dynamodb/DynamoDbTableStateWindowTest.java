@@ -768,6 +768,7 @@ class DynamoDbTableStateWindowTest {
     @Test
     void constructor_readsTheThreeWindowsFromConfig() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().dynamodb().backend()).thenReturn("native");
         when(config.services().dynamodb().tableCreatingMs()).thenReturn(WINDOW_MS);
         when(config.services().dynamodb().tableDeletingMs()).thenReturn(WINDOW_MS);
         when(config.services().dynamodb().tableUpdatingMs()).thenReturn(WINDOW_MS);
