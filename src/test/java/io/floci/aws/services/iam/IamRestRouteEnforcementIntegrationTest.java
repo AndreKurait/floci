@@ -42,6 +42,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -1031,18 +1032,29 @@ class IamRestRouteEnforcementIntegrationTest {
      */
     @Test
     void appConfigDataCallsAreCheckedByTheirModeledRoutes() {
+        String application = adminOf("appconfig").body("{\"Name\":\"route-data-" + suffix() + "\"}")
+                .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
+        String environment = adminOf("appconfig").body("{\"Name\":\"route-data-env\"}")
+                .post("/applications/" + application + "/environments").then().statusCode(201).extract().path("Id");
+        String profile = adminOf("appconfig")
+                .body("{\"Name\":\"route-data-profile\",\"LocationUri\":\"hosted\",\"Type\":\"AWS.Freeform\"}")
+                .post("/applications/" + application + "/configurationprofiles").then().statusCode(201)
+                .extract().path("Id");
+        String session = "{\"ApplicationIdentifier\":\"" + application + "\",\"EnvironmentIdentifier\":\""
+                + environment + "\",\"ConfigurationProfileIdentifier\":\"" + profile + "\"}";
+        String token = adminOf("appconfig").body(session).post("/configurationsessions")
+                .then().statusCode(201).extract().path("InitialConfigurationToken");
         String user = user("route-appconfigdata");
-        refused(as(user, "appconfig").queryParam("configuration_token", "token").get("/configuration").then(),
+        refused(as(user, "appconfig").queryParam("configuration_token", token).get("/configuration").then(),
                 "appconfig:GetLatestConfiguration");
-        refused(as(user, "appconfig").queryParam("configuration_token", "token").get("/_appconfigdata/configuration")
+        refused(as(user, "appconfig").queryParam("configuration_token", token).get("/_appconfigdata/configuration")
                 .then(), "appconfig:GetLatestConfiguration");
-        refused(as(user, "appconfig").body("{\"ApplicationIdentifier\":\"a\",\"EnvironmentIdentifier\":\"e\","
-                + "\"ConfigurationProfileIdentifier\":\"p\"}").post("/configurationsessions").then(),
+        refused(as(user, "appconfig").body(session).post("/configurationsessions").then(),
                 "appconfig:StartConfigurationSession");
-        refused(as(user, "appconfigdata").body("{\"ApplicationIdentifier\":\"a\",\"EnvironmentIdentifier\":\"e\","
-                + "\"ConfigurationProfileIdentifier\":\"p\"}").post("/configurationsessions").then(),
+        refused(as(user, "appconfigdata").body(session).post("/configurationsessions").then(),
                 "appconfig:StartConfigurationSession");
-        refused(as(user, "appconfigdata").queryParam("configuration_token", "token").get("/configuration").then(),
+        refused(as(user, "appconfigdata").queryParam("configuration_token", token).get("/configuration").then(),
                 "appconfig:GetLatestConfiguration");
     }
 
@@ -1077,32 +1089,58 @@ class IamRestRouteEnforcementIntegrationTest {
         as(user, "appconfig").queryParam("configuration_token", token).get("/configuration").then().statusCode(200);
     }
 
-    /**
-     * AppConfig Data's {@code StartConfigurationSession} is checked on the application its {@code ApplicationIdentifier}
-     * names, by its id or its name, as AWS's refusal names it by its id: a grant on that application lets the request
-     * through to AppConfig Data either way, and a grant on another application does not.
-     */
+    /** A session grant names the full configuration, resolved from either names or IDs. */
     @Test
-    void startConfigurationSessionIsCheckedOnTheApplicationItNames() {
+    void startConfigurationSessionIsCheckedOnTheConfigurationItNames() {
         String name = "route-session-" + suffix();
         String application = adminOf("appconfig").body("{\"Name\":\"" + name + "\"}")
                 .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
         String otherApplication = adminOf("appconfig").body("{\"Name\":\"route-session-" + suffix() + "\"}")
                 .post("/applications").then().statusCode(201).extract().path("Id");
-        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
         cleanup.register(() -> adminOf("appconfig").delete("/applications/" + otherApplication));
+        String environmentName = "route-session-environment";
+        String profileName = "route-session-profile";
+        String environment = adminOf("appconfig").body("{\"Name\":\"" + environmentName + "\"}")
+                .post("/applications/" + application + "/environments").then().statusCode(201).extract().path("Id");
+        String profile = adminOf("appconfig").body("{\"Name\":\"" + profileName
+                        + "\",\"LocationUri\":\"hosted\",\"Type\":\"AWS.Freeform\"}")
+                .post("/applications/" + application + "/configurationprofiles").then().statusCode(201)
+                .extract().path("Id");
+        String applicationArn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application;
+        String configuration = applicationArn + "/environment/" + environment + "/configuration/" + profile;
         String user = user("route-appconfig-session");
-        policy(user, allow("appconfig:StartConfigurationSession",
-                "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application));
+        String byId = "{\"ApplicationIdentifier\":\"" + application + "\",\"EnvironmentIdentifier\":\""
+                + environment + "\",\"ConfigurationProfileIdentifier\":\"" + profile + "\"}";
+        String byName = "{\"ApplicationIdentifier\":\"" + name + "\",\"EnvironmentIdentifier\":\""
+                + environmentName + "\",\"ConfigurationProfileIdentifier\":\"" + profileName + "\"}";
 
-        // Past the check, AppConfig Data answers that the application has no such environment.
-        for (String identifier : new String[] {application, name}) {
-            as(user, "appconfig").body("{\"ApplicationIdentifier\":\"" + identifier + "\",\"EnvironmentIdentifier\":\"e\","
-                    + "\"ConfigurationProfileIdentifier\":\"p\"}").post("/configurationsessions").then().statusCode(404);
+        for (String deniedResource : List.of(applicationArn,
+                configuration.replace(":application/" + application, ":application/" + otherApplication),
+                applicationArn + "/environment/other/configuration/" + profile,
+                applicationArn + "/environment/" + environment + "/configuration/other")) {
+            policy(user, allow("appconfig:StartConfigurationSession", deniedResource));
+            for (String request : List.of(byId, byName)) {
+                refused(as(user, "appconfig").body(request).post("/configurationsessions").then(),
+                        "appconfig:StartConfigurationSession");
+            }
+        }
+        policy(user, allow("appconfig:StartConfigurationSession", configuration));
+        for (String request : List.of(byId, byName)) {
+            as(user, "appconfig").body(request).post("/configurationsessions").then().statusCode(201)
+                    .body("InitialConfigurationToken", notNullValue())
+                    .body("InitialConfigurationToken", not(equalTo("")));
         }
         refused(as(user, "appconfig").body("{\"ApplicationIdentifier\":\"" + otherApplication
                 + "\",\"EnvironmentIdentifier\":\"e\",\"ConfigurationProfileIdentifier\":\"p\"}")
                 .post("/configurationsessions").then(), "appconfig:StartConfigurationSession");
+
+        // A broad grant reaches service validation; a scoped configuration grant does not grant missing targets.
+        policy(user, allow("appconfig:StartConfigurationSession", "*"));
+        for (String identifier : List.of(application, name)) {
+            as(user, "appconfig").body("{\"ApplicationIdentifier\":\"" + identifier + "\",\"EnvironmentIdentifier\":\"e\","
+                    + "\"ConfigurationProfileIdentifier\":\"p\"}").post("/configurationsessions").then().statusCode(404);
+        }
     }
 
     /**
@@ -1314,12 +1352,21 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
-     * A {@code CopyPackageVersions} is checked as the CodeArtifact user guide says: as {@code ReadFromRepository} on
-     * its source repository and as {@code CopyPackageVersions} on its destination repository. The two grants that way
-     * round let the copy through to CodeArtifact, and the same two the other way round are refused.
+     * A {@code CopyPackageVersions} is checked as AWS measured it, not as the CodeArtifact user guide words it: as
+     * {@code ReadFromRepository} on its source repository and as {@code CopyPackageVersions} on the destination
+     * <em>package</em> ({@code package/<domain>/<repository>/<format>/<namespace>/<package>}, the namespace empty for
+     * an unscoped npm package), before either is looked up (measured on AWS, recorded in
+     * {@code tools/aws/sources/measured/codeartifact-copy-package-versions.json}). The two grants that way round let
+     * the copy through to CodeArtifact, and the same two the other way round are refused.
+     *
+     * <p>Test divergence: this test used to grant {@code CopyPackageVersions} on the destination repository and
+     * expect 200 past the check for a package the empty source repository does not hold. AWS refuses that grant
+     * (its denial names the destination package) and answers a copy of a package the source repository lacks with
+     * 404 {@code ResourceNotFoundException} "The npm package 'left-pad' does not exist in repository 'source'.".
+     * The assertions below are stricter than before: the status, the error type and the message are all checked.
      */
     @Test
-    void aCopyIsCheckedAsReadOnItsSourceAndCopyOnItsDestination() {
+    void aCopyIsCheckedAsReadOnItsSourceAndCopyOnItsDestinationPackage() {
         String domain = "route-copy-" + suffix();
         adminOf("codeartifact").queryParam("domain", domain).body("{}").post("/v1/domain").then().statusCode(200);
         cleanup.register(() -> adminOf("codeartifact").queryParam("domain", domain).delete("/v1/domain"));
@@ -1330,14 +1377,33 @@ class IamRestRouteEnforcementIntegrationTest {
                     .queryParam("repository", repository).delete("/v1/repository"));
         }
         String repositories = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":repository/" + domain + "/";
+        String packages = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":package/" + domain + "/";
         String user = user("route-copy");
 
         policy(user, allow("codeartifact:ReadFromRepository", repositories + "source") + ","
-                + allow("codeartifact:CopyPackageVersions", repositories + "destination"));
-        // Past the check, CodeArtifact answers which of the versions it could not copy.
-        copy(user, domain).statusCode(200);
+                + allow("codeartifact:CopyPackageVersions", packages + "destination/npm//left-pad"));
+        // Past the check, CodeArtifact answers that the source repository holds no such package.
+        copy(user, domain).statusCode(404).body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", equalTo("The npm package 'left-pad' does not exist in repository 'source'."));
+        // The grant AWS accepts for the destination is on its packages: a wildcard under the repository does too.
+        policy(user, allow("codeartifact:ReadFromRepository", repositories + "source") + ","
+                + allow("codeartifact:CopyPackageVersions", packages + "destination/*"));
+        copy(user, domain).statusCode(404);
+        // The grants the other way round are refused: Read on the destination, Copy on the source's package.
         policy(user, allow("codeartifact:ReadFromRepository", repositories + "destination") + ","
-                + allow("codeartifact:CopyPackageVersions", repositories + "source"));
+                + allow("codeartifact:CopyPackageVersions", packages + "destination/npm//left-pad"));
+        refused(copy(user, domain), "codeartifact:ReadFromRepository");
+        policy(user, allow("codeartifact:ReadFromRepository", repositories + "source") + ","
+                + allow("codeartifact:CopyPackageVersions", packages + "source/npm//left-pad"));
+        refused(copy(user, domain), "codeartifact:CopyPackageVersions");
+        // The grant the user guide names for the destination, CopyPackageVersions on the destination REPOSITORY, no
+        // longer lets a copy through: AWS refuses it and names the destination package in its denial (probed on
+        // 2026-12-16, tools/aws/sources/measured/codeartifact-copy-package-versions.json, last probe).
+        policy(user, allow("codeartifact:ReadFromRepository", repositories + "source") + ","
+                + allow("codeartifact:CopyPackageVersions", repositories + "destination"));
+        refused(copy(user, domain), "codeartifact:CopyPackageVersions");
+        // Authorization comes before existence: Copy alone is refused for the source repository's read.
+        policy(user, allow("codeartifact:CopyPackageVersions", packages + "destination/npm//left-pad"));
         refused(copy(user, domain), "codeartifact:ReadFromRepository");
     }
 
@@ -3663,8 +3729,8 @@ class IamRestRouteEnforcementIntegrationTest {
         policy(user, allow("iot:StartCommandExecution", commandArn) + ","
                 + allow("iot:StartCommandExecution", thingArn));
         // Allowed on both, the request reaches the data plane, which has no such command.
-        as(user, "iot-jobs-data").body(body).post("/command-executions").then().statusCode(400)
-                .body(containsString("was not found"));
+        as(user, "iot-jobs-data").body(body).post("/command-executions").then().log().ifValidationFails()
+                .statusCode(400).body(containsString("was not found"));
     }
 
     @Test

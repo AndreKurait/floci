@@ -5,36 +5,49 @@ import com.github.dockerjava.api.command.CreateContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.CreateVolumeCmd;
 import com.github.dockerjava.api.command.CreateVolumeResponse;
+import com.github.dockerjava.api.command.InspectContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectVolumeCmd;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
-import com.github.dockerjava.api.command.ListVolumesCmd;
-import com.github.dockerjava.api.command.ListVolumesResponse;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.command.RemoveVolumeCmd;
 import com.github.dockerjava.api.command.StartContainerCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.command.WaitContainerCmd;
+import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.WaitContainerCondition;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.testing.TestTime;
+import io.floci.aws.testing.TimelineDeadlineWaits;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntConsumer;
 import java.util.function.IntFunction;
@@ -234,6 +247,199 @@ class ContainerLifecycleManagerVolumeTest {
         assertEquals(List.of("logs"), operations);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void strictContainerCleanupConfirmsDaemonRemovalAfterAnExplicitRemovalFailure(boolean stopFails) {
+        String id = "a".repeat(64);
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        RemoveContainerCmd remove = mock(RemoveContainerCmd.class, RETURNS_SELF);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(dockerClient.stopContainerCmd(id)).thenReturn(stop);
+        if (stopFails) {
+            doThrow(new DockerException("stop response lost", 500)).when(stop).exec();
+        }
+        when(dockerClient.removeContainerCmd(id)).thenReturn(remove);
+        doThrow(new ConflictException("removal already in progress")).when(remove).exec();
+        lenient().when(dockerClient.inspectContainerCmd(id)).thenReturn(inspect);
+        lenient().when(inspect.exec()).thenThrow(new NotFoundException("daemon removed runtime"));
+        List<String> operations = new ArrayList<>();
+
+        assertDoesNotThrow(() -> manager.stopAndRemoveStrict(id, () -> operations.add("logs")));
+
+        assertEquals(List.of("logs"), operations);
+        verify(dockerClient).inspectContainerCmd(id);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"completed", "registration-missed", "transport-failed"})
+    void strictContainerCleanupWaitsForConcurrentDaemonRemoval(String waitOutcome) throws Exception {
+        String id = "auto-removing";
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        RemoveContainerCmd remove = mock(RemoveContainerCmd.class, RETURNS_SELF);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        InspectContainerResponse response = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        WaitContainerCmd wait = mock(WaitContainerCmd.class, RETURNS_SELF);
+        Closeable logStream = mock(Closeable.class);
+        Closeable waitStream = mock(Closeable.class);
+        when(dockerClient.stopContainerCmd(id)).thenReturn(stop);
+        when(dockerClient.removeContainerCmd(id)).thenReturn(remove);
+        doThrow(new ConflictException("removal already in progress")).when(remove).exec();
+        when(dockerClient.inspectContainerCmd(id)).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(response);
+        when(response.getState().getRunning()).thenReturn(false);
+        when(dockerClient.waitContainerCmd(id)).thenReturn(wait);
+        when(wait.exec(any(WaitContainerResultCallback.class))).thenAnswer(call -> {
+            verify(logStream, never()).close();
+            when(inspect.exec()).thenThrow(new NotFoundException("daemon finished removal"));
+            if ("registration-missed".equals(waitOutcome)) {
+                throw new NotFoundException("removed before wait registered");
+            }
+            WaitContainerResultCallback callback = call.getArgument(0);
+            callback.onStart(waitStream);
+            if ("transport-failed".equals(waitOutcome)) {
+                callback.onError(new DockerException("wait response lost", 500));
+            } else {
+                callback.onComplete();
+            }
+            return callback;
+        });
+
+        manager.stopAndRemoveStrict(id, logStream);
+
+        verify(wait).withCondition(WaitContainerCondition.REMOVED);
+        verify(logStream).close();
+        verify(inspect, times(2)).exec();
+        if (!"registration-missed".equals(waitOutcome)) {
+            verify(waitStream, atLeastOnce()).close();
+        }
+    }
+
+    @Test
+    void strictContainerCleanupRetainsOwnershipWhenTheRemovalWaitIsInterrupted() throws Exception {
+        String id = "still-removing";
+        Closeable logStream = mock(Closeable.class);
+        Closeable waitStream = mock(Closeable.class);
+        ConflictException removalFailure = removalStillInProgress(id, waitStream, true);
+
+        try {
+            IllegalStateException failure = assertTimeout(Duration.ofSeconds(10), () ->
+                    assertThrows(IllegalStateException.class, () -> manager.stopAndRemoveStrict(id, logStream)));
+            assertSame(removalFailure, failure.getCause());
+            assertTrue(Thread.currentThread().isInterrupted());
+            verify(logStream, never()).close();
+            verify(waitStream, atLeastOnce()).close();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    void strictContainerCleanupRetainsOwnershipWhenTheRemovalIsStillRunningAfterFiveSeconds() throws Exception {
+        TestTime time = TestTime.create();
+        TimelineDeadlineWaits waits = new TimelineDeadlineWaits(time);
+        manager = new ContainerLifecycleManager(dockerClient, imageCacheService, containerDetector, config,
+                RetryingTarCopier.DEFAULT_BACKOFF_MS, (callback, timeout, unit) -> {
+                    try {
+                        waits.bounded(unit.toNanos(timeout), callback::awaitCompletion);
+                        return true;
+                    } catch (TimeoutException expired) {
+                        return false;
+                    } catch (ExecutionException impossible) {
+                        throw new AssertionError(impossible);
+                    }
+                });
+        String id = "still-removing";
+        Closeable logStream = mock(Closeable.class);
+        Closeable waitStream = mock(Closeable.class);
+        ConflictException removalFailure = removalStillInProgress(id, waitStream, false);
+
+        ExecutorService caller = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> cleanup = caller.submit(() -> manager.stopAndRemoveStrict(id, logStream));
+            waits.awaitWaiting(1);
+
+            time.advance(Duration.ofSeconds(5).minusNanos(1));
+            assertFalse(cleanup.isDone(), "the cleanup gave up before the removal had its five seconds");
+            verify(waitStream, never()).close();
+
+            time.advance(Duration.ofNanos(1));
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> cleanup.get(5, TimeUnit.SECONDS));
+            IllegalStateException cleanupFailure = assertInstanceOf(IllegalStateException.class, failure.getCause());
+            assertSame(removalFailure, cleanupFailure.getCause());
+            verify(logStream, never()).close();
+            verify(waitStream, atLeastOnce()).close();
+        } finally {
+            caller.shutdownNow();
+        }
+    }
+
+    /** A stopped container whose removal conflicts with one in progress that never reports completion. */
+    private ConflictException removalStillInProgress(String id, Closeable waitStream, boolean interrupt) {
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        RemoveContainerCmd remove = mock(RemoveContainerCmd.class, RETURNS_SELF);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        InspectContainerResponse response = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        WaitContainerCmd wait = mock(WaitContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.stopContainerCmd(id)).thenReturn(stop);
+        when(dockerClient.removeContainerCmd(id)).thenReturn(remove);
+        ConflictException removalFailure = new ConflictException("removal already in progress");
+        doThrow(removalFailure).when(remove).exec();
+        when(dockerClient.inspectContainerCmd(id)).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(response);
+        when(response.getState().getRunning()).thenReturn(false);
+        when(dockerClient.waitContainerCmd(id)).thenReturn(wait);
+        when(wait.exec(any(WaitContainerResultCallback.class))).thenAnswer(call -> {
+            WaitContainerResultCallback callback = call.getArgument(0);
+            callback.onStart(waitStream);
+            if (interrupt) {
+                Thread.currentThread().interrupt();
+            }
+            return callback;
+        });
+        return removalFailure;
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ContainerLifecycleManager.ContainerPresence.class,
+            names = {"RUNNING", "STOPPED", "UNKNOWN"})
+    void strictContainerCleanupPreservesTheRemovalFailureUntilAbsenceIsConfirmed(
+            ContainerLifecycleManager.ContainerPresence presence) {
+        String id = "b".repeat(64);
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        RemoveContainerCmd remove = mock(RemoveContainerCmd.class, RETURNS_SELF);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(dockerClient.stopContainerCmd(id)).thenReturn(stop);
+        when(dockerClient.removeContainerCmd(id)).thenReturn(remove);
+        ConflictException removalFailure = new ConflictException("removal already in progress");
+        doThrow(removalFailure).when(remove).exec();
+        lenient().when(dockerClient.inspectContainerCmd(id)).thenReturn(inspect);
+        if (presence == ContainerLifecycleManager.ContainerPresence.UNKNOWN) {
+            lenient().when(inspect.exec()).thenThrow(new DockerException("inspect unavailable", 500));
+        } else {
+            InspectContainerResponse response = mock(InspectContainerResponse.class);
+            InspectContainerResponse.ContainerState state = mock(InspectContainerResponse.ContainerState.class);
+            lenient().when(inspect.exec()).thenReturn(response);
+            lenient().when(response.getState()).thenReturn(state);
+            lenient().when(state.getRunning()).thenReturn(
+                    presence == ContainerLifecycleManager.ContainerPresence.RUNNING);
+        }
+        WaitContainerCmd wait = mock(WaitContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.waitContainerCmd(id)).thenReturn(wait);
+        when(wait.exec(any(WaitContainerResultCallback.class))).thenAnswer(call -> {
+            WaitContainerResultCallback callback = call.getArgument(0);
+            callback.onComplete();
+            return callback;
+        });
+        List<String> operations = new ArrayList<>();
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> manager.stopAndRemoveStrict(id, () -> operations.add("logs")));
+
+        assertSame(removalFailure, failure.getCause());
+        assertEquals(List.of(), operations);
+    }
+
     @Test
     void strictContainerCleanupLeavesTheLogStreamOpenWhenDockerCouldNotStopOrRemoveTheContainer() {
         StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
@@ -340,59 +546,35 @@ class ContainerLifecycleManagerVolumeTest {
     }
 
     @Test
-    void tryListVolumeNamesReturnsAuthoritativeSnapshot() {
-        ListVolumesCmd cmd = mock(ListVolumesCmd.class);
-        ListVolumesResponse response = mock(ListVolumesResponse.class);
-        InspectVolumeResponse first = mock(InspectVolumeResponse.class);
-        InspectVolumeResponse second = mock(InspectVolumeResponse.class);
-        when(dockerClient.listVolumesCmd()).thenReturn(cmd);
-        when(cmd.exec()).thenReturn(response);
-        when(response.getVolumes()).thenReturn(List.of(first, second));
-        when(first.getName()).thenReturn("floci-code-first");
-        when(second.getName()).thenReturn("shared-data");
+    void tryVolumePresentAsksForTheOneNameAndNeverListsTheDaemon() {
+        InspectVolumeCmd cmd = mock(InspectVolumeCmd.class);
+        when(dockerClient.inspectVolumeCmd("floci-code-first")).thenReturn(cmd);
+        when(cmd.exec()).thenReturn(mock(InspectVolumeResponse.class));
 
-        assertEquals(Optional.of(Set.of("floci-code-first", "shared-data")),
-                manager.tryListVolumeNames());
+        assertEquals(Optional.of(true), manager.tryVolumePresent("floci-code-first"));
+        verify(dockerClient, never()).listVolumesCmd();
     }
 
     @Test
-    void tryListVolumeNamesDistinguishesEmptyInventory() {
-        ListVolumesCmd cmd = mock(ListVolumesCmd.class);
-        ListVolumesResponse response = mock(ListVolumesResponse.class);
-        when(dockerClient.listVolumesCmd()).thenReturn(cmd);
-        when(cmd.exec()).thenReturn(response);
-        when(response.getVolumes()).thenReturn(List.of());
+    void tryVolumePresentReportsConfirmedAbsenceOnlyForNotFound() {
+        InspectVolumeCmd cmd = mock(InspectVolumeCmd.class);
+        when(dockerClient.inspectVolumeCmd("floci-code-gone")).thenReturn(cmd);
+        when(cmd.exec()).thenThrow(new NotFoundException("no such volume"));
 
-        assertEquals(Optional.of(Set.of()), manager.tryListVolumeNames());
+        assertEquals(Optional.of(false), manager.tryVolumePresent("floci-code-gone"));
     }
 
     @Test
-    void tryListVolumeNamesReturnsEmptyOptionalForNullResponse() {
-        ListVolumesCmd cmd = mock(ListVolumesCmd.class);
-        when(dockerClient.listVolumesCmd()).thenReturn(cmd);
-        when(cmd.exec()).thenReturn(null);
+    void tryVolumePresentIsUnknownWhenTheRuntimeCannotAnswer() {
+        InspectVolumeCmd failing = mock(InspectVolumeCmd.class);
+        InspectVolumeCmd refused = mock(InspectVolumeCmd.class);
+        when(dockerClient.inspectVolumeCmd("floci-code-failing")).thenReturn(failing);
+        when(dockerClient.inspectVolumeCmd("floci-code-refused")).thenReturn(refused);
+        when(failing.exec()).thenThrow(new DockerException("Connection refused", 500));
+        when(refused.exec()).thenThrow(new IllegalStateException(new IOException("transport closed")));
 
-        assertEquals(Optional.empty(), manager.tryListVolumeNames());
-    }
-
-    @Test
-    void tryListVolumeNamesReturnsEmptyOptionalForNullVolumeList() {
-        ListVolumesCmd cmd = mock(ListVolumesCmd.class);
-        ListVolumesResponse response = mock(ListVolumesResponse.class);
-        when(dockerClient.listVolumesCmd()).thenReturn(cmd);
-        when(cmd.exec()).thenReturn(response);
-        when(response.getVolumes()).thenReturn(null);
-
-        assertEquals(Optional.empty(), manager.tryListVolumeNames());
-    }
-
-    @Test
-    void tryListVolumeNamesReturnsEmptyOptionalOnDockerFailure() {
-        ListVolumesCmd cmd = mock(ListVolumesCmd.class);
-        when(dockerClient.listVolumesCmd()).thenReturn(cmd);
-        when(cmd.exec()).thenThrow(new DockerException("Connection refused", 500));
-
-        assertEquals(Optional.empty(), manager.tryListVolumeNames());
+        assertEquals(Optional.empty(), manager.tryVolumePresent("floci-code-failing"));
+        assertEquals(Optional.empty(), manager.tryVolumePresent("floci-code-refused"));
     }
 
     @Test

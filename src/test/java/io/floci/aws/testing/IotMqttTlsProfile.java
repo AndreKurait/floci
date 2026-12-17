@@ -3,8 +3,8 @@ package io.floci.aws.testing;
 import io.floci.aws.config.CertificateMetadata;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
 import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
-import io.floci.aws.services.acm.CertificateGenerator;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import tools.jackson.core.JacksonException;
 
@@ -84,7 +84,7 @@ public class IotMqttTlsProfile implements QuarkusTestProfile {
             }
             FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(tlsDir);
             List<String> sans = List.of("localhost", "127.0.0.1", "localhost.floci.io", "*.localhost.floci.io");
-            CertificateGenerator.GeneratedCertificate leaf =
+            GeneratedCertificate leaf =
                     ca.issueServerCertificate("localhost", sans, TlsKeyAlgorithm.RSA_2048, null);
             Files.writeString(tlsDir.resolve("floci-server.crt"), leaf.certificatePem());
             Files.writeString(tlsDir.resolve("floci-server.key"), leaf.privateKeyPem());
