@@ -16,7 +16,16 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
-import static org.hamcrest.Matchers.*;
+import static org.hamcrest.Matchers.anEmptyMap;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.everyItem;
+import static org.hamcrest.Matchers.hasItems;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -168,13 +177,19 @@ class AppConfigIntegrationTest {
 
     @Test @Order(11)
     void repeatedPollWithSameVersionReturnsEmptyPayload() {
+        String storedContentType = given()
+                .when().get("/applications/" + appId + "/configurationprofiles/" + profileId
+                        + "/hostedconfigurationversions/1")
+                .then().statusCode(200)
+                .header("Content-Type", startsWith("application/json"))
+                .extract().header("Content-Type");
         unchangedConfigToken = given()
                 .queryParam("configuration_token", nextConfigToken)
                 .when().get("/configuration")
                 .then()
                 .statusCode(200)
-                .header("Content-Type", equalTo("application/octet-stream"))
-                .header("Version-Label", equalTo(""))
+                .header("Content-Type", equalTo(storedContentType))
+                .header("Version-Label", nullValue())
                 .header("Next-Poll-Configuration-Token", notNullValue())
                 .header("Next-Poll-Configuration-Token", not(equalTo(nextConfigToken)))
                 .header("Next-Poll-Interval-In-Seconds", equalTo("15"))
@@ -254,7 +269,7 @@ class AppConfigIntegrationTest {
                 .when().get("/configuration")
                 .then()
                 .statusCode(200)
-                .header("Version-Label", equalTo(""))
+                .header("Version-Label", nullValue())
                 .body(equalTo(""));
     }
 
@@ -532,7 +547,7 @@ class AppConfigIntegrationTest {
                 .body("Tags.team", equalTo("platform"));
     }
 
-    // ──────────────────────────── Tags on untagged environment and deployment ARNs ────────────────────────────
+    // ──────────────────────────── Tags on newly created child resources ────────────────────────────
 
     @Test @Order(22)
     void listTagsForEnvironmentArnReturnsEmpty() {
@@ -554,13 +569,8 @@ class AppConfigIntegrationTest {
                 .body("Tags", anEmptyMap());
     }
 
-    // ──────────── Tags on top-level (non-application-nested) resource ARNs ────────────
-    // deploymentstrategy/extension/extensionassociation are real, taggable AppConfig resource
-    // types per the API. Unlike environment/deployment above, their ARNs don't nest under
-    // application/..., so they need their own top-level branch in AppConfigTagHandler#parseArn.
-    // Regression coverage for that ARN-shape acceptance, so only 200-not-400 is asserted here. Floci
-    // does not implement extensions, so their tags are accepted and not stored; deployment strategy
-    // tags are stored (aDeploymentStrategyKeepsItsTags).
+    // ──────────── Tags on top-level resource ARNs ────────────
+    // These top-level resource ARNs have no application component.
 
     @Test @Order(24)
     void listTagsForDeploymentStrategyArnIsAcceptedNotRejected() {
