@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -104,8 +105,6 @@ final class IamPolicyDocuments {
     private static final String ANY_ACTION = "*";
 
     private static final String ANY_RESOURCE = "*";
-
-    private static final String ARN_PREFIX = "arn:";
 
     /** Parsing is a pure function of the text, and this reader holds no state of its own. */
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
@@ -278,7 +277,7 @@ final class IamPolicyDocuments {
                 }
             }
             for (String resource : elementValues(statement, "Resource", "NotResource")) {
-                if (!resource.startsWith(ARN_PREFIX) && !ANY_RESOURCE.equals(resource)) {
+                if (!AwsArnUtils.looksLikeArn(resource) && !ANY_RESOURCE.equals(resource)) {
                     throw malformed("Resource " + resource + " must be in ARN format or \""
                             + ANY_RESOURCE + "\".");
                 }

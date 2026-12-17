@@ -6,6 +6,7 @@ import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetClientOptions;
 import io.vertx.core.net.NetServer;
@@ -56,7 +57,11 @@ class TlsProxyPeerAddressesTest {
     private Vertx vertx;
     private TlsProxyServer proxy;
 
-    private record Received(NetSocket socket, SocketAddress peer, Buffer bytes) {}
+    private record Received(NetSocket socket, SocketAddress peer, Buffer bytes, String preface) {
+        private Received(NetSocket socket, SocketAddress peer, Buffer bytes) {
+            this(socket, peer, bytes, null);
+        }
+    }
 
     @BeforeEach
     void setUp() {
@@ -84,7 +89,7 @@ class TlsProxyPeerAddressesTest {
         NetServer plain = backend();
         NetServer secure = backend();
         int port = startProxy(plain.actualPort(), secure.actualPort(), 0);
-        byte[] bytes = tls ? TlsClientHelloTest.clientHello("example.test").getBytes()
+        byte[] bytes = tls ? TlsClientHelloUpstreamTest.clientHello("example.test").getBytes()
                 : "GET / HTTP/1.1\r\nHost: example.test\r\nForwarded: for=192.0.2.99\r\n"
                         .concat("X-Forwarded-For: 192.0.2.98\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
         try (Socket front = new Socket("127.0.0.1", port)) {
@@ -125,7 +130,7 @@ class TlsProxyPeerAddressesTest {
      */
     @Test
     void aRequestThroughTheProxyHasTheSourceAddressOfItsClient() throws Exception {
-        HttpServer http = vertx.createHttpServer().requestHandler(request ->
+        HttpServer http = vertx.createHttpServer(new HttpServerOptions().setUseProxyProtocol(true)).requestHandler(request ->
                 request.response().end(String.valueOf(RequestSourceAddress.of(request, peers))));
         http.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         try {
@@ -154,7 +159,7 @@ class TlsProxyPeerAddressesTest {
                 .setHostnameVerificationAlgorithm(""));
         try {
             NetServer plain = backend();
-            NetServer secure = vertx.createNetServer(new NetServerOptions().setSsl(true)
+            NetServer secure = vertx.createNetServer(new NetServerOptions().setSsl(true).setUseProxyProtocol(true)
                     .setKeyCertOptions(certificate.keyCertOptions())).connectHandler(socket -> socket.handler(bytes -> {
                         received.add(new Received(socket, peers.resolve(socket.remoteAddress(), socket.localAddress()), bytes));
                     }));
@@ -175,7 +180,8 @@ class TlsProxyPeerAddressesTest {
             String request = "GET / HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 192.0.2.99\r\n\r\n";
             front.write(request);
             Received first = takeBytes(request.length());
-            assertEquals(tls ? secure.actualPort() : plain.actualPort(), first.socket().localAddress().port());
+            // A PROXY-aware TLS server exposes the original destination from the preface.
+            assertEquals(tls ? port : plain.actualPort(), first.socket().localAddress().port());
             assertEquals(front.localAddress(), first.peer());
             assertEquals(request, first.bytes().toString());
             first.socket().write(expected.substring(0, 20));
@@ -195,7 +201,7 @@ class TlsProxyPeerAddressesTest {
     void sniRoutePinAndPeerShareCleanupWithoutAffectingAnotherConnection(String closeSide) throws Exception {
         NetServer plain = backend();
         NetServer secure = backend();
-        NetServer routed = backend();
+        NetServer routed = backend(false);
         int[] ports = FreePorts.anyInterfacePorts(2);
         int port = ports[0];
         int extra = ports[1];
@@ -205,7 +211,7 @@ class TlsProxyPeerAddressesTest {
                 new TlsProxyServer.ServerNameTarget(routed.actualPort(), "route-one"));
         try (Socket front = new Socket("127.0.0.1", extra);
              Socket other = new Socket("127.0.0.1", port)) {
-            front.getOutputStream().write(TlsClientHelloTest.clientHello("example.test").getBytes());
+            front.getOutputStream().write(TlsClientHelloUpstreamTest.clientHello("example.test").getBytes());
             Received first = take();
             assertEquals(routed.actualPort(), first.socket().localAddress().port());
             SocketAddress remote = first.socket().remoteAddress();
@@ -270,8 +276,32 @@ class TlsProxyPeerAddressesTest {
     }
 
     private NetServer backend() throws Exception {
-        NetServer server = vertx.createNetServer().connectHandler(socket -> socket.handler(bytes ->
-                received.add(new Received(socket, peers.resolve(socket.remoteAddress(), socket.localAddress()), bytes))));
+        return backend(true);
+    }
+
+    private NetServer backend(boolean expectsPreface) throws Exception {
+        NetServer server = vertx.createNetServer().connectHandler(socket -> {
+            Buffer pending = Buffer.buffer();
+            boolean[] readPreface = {!expectsPreface};
+            String[] preface = {null};
+            socket.handler(bytes -> {
+                Buffer payload = bytes;
+                if (!readPreface[0]) {
+                    pending.appendBuffer(bytes);
+                    int end = new String(pending.getBytes(), StandardCharsets.US_ASCII).indexOf("\r\n");
+                    if (end < 0) {
+                        return;
+                    }
+                    preface[0] = new String(pending.getBytes(0, end), StandardCharsets.US_ASCII);
+                    readPreface[0] = true;
+                    payload = pending.getBuffer(end + 2, pending.length());
+                }
+                if (payload.length() > 0) {
+                    received.add(new Received(socket, peers.resolve(socket.remoteAddress(), socket.localAddress()),
+                            payload, preface[0]));
+                }
+            });
+        });
         server.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         backends.add(server);
         return server;
@@ -281,6 +311,15 @@ class TlsProxyPeerAddressesTest {
         Received result = received.poll(5, TimeUnit.SECONDS);
         assertNotNull(result, "backend must receive the forwarded bytes");
         assertTrue(result.bytes().length() > 0);
+        if (result.preface() != null) {
+            String[] fields = result.preface().split(" ");
+            assertEquals(6, fields.length, result.preface());
+            assertEquals("PROXY", fields[0]);
+            assertTrue(fields[1].equals("TCP4") || fields[1].equals("TCP6"), result.preface());
+            assertEquals(result.peer().hostAddress(), fields[2]);
+            assertEquals(result.peer().port(), Integer.parseInt(fields[4]));
+            assertTrue(Integer.parseInt(fields[5]) > 0 && Integer.parseInt(fields[5]) <= 65535);
+        }
         return result;
     }
 
@@ -293,7 +332,7 @@ class TlsProxyPeerAddressesTest {
             assertEquals(first.peer(), next.peer());
             bytes.appendBuffer(next.bytes());
         }
-        return new Received(first.socket(), first.peer(), bytes);
+        return new Received(first.socket(), first.peer(), bytes, first.preface());
     }
 
     private int startProxy(int plain, int secure, int extra) throws Exception {

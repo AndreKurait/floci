@@ -21,6 +21,60 @@ class RequestChecksTest {
     }
 
     @Test
+    void transactionWritesKeepEachItemsActionTableAndEnclosingOperation() throws Exception {
+        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactWriteItems"));
+        assertEquals(List.of(new RequestChecks.Check("dynamodb:ConditionCheckItem", table("ccc"), enclosing),
+                        new RequestChecks.Check("dynamodb:PutItem", table("aaa"), enclosing),
+                        new RequestChecks.Check("dynamodb:DeleteItem", table("bbb"), enclosing),
+                        new RequestChecks.Check("dynamodb:UpdateItem", table("aaa"), enclosing)),
+                checks("dynamodb:TransactWriteItems", """
+                        {"TransactItems":[{"Put":{"TableName":"aaa"}},{"Delete":{"TableName":"bbb"}},
+                         {"Update":{"TableName":"aaa"}},{"ConditionCheck":{"TableName":"ccc"}}]}"""));
+    }
+
+    @Test
+    void transactionReadsNeedGetItemOnEachTable() throws Exception {
+        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactGetItems"),
+                "dynamodb:Select", List.of("ALL_ATTRIBUTES"));
+        assertEquals(List.of(new RequestChecks.Check("dynamodb:GetItem", table("aaa"), enclosing),
+                        new RequestChecks.Check("dynamodb:GetItem", table("bbb"), enclosing)),
+                checks("dynamodb:TransactGetItems", """
+                        {"TransactItems":[{"Get":{"TableName":"aaa"}},{"Get":{"TableName":"bbb"}}]}"""));
+    }
+
+    @Test
+    void repeatedTransactionItemsKeepTheirOwnReturnFailureConditions() throws Exception {
+        List<RequestChecks.Check> found = checks("dynamodb:TransactWriteItems", """
+                {"TransactItems":[
+                  {"Delete":{"TableName":"aaa","ReturnValuesOnConditionCheckFailure":"ALL_OLD"}},
+                  {"Delete":{"TableName":"aaa","ReturnValuesOnConditionCheckFailure":"NONE"}}]}""");
+        assertEquals(List.of("dynamodb:DeleteItem", "dynamodb:DeleteItem"),
+                found.stream().map(RequestChecks.Check::action).toList());
+        assertEquals(List.of(List.of("ALL_OLD"), List.of("NONE")),
+                found.stream().map(check -> check.context().get("dynamodb:ReturnValues")).toList());
+    }
+
+    @Test
+    void reEncryptChecksSourceAndDestinationUnderTheirOwnActions() throws Exception {
+        String source = "arn:aws:kms:us-east-1:000000000000:key/source";
+        String destination = "arn:aws:kms:us-east-1:000000000000:key/destination";
+        assertEquals(List.of(new RequestChecks.Check("kms:ReEncryptFrom", source, Map.of()),
+                        new RequestChecks.Check("kms:ReEncryptTo", destination, Map.of())),
+                checks("kms:ReEncrypt", """
+                        {"SourceKeyId":"%s","DestinationKeyId":"%s"}""".formatted(source, destination)));
+    }
+
+    @Test
+    void aTransactionNamingNoTargetRetainsTheDirectFiltersFallback() throws Exception {
+        assertEquals(List.of(new RequestChecks.Check("dynamodb:TransactWriteItems", "*", Map.of())),
+                checks("dynamodb:TransactWriteItems", "{\"TransactItems\":[]}"));
+    }
+
+    private static String table(String name) {
+        return "arn:aws:dynamodb:us-east-1:000000000000:table/" + name;
+    }
+
+    @Test
     void anOperationIsCheckedOnTheResourcesItsRequestNames() throws Exception {
         assertEquals(List.of(new RequestChecks.Check("emr-serverless:StartApplication", APPLICATION, Map.of())),
                 checks("emr-serverless:StartApplication", "{\"applicationId\":\"a\"}"));

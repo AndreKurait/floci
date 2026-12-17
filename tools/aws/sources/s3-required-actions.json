@@ -1,7 +1,7 @@
 {
   "_source": {
-    "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html",
     "fetcher": "tools/aws/fetch_s3_required_actions.py",
+    "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html",
     "retrieved": "2026-12-12",
     "note": "Each heading's '(Required)' and '(Conditionally required)' rows of the page, under the heading as it stands (one naming several operations kept whole): its single required actions, an Either row's two actions with the sentence it gives each, and each conditionally required row's actions with its sentence, copied as they stand, and the words in it naming what the request sets or the response returns, where its wording names one."
   },
