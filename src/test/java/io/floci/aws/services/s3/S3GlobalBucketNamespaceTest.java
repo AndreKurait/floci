@@ -14,6 +14,9 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -26,6 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -48,6 +53,38 @@ class S3GlobalBucketNamespaceTest {
     private static final String ACCOUNT_B = "000000000002";
 
     private final AtomicReference<String> caller = new AtomicReference<>(DEFAULT_ACCT);
+
+    /**
+     * A copy into another account's bucket, which the global namespace resolves, is stored as an object of the
+     * destination bucket's owner, whichever account made the copy, in memory and on disk alike; the source stays its
+     * owner's.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void copyToAnotherAccountsBucketPreservesDestinationOwnership(boolean memory, @TempDir Path directory) {
+        Instance<RequestContext> context = mutableContext();
+        AccountAwareStorageBackend<Bucket> buckets =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), context, DEFAULT_ACCT);
+        AccountAwareStorageBackend<S3Object> objects =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), context, DEFAULT_ACCT);
+        S3Service service = new S3Service(buckets, objects, directory, memory, true);
+        caller.set(ACCOUNT_A);
+        service.createBucket("copy-source", "us-east-1");
+        service.putObject("copy-source", "source", "cross-account copy".getBytes(UTF_8), "text/plain", Map.of());
+        caller.set(ACCOUNT_B);
+        service.createBucket("copy-destination", "us-east-1");
+        caller.set(ACCOUNT_A);
+        service.copyObject("copy-source", "source", "copy-destination", "copied");
+        assertArrayEquals("cross-account copy".getBytes(UTF_8),
+                service.getObject("copy-destination", "copied").getData());
+        assertArrayEquals("cross-account copy".getBytes(UTF_8),
+                service.getObject("copy-source", "source").getData());
+        assertEquals(1, objects.scanForAccount(ACCOUNT_B, key -> true).size());
+        assertEquals(1, objects.scanForAccount(ACCOUNT_A, key -> true).size());
+        caller.set(ACCOUNT_B);
+        assertEquals(List.of("copied"), service.listObjects("copy-destination", null, null, 100).stream()
+                .map(S3Object::getKey).toList());
+    }
 
     @Test
     void redshiftS3IntegrationSourceMustBelongToTheCallerEvenWithGlobalNamespace() {
@@ -110,7 +147,12 @@ class S3GlobalBucketNamespaceTest {
         S3AccessLogs.Log log = service.accessLog("logged-source").orElseThrow();
 
         assertEquals(new S3AccessLogs.Log(ACCOUNT_A, "eu-west-1", "logged-source",
-                new S3AccessLogTarget("logged-target", "p/", S3AccessLogTarget.KeyFormat.SIMPLE)), log);
+                new S3AccessLogTarget("logged-target", "p/", S3AccessLogTarget.KeyFormat.SIMPLE)),
+                new S3AccessLogs.Log(log.accountId(), log.region(), log.sourceBucket(), log.target()));
+        assertNotNull(log.capturedTarget());
+        assertEquals(ACCOUNT_A, log.capturedTarget().account());
+        assertSame(buckets.getForAccount(ACCOUNT_A, "logged-source").orElseThrow(), log.capturedTarget().source());
+        assertSame(buckets.getForAccount(ACCOUNT_A, "logged-target").orElseThrow(), log.capturedTarget().destination());
         assertFalse(service.ownsBucket("logged-target"));
     }
 

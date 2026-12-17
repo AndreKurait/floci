@@ -19,6 +19,7 @@ class S3ObjectTaggingNotificationIntegrationTest {
 
     private static final String BUCKET = "object-tagging-notification-bucket";
     private static final String KEY = "uploads/scanned.txt";
+    private static final String ARCHIVED = "archive/scanned.txt";
 
     @Test
     void taggingEmitsObjectTaggingNotifications() {
@@ -31,8 +32,11 @@ class S3ObjectTaggingNotificationIntegrationTest {
 
         given().put("/" + BUCKET).then().statusCode(200);
         given().body("scanned").put("/" + BUCKET + "/" + KEY).then().statusCode(200);
+        given().body("scanned").put("/" + BUCKET + "/" + ARCHIVED).then().statusCode(200);
 
         try {
+            // No two entries may match the same object event (AWS refuses them as overlapping), so the Put entry
+            // and the wildcard entry watch different prefixes.
             given()
                 .contentType("application/xml")
                 .queryParam("notification", "")
@@ -42,11 +46,13 @@ class S3ObjectTaggingNotificationIntegrationTest {
                             <Id>tagging-put</Id>
                             <Queue>arn:aws:sqs:us-east-1:000000000000:%s</Queue>
                             <Event>s3:ObjectTagging:Put</Event>
+                            <Filter><S3Key><FilterRule><Name>prefix</Name><Value>uploads/</Value></FilterRule></S3Key></Filter>
                         </QueueConfiguration>
                         <QueueConfiguration>
                             <Id>tagging-wildcard</Id>
                             <Queue>arn:aws:sqs:us-east-1:000000000000:%s</Queue>
                             <Event>s3:ObjectTagging:*</Event>
+                            <Filter><S3Key><FilterRule><Name>prefix</Name><Value>archive/</Value></FilterRule></S3Key></Filter>
                         </QueueConfiguration>
                         <QueueConfiguration>
                             <Id>created</Id>
@@ -64,29 +70,22 @@ class S3ObjectTaggingNotificationIntegrationTest {
             consumeMessage(wildcardQueueUrl, "\"Event\":\"s3:TestEvent\"");
             consumeMessage(createdQueueUrl, "\"Event\":\"s3:TestEvent\"");
 
-            given()
-                .contentType("application/xml")
-                .queryParam("tagging", "")
-                .body("""
-                    <Tagging><TagSet><Tag>
-                        <Key>GuardDutyMalwareScanStatus</Key><Value>NO_THREATS_FOUND</Value>
-                    </Tag></TagSet></Tagging>
-                    """)
-            .when()
-                .put("/" + BUCKET + "/" + KEY)
-            .then()
-                .statusCode(200);
-
+            putScanTag(KEY);
             String putEvent = consumeMessage(putQueueUrl, "\"eventName\":\"ObjectTagging:Put\"");
             assertThat(putEvent, containsString("\"key\":\"" + KEY + "\""));
             assertThat(putEvent, containsString("\"name\":\"" + BUCKET + "\""));
-            consumeMessage(wildcardQueueUrl, "\"eventName\":\"ObjectTagging:Put\"");
+            assertQueueEmpty(wildcardQueueUrl);
             assertQueueEmpty(createdQueueUrl);
+
+            putScanTag(ARCHIVED);
+            String archivedEvent = consumeMessage(wildcardQueueUrl, "\"eventName\":\"ObjectTagging:Put\"");
+            assertThat(archivedEvent, containsString("\"key\":\"" + ARCHIVED + "\""));
+            assertQueueEmpty(putQueueUrl);
 
             given()
                 .queryParam("tagging", "")
             .when()
-                .delete("/" + BUCKET + "/" + KEY)
+                .delete("/" + BUCKET + "/" + ARCHIVED)
             .then()
                 .statusCode(204);
 
@@ -104,6 +103,21 @@ class S3ObjectTaggingNotificationIntegrationTest {
             deleteQueue(wildcardQueueUrl);
             deleteQueue(createdQueueUrl);
         }
+    }
+
+    private static void putScanTag(String key) {
+        given()
+            .contentType("application/xml")
+            .queryParam("tagging", "")
+            .body("""
+                <Tagging><TagSet><Tag>
+                    <Key>GuardDutyMalwareScanStatus</Key><Value>NO_THREATS_FOUND</Value>
+                </Tag></TagSet></Tagging>
+                """)
+        .when()
+            .put("/" + BUCKET + "/" + key)
+        .then()
+            .statusCode(200);
     }
 
     private String createQueue(String queueName) {

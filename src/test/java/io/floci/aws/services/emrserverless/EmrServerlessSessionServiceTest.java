@@ -11,6 +11,7 @@ import io.floci.aws.services.emrserverless.model.AutoStartConfiguration;
 import io.floci.aws.services.emrserverless.model.CreateApplicationRequest;
 import io.floci.aws.services.emrserverless.model.InteractiveConfiguration;
 import io.floci.aws.services.emrserverless.model.Session;
+import io.floci.aws.services.emrserverless.model.SessionRecord;
 import io.floci.aws.services.emrserverless.model.SessionSummary;
 import io.floci.aws.services.emrserverless.model.StartSessionRequest;
 import io.floci.aws.services.iam.IamService;
@@ -38,7 +39,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(ParallelLocks.PORTS)
@@ -51,6 +54,7 @@ class EmrServerlessSessionServiceTest {
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private EmrServerlessService applications;
     private EmrServerlessSessionService sessions;
+    private AccountAwareStorageBackend<SessionRecord> sessionStore;
     private MutableClock clock;
     private IamService iamService;
     private RegionResolver regionResolver;
@@ -66,8 +70,28 @@ class EmrServerlessSessionServiceTest {
         when(iamService.resolveCallerArn(any())).thenReturn(Optional.empty());
         EmrServerlessJobRunService jobRuns = new EmrServerlessJobRunService(AccountAwareStorageBackend.inMemory(
                 ACCOUNT_ID), applications, iamService, regionResolver, null, objectMapper, 0, clock);
-        sessions = new EmrServerlessSessionService(AccountAwareStorageBackend.inMemory(ACCOUNT_ID), applications,
+        sessionStore = spy(AccountAwareStorageBackend.inMemory(ACCOUNT_ID));
+        sessions = new EmrServerlessSessionService(sessionStore, applications,
                 jobRuns, iamService, regionResolver, null, objectMapper, clock, "http://localhost:4566/");
+    }
+
+    /** The tags of a session are an authorization input: a store that refuses the write leaves the tags. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfASession() {
+        String applicationId = application("emr-7.13.0", "SPARK", true);
+        StartSessionRequest started = request();
+        started.setTags(Map.of("owner", "platform", "env", "prod"));
+        Session session = sessions.startSession(applicationId, started);
+        EmrServerlessService.ResourceArn resource = applications.resourceArn(session.getArn());
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        assertEquals(tags, sessions.listTags(resource));
+        doThrow(new IllegalStateException("the store refused the write")).when(sessionStore).put(any(), any());
+
+        assertThrows(IllegalStateException.class,
+                () -> sessions.tagResource(resource, Map.of("env", "dev", "extra", "x")));
+        assertEquals(tags, sessions.listTags(resource));
+        assertThrows(IllegalStateException.class, () -> sessions.untagResource(resource, List.of("owner", "env")));
+        assertEquals(tags, sessions.listTags(resource));
     }
 
     @Test

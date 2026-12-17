@@ -10,6 +10,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.ImageDetail;
 import io.floci.aws.services.ecr.model.ImageIdentifier;
@@ -84,9 +85,6 @@ public class EmrServerlessService {
             Set.of("RepositoryNotFoundException", "ImageNotFoundException", "ServerException");
     // A release label's major and minor versions.
     private static final Pattern RELEASE_VERSION = Pattern.compile("emr-(\\d{1,6})\\.(\\d{1,6})(?:\\..*)?");
-    /** A tagging ARN's resource: an application's id, then {@code jobruns} or {@code sessions} and its id. */
-    static final Pattern RESOURCE =
-            Pattern.compile("/applications/([0-9a-zA-Z]+)(?:/(jobruns|sessions)/([0-9a-zA-Z]+))?");
     private static final List<String> APPLICATION_STATES =
             List.of("CREATING", "CREATED", "STARTING", "STARTED", "STOPPING", "STOPPED", "TERMINATED");
     // ApplicationStateSet holds at most 7 states; a ListApplications page holds 1 to 50 applications.
@@ -446,7 +444,7 @@ public class EmrServerlessService {
      * resolves the image itself. Any other answer from ECR fails the start.
      */
     private String ecrDigest(String imageUri, String accountId) {
-        Optional<EcrRegistryManager.EcrImage> image = EcrRegistryManager.ecrImage(imageUri);
+        Optional<EcrRegistryManager.EcrImage> image = EcrRegistryManager.ecrImage(imageUri, config);
         if (image.isEmpty() || !accountId.equals(image.get().registryId())) {
             return null;
         }
@@ -546,8 +544,9 @@ public class EmrServerlessService {
 
     public synchronized void tagResource(ResourceArn resource, Map<String, String> tags) {
         Application app = applicationFor(resource);
-        app.setTags(withTags(app.getTags(), tags));
-        storage.put(app.getApplicationId(), app);
+        Map<String, String> previous = app.getTags();
+        app.setTags(withTags(previous, tags));
+        TagCommits.put(storage, app.getApplicationId(), app, previous, app::setTags);
     }
 
     public synchronized void untagResource(ResourceArn resource, List<String> tagKeys) {
@@ -556,8 +555,9 @@ public class EmrServerlessService {
         if (app.getTags() == null || app.getTags().isEmpty()) {
             return;
         }
+        Map<String, String> previous = app.getTags();
         app.setTags(remaining);
-        storage.put(app.getApplicationId(), app);
+        TagCommits.put(storage, app.getApplicationId(), app, previous, app::setTags);
     }
 
     /**
@@ -572,14 +572,14 @@ public class EmrServerlessService {
         } catch (IllegalArgumentException e) {
             throw new AwsException("ValidationException", "Invalid resourceArn: " + arn, 400);
         }
-        Matcher matcher = RESOURCE.matcher(parsed.resource());
+        Matcher matcher = EmrServerlessResourceType.RESOURCE.matcher(parsed.resource());
         if (!"emr-serverless".equals(parsed.service()) || !matcher.matches()) {
             throw new AwsException("ValidationException", "Invalid resourceArn: " + arn, 400);
         }
         if (!parsed.region().equals(regionResolver.getRegion())) {
             throw resourceNotFound(arn);
         }
-        boolean session = "sessions".equals(matcher.group(2));
+        boolean session = EmrServerlessResourceType.SESSION.prefix().equals(matcher.group(2));
         return new ResourceArn(arn, matcher.group(1), session ? null : matcher.group(3),
                 session ? matcher.group(3) : null);
     }
@@ -759,7 +759,7 @@ public class EmrServerlessService {
             return;
         }
         String region = regionResolver.getRegion();
-        Optional<String> imageRegion = EcrRegistryManager.imageRegion(uri);
+        Optional<String> imageRegion = EcrRegistryManager.imageRegion(uri, config);
         if (imageRegion.isPresent() && !imageRegion.get().equals(region)) {
             throw new AwsException("ValidationException", "Image " + uri + " is in an Amazon ECR repository in "
                     + imageRegion.get() + "; it must be in the application's Region, " + region + ".", 400);
@@ -862,7 +862,8 @@ public class EmrServerlessService {
     private String buildArn(String id) {
         String region = regionResolver.getRegion();
         String accountId = requestContext != null && requestContext.getAccountId() != null ? requestContext.getAccountId() : config.defaultAccountId();
-        return AwsArnUtils.Arn.of("emr-serverless", region, accountId, "/applications/" + id).toString();
+        return AwsArnUtils.Arn.of("emr-serverless", region, accountId,
+                EmrServerlessResourceType.APPLICATION.resource(id)).toString();
     }
 
     private static boolean inRegion(Application app, String region) {
