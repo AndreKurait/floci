@@ -11,6 +11,7 @@ import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfigur
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.core.storage.InMemoryStorage;
@@ -33,13 +34,16 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 class ApplicationAutoScalingServiceTest {
 
@@ -49,6 +53,7 @@ class ApplicationAutoScalingServiceTest {
     private static final String DIMENSION = "ecs:service:DesiredCount";
 
     private ApplicationAutoScalingService service;
+    private final LambdaCapacityAdjuster lambdaCapacity = mock(LambdaCapacityAdjuster.class);
     private final IamService iamService = mock(IamService.class);
     private CloudWatchMetricsService cloudWatch;
 
@@ -79,7 +84,17 @@ class ApplicationAutoScalingServiceTest {
 
         service = new ApplicationAutoScalingService(
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), regionResolver, cloudWatch, mock(EcsCapacityAdjuster.class), iamService);
+                new InMemoryStorage<>(), regionResolver, cloudWatch, mock(EcsCapacityAdjuster.class),
+                lambdaCapacity, registrationDynamoDb(), iamService);
+    }
+
+    private DynamoDbService registrationDynamoDb() {
+        DynamoDbService dynamoDb = mock(DynamoDbService.class);
+        doAnswer(call -> {
+            call.<DynamoDbRegistrationTarget>getArgument(5).publish();
+            return null;
+        }).when(dynamoDb).reconcileScalableTarget(anyString(), anyString(), anyInt(), anyInt(), anyString(), any());
+        return dynamoDb;
     }
 
     private ScalableTarget register() {
@@ -136,7 +151,7 @@ class ApplicationAutoScalingServiceTest {
         ApplicationAutoScalingService legacy = new ApplicationAutoScalingService(
                 new AccountAwareStorageBackend<>(raw, null, "000000000000"), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"),
-                cloudWatch, mock(EcsCapacityAdjuster.class), mock(IamService.class));
+                cloudWatch, mock(EcsCapacityAdjuster.class), lambdaCapacity, registrationDynamoDb(), mock(IamService.class));
         String arn = "arn:aws:application-autoscaling:" + REGION + ":000000000000:scalable-target/0123456789abcdef";
         ScalableTarget target = new ScalableTarget();
         target.setServiceNamespace(NAMESPACE);
@@ -150,6 +165,73 @@ class ApplicationAutoScalingServiceTest {
         assertEquals(Map.of("team", "data"), legacy.storedTags(arn));
         assertEquals(Map.of(), legacy.storedTags(arn.replace(":000000000000:", ":111122223333:")));
         assertTrue(raw.get(key).isPresent());
+    }
+
+    @Test
+    void lambdaRegistrationReconcilesRetainedBoundsWhenTheRequestOmitsThem() {
+        String dimension = "lambda:function:ProvisionedConcurrency";
+        when(lambdaCapacity.supports(dimension)).thenReturn(true);
+        service.registerScalableTarget("lambda", "function:worker:live", dimension, 1, 3,
+                null, null, null, REGION);
+        service.registerScalableTarget("lambda", "function:worker:live", dimension, null, 4,
+                null, null, null, REGION);
+        verify(lambdaCapacity).reconcileRegistration("function:worker:live", 1, 4, REGION);
+    }
+
+    @Test
+    void failedCapacityAdjustmentPreservesTheExistingTargetBounds() {
+        String dimension = "lambda:function:ProvisionedConcurrency";
+        when(lambdaCapacity.supports(dimension)).thenReturn(true);
+        service.registerScalableTarget("lambda", "function:worker:live", dimension, 1, 3,
+                null, null, null, REGION);
+        doThrow(new AwsException("ServiceException", "capacity unavailable", 500))
+                .when(lambdaCapacity).reconcileRegistration("function:worker:live", 2, 4, REGION);
+        assertThrows(AwsException.class, () -> service.registerScalableTarget(
+                "lambda", "function:worker:live", dimension, 2, 4, null, null, null, REGION));
+        ScalableTarget stored = service.describeScalableTargets(
+                "lambda", List.of("function:worker:live"), dimension, REGION).getFirst();
+        assertEquals(1, stored.getMinCapacity());
+        assertEquals(3, stored.getMaxCapacity());
+    }
+
+    @Test
+    void lambdaRejectsUnsupportedStepScalingBeforeCreatingAPolicy() {
+        String dimension = "lambda:function:ProvisionedConcurrency";
+        when(lambdaCapacity.supports(dimension)).thenReturn(true);
+        service.registerScalableTarget("lambda", "function:worker:live", dimension, 0, 3,
+                null, null, null, REGION);
+        AwsException error = assertThrows(AwsException.class, () -> service.putScalingPolicy(
+                "unsupported", "StepScaling", "lambda", "function:worker:live", dimension, null, null, REGION));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertTrue(service.describeScalingPolicies("lambda", "function:worker:live", dimension,
+                null, REGION).isEmpty());
+    }
+
+    @Test
+    void putScalingPolicy_replacingATargetTrackingPolicyWithStepScaling_deletesItsAlarms() {
+        register();
+        service.putScalingPolicy("cpu", "TargetTrackingScaling", NAMESPACE, RESOURCE_ID, DIMENSION,
+                targetTracking(50.0, "ECSServiceAverageCPUUtilization", null), null, REGION);
+        assertEquals(2, alarmsInCloudWatch.size());
+
+        ScalingPolicy replaced = service.putScalingPolicy("cpu", "StepScaling", NAMESPACE, RESOURCE_ID,
+                DIMENSION, null, null, REGION);
+
+        assertEquals(List.of(), replaced.getAlarms());
+        assertEquals(Set.of(), alarmsInCloudWatch);
+    }
+
+    @Test
+    void savePolicy_afterThePolicyWasDeleted_doesNotBringItBack() {
+        register();
+        ScalingPolicy policy = service.putScalingPolicy("cpu", "TargetTrackingScaling", NAMESPACE, RESOURCE_ID,
+                DIMENSION, targetTracking(50.0, "ECSServiceAverageCPUUtilization", null), null, REGION);
+        // The control loop read the policy, and DeleteScalingPolicy lands while it is changing capacity.
+        service.deleteScalingPolicy("cpu", NAMESPACE, RESOURCE_ID, DIMENSION, REGION);
+
+        service.savePolicy(policy, REGION);
+
+        assertEquals(List.of(), service.describeScalingPolicies(NAMESPACE, RESOURCE_ID, DIMENSION, null, REGION));
     }
 
     private TargetTrackingConfiguration targetTracking(double value, String metricType, String resourceLabel) {
@@ -343,6 +425,33 @@ class ApplicationAutoScalingServiceTest {
         assertNull(second.nextToken());
         assertTrue(!first.items().getFirst().getResourceId()
                 .equals(second.items().getFirst().getResourceId()));
+    }
+
+    @Test
+    void policyPagesHoldTenWhateverTheMaxResultsAboveTenAndAcceptItAfterACursor() {
+        // DescribeScalingPolicies accepts a MaxResults above ten but a page never holds more than the documented ten
+        // policies (#10643, the maintainers' ask), so a larger value is held to ten, with or without a cursor.
+        register();
+        for (int index = 0; index < 12; index++) {
+            service.putScalingPolicy("page-policy-" + index, "StepScaling", NAMESPACE, RESOURCE_ID, DIMENSION,
+                    null, null, REGION);
+        }
+        PaginatedResult<ScalingPolicy> first = service.describeScalingPolicies(
+                NAMESPACE, RESOURCE_ID, DIMENSION, null, null, null, REGION);
+        assertEquals(10, first.items().size());
+        assertNotNull(first.nextToken());
+        PaginatedResult<ScalingPolicy> large = service.describeScalingPolicies(
+                NAMESPACE, RESOURCE_ID, DIMENSION, null, 50, null, REGION);
+        assertEquals(first.items(), large.items(), "50 is held to the ten a page holds");
+        assertNotNull(large.nextToken());
+        PaginatedResult<ScalingPolicy> rest = service.describeScalingPolicies(
+                NAMESPACE, RESOURCE_ID, DIMENSION, null, Integer.MAX_VALUE, first.nextToken(), REGION);
+        assertEquals(2, rest.items().size());
+        assertNull(rest.nextToken());
+        Set<String> names = new LinkedHashSet<>();
+        first.items().forEach(policy -> names.add(policy.getPolicyName()));
+        rest.items().forEach(policy -> names.add(policy.getPolicyName()));
+        assertEquals(12, names.size(), "the two pages are all twelve policies");
     }
 
     @Test
@@ -642,6 +751,23 @@ class ApplicationAutoScalingServiceTest {
 
         assertEquals("Average", createdAlarms.get(0).getStatistic());
         assertNull(createdAlarms.get(0).getUnit());
+    }
+
+    @Test
+    void lambdaAlarmsWatchThePublishedProvisionedConcurrencyMetric() {
+        String resource = "function:worker:live";
+        String dimension = "lambda:function:ProvisionedConcurrency";
+        service.registerScalableTarget("lambda", resource, dimension, 1, 3, null, null, Map.of(), REGION);
+        service.putScalingPolicy("utilization", "TargetTrackingScaling", "lambda", resource, dimension,
+                targetTracking(0.7, "LambdaProvisionedConcurrencyUtilization", null), null, REGION);
+
+        assertEquals(2, createdAlarms.size());
+        for (MetricAlarm alarm : createdAlarms) {
+            assertEquals("AWS/Lambda", alarm.getNamespace());
+            assertEquals("ProvisionedConcurrencyUtilization", alarm.getMetricName());
+            assertEquals(List.of(new Dimension("FunctionName", "worker"), new Dimension("Resource", "worker:live")),
+                    alarm.getDimensions());
+        }
     }
 
     @Test

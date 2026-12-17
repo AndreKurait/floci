@@ -1,6 +1,7 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -30,6 +31,24 @@ import static org.mockito.Mockito.*;
 class AutoScalingQueryHandlerTest {
 
     private static final String REGION = "us-east-1";
+    private static final String XML_NAMESPACE = "http://autoscaling.amazonaws.com/doc/2011-01-01/";
+
+    @Test
+    void describeAutoScalingInstancesEmptyUsesModeledNamespace() throws Exception {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service);
+
+        Response response = handler.handle("DescribeAutoScalingInstances", new MultivaluedHashMap<>(), REGION);
+
+        assertEquals(200, response.getStatus());
+        String xml = (String) response.getEntity();
+        Element root = assertModeledNamespace(xml);
+        NodeList collections = root.getElementsByTagNameNS(XML_NAMESPACE, "AutoScalingInstances");
+        assertEquals(1, collections.getLength());
+        Element instances = (Element) collections.item(0);
+        assertEquals(0, instances.getElementsByTagName("*").getLength());
+    }
 
     @ParameterizedTest
     @MethodSource("malformedTagPropagationValues")
@@ -84,16 +103,54 @@ class AutoScalingQueryHandlerTest {
         verifyNoInteractions(service);
     }
 
+    /**
+     * Measured on AWS: `CreateOrUpdateTags` with `PropagateAtLaunch` omitted, with `ResourceType` omitted and with `Value` omitted. The
+     * apostrophes of the message are XML-escaped in the error body.
+     */
     @Test
-    void sparseRequiredFlagErrorUsesOriginalMemberIndex() {
+    void anIncompleteTagIsAnsweredAsAutoScalingAnswersIt() {
         AutoScalingService service = mock(AutoScalingService.class);
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
-        params.add("Tags.member.7.Key", "missing-flag");
+        params.add("Tags.member.7.Key", "probe-omitted");
+        params.add("Tags.member.7.ResourceId", "web");
+        params.add("Tags.member.7.ResourceType", "auto-scaling-group");
+        params.add("Tags.member.7.Value", "v1");
 
         Response response = new AutoScalingQueryHandler(service).handle("CreateOrUpdateTags", params, REGION);
 
         assertEquals(400, response.getStatus());
-        assertTrue(response.getEntity().toString().contains("Tags.member.7.PropagateAtLaunch is required"));
+        String body = response.getEntity().toString();
+        assertTrue(body.contains("ValidationError"), body);
+        assertTrue(body.contains("Incomplete tags information for these tags. Tag - &apos;Key:probe-omitted,"
+                + "PropagateAtLaunch:null,ResourceId:web,ResourceType:auto-scaling-group&apos; , "), body);
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void membersTheTagLacksAreNamedNullAndEveryIncompleteTagIsListed() {
+        AutoScalingService service = mock(AutoScalingService.class);
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("Tags.member.1.Key", "probe-nort");
+        params.add("Tags.member.1.ResourceId", "web");
+        params.add("Tags.member.1.Value", "v1");
+        params.add("Tags.member.2.Key", "complete");
+        params.add("Tags.member.2.ResourceId", "web");
+        params.add("Tags.member.2.ResourceType", "auto-scaling-group");
+        params.add("Tags.member.2.Value", "v1");
+        params.add("Tags.member.2.PropagateAtLaunch", "true");
+        params.add("Tags.member.5.Key", "probe-novalue");
+        params.add("Tags.member.5.ResourceId", "web");
+        params.add("Tags.member.5.ResourceType", "auto-scaling-group");
+
+        Response response = new AutoScalingQueryHandler(service).handle("CreateOrUpdateTags", params, REGION);
+
+        assertEquals(400, response.getStatus());
+        String body = response.getEntity().toString();
+        assertTrue(body.contains("Incomplete tags information for these tags. "
+                + "Tag - &apos;Key:probe-nort,PropagateAtLaunch:null,ResourceId:web,ResourceType:null&apos; , "
+                + "Tag - &apos;Key:probe-novalue,PropagateAtLaunch:null,ResourceId:web,ResourceType:auto-scaling-group&apos; , "),
+                body);
+        assertFalse(body.contains("Key:complete"), body);
         verifyNoInteractions(service);
     }
 
@@ -259,23 +316,6 @@ class AutoScalingQueryHandlerTest {
                 group.getCapacityReservationSpecification().getCapacityReservationIds());
         assertEquals("CapacityReservationResourceGroupArns".equals(field) ? List.of(target) : List.of(),
                 group.getCapacityReservationSpecification().getCapacityReservationResourceGroupArns());
-    }
-
-    @Test
-    void describeAutoScalingInstancesEmptyUsesModeledNamespace() throws Exception {
-        AutoScalingService service = new AutoScalingService();
-        service.regionResolver = new RegionResolver(REGION, "000000000000");
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service);
-
-        Response response = handler.handle("DescribeAutoScalingInstances", new MultivaluedHashMap<>(), REGION);
-
-        assertEquals(200, response.getStatus());
-        String xml = (String) response.getEntity();
-        Element root = assertModeledNamespace(xml);
-        NodeList collections = root.getElementsByTagNameNS(XML_NAMESPACE, "AutoScalingInstances");
-        assertEquals(1, collections.getLength());
-        Element instances = (Element) collections.item(0);
-        assertEquals(0, instances.getElementsByTagName("*").getLength());
     }
 
     @Test
@@ -750,5 +790,16 @@ class AutoScalingQueryHandlerTest {
         assertFalse(xml.contains("<CapacityRebalance>"));
         assertFalse(xml.contains("<MaxInstanceLifetime>"));
         assertFalse(xml.contains("<DefaultInstanceWarmup>"));
+    }
+
+    private static Element assertModeledNamespace(String xml) throws Exception {
+        Element root = XmlParser.parseDocument(xml).getDocumentElement();
+        assertEquals(XML_NAMESPACE, root.getNamespaceURI());
+        NodeList descendants = root.getElementsByTagName("*");
+        for (int i = 0; i < descendants.getLength(); i++) {
+            assertEquals(XML_NAMESPACE, descendants.item(i).getNamespaceURI(),
+                    descendants.item(i).getNodeName());
+        }
+        return root;
     }
 }
