@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -27,7 +28,7 @@ public class Ec2EbsEncryptionService {
     private static final Logger LOG = Logger.getLogger(Ec2EbsEncryptionService.class);
 
     /** The AWS-managed EBS key every account starts with. */
-    static final String AWS_MANAGED_KEY_ALIAS = "alias/aws/ebs";
+    static final String AWS_MANAGED_KEY_ALIAS = KmsResourceType.ALIAS.resource("aws/ebs");
 
     /** The defaults every account starts with: new volumes are not encrypted by default, and take the AWS key. */
     static final EbsDefaults STARTING_DEFAULTS = new EbsDefaults(false, AWS_MANAGED_KEY_ALIAS);
