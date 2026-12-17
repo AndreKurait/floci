@@ -111,6 +111,24 @@ def test_the_action_an_operation_requires_is_read_with_its_sentence():
     assert f.operations(REFERENCE) == ["Converse"]
 
 
+def test_an_operation_with_its_own_action_still_contributes_its_inference_target_note():
+    # InvokeModel is authorized as its own action and InvokeModelWithBidirectionalStream by one action, so neither
+    # page gives a required action, but each still gives the member naming what inference actions deny.
+    reference = REFERENCE
+    built = f.build(reference, pages(page(REQUIRES, DENY), InvokeModel=page(DENY),
+                                     InvokeModelWithBidirectionalStream=page(DENY)))
+    assert f.operations(reference) == ["Converse"]
+    assert f.specified_operations(reference) == f.runtime_operations(reference) == [
+        "Converse", "ConverseStream", "InvokeModel", "InvokeModelWithBidirectionalStream",
+        "InvokeModelWithResponseStream"]
+    assert [row["operation"] for row in built["required"]] == ["Converse"]
+    assert [row["operation"] for row in built["omitted"]] == ["Converse"]
+    assert [row["operation"] for row in built["specified"]] == [
+        "Converse", "InvokeModel", "InvokeModelWithBidirectionalStream"]
+    assert built["specified"][1]["member"] == "modelId"
+    assert built["specified"][1]["actions"] == ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+
+
 def test_what_a_request_leaving_a_member_out_acts_on_is_read_with_its_sentence():
     built = f.build(REFERENCE, pages(page(REQUIRES, DENY)))
     assert built["omitted"] == [{

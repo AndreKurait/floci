@@ -6,6 +6,7 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Ports;
+import io.floci.aws.config.EmulatorConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -13,11 +14,13 @@ import org.jboss.logging.Logger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 
 /**
@@ -36,14 +39,22 @@ public class CurrentContainerNetworkResolver {
 
     private final DockerClient dockerClient;
     private final ContainerDetector containerDetector;
+    private final String configuredNetwork;
     private final Map<Integer, OptionalInt> cachedPublishedPorts = new ConcurrentHashMap<>();
 
     private volatile Optional<CurrentContainerNetwork> cachedNetwork;
+    private final List<Runnable> membershipListeners = new CopyOnWriteArrayList<>();
+
+    public CurrentContainerNetworkResolver(DockerClient dockerClient, ContainerDetector containerDetector) {
+        this(dockerClient, containerDetector, null);
+    }
 
     @Inject
-    public CurrentContainerNetworkResolver(DockerClient dockerClient, ContainerDetector containerDetector) {
+    public CurrentContainerNetworkResolver(DockerClient dockerClient, ContainerDetector containerDetector,
+                                           EmulatorConfig config) {
         this.dockerClient = dockerClient;
         this.containerDetector = containerDetector;
+        this.configuredNetwork = config == null ? null : config.services().dockerNetwork().orElse(null);
     }
 
     public Optional<String> resolveNetworkName() {
@@ -85,6 +96,57 @@ public class CurrentContainerNetworkResolver {
             LOG.debugv("Could not inspect current Docker container {0} for its address on {1}: {2}", containerId,
                     network, e.getMessage());
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Floci's own address on each Docker network it is on, by network name: empty when Floci is not in a container or
+     * its container cannot be inspected. Not cached, as {@link #resolveContainerIpOn} is not.
+     */
+    public Map<String, String> resolveContainerAddresses() {
+        if (!containerDetector.isRunningInContainer()) {
+            return Map.of();
+        }
+        String containerId = currentContainerId();
+        if (containerId.isBlank()) {
+            return Map.of();
+        }
+        try {
+            Map<String, ContainerNetwork> networks = dockerClient.inspectContainerCmd(containerId).exec()
+                    .getNetworkSettings().getNetworks();
+            Map<String, String> addresses = new LinkedHashMap<>();
+            if (networks != null) {
+                networks.forEach((name, network) -> {
+                    if (isUsable(network)) {
+                        addresses.put(name, network.getIpAddress());
+                    }
+                });
+            }
+            return addresses;
+        } catch (Exception e) {
+            LOG.debugv("Could not inspect current Docker container {0} for its addresses: {1}", containerId,
+                    e.getMessage());
+            return Map.of();
+        }
+    }
+
+    /** Runs {@code listener} each time {@link #membershipChanged} reports that Floci joined or left a network. */
+    public void onMembershipChange(Runnable listener) {
+        membershipListeners.add(listener);
+    }
+
+    public void removeMembershipListener(Runnable listener) {
+        membershipListeners.remove(listener);
+    }
+
+    /** Called by whatever connects Floci's own container to a Docker network or disconnects it from one. */
+    public void membershipChanged() {
+        for (Runnable listener : membershipListeners) {
+            try {
+                listener.run();
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "A listener for Floci''s network membership failed: {0}", e.getMessage());
+            }
         }
     }
 
@@ -212,7 +274,10 @@ public class CurrentContainerNetworkResolver {
                 return Optional.empty();
             }
 
-            Optional<CurrentContainerNetwork> selected = selectNetwork(networks);
+            String creationNetwork = inspect.getHostConfig() == null
+                    ? null : inspect.getHostConfig().getNetworkMode();
+            Optional<CurrentContainerNetwork> selected = selectNetwork(
+                    networks, "default".equals(creationNetwork) ? "bridge" : creationNetwork);
             selected.ifPresent(network -> LOG.infov(
                     "Detected current Docker network for spawned containers: {0} ({1})",
                     network.name(), network.ipAddress()));
@@ -221,6 +286,14 @@ public class CurrentContainerNetworkResolver {
             LOG.debugv("Could not inspect current Docker container {0}: {1}", containerId, e.getMessage());
             return Optional.empty();
         }
+    }
+
+    private Optional<CurrentContainerNetwork> selectNetwork(Map<String, ContainerNetwork> networks,
+                                                            String creationNetwork) {
+        if (configuredNetwork != null) {
+            return namedNetwork(networks, configuredNetwork);
+        }
+        return namedNetwork(networks, creationNetwork).or(() -> selectNetwork(networks));
     }
 
     // Docker lists a container's networks by name. One Floci made and joined, an EC2 VPC's or an EMR cluster's, is not
@@ -244,6 +317,17 @@ public class CurrentContainerNetworkResolver {
                         .filter(entry -> eligible.test(entry.getKey()))
                         .findFirst())
                 .map(entry -> new CurrentContainerNetwork(entry.getKey(), entry.getValue().getIpAddress()));
+    }
+
+    private Optional<CurrentContainerNetwork> namedNetwork(Map<String, ContainerNetwork> networks, String selection) {
+        if (selection == null) {
+            return Optional.empty();
+        }
+        return networks.entrySet().stream()
+                .filter(entry -> isUsable(entry.getValue()))
+                .filter(entry -> selection.equals(entry.getKey()) || selection.equals(entry.getValue().getNetworkID()))
+                .map(entry -> new CurrentContainerNetwork(entry.getKey(), entry.getValue().getIpAddress()))
+                .findFirst();
     }
 
     private boolean isUsable(ContainerNetwork network) {

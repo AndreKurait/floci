@@ -1,12 +1,7 @@
 package io.floci.aws.core.storage;
 
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.FileSystemAssumptions;
-import io.floci.core.storage.StorageException;
-import io.floci.core.storage.WalDialect;
-import io.floci.core.storage.WalFormat;
-import io.floci.core.storage.WalFormatException;
-import io.floci.core.storage.WalStorage;
+import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,7 +35,7 @@ class WalStorageTest {
     void setUp() {
         Path snapshotPath = tempDir.resolve("snapshot.json");
         Path walPath = tempDir.resolve("data.wal");
-        storage = new WalStorage<>(snapshotPath, walPath, new TypeReference<>() {}, 60000, WalDialect.AWS_CBOR);
+        storage = new WalStorage<>(snapshotPath, walPath, new TypeReference<>() {}, 60000);
         storage.load();
     }
 
@@ -101,7 +96,7 @@ class WalStorageTest {
         Path walPath = tempDir.resolve("persist-data.wal");
 
         WalStorage<String, String> store1 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 60000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 60000);
         store1.load();
         store1.put("key1", "value1");
         store1.put("key2", "value2");
@@ -109,7 +104,7 @@ class WalStorageTest {
         store1.shutdown();
 
         WalStorage<String, String> store2 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 60000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 60000);
         store2.load();
         assertEquals("value1", store2.get("key1").orElseThrow());
         assertEquals("value2", store2.get("key2").orElseThrow());
@@ -122,7 +117,7 @@ class WalStorageTest {
         Path walPath = tempDir.resolve("replay-data.wal");
 
         WalStorage<String, String> store1 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         store1.load();
         store1.put("key1", "value1");
         store1.put("key2", "value2");
@@ -130,7 +125,7 @@ class WalStorageTest {
 
         // Load a second instance from the same WAL (before compaction)
         WalStorage<String, String> store2 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         store2.load();
         assertTrue(store2.get("key1").isEmpty());
         assertEquals("value2", store2.get("key2").orElseThrow());
@@ -145,18 +140,16 @@ class WalStorageTest {
         Path snapshotPath = tempDir.resolve("binary-check-snapshot.json");
 
         WalStorage<String, String> store = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         store.load();
         store.put("k", "v");
         store.delete("d");
 
         // Read raw binary WAL and verify structure (CBOR-encoded payloads)
-        ObjectMapper cborMapper = JacksonConfig.cborMapper();
+        ObjectMapper cborMapper = StorageJson.cborMapper();
         try (DataInputStream in = new DataInputStream(Files.newInputStream(walPath))) {
-            // floci-core's version 1 header, then the records
-            assertArrayEquals(WalFormat.header(), in.readNBytes(WalFormat.HEADER_LENGTH));
             // First entry: PUT
-            assertEquals(WalFormat.OP_PUT, in.readByte());
+            assertEquals(WalStorage.OP_PUT, in.readByte());
             int keyLen = in.readInt();
             assertTrue(keyLen > 0);
             byte[] keyBytes = in.readNBytes(keyLen);
@@ -170,7 +163,7 @@ class WalStorageTest {
             assertEquals("v", cborMapper.readValue(valueBytes, String.class));
 
             // Second entry: DELETE
-            assertEquals(WalFormat.OP_DELETE, in.readByte());
+            assertEquals(WalStorage.OP_DELETE, in.readByte());
             int delKeyLen = in.readInt();
             byte[] delKeyBytes = in.readNBytes(delKeyLen);
             assertEquals((byte) 0x61, delKeyBytes[0], "CBOR string type byte expected");
@@ -189,7 +182,7 @@ class WalStorageTest {
         Path snapshotPath = tempDir.resolve("truncated-snapshot.json");
 
         WalStorage<String, String> store1 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         store1.load();
         store1.put("good", "data");
         store1.put("another", "entry");
@@ -202,7 +195,7 @@ class WalStorageTest {
 
         // Load a new instance — should recover the first complete entry
         WalStorage<String, String> store2 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         store2.load();
         assertEquals("data", store2.get("good").orElseThrow());
         // The truncated second entry may or may not be recovered depending on where truncation hit
@@ -217,13 +210,13 @@ class WalStorageTest {
         Path walPath = tempDir.resolve("batch-data.wal");
 
         WalStorage<String, String> store1 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         store1.load();
         store1.put("key1", "old");
         store1.putAll(Map.of("key1", "new", "key2", "value2", "key3", "value3"));
 
         WalStorage<String, String> store2 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         store2.load();
         assertEquals("new", store2.get("key1").orElseThrow());
         assertEquals("value2", store2.get("key2").orElseThrow());
@@ -250,7 +243,7 @@ class WalStorageTest {
         Path walPath = tempDir.resolve("idle-data.wal");
 
         WalStorage<String, String> store = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         store.load();
         store.put("key1", "value1");
         store.flush();
@@ -278,18 +271,17 @@ class WalStorageTest {
         Path walPath = tempDir.resolve("replayed-data.wal");
 
         WalStorage<String, String> store1 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         store1.load();
         store1.put("key1", "value1");
 
         WalStorage<String, String> store2 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         store2.load();
         store2.flush();
 
         assertTrue(Files.readString(snapshotPath).contains("key1"));
-        // A compacted log holds only floci-core's version 1 header.
-        assertEquals(WalFormat.HEADER_LENGTH, Files.size(walPath));
+        assertEquals(0L, Files.size(walPath));
 
         store1.shutdown();
         store2.shutdown();
@@ -301,7 +293,7 @@ class WalStorageTest {
         Path snapshotPath = tempDir.resolve("torn-snapshot.json");
 
         WalStorage<String, String> store1 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         store1.load();
         store1.put("good", "data");
         store1.put("another", "entry");
@@ -311,12 +303,12 @@ class WalStorageTest {
 
         // A restart after the crash keeps running and appends behind the torn record.
         WalStorage<String, String> store2 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         store2.load();
         store2.put("later", "write");
 
         WalStorage<String, String> store3 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         store3.load();
         assertEquals("data", store3.get("good").orElseThrow());
         assertEquals("write", store3.get("later").orElseThrow());
@@ -327,31 +319,22 @@ class WalStorageTest {
     }
 
     @Test
-    void aNegativeRecordLengthFailsLoadAndLeavesTheLogAlone() throws IOException {
+    void aNegativeRecordLengthStopsReplayInsteadOfFailingLoad() throws IOException {
         Path walPath = tempDir.resolve("negative.wal");
         Path snapshotPath = tempDir.resolve("negative-snapshot.json");
         try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(walPath))) {
             writePutRecord(out, "good", "data");
-            out.writeByte(WalFormat.OP_PUT);
+            out.writeByte(WalStorage.OP_PUT);
             out.writeInt(Integer.MIN_VALUE);
         }
-        byte[] before = Files.readAllBytes(walPath);
-        // The corrupt record starts after the good one: its op byte and length are the last five bytes.
-        long corruptOffset = before.length - 5;
 
         WalStorage<String, String> store = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
-        try {
-            WalFormatException failure = assertThrows(WalFormatException.class, store::load);
-            assertTrue(failure.getMessage().contains(walPath.toString()), failure.getMessage());
-            assertTrue(failure.getMessage().contains("offset " + corruptOffset), failure.getMessage());
-            assertArrayEquals(before, Files.readAllBytes(walPath));
-            // No writer was opened, so the store refuses writes until its log can be loaded.
-            assertThrows(StorageException.class, () -> store.put("later", "value"));
-            assertArrayEquals(before, Files.readAllBytes(walPath));
-        } finally {
-            store.shutdown();
-        }
+                new TypeReference<Map<String, String>>() {}, 600000);
+        assertDoesNotThrow(store::load);
+        assertEquals("data", store.get("good").orElseThrow());
+        assertEquals(1, store.keys().size());
+
+        store.shutdown();
     }
 
     @Test
@@ -360,20 +343,20 @@ class WalStorageTest {
         Path snapshotPath = tempDir.resolve("oversized-snapshot.json");
         try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(walPath))) {
             writePutRecord(out, "good", "data");
-            out.writeByte(WalFormat.OP_PUT);
+            out.writeByte(WalStorage.OP_PUT);
             out.writeInt(Integer.MAX_VALUE);
             out.write(new byte[] {0x61, 0x78});
         }
 
         WalStorage<String, String> store1 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         assertDoesNotThrow(store1::load);
         assertEquals("data", store1.get("good").orElseThrow());
         assertEquals(1, store1.keys().size());
         store1.put("later", "write");
 
         WalStorage<String, String> store2 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         store2.load();
         assertEquals("data", store2.get("good").orElseThrow());
         assertEquals("write", store2.get("later").orElseThrow());
@@ -391,7 +374,7 @@ class WalStorageTest {
         Files.writeString(snapshotPath, unreadableContents);
 
         WalStorage<String, String> store = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         try {
             store.load();
 
@@ -414,7 +397,7 @@ class WalStorageTest {
         Set<PosixFilePermission> original = Files.getPosixFilePermissions(walDirectory);
 
         WalStorage<String, String> store1 = new WalStorage<>(snapshotPath, walPath,
-                new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+                new TypeReference<Map<String, String>>() {}, 600000);
         store1.load();
         WalStorage<String, String> store2 = null;
         try {
@@ -427,7 +410,7 @@ class WalStorageTest {
             assertTrue(Files.exists(walPath), "the WAL could not be deleted");
             store1.put("later", "write");
 
-            store2 = new WalStorage<>(snapshotPath, walPath, new TypeReference<Map<String, String>>() {}, 600000, WalDialect.AWS_CBOR);
+            store2 = new WalStorage<>(snapshotPath, walPath, new TypeReference<Map<String, String>>() {}, 600000);
             store2.load();
             assertEquals("value1", store2.get("key1").orElseThrow());
             assertEquals("write", store2.get("later").orElseThrow());
@@ -442,10 +425,10 @@ class WalStorageTest {
 
     /** Writes one PUT record in the documented WAL layout, independent of the store's writer. */
     private static void writePutRecord(DataOutputStream out, String key, String value) throws IOException {
-        ObjectMapper cbor = JacksonConfig.cborMapper();
+        ObjectMapper cbor = StorageJson.cborMapper();
         byte[] keyBytes = cbor.writeValueAsBytes(key);
         byte[] valueBytes = cbor.writeValueAsBytes(value);
-        out.writeByte(WalFormat.OP_PUT);
+        out.writeByte(WalStorage.OP_PUT);
         out.writeInt(keyBytes.length);
         out.write(keyBytes);
         out.writeInt(valueBytes.length);

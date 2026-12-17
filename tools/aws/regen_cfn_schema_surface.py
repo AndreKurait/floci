@@ -45,7 +45,7 @@ ARCHIVE_URL = "https://schema.cloudformation.us-east-1.amazonaws.com/Cloudformat
 FETCH_TIMEOUT_SECONDS = 60
 # Inventory types that have no schema in the archive; the same set as TYPES_WITHOUT_SCHEMA in
 # CfnSchemaCoverageTest. Any other type without a schema fails the run by name.
-SCHEMALESS = frozenset({"AWS::CDK::Metadata", "Custom::DynamoDBReplica"})
+SCHEMALESS = frozenset({"Custom::DynamoDBReplica"})
 
 
 def file_name(resource_type: str) -> str:

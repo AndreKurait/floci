@@ -9,8 +9,7 @@ regen_cfn_property_types.py:
   - flags --source-dir DIR (saved aws-<service>-<type>.json files), --output FILE, --verify;
   - module attribute INVENTORY: the tab-separated inventory file (type in column 1), patched here;
   - module attribute SCHEMALESS: the reasoned list of inventory types with no registry schema
-    (a set or a type-to-reason dict; patched here with a dict), today AWS::CDK::Metadata and
-    Custom::DynamoDBReplica;
+    (a set or a type-to-reason dict; patched here with a dict), today Custom::DynamoDBReplica;
   - the output is a plain JSON object, type name to list of paths, no metadata key (the Java
     loader reads it as Map<String, Set<String>>).
 """
