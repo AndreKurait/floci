@@ -119,7 +119,7 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         // group does not already carry, and revoke a rule this resource authorized on a prior run
         // that the template no longer declares. Ownership is scoped by the keys recorded in the
         // internal attributes, so a rule owned by a standalone resource is never revoked here.
-        UnaryOperator<String> peerGroupId = peerGroupIdResolver(region, sg.getVpcId());
+        UnaryOperator<String> peerGroupId = peerGroupIdResolver(region);
         RulePlan ingress = planRules(props, "SecurityGroupIngress", sg.getIpPermissions(), engine, peerGroupId,
                 r.getAttributes().get(INGRESS_RULES_ATTR));
         RulePlan egress = planRules(props, "SecurityGroupEgress", sg.getIpPermissionsEgress(), engine, peerGroupId,
@@ -290,7 +290,7 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         String groupId = JsonNodes.asText(prior.path("groupId"));
         SecurityGroup current = ec2Service.describeSecurityGroups(region, List.of(groupId), List.of(), Map.of())
                 .getFirst();
-        UnaryOperator<String> peerGroupId = peerGroupIdResolver(region, current.getVpcId());
+        UnaryOperator<String> peerGroupId = peerGroupIdResolver(region);
         JsonNode ingress = prior.path("ingress");
         for (IpPermission perm : permissions(ingress.path("authorized"))) {
             ec2Service.revokeSecurityGroupIngress(region, groupId, List.of(perm));
@@ -388,18 +388,12 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Resolves a peer group's name to its id, the same lookup {@code Ec2Service} performs when it
-     * stores an authorized rule. Group names are unique per VPC rather than per region, so the
-     * search is confined to the group being authorized. A name matching nothing there stays a
-     * name, which is also what the service does.
+     * stores an authorized rule: in the Region's default VPC, whichever VPC the authorized group is
+     * in, as AWS does ("For security groups in a nondefault VPC, you must specify the group ID").
+     * A name matching nothing there stays a name, which authorize then refuses.
      */
-    private UnaryOperator<String> peerGroupIdResolver(String region, String vpcId) {
-        return groupName -> ec2Service.describeSecurityGroups(region, List.of(), List.of(groupName), Map.of())
-                .stream()
-                .filter(peer -> Objects.equals(vpcId, peer.getVpcId()))
-                .map(SecurityGroup::getGroupId)
-                .filter(Objects::nonNull)
-                .findFirst()
-                .orElse(groupName);
+    private UnaryOperator<String> peerGroupIdResolver(String region) {
+        return groupName -> ec2Service.defaultVpcGroupIdByName(region, groupName).orElse(groupName);
     }
 
     /**
