@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.restassured.parsing.Parser;
 import io.restassured.response.Response;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -14,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 final class CloudWatchTestRequests {
 
@@ -36,11 +38,21 @@ final class CloudWatchTestRequests {
             return given().port(endpoint.getPort()).header("Authorization", scope)
                     .contentType("application/x-amz-json-1.0")
                     .header("X-Amz-Target", "GraniteServiceVersion20100801." + operation)
-                    .body(MAPPER.writeValueAsString(body)).post("/");
+                    .body(MAPPER.writeValueAsBytes(body))
+                    .expect().parser("application/x-amz-json-1.0", Parser.JSON).when().post("/");
         }
         return given().port(endpoint.getPort()).header("Authorization", scope)
                 .contentType("application/x-www-form-urlencoded")
                 .formParams(queryParameters(operation, body)).post("/");
+    }
+
+    /** A ValidationError with {@code message} as either protocol carries it: the code in a header for JSON. */
+    static void assertValidationError(Response refused, boolean json, String message) {
+        refused.then().statusCode(400);
+        assertEquals("ValidationError", json ? refused.header("x-amzn-query-error").split(";")[0]
+                : refused.xmlPath().getString("ErrorResponse.Error.Code"));
+        assertEquals(message, json ? refused.jsonPath().getString("message")
+                : refused.xmlPath().getString("ErrorResponse.Error.Message"));
     }
 
     static MultivaluedMap<String, String> toQuery(JsonNode value) {

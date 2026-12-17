@@ -4,7 +4,9 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.RegionScopedStorage;
+import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationSession;
+import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
@@ -14,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -31,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class AppConfigDataServiceTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -59,13 +63,18 @@ class AppConfigDataServiceTest {
         CountDownLatch firstReadToken = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
         AtomicBoolean first = new AtomicBoolean(true);
+        // A poll reads the IDs its session stored as IDs: the application, then the environment, which the first
+        // poll holds here while the second comes in.
+        when(appConfig.findApplication("app")).thenReturn(Optional.of(new Application()));
+        Environment environment = new Environment();
+        environment.setApplicationId("app");
         doAnswer(invocation -> {
             if (first.compareAndSet(true, false)) {
                 firstReadToken.countDown();
                 assertTrue(releaseFirst.await(5, TimeUnit.SECONDS));
             }
-            return null;
-        }).when(appConfig).requireEnvironment("app", "env");
+            return Optional.of(environment);
+        }).when(appConfig).findEnvironment("env");
 
         ExecutorService pool = Executors.newFixedThreadPool(3);
         try {
