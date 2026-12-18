@@ -8,6 +8,7 @@ import io.floci.aws.services.stepfunctions.model.RoutingConfiguration;
 import io.floci.aws.services.stepfunctions.model.StateMachineAlias;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -25,10 +26,12 @@ import java.util.Set;
  * {@code RoutingConfiguration}, with which it is mutually exclusive: the alias points at its
  * {@code StateMachineVersionArn} with all traffic at once. That is exact for {@code ALL_AT_ONCE}; for {@code LINEAR}
  * and {@code CANARY} it is the end state only, without the increments over {@code Interval} minutes, and
- * {@code Alarms} are never evaluated. See {@link #deploymentPreferenceRouting}.
+ * {@code Alarms} are never evaluated, which a warning in the log says when the type is not
+ * {@code ALL_AT_ONCE}. See {@link #deploymentPreferenceRouting}.
  */
 @ApplicationScoped
 public class StepFunctionsAliasCfnProvisioner implements CfnResourceProvisioner {
+    private static final Logger LOG = Logger.getLogger(StepFunctionsAliasCfnProvisioner.class);
     private static final String TYPE = "AWS::StepFunctions::StateMachineAlias";
     static final String SNAPSHOT_ATTR = "__FlociStepFunctionsAliasUpdateSnapshot";
     private static final int NAME_MAX_LENGTH = 80;
@@ -146,9 +149,14 @@ public class StepFunctionsAliasCfnProvisioner implements CfnResourceProvisioner 
             throw new AwsException("ValidationError",
                     TYPE + " DeploymentPreference Type must be LINEAR, ALL_AT_ONCE or CANARY", 400);
         }
+        // The registry schema requires only StateMachineVersionArn and Type, so Percentage and Interval are checked
+        // against their documented ranges when given and not required.
+        checkRange(resolved, "Percentage", 1, 99);
+        checkRange(resolved, "Interval", 1, 2100);
         if (!"ALL_AT_ONCE".equals(type)) {
-            requireInRange(resolved, "Percentage", 1, 99);
-            requireInRange(resolved, "Interval", 1, 2100);
+            LOG.warnv("StateMachineAlias DeploymentPreference {0} points {1} at its version with all traffic at once: the "
+                    + "{2} minute shift was not emulated and Alarms were not evaluated", type, version,
+                    resolved.path("Interval").asString("?"));
         }
         return List.of(new RoutingConfiguration(version, 100));
     }
@@ -158,11 +166,14 @@ public class StepFunctionsAliasCfnProvisioner implements CfnResourceProvisioner 
         return value == null || value.isNull() ? null : value.asString();
     }
 
-    private static void requireInRange(JsonNode node, String member, int min, int max) {
+    private static void checkRange(JsonNode node, String member, int min, int max) {
         JsonNode value = node == null ? null : node.get(member);
+        if (value == null || value.isNull()) {
+            return;
+        }
         int number;
         try {
-            number = value == null || value.isNull() ? Integer.MIN_VALUE : Integer.parseInt(value.asString().trim());
+            number = Integer.parseInt(value.asString().trim());
         } catch (NumberFormatException invalid) {
             number = Integer.MIN_VALUE;
         }

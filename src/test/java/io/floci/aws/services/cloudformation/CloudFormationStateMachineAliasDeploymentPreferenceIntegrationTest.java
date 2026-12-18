@@ -36,6 +36,10 @@ class CloudFormationStateMachineAliasDeploymentPreferenceIntegrationTest {
     }
 
     private static String template(String aliasProperties) {
+        return template(aliasProperties, "");
+    }
+
+    private static String template(String aliasProperties, String extraResources) {
         return """
                 {
                   "Resources":{
@@ -51,7 +55,7 @@ class CloudFormationStateMachineAliasDeploymentPreferenceIntegrationTest {
                     "VersionB":{"Type":"AWS::StepFunctions::StateMachineVersion","DependsOn":"VersionA","Properties":{
                       "StateMachineArn":{"Ref":"Machine"},"StateMachineRevisionId":"INITIAL","Description":"b"}},
                     "Alias":{"Type":"AWS::StepFunctions::StateMachineAlias","DependsOn":"VersionB","Properties":{
-                      "Name":"live",%s}}
+                      "Name":"live",%s}}%s
                   },
                   "Outputs":{
                     "VersionA":{"Value":{"Ref":"VersionA"}},
@@ -59,7 +63,7 @@ class CloudFormationStateMachineAliasDeploymentPreferenceIntegrationTest {
                     "Alias":{"Value":{"Ref":"Alias"}}
                   }
                 }
-                """.formatted(aliasProperties);
+                """.formatted(aliasProperties, extraResources);
     }
 
     private static Map<String, String> outputs(Stack stack) {
@@ -113,13 +117,59 @@ class CloudFormationStateMachineAliasDeploymentPreferenceIntegrationTest {
                 assertRoutedTo(sfn, alias, out.get("VersionA"));
 
                 for (String type : new String[] {"ALL_AT_ONCE", "LINEAR", "CANARY"}) {
-                    String target = "ALL_AT_ONCE".equals(type) ? "VersionB" : "VersionA";
+                    // Each type moves the alias to the other version than the one before it, so every one is shown to shift.
+                    String target = "LINEAR".equals(type) ? "VersionA" : "VersionB";
                     Stack updated = CfnStackWaits.updateStack(cfn, stack,
                             template("\"Description\":\"" + type + "\",\"DeploymentPreference\":"
                                     + preference(type, target)), "UPDATE_COMPLETE");
                     assertEquals(alias, outputs(updated).get("Alias"), "the alias is updated in place");
                     assertRoutedTo(sfn, alias, out.get(target));
                 }
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
+    }
+
+    @Test
+    void aShiftingPreferenceWithoutPercentageOrIntervalIsAccepted() {
+        String stack = "cfn-alias-bare-" + UUID.randomUUID();
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_WEST_2);
+             SfnClient sfn = AwsTestClients.create(SfnClient.builder(), ACCOUNT, Region.US_WEST_2)) {
+            try {
+                Stack created = CfnStackWaits.createStack(cfn, stack, template(
+                        "\"DeploymentPreference\":{\"StateMachineVersionArn\":{\"Ref\":\"VersionA\"},"
+                                + "\"Type\":\"LINEAR\"}"), "CREATE_COMPLETE");
+                Map<String, String> out = outputs(created);
+                assertRoutedTo(sfn, out.get("Alias"), out.get("VersionA"));
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
+    }
+
+    @Test
+    void aFailedUpdateWithAPreferenceRollsBackToThePriorRouting() {
+        String stack = "cfn-alias-rollback-" + UUID.randomUUID();
+        // A role under the reserved service-linked path is refused, which fails the update after the alias moved.
+        String failing = ",\"Reserved\":{\"Type\":\"AWS::IAM::Role\",\"Properties\":{\"Path\":\"/aws-service-role/x.example/\","
+                + "\"AssumeRolePolicyDocument\":{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"sts:AssumeRole\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}]}}}";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_WEST_2);
+             SfnClient sfn = AwsTestClients.create(SfnClient.builder(), ACCOUNT, Region.US_WEST_2)) {
+            try {
+                Stack created = CfnStackWaits.createStack(cfn, stack,
+                        template("\"Description\":\"before\",\"DeploymentPreference\":"
+                                + preference("ALL_AT_ONCE", "VersionA")), "CREATE_COMPLETE");
+                Map<String, String> out = outputs(created);
+                String alias = out.get("Alias");
+
+                CfnStackWaits.updateStack(cfn, stack,
+                        template("\"Description\":\"after\",\"DeploymentPreference\":"
+                                + preference("CANARY", "VersionB"), failing), "UPDATE_ROLLBACK_COMPLETE");
+                assertRoutedTo(sfn, alias, out.get("VersionA"));
+                assertEquals("before", sfn.describeStateMachineAlias(request -> request.stateMachineAliasArn(alias))
+                        .description());
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
             }
@@ -147,8 +197,8 @@ class CloudFormationStateMachineAliasDeploymentPreferenceIntegrationTest {
         broken.put("{\"Type\":\"ALL_AT_ONCE\"}", "requires StateMachineVersionArn");
         broken.put("{\"StateMachineVersionArn\":{\"Ref\":\"VersionA\"},\"Type\":\"WOBBLY\"}",
                 "Type must be LINEAR, ALL_AT_ONCE or CANARY");
-        broken.put("{\"StateMachineVersionArn\":{\"Ref\":\"VersionA\"},\"Type\":\"LINEAR\",\"Percentage\":20}",
-                "Interval must be an integer from 1 to 2100");
+        broken.put("{\"StateMachineVersionArn\":{\"Ref\":\"VersionA\"},\"Type\":\"LINEAR\","
+                + "\"Percentage\":20,\"Interval\":2101}", "Interval must be an integer from 1 to 2100");
         broken.put("{\"StateMachineVersionArn\":{\"Ref\":\"VersionA\"},\"Type\":\"CANARY\","
                 + "\"Percentage\":100,\"Interval\":5}", "Percentage must be an integer from 1 to 99");
         for (Map.Entry<String, String> entry : broken.entrySet()) {
