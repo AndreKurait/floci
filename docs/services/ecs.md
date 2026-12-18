@@ -68,7 +68,9 @@ instances and stop the tasks first, as on AWS.
 A task definition round-trips whole. Members Floci acts on are modelled
 (`ephemeralStorage`, `pidMode`, `ipcMode`, `runtimePlatform`, and at container level `dependsOn`,
 `startTimeout`, `stopTimeout`, `user`, `workingDirectory`, `readonlyRootFilesystem`,
-`environmentFiles`, `dockerLabels`, `repositoryCredentials` and the rest); everything else,
+`environmentFiles`, `dockerLabels`, `repositoryCredentials` and the rest); a container's
+`ulimits` are applied as Docker ulimits (`-1` is unlimited, and limits it does not name keep the
+daemon's defaults) and also returned as registered; everything else,
 such as `proxyConfiguration`, `resourceRequirements`,
 `systemControls` and placement constraints, is kept verbatim and returned as registered. A client
 that reads back what it wrote (Terraform, or a deploy tool verifying its own
@@ -407,8 +409,8 @@ and reports it as an `attachments` entry with its `networkInterfaceId`, `private
 does not exist fails the request rather than being ignored. While the task runs, `ec2
 DescribeNetworkInterfaces` reports that ENI as `in-use` and refuses to delete it, so it never
 answers a search for a free interface; it carries no EC2 attachment, every member of one naming an
-instance that a task does not have. The ECS attachment is reported as `DELETED` once the task
-stops, and the ENI is released. Security-group enforcement
+instance that a task does not have. Once the task stops, the ENI is released and the ECS
+attachment is reported as `DELETED`. Security-group enforcement
 (`FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED`) adds packet filtering on top of the ENI; it is
 not needed for the ENI itself.
 
@@ -476,6 +478,14 @@ The `{id}` is minted per container at launch, as the ECS agent mints it. The tas
 timestamps, `AvailabilityZone`, `LaunchType`, `ServiceName` for a service's task, `VPCID` for an
 EC2 task, and, for Fargate, `ClockDrift` and `EphemeralStorageMetrics`. Floci has no clock drift to
 report and does not meter the disk, so those two report a synchronized clock and zero usage.
+
+Every task container carries the Docker labels the ECS agent sets: `com.amazonaws.ecs.task-arn`,
+`com.amazonaws.ecs.container-name`, `com.amazonaws.ecs.task-definition-family`,
+`com.amazonaws.ecs.task-definition-version` (the revision) and `com.amazonaws.ecs.cluster`, so
+`docker ps --filter label=com.amazonaws.ecs.task-arn=<task ARN>` finds a task's containers as on an
+ECS host. As on ECS they override the same keys in the definition's `dockerLabels`; Floci's own
+`io.floci.*` labels still win. The cluster label is the cluster ARN (the agent writes its configured
+`ECS_CLUSTER`, a name or an ARN). A container's metadata reports the same labels under `Labels`.
 
 An `awsvpc` container's `Networks` object describes the task ENI and the subnet it sits in:
 `NetworkMode`, `IPv4Addresses`, `AttachmentIndex`, `MACAddress`, `PrivateDNSName`,
@@ -853,6 +863,10 @@ Known differences from AWS:
 
 #### Restarts
 
+Before shared container teardown, Floci pauses ECS reconciliation and waits for its current
+pass to finish. Replacement tasks cannot start while another service retires their credentials
+or networking. A state reset starts a fresh reconciler after the old tasks have been drained.
+
 Task state is memory-only, so a restarted Floci knows no task and the service scheduler starts
 new ones to reach each service's desired count. Floci therefore clears what the previous run's
 tasks left behind before it starts their replacements, so a service is never served by a task
@@ -969,6 +983,12 @@ agent registers with, so it names the EC2 instance the agent runs on, as on AWS.
 without a document gets a generated `i-floci-...` id; one whose document is not JSON or names no
 `instanceId` fails with `InvalidParameterException`. Floci does not check
 `instanceIdentityDocumentSignature`.
+
+The emulator-specific `floci.iam-instance-profile` registration attribute names the
+EC2 instance profile used by the container instance's IMDS. It must be an IAM
+instance-profile ARN in the registering account and the request region's partition,
+with an empty ARN region. Registration validates that identity; IMDS checks that
+the profile exists in IAM when serving credentials.
 
 `DeregisterContainerInstance` leaves the instance in the cluster as `INACTIVE` rather than
 dropping it, so a later `DescribeContainerInstances` still answers for it, as on AWS. A cluster's
@@ -1131,6 +1151,11 @@ resource type in the Service Authorization Reference (`ListClusters`, `ListServi
 
 Every `awsvpc` task receives an ENI in its subnet. With `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true`, a Docker-backed task's containers additionally share one protected network namespace built around that ENI, and packets are filtered against its security groups. Without enforcement, `FLOCI_SERVICES_ECS_SHARED_TASK_NETWORK=true` gives them one namespace with no filtering; see [Same-task localhost for awsvpc tasks](#same-task-localhost-for-awsvpc-tasks). A task without explicit security groups uses its subnet VPC's default group. Containers in the same task can communicate over localhost. Bridge and host task networking do not attach task-level `awsvpc` security groups. Mock mode reports control-plane state, including the ENI, and does not enforce packet filtering.
 
+With native VPC networking enabled, Floci attaches that protected namespace to the
+task ENI's subnet and private address before registering its security-group policy.
+A failed attachment stops the task before any workload container starts. This lets
+VPC peers reach the task at the private address reported by `DescribeTasks`.
+
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_ECS_ENABLED` | `true` | Enable or disable the ECS service |
@@ -1148,6 +1173,27 @@ Every `awsvpc` task receives an ENI in its subnet. With `FLOCI_NETWORK_SECURITY_
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS` | `21600` | Lifetime of the vended credentials |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PORT` | `51679` | Floci-side port serving the credentials endpoint |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PROXY_IMAGE` | `floci/network-helper:local` | Image for the per-network credentials proxy |
+| `FLOCI_SERVICES_ECS_EXTRA_HOSTS` | *(unset)* | Comma-separated `hostname:ip` entries added to every task container's `/etc/hosts` (the ip may be `host-gateway`); see [Hosts entries](#hosts-entries) |
+
+### Hosts entries
+
+As the ECS agent does, Floci adds `/etc/hosts` entries to a task container only from the
+`extraHosts` its container definition declares, in declared order. Each `HostEntry` needs a
+`hostname` and an `ipAddress`; the `ipAddress` may be Docker's `host-gateway`. As on ECS, an
+`awsvpc` task does not take `extraHosts`. `FLOCI_SERVICES_ECS_EXTRA_HOSTS` adds operator entries to
+every task container after the declared ones; with security-group enforcement an `awsvpc` task's
+containers share one network namespace, and these entries (and `--add-host` entries in
+`FLOCI_SERVICES_ECS_DOCKER_FLAGS`) go on that namespace. A definition that maps
+`host.docker.internal` itself keeps its own mapping.
+
+Floci does not add `host.docker.internal` to task containers. When Floci runs directly on a Linux
+host with Docker Engine, tasks are handed the default bridge network's gateway address in
+`AWS_ENDPOINT_URL`, `FLOCI_ENDPOINT`, `FLOCI_HOSTNAME`, the task metadata URI and the Firelens
+endpoint instead of the `host.docker.internal` name. Docker Desktop and Podman resolve that name
+themselves, so it is kept there. If Docker does not say what the gateway is, Floci keeps the
+`host.docker.internal:host-gateway` entry rather than guess. Task code that used
+`host.docker.internal` to reach other services on the host can restore the entry with
+`FLOCI_SERVICES_ECS_EXTRA_HOSTS=host.docker.internal:host-gateway`.
 
 ### Image pulls
 
@@ -1202,7 +1248,8 @@ A task under security-group enforcement gets its credentials the same way. Its c
 helper's protected namespace, so the helper takes the one link-local address for the whole task, and
 the helper's ruleset always lets TCP to `169.254.170.2:80` through. AWS security groups do not
 filter traffic to the ECS task metadata endpoints either. The exception covers that one listener
-and nothing else on the network.
+and nothing else on the network. With VPC routing on, the helper's route rules let the same
+listener through, since AWS route tables never carry it either.
 
 ```bash
 docker network create floci-net
@@ -1547,3 +1594,7 @@ RunTaskResponse response = ecs.runTask(r -> r
 
 String taskArn = response.tasks().get(0).taskArn();
 ```
+
+## Cleanup after partial teardown
+
+With security-group enforcement, a stopped task's attachment becomes `DELETED` only after its captured ENI cleanup completes. A failed protected-helper removal retains the task's original cleanup, so a later release of the task, or the background retry of the helper removal, finishes the ENI release in the task's own account and region. Until then the ENI stays reserved for that task, and a state reset is refused. This progress is local to the running process.
