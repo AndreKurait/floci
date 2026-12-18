@@ -101,13 +101,13 @@ final class DynamoDbResourcePolicies {
             throw DynamoDbTableNames.notResourceOwner();
         }
         String resource = parsed.resource();
-        if (!resource.startsWith("table/")) {
+        if (!resource.startsWith(DynamoDbResourceType.TABLE.prefix())) {
             throw DynamoDbService.invalidParameter("Provided Arn is not a DynamoDB resource arn: " + arn);
         }
-        String[] parts = resource.substring("table/".length()).split("/", -1);
+        String[] parts = resource.substring(DynamoDbResourceType.TABLE.prefix().length()).split("/", -1);
         boolean table = parts.length == 1 && !parts[0].isEmpty();
-        boolean index = parts.length == 3 && "index".equals(parts[1]) && !parts[2].isEmpty();
-        boolean stream = parts.length == 3 && "stream".equals(parts[1]) && !parts[2].isEmpty();
+        boolean index = parts.length == 3 && DynamoDbResourceType.INDEX.segment().equals(parts[1]) && !parts[2].isEmpty();
+        boolean stream = parts.length == 3 && DynamoDbResourceType.STREAM.segment().equals(parts[1]) && !parts[2].isEmpty();
         if (index) {
             throw DynamoDbService.invalidParameter("Invalid resource arn provided, only table or stream is accepted. "
                     + "Provided resource arn: " + arn);

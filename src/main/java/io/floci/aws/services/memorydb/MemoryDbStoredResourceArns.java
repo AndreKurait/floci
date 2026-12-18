@@ -5,22 +5,25 @@ import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 /**
- * What IAM asks MemoryDB of the resources a request names: the tags it keeps on a cluster, a user or an ACL, which the
+ * What IAM asks MemoryDB of the resources a request names: the tags it keeps on a cluster, user, ACL or parameter group, which the
  * request-resources table's resource-tag keys for those types take as their values ({@code aws:ResourceTag/<key>}).
  */
 @ApplicationScoped
 public class MemoryDbStoredResourceArns implements StoredResourceArns {
 
     private final MemoryDbService memoryDb;
+    private final MemoryDbParameterGroupService parameterGroups;
 
     @Inject
-    public MemoryDbStoredResourceArns(MemoryDbService memoryDb) {
+    public MemoryDbStoredResourceArns(MemoryDbService memoryDb, MemoryDbParameterGroupService parameterGroups) {
         this.memoryDb = memoryDb;
+        this.parameterGroups = parameterGroups;
     }
 
     @Override
@@ -45,6 +48,8 @@ public class MemoryDbStoredResourceArns implements StoredResourceArns {
         if (!AwsArnUtils.isArnFor(arn, "memorydb")) {
             return Map.of();
         }
-        return StoredResourceArns.withEmptyValues(memoryDb.storedTags(arn));
+        Map<String, String> tags = new LinkedHashMap<>(StoredResourceArns.withEmptyValues(memoryDb.storedTags(arn)));
+        tags.putAll(parameterGroups.storedTags(arn));
+        return tags;
     }
 }

@@ -11,6 +11,7 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.DynamoDbBatchRequestItems;
+import io.floci.aws.services.dynamodb.DynamoDbResourceType;
 import io.floci.aws.services.dynamodb.DynamoDbTableNames;
 import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService;
@@ -313,7 +314,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
             return value;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
-        if (!"dynamodb".equals(arn.service()) || !arn.resource().contains("/stream/")) {
+        if (!"dynamodb".equals(arn.service()) || !arn.resource().contains(DynamoDbResourceType.STREAM.nestedPrefix())) {
             return value;
         }
         if (!value.startsWith(publicPrefix(scope))) {
@@ -687,13 +688,13 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] parts = parsed.resource().split("/", -1);
-        boolean index = parts.length == 4 && "index".equals(parts[2]);
-        if (!"table".equals(parts[0]) || parts.length != 2 && !index) {
+        boolean index = parts.length == 4 && DynamoDbResourceType.INDEX.segment().equals(parts[2]);
+        if (!DynamoDbResourceType.TABLE.segment().equals(parts[0]) || parts.length != 2 && !index) {
             return Map.of();
         }
-        String tableArn = AwsArnUtils.Arn.of("dynamodb", parsed.region(), parsed.accountId(), "table/" + parts[1])
+        String tableArn = AwsArnUtils.Arn.of("dynamodb", parsed.region(), parsed.accountId(), DynamoDbResourceType.TABLE.prefix() + parts[1])
                 .toString();
-        if (!arn.equals(index ? tableArn + "/index/" + parts[3] : tableArn)) {
+        if (!arn.equals(index ? tableArn + DynamoDbResourceType.INDEX.nestedPrefix() + parts[3] : tableArn)) {
             return Map.of();
         }
         Map<String, String> held = AccountAwareStorageBackend.readInAccount(tags, parsed.accountId(),
@@ -781,7 +782,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 for (JsonNode tableName : page.path("TableNames")) {
                     String name = JsonNodes.asText(tableName);
                     resources.add(new ExplorerResource(
-                            AwsArnUtils.Arn.of("dynamodb", region, accountId, "table/" + name).toString(),
+                            AwsArnUtils.Arn.of("dynamodb", region, accountId, DynamoDbResourceType.TABLE.prefix() + name).toString(),
                             "dynamodb:table", "dynamodb", region, accountId, Instant.now(),
                             tags.getForAccount(accountId, key(region, name)).orElse(Map.of())));
                 }

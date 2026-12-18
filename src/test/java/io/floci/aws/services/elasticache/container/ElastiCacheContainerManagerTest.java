@@ -6,12 +6,16 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerDetector;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mockito;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -21,12 +25,17 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -36,17 +45,53 @@ class ElastiCacheContainerManagerTest {
     private static final Logger LOG = Logger.getLogger(ElastiCacheContainerManagerTest.class);
 
     @Test
-    void stopByGroupIdRemovesByDeterministicNameWhenNothingRegistered() {
+    void stopByGroupIdRemovesOnlyAContainerFlociCreatedWhenNothingRegistered() {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         ElastiCacheContainerManager manager = new ElastiCacheContainerManager(
                 mock(ContainerBuilder.class), lifecycleManager, mock(ContainerLogStreamer.class),
                 mock(ContainerDetector.class), mock(EmulatorConfig.class), mock(RegionResolver.class));
 
         // No container was ever registered for this id (e.g. it failed before registration).
-        // Rollback must still fall back to the deterministic name so nothing is orphaned.
+        // Rollback still looks under the deterministic name, but removes only a container whose
+        // labels show this Floci created it, by its inspected ID.
         manager.stopByGroupId("my-group");
 
-        verify(lifecycleManager).removeIfExists("floci-aws-valkey-my-group");
+        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-aws-valkey-my-group"), eq(true), any());
+        verify(lifecycleManager, never()).removeIfExists(anyString());
+    }
+
+    @Test
+    void stopByGroupIdKeepsAContainerFlociDidNotCreate() {
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        doThrow(new IllegalStateException("name held by a container Floci did not create")).when(lifecycleManager)
+                .removeIfFlociCreatedExistsStrict(eq("floci-aws-valkey-my-group"), eq(true), any());
+        ElastiCacheContainerManager manager = new ElastiCacheContainerManager(
+                mock(ContainerBuilder.class), lifecycleManager, mock(ContainerLogStreamer.class),
+                mock(ContainerDetector.class), mock(EmulatorConfig.class), mock(RegionResolver.class));
+
+        // A rollback keeps the foreign container and does not turn the refusal into a new failure.
+        assertDoesNotThrow(() -> manager.stopByGroupId("my-group"));
+
+        verify(lifecycleManager, never()).removeIfExists(anyString());
+    }
+
+    @Test
+    void startRefusesANameHeldByAContainerFlociDidNotCreate() {
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        doThrow(new IllegalStateException("name held by a container Floci did not create")).when(lifecycleManager)
+                .removeIfFlociCreatedExistsStrict(eq("floci-aws-valkey-my-group"), eq(true), any());
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.elasticache()).thenReturn(mock(EmulatorConfig.ElastiCacheServiceConfig.class));
+        ElastiCacheContainerManager manager = new ElastiCacheContainerManager(
+                mock(ContainerBuilder.class), lifecycleManager, mock(ContainerLogStreamer.class),
+                mock(ContainerDetector.class), config, mock(RegionResolver.class));
+
+        assertThrows(IllegalStateException.class, () -> manager.start("my-group", "valkey/valkey:7.2", "us-east-1"));
+
+        verify(lifecycleManager, never()).removeIfExists(anyString());
+        verify(lifecycleManager, never()).createAndStartEphemeral(any());
     }
 
     @Test
@@ -65,7 +110,7 @@ class ElastiCacheContainerManagerTest {
             acceptor.start();
 
             ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
-            when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
+            when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
                     "container-id", Map.of(6379,
                             new ContainerLifecycleManager.EndpointInfo(
                                     "127.0.0.1", serverSocket.getLocalPort()))));
@@ -98,7 +143,11 @@ class ElastiCacheContainerManagerTest {
                     "io.floci.service", "elasticache",
                     "io.floci.resource-id", "my-group",
                     "io.floci.account", "000000000000",
-                    "io.floci.region", "eu-west-1"));
+                    "io.floci.region", "eu-west-1",
+                    "io.floci.owner", ContainerStorageHelper.ownerIdentity(config)));
+            verify(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                    eq("floci-aws-valkey-my-group"), eq(true), any());
+            verify(lifecycleManager, never()).removeIfExists(anyString());
             verify(logStreamer).attachPolled(eq("container-id"), anyString(), any(), eq("eu-west-1"), anyString());
         }
     }
@@ -106,7 +155,7 @@ class ElastiCacheContainerManagerTest {
     @Test
     void tryStartRethrowsWhenDaemonBecomesUnreachableAfterContainerWasCreated() {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
-        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
                 "container-id", Map.of(6379,
                         new ContainerLifecycleManager.EndpointInfo("127.0.0.1", 6379))));
         when(lifecycleManager.isDockerReachable()).thenReturn(false);
@@ -131,6 +180,91 @@ class ElastiCacheContainerManagerTest {
 
         assertThrows(IllegalStateException.class, () -> manager.tryStart("my-group", "valkey/valkey:7.2", "us-east-1"));
 
-        verify(lifecycleManager).stopAndRemove(eq("container-id"), any());
+        // With the container's anonymous volumes, which nothing else would ever remove.
+        verify(lifecycleManager).stopAndConfirmRemoved(eq("container-id"), any(), eq(5), eq(true));
+        verify(lifecycleManager, never()).stopAndRemove(anyString(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void configuredLimitsAreCarriedAndUnsetOnesKeepTheDaemonDefault(boolean bounded) {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.ElastiCacheServiceConfig limits = mock(EmulatorConfig.ElastiCacheServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.elasticache()).thenReturn(limits);
+        when(limits.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.storage()).thenReturn(mock(EmulatorConfig.StorageConfig.class));
+        ElastiCacheContainerManager manager = new ElastiCacheContainerManager(containerBuilder, lifecycle,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config, mock(RegionResolver.class));
+        when(limits.containerMemoryMb()).thenReturn(bounded ? Optional.of(384) : Optional.empty());
+        when(limits.containerCpuUnits()).thenReturn(bounded ? Optional.of(256) : Optional.empty());
+        when(lifecycle.createAndStartEphemeral(any())).thenThrow(new IllegalStateException("stop once the spec is built"));
+
+        assertThrows(IllegalStateException.class, () -> manager.start("my-group", "valkey/valkey:7.2", "us-east-1"));
+
+        if (bounded) {
+            verify(builder).withMemoryMb(384);
+            verify(builder).withCpuUnits(256);
+        } else {
+            verify(builder, never()).withMemoryMb(anyInt());
+            verify(builder, never()).withCpuUnits(anyInt());
+        }
+    }
+    /** Only Floci's own proxy dials the Valkey backend, so its port never leaves the host's loopback address. */
+    @Test
+    void theBackendPortIsPublishedOnLoopbackOnly() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.ElastiCacheServiceConfig limits = mock(EmulatorConfig.ElastiCacheServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.elasticache()).thenReturn(limits);
+        when(limits.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.storage()).thenReturn(mock(EmulatorConfig.StorageConfig.class));
+        ElastiCacheContainerManager manager = new ElastiCacheContainerManager(containerBuilder, lifecycle,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config, mock(RegionResolver.class));
+        when(lifecycle.createAndStartEphemeral(any())).thenThrow(new IllegalStateException("stop once the spec is built"));
+
+        assertThrows(IllegalStateException.class, () -> manager.start("my-group", "valkey/valkey:7.2", "us-east-1"));
+
+        verify(builder).withLoopbackPortBinding(6379, 0);
+        verify(builder, never()).withDynamicPort(anyInt());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void aNonPositiveLimitFailsBeforeAnythingIsRemovedOrCreated(int limit) {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.ElastiCacheServiceConfig limits = mock(EmulatorConfig.ElastiCacheServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.elasticache()).thenReturn(limits);
+        when(limits.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.storage()).thenReturn(mock(EmulatorConfig.StorageConfig.class));
+        ElastiCacheContainerManager manager = new ElastiCacheContainerManager(containerBuilder, lifecycle,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config, mock(RegionResolver.class));
+        when(limits.containerMemoryMb()).thenReturn(Optional.of(limit));
+        when(limits.containerCpuUnits()).thenReturn(Optional.empty());
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> manager.start("my-group", "valkey/valkey:7.2", "us-east-1"));
+
+        assertTrue(failure.getMessage().contains("container-memory-mb"), failure.getMessage());
+        verify(lifecycle, never()).removeIfFlociCreatedExistsStrict(anyString(), Mockito.anyBoolean(), any());
+        verify(lifecycle, never()).createAndStartEphemeral(any());
     }
 }
