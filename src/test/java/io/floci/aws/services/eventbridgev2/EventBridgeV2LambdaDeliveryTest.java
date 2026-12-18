@@ -466,6 +466,52 @@ class EventBridgeV2LambdaDeliveryTest {
     }
 
     @Test
+    void attempt_authorizationException_recordsFailureWithoutInvokingTheFunction() {
+        SubscriberV2 subscriber = lambdaSubscriber("", null);
+        when(role.mayCall(eq(subscriber), eq("lambda:Invoke"), any()))
+                .thenThrow(new AwsException("NoSuchEntity", "The delivery role was deleted", 404));
+
+        EventBridgeV2Delivery.Failure failure = delivery.attempt(
+                deliver(subscriber, List.of(event("1", "{}"))).getFirst());
+
+        assertNotNull(failure);
+        assertEquals("COMPUTE_EXECUTION_ERROR", failure.errorCode());
+        verify(lambdaService, never()).invoke(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void invoke_authorizationException_retriesBeforeInvokingTheFunction() {
+        SubscriberV2 subscriber = lambdaSubscriber("", null);
+        subscriber.setType("FIFO");
+        subscriber.setRetryPolicy(json("{\"MaxRetryAttempts\":1}"));
+        when(role.mayCall(eq(subscriber), eq("lambda:Invoke"), any()))
+                .thenThrow(new AwsException("NoSuchEntity", "The delivery role was deleted", 404))
+                .thenReturn(true);
+
+        invokeAll(deliver(subscriber, List.of(event("1", "{\"n\":1}"))));
+
+        verify(role, times(2)).mayCall(eq(subscriber), eq("lambda:Invoke"), any());
+        assertEquals(List.of("[{\"n\":1}]"), payloads(1));
+    }
+
+    @Test
+    void invoke_deadLetterAuthorizationException_keepsDeliveringFollowingSplitBatches() {
+        SubscriberV2 subscriber = jsonataLambdaSubscriber("{% $events.Data %}", 1);
+        subscriber.setType("FIFO");
+        subscriber.setRetryPolicy(json("{\"MaxRetryAttempts\":0}"));
+        subscriber.setOnFailureConfiguration(json("{\"Arn\":\"" + QUEUE + "\"}"));
+        when(role.mayCall(eq(subscriber), eq("lambda:Invoke"), any())).thenReturn(false, true);
+        when(role.mayCall(eq(subscriber), eq("sqs:SendMessage"), any()))
+                .thenThrow(new AwsException("NoSuchEntity", "The delivery role was deleted", 404));
+
+        delivery.invoke(deliver(subscriber,
+                List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"))).getFirst(), new OrderedQueue<>());
+
+        assertEquals(List.of("{\"n\":2}"), payloads(1));
+        verify(sqsService, never()).sendMessage(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
     void invoke_maxBatchSizeOfOne_sendsEachEventAloneNotInAnArray() {
         SubscriberV2 subscriber = lambdaSubscriber("", null);
         subscriber.setBatchConfiguration(json("{\"MaxBatchSize\":1}"));
