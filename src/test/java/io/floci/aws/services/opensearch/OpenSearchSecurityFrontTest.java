@@ -21,12 +21,16 @@ import tools.jackson.databind.JsonNode;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -93,6 +97,38 @@ class OpenSearchSecurityFrontTest {
     void tearDown() throws Exception {
         front.stop();
         vertx.close().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+    }
+
+    /** Built outside CDI, the front is on loopback, never every address as it was. */
+    @Test
+    void aFrontStartedOnItsPortAloneListensOnLoopbackOnly() {
+        assertTrue(accepts("127.0.0.1", front.port()));
+        assertFalse(accepts("127.0.0.2", front.port()), "another address of this host must not reach the front");
+    }
+
+    @Test
+    void aFrontListensOnEveryAddressItIsGivenOnOnePort() throws Exception {
+        OpenSearchSecurityFront both = new OpenSearchSecurityFront(vertx, iamService, Clock.systemUTC(), "both",
+                REGION, KEY, "http://127.0.0.1:1", MAX_BODY);
+        both.start(0, List.of("127.0.0.1", "127.0.0.2"));
+        try {
+            assertTrue(accepts("127.0.0.1", both.port()));
+            assertTrue(accepts("127.0.0.2", both.port()));
+            assertFalse(accepts("127.0.0.3", both.port()));
+        } finally {
+            both.stop();
+        }
+        assertFalse(accepts("127.0.0.1", both.port()));
+        assertFalse(accepts("127.0.0.2", both.port()));
+    }
+
+    private static boolean accepts(String address, int port) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(address, port), 1000);
+            return true;
+        } catch (IOException refused) {
+            return false;
+        }
     }
 
     @Test

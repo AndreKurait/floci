@@ -13,6 +13,8 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
@@ -46,6 +48,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 /**
  * Domain metadata, scoped to an account and a region the way AWS scopes it: a domain name is
@@ -238,7 +241,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
                 if (Boolean.FALSE.equals(deletedNow)) {
                     restoringDomains.remove(restoring.lockKey());
                     reportNoContainer(domain, restoring.region());
-                    domainStore.putForAccount(restoring.accountId(), restoring.key(), domain);
+                    storeRestored(restoring);
                 }
             }
             if (Boolean.TRUE.equals(deletedNow)) {
@@ -255,7 +258,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
                 if (!running) {
                     reportNoContainer(domain, restoring.region());
                 }
-                domainStore.putForAccount(restoring.accountId(), restoring.key(), domain);
+                storeRestored(restoring);
                 return;
             }
         }
@@ -267,6 +270,27 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         }
         // Deleted while its container started: the delete finishes now the container is there to remove.
         finishDelete(restoring);
+    }
+
+    /**
+     * Stores the domain the restore brought back, with what its restart set on it, on the domain as it is stored now,
+     * so a write made since the restore began, a tag write among them, is kept. Called under the domain's lock, with
+     * the stored domain known to be the restored one.
+     */
+    private void storeRestored(RestoringDomain restoring) {
+        Domain restored = restoring.domain();
+        Domain current = domainStore.getForAccount(restoring.accountId(), restoring.key()).orElse(restored);
+        if (current != restored) {
+            current.setProcessing(restored.isProcessing());
+            current.setEndpoint(restored.getEndpoint());
+            current.setContainerId(restored.getContainerId());
+            current.setHostPort(restored.getHostPort());
+            current.setDockerVolumeName(restored.getDockerVolumeName());
+            current.setVolumeOwnership(restored.getVolumeOwnership());
+            current.setDataDirectory(restored.getDataDirectory());
+            current.setSecurityPluginEnabled(restored.getSecurityPluginEnabled());
+        }
+        domainStore.putForAccount(restoring.accountId(), restoring.key(), current);
     }
 
     /** A domain with no container behind it, as {@link #createDomain} reports one with no Docker daemon reachable. */
@@ -378,7 +402,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         domain.setDomainId(accountId + "/" + domainName);
         domain.setAccountId(accountId);
         domain.setRegion(region);
-        domain.setArn(AwsArnUtils.Arn.of("es", region, accountId, "domain/" + domainName).toString());
+        domain.setArn(AwsArnUtils.Arn.of("es", region, accountId, OpenSearchResourceType.DOMAIN.prefix() + domainName).toString());
         domain.setEngineVersion(engineVersion != null ? engineVersion : DEFAULT_ENGINE_VERSION);
         domain.setAccessPolicies(accessPolicies);
         domain.setProcessing(false);
@@ -521,21 +545,23 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             return domain;
         }
 
-        if (engineVersion != null && !engineVersion.isBlank()) {
-            domain.setEngineVersion(engineVersion);
-        }
-        if (accessPolicies != null) {
-            domain.setAccessPolicies(accessPolicies);
-        }
-        applyClusterConfig(domain.getClusterConfig(), clusterConfig);
-        applyEbsOptions(domain.getEbsOptions(), ebsOptions);
-        applyDomainOptions(domain, options);
-        // The Security plugin's user database was written at the domain's first start; an update's password is
-        // dropped unused, like every password.
-        takeMasterUserPassword(domain);
+        return underStoredDomainLock(domain, stored -> {
+            if (engineVersion != null && !engineVersion.isBlank()) {
+                stored.setEngineVersion(engineVersion);
+            }
+            if (accessPolicies != null) {
+                stored.setAccessPolicies(accessPolicies);
+            }
+            applyClusterConfig(stored.getClusterConfig(), clusterConfig);
+            applyEbsOptions(stored.getEbsOptions(), ebsOptions);
+            applyDomainOptions(stored, options);
+            // The Security plugin's user database was written at the domain's first start; an update's password is
+            // dropped unused, like every password.
+            takeMasterUserPassword(stored);
 
-        putDomain(domain);
-        return domain;
+            putDomain(stored);
+            return stored;
+        });
     }
 
     /** Copies only the fields the request supplied (non-null) onto {@code existing}. */
@@ -615,9 +641,28 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             domainManager.stopDomain(domain);
             domainManager.removeDomainStorage(domain);
         }
-        domainStore.deleteForAccount(accountId, key);
+        synchronized (storedDomainLock(accountId, key)) {
+            domainStore.deleteForAccount(accountId, key);
+        }
         LOG.infov("Deleted OpenSearch domain: {0}", domainName);
         return domain;
+    }
+
+    /** The certificates the caller's domains serve their custom endpoints with, for ACM's {@code InUseBy}. */
+    public List<CertificateReference> acmCertificateReferences() {
+        List<CertificateReference> references = new ArrayList<>();
+        for (Domain domain : domainStore.scan(k -> true)) {
+            DomainEndpointOptions endpoint = domain.getDomainEndpointOptions();
+            if (domain.isDeleted() || domain.getArn() == null || endpoint == null
+                    || !endpoint.isCustomEndpointEnabled()) {
+                continue;
+            }
+            String certificateArn = endpoint.getCustomEndpointCertificateArn();
+            if (certificateArn != null && !certificateArn.isBlank()) {
+                references.add(new CertificateReference(certificateArn, domain.getArn()));
+            }
+        }
+        return references;
     }
 
     /**
@@ -646,12 +691,15 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     }
 
     /** Gives the domain a new map, its tags with {@code tags} added, one tag call at a time. */
-    public synchronized void addTags(String arn, Map<String, String> tags) {
-        Domain domain = findByArn(arn);
-        Map<String, String> merged = new HashMap<>(domain.getTags());
-        merged.putAll(tags);
-        domain.setTags(merged);
-        putDomain(domain);
+    public void addTags(String arn, Map<String, String> tags) {
+        underStoredDomainLock(findByArn(arn), domain -> {
+            Map<String, String> merged = new HashMap<>(domain.getTags());
+            merged.putAll(tags);
+            Map<String, String> previous = domain.getTags();
+            domain.setTags(merged);
+            TagCommits.commit(() -> putDomain(domain), previous, domain::setTags);
+            return domain;
+        });
     }
 
     public Map<String, String> listTags(String arn) {
@@ -659,12 +707,15 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     }
 
     /** Gives the domain a new map, its tags without {@code tagKeys}, one tag call at a time. */
-    public synchronized void removeTags(String arn, List<String> tagKeys) {
-        Domain domain = findByArn(arn);
-        Map<String, String> kept = new HashMap<>(domain.getTags());
-        tagKeys.forEach(kept::remove);
-        domain.setTags(kept);
-        putDomain(domain);
+    public void removeTags(String arn, List<String> tagKeys) {
+        underStoredDomainLock(findByArn(arn), domain -> {
+            Map<String, String> kept = new HashMap<>(domain.getTags());
+            tagKeys.forEach(kept::remove);
+            Map<String, String> previous = domain.getTags();
+            domain.setTags(kept);
+            TagCommits.commit(() -> putDomain(domain), previous, domain::setTags);
+            return domain;
+        });
     }
 
     @Override
@@ -691,10 +742,10 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String account = parsed.accountId();
-        if (!account.equals(regionResolver.getAccountId()) || !parsed.resource().startsWith("domain/")) {
+        if (!account.equals(regionResolver.getAccountId()) || !parsed.resource().startsWith(OpenSearchResourceType.DOMAIN.prefix())) {
             return Map.of();
         }
-        String domainName = parsed.resource().substring("domain/".length());
+        String domainName = parsed.resource().substring(OpenSearchResourceType.DOMAIN.prefix().length());
         Map<String, String> tags = new LinkedHashMap<>();
         AccountAwareStorageBackend.readInAccount(domainStore, account, storageKey(parsed.region(), domainName))
                 .or(() -> AccountAwareStorageBackend.readInAccount(domainStore, account, domainName))
@@ -714,9 +765,11 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
                     "TargetVersion is required for UpgradeDomain.", 400);
         }
         OpenSearchVersions.validateUpgrade(domain.getEngineVersion(), targetVersion);
-        domain.setEngineVersion(targetVersion);
-        putDomain(domain);
-        return domain;
+        return underStoredDomainLock(domain, stored -> {
+            stored.setEngineVersion(targetVersion);
+            putDomain(stored);
+            return stored;
+        });
     }
 
     /**
@@ -741,13 +794,13 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         } catch (IllegalArgumentException e) {
             throw domainNotFoundForArn(arn);
         }
-        if (!"es".equals(parsed.service()) || !parsed.resource().startsWith("domain/")) {
+        if (!"es".equals(parsed.service()) || !parsed.resource().startsWith(OpenSearchResourceType.DOMAIN.prefix())) {
             throw domainNotFoundForArn(arn);
         }
         if (AwsArnUtils.isForeignAccount(parsed, regionResolver.getAccountId())) {
             throw domainNotFoundForArn(arn);
         }
-        String domainName = parsed.resource().substring("domain/".length());
+        String domainName = parsed.resource().substring(OpenSearchResourceType.DOMAIN.prefix().length());
         return domainStore.getForAccountMigratingLegacyKeys(
                         parsed.accountId(), storageKey(parsed.region(), domainName),
                         List.of(domainName), domain -> arn.equals(domain.getArn()))
@@ -966,14 +1019,56 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             for (Domain domain : allDomains()) {
                 if (domain.isProcessing() && !restoringDomains.contains(restoringKey(domain))
                         && domainManager.isReady(domain)) {
-                    domain.setProcessing(false);
-                    putDomain(domain);
-                    LOG.infov("OpenSearch domain {0} is ready at {1}",
-                            domain.getDomainName(), domain.getEndpoint());
+                    markReady(domain);
                 }
             }
         } catch (RuntimeException e) {
             LOG.warn("OpenSearch readiness poll failed; will retry", e);
+        }
+    }
+
+    /**
+     * Stores the domain as ready, under its lock, if it is still stored, still processing and not restoring: a delete,
+     * a tag write or a restore that ran since it was read leaves nothing for the poll to write back.
+     */
+    private void markReady(Domain domain) {
+        try {
+            underStoredDomainLock(domain, stored -> {
+                if (stored.isProcessing() && !restoringDomains.contains(restoringKey(stored))) {
+                    stored.setProcessing(false);
+                    putDomain(stored);
+                    LOG.infov("OpenSearch domain {0} is ready at {1}", stored.getDomainName(), stored.getEndpoint());
+                }
+                return stored;
+            });
+        } catch (AwsException gone) {
+            // Deleted since it was read: nothing to report ready.
+        }
+    }
+
+    /**
+     * Runs {@code change} on the domain as it is stored now, under the domain's lock, the one {@code DeleteDomain} and
+     * the restore take: every writer of a stored domain takes it, so none runs beside another, and a write that found
+     * the domain before it was deleted, or created again, finds the stored one gone or another and writes nothing.
+     * A domain whose ARN cannot be parsed is stored nowhere, as {@link #putDomain} leaves it, and {@code change} runs on
+     * it as it is.
+     *
+     * @throws AwsException {@code ResourceNotFoundException} when the domain is no longer stored
+     */
+    private Domain underStoredDomainLock(Domain domain, Function<Domain, Domain> change) {
+        AwsArnUtils.Arn arn;
+        try {
+            arn = AwsArnUtils.parse(domain.getArn());
+        } catch (IllegalArgumentException e) {
+            return change.apply(domain);
+        }
+        String key = storageKey(arn.region(), domain.getDomainName());
+        synchronized (storedDomainLock(arn.accountId(), key)) {
+            Domain stored = domainStore.getForAccount(arn.accountId(), key)
+                    .filter(current -> Objects.equals(current.getCreatedAt(), domain.getCreatedAt()))
+                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                            "Domain not found: " + domain.getDomainName(), 409));
+            return change.apply(stored);
         }
     }
 
@@ -1058,4 +1153,5 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     public Set<SupportedResourceType> getSupportedResourceTypes() {
         return Set.of(new SupportedResourceType("es:domain", "es", true));
     }
+
 }

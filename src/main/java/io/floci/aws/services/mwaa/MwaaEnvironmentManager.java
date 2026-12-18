@@ -152,7 +152,7 @@ public class MwaaEnvironmentManager {
         newSecrets(environment);
         removeSurvivingContainers(environment);
         for (String volume : allVolumeNames(environment)) {
-            lifecycleManager.removeVolumeStrict(volume);
+            lifecycleManager.removeOwnedVolumeStrict(volume);
         }
         launch(environment, currentVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
     }
@@ -165,8 +165,7 @@ public class MwaaEnvironmentManager {
      * the volumes of.
      */
     public void giveNewSecrets(Environment environment) {
-        Set<String> existing = existingVolumes();
-        List<String> kept = allVolumeNames(environment).stream().filter(existing::contains).toList();
+        List<String> kept = List.copyOf(existingVolumes(allVolumeNames(environment)));
         if (!kept.isEmpty()) {
             throw new IllegalStateException("MWAA environment " + environment.getName() + " is left as it is: "
                     + kept + " hold its metadata database, whose secrets Floci does not have");
@@ -609,7 +608,7 @@ public class MwaaEnvironmentManager {
     public void stopEnvironment(Environment environment) {
         stopContainers(environment);
         for (String volume : allVolumeNames(environment)) {
-            lifecycleManager.removeVolume(volume);
+            lifecycleManager.removeOwnedVolume(volume);
         }
         LOG.infov("Stopped MWAA containers for environment {0}", environment.getName());
     }
@@ -678,7 +677,7 @@ public class MwaaEnvironmentManager {
      * {@code floci-aws-} prefix when only that one is left.
      */
     private Volumes keptVolumes(Environment environment) {
-        Set<String> existing = existingVolumes();
+        Set<String> existing = existingVolumes(allVolumeNames(environment));
         Volumes current = currentVolumes(environment);
         return new Volumes(kept(current.db(), existing), kept(current.dags(), existing),
                 kept(current.logs(), existing));
@@ -698,9 +697,21 @@ public class MwaaEnvironmentManager {
         return List.copyOf(names);
     }
 
-    private Set<String> existingVolumes() {
-        return lifecycleManager.tryListVolumeNames().orElseThrow(() -> new IllegalStateException(
-                "Docker could not list its volumes, so the MWAA environment's data could not be found"));
+    /**
+     * Which of {@code names} Docker has, in their order, each asked for by name: the list of every volume on the
+     * daemon would carry other tenants' volumes too. Throws when Docker cannot say for one of them.
+     */
+    private Set<String> existingVolumes(Collection<String> names) {
+        Set<String> existing = new LinkedHashSet<>();
+        for (String name : names) {
+            boolean present = lifecycleManager.tryVolumePresent(name).orElseThrow(() -> new IllegalStateException(
+                    "Docker could not say whether volume " + name
+                            + " is there, so the MWAA environment's data could not be found"));
+            if (present) {
+                existing.add(name);
+            }
+        }
+        return existing;
     }
 
     /**

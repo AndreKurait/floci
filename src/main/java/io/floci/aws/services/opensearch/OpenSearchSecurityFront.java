@@ -3,6 +3,7 @@ package io.floci.aws.services.opensearch;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.auth.SigV4HttpRequestAuthenticator;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.vertx.core.MultiMap;
@@ -18,6 +19,8 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -51,7 +54,8 @@ final class OpenSearchSecurityFront {
     private final String backendHost;
     private final int backendPort;
     private final int maxBodyBytes;
-    private HttpServer server;
+    /** One server per address, all on one port. */
+    private List<HttpServer> servers = List.of();
     private HttpClient client;
     private int port;
 
@@ -77,11 +81,31 @@ final class OpenSearchSecurityFront {
 
     /** Listens on {@code port}, or any free one for 0, waiting until it does; throws when it can't, holding nothing. */
     void start(int port) {
+        start(port, List.of("127.0.0.1"));
+    }
+
+    /**
+     * {@link #start(int)} on each of {@code hosts}, one server apiece: the first on {@code port}, or any free one for
+     * 0, the rest on the port the first listens on.
+     */
+    void start(int port, List<String> hosts) {
+        start(port, hosts, ConnectionAdmission.ALL);
+    }
+
+    /** {@link #start(int, List)}, serving only the connections {@code admission} admits. */
+    void start(int port, List<String> hosts, ConnectionAdmission admission) {
         client = vertx.createHttpClient(new HttpClientOptions().setConnectTimeout(5000).setKeepAlive(true));
-        server = vertx.createHttpServer(new HttpServerOptions().setHost("0.0.0.0").setPort(port))
-                .requestHandler(this::handle);
+        List<HttpServer> created = new ArrayList<>();
+        servers = created;
+        int listening = port;
         try {
-            server.listen().toCompletionStage().toCompletableFuture().get(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            for (String host : hosts) {
+                HttpServer server = vertx.createHttpServer(new HttpServerOptions().setHost(host).setPort(listening))
+                        .requestHandler(ConnectionAdmission.requests(vertx, admission, this::handle));
+                created.add(server);
+                server.listen().toCompletionStage().toCompletableFuture().get(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                listening = server.actualPort();
+            }
         } catch (ExecutionException | TimeoutException e) {
             stop();
             throw new IllegalStateException("Could not listen on port " + port + " for the SigV4 front of OpenSearch "
@@ -92,7 +116,7 @@ final class OpenSearchSecurityFront {
             throw new IllegalStateException("Interrupted listening for the SigV4 front of OpenSearch domain "
                     + domainName, e);
         }
-        this.port = server.actualPort();
+        this.port = listening;
         LOG.infov("SigV4 front of OpenSearch domain {0} listens on port {1}", domainName,
                 String.valueOf(this.port));
     }
@@ -104,7 +128,7 @@ final class OpenSearchSecurityFront {
 
     /** Stops listening, waiting until the port is free to listen on again. */
     void stop() {
-        if (server != null) {
+        for (HttpServer server : servers) {
             try {
                 server.close().toCompletionStage().toCompletableFuture().get(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             } catch (ExecutionException | TimeoutException e) {
@@ -113,8 +137,8 @@ final class OpenSearchSecurityFront {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            server = null;
         }
+        servers = List.of();
         if (client != null) {
             client.close();
             client = null;
