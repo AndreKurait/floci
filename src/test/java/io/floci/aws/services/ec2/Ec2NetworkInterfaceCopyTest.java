@@ -16,7 +16,6 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
 class Ec2NetworkInterfaceCopyTest {
@@ -45,11 +44,14 @@ class Ec2NetworkInterfaceCopyTest {
         assertSame(original.getAttachment(), copy.getAttachment());
     }
 
+    /** The setter stores a missing list as an empty one, so the copy holds an empty list of its own. */
     @Test
     void aCopyKeepsAMissingList() {
         NetworkInterface original = new NetworkInterface();
         original.setIpv6Addresses(null);
-        assertNull(original.copy().getIpv6Addresses());
+        NetworkInterface copy = original.copy();
+        assertEquals(List.of(), copy.getIpv6Addresses());
+        assertNotSame(original.getIpv6Addresses(), copy.getIpv6Addresses());
     }
 
     private static NetworkInterface filled() {
@@ -68,6 +70,7 @@ class Ec2NetworkInterfaceCopyTest {
         ni.setInterfaceType("vpc_endpoint");
         ni.setRequesterManaged(true);
         ni.setRequesterId("amazon-elb");
+        ni.setServiceAllocationToken("token-0copy");
         ni.setGroups(new ArrayList<>(List.of(new GroupIdentifier("sg-0copy", "copied"))));
         NetworkInterfaceAttachment attachment = new NetworkInterfaceAttachment();
         attachment.setAttachmentId("eni-attach-0copy");
