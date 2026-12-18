@@ -128,6 +128,38 @@ class ContainerLifecycleManagerNetworkTest {
     }
 
     @Test
+    void createGivesAnEndpointItsInterfaceSysctlsBeforeTheContainerStarts() throws Exception {
+        manager().create(specWithEndpointSysctls("test-network"));
+
+        InOrder order = inOrder(createCmd, disconnectCmd, connectCmd);
+        order.verify(createCmd).exec();
+        order.verify(disconnectCmd).exec();
+        order.verify(connectCmd).exec();
+        ArgumentCaptor<ContainerNetwork> endpoint = ArgumentCaptor.forClass(ContainerNetwork.class);
+        verify(connectCmd).withContainerNetwork(endpoint.capture());
+        String serialized = JacksonConfig.jsonMapper().writeValueAsString(endpoint.getValue());
+        assertTrue(serialized.contains("\"DriverOpts\":{\"com.docker.network.endpoint.sysctls\":"
+                + "\"net.ipv6.conf.IFNAME.disable_ipv6=0\"}"), serialized);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"bridge", "host", "container:helper"})
+    void createLeavesAnEndpointItCannotConfigureAlone(String networkMode) {
+        manager().create(specWithEndpointSysctls(networkMode));
+
+        verify(dockerClient, never()).connectToNetworkCmd();
+        verify(dockerClient, never()).disconnectFromNetworkCmd();
+    }
+
+    @Test
+    void anEndpointSysctlMustNameTheInterfaceAndANumber() {
+        assertThrows(IllegalArgumentException.class, () -> linuxOptionsWithEndpointSysctl(
+                "net.ipv6.conf.all.disable_ipv6", "0"));
+        assertThrows(IllegalArgumentException.class, () -> linuxOptionsWithEndpointSysctl(
+                "net.ipv6.conf.IFNAME.disable_ipv6", "0,net.ipv4.ip_forward=1"));
+    }
+
+    @Test
     void createKeepsTheAliasOfTheContainersDnsNameOnTheEndpointItReconnects() {
         manager().create(specWithLinkLocalIpAndDnsName("ip-10-1-0-1.ec2.internal"));
 
@@ -736,6 +768,21 @@ class ContainerLifecycleManagerNetworkTest {
                 List.of(), "test-network", List.of(), List.of(), List.of(), List.of(), Map.of(), null,
                 false, null, List.of(), null, null, List.of(), List.of(), null, null, false,
                 List.of(LINK_LOCAL_IP), Map.of(), false, LinuxOptions.NONE, false, dnsName, List.of());
+    }
+
+    // A container on networkMode whose interface there has IPv6 turned on.
+    private static ContainerSpec specWithEndpointSysctls(String networkMode) {
+        return new ContainerSpec(
+                "busybox:stable", null, List.of(), null, null, null, Map.of(), List.of(),
+                List.of(), networkMode, List.of(), List.of(), List.of(), List.of(), Map.of(), null,
+                false, null, List.of(), null, null, List.of(), List.of(), null, null, false,
+                List.of(), Map.of(), false,
+                linuxOptionsWithEndpointSysctl("net.ipv6.conf.IFNAME.disable_ipv6", "0"), false, null, List.of());
+    }
+
+    private static LinuxOptions linuxOptionsWithEndpointSysctl(String name, String value) {
+        return new LinuxOptions(List.of(), List.of(), List.of(), null, Map.of(), Map.of(), null, null, Map.of(),
+                null, null, null, null, false, List.of(), Map.of(name, value));
     }
 
     // A container on test-network that joins network too.

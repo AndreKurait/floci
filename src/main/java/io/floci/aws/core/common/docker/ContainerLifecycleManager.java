@@ -20,6 +20,7 @@ import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.DockerObjectAccessor;
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
@@ -72,6 +73,7 @@ import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Manages Docker container lifecycle operations including create, start, stop, and remove.
@@ -911,11 +913,25 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         if (spec.dnsName() != null) {
             endpoint.withAliases(spec.dnsName());
         }
+        if (spec.hasEndpointSysctls()) {
+            DockerObjectAccessor.overrideRawValue(endpoint, "DriverOpts",
+                    Map.of(ENDPOINT_SYSCTLS_OPTION, endpointSysctls(spec.linuxOptions().endpointSysctls())));
+        }
         dockerClient.connectToNetworkCmd()
                 .withContainerId(containerId)
                 .withNetworkId(spec.networkMode())
                 .withContainerNetwork(endpoint)
                 .exec();
+    }
+
+    /** Docker's endpoint option for the interface's own sysctls, applied as the interface is created. */
+    static final String ENDPOINT_SYSCTLS_OPTION = "com.docker.network.endpoint.sysctls";
+
+    /** Docker's comma-separated {@code name=value} list, in a stable order. */
+    static String endpointSysctls(Map<String, String> sysctls) {
+        return sysctls.entrySet().stream().sorted(Map.Entry.comparingByKey())
+                .map(entry -> entry.getKey() + "=" + entry.getValue())
+                .collect(Collectors.joining(","));
     }
 
     /**

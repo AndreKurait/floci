@@ -785,10 +785,18 @@ public record ContainerSpec(
     }
 
     /**
+     * Returns true when the container's interface on a user-defined network takes settings of its own
+     * ({@link LinuxOptions#endpointSysctls()}). Docker's default bridge and the namespace modes take none.
+     */
+    public boolean hasEndpointSysctls() {
+        return !linuxOptions.endpointSysctls().isEmpty() && acceptsLinkLocalIps(networkMode);
+    }
+
+    /**
      * Returns true when the configured network must be attached with endpoint settings before start.
      */
     public boolean hasNetworkConfiguration() {
-        return networkMode != null && !networkMode.isBlank() && hasLinkLocalIps();
+        return networkMode != null && !networkMode.isBlank() && (hasLinkLocalIps() || hasEndpointSysctls());
     }
 
     public ContainerSpec(String image, String name, List<String> env, List<String> cmd, List<String> entrypoint, Long memoryBytes, Map<Integer, Integer> portBindings, List<Integer> loopbackPortBindings, List<Integer> exposedPorts, String networkMode, List<Mount> mounts, List<Bind> binds, List<VolumesFrom> volumesFrom, List<String> extraHosts, Map<String, String> labels, LogConfig logConfig, boolean privileged, String cgroupnsMode, List<String> dnsServers, String workingDir, String user, List<String> groupAdd, List<DeviceRequest> deviceRequests, Long nanoCpus, Integer cpuShares, boolean readonlyRootfs, List<String> linkLocalIps, Map<Integer, String> portBindingHostIps, boolean init, LinuxOptions linuxOptions, boolean javaTrustStore, String dnsName, List<String> joinedNetworks, Map<String, ResourceLimit> ulimits, HealthCheck healthCheck) {

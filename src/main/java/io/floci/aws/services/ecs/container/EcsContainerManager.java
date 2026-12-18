@@ -525,7 +525,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 metadataIdsByContainer.put(def.getName(), metadataId);
                 launchingMetadataIds.add(metadataId);
                 List<String> containerEnv = new ArrayList<>(buildEnvVars(def, overridesByName.get(def.getName()), region,
-                        task.getLaunchType(), metadataId, taskRoleEndpoint.vending() || usesInstanceRole(task, taskDef), flociAccess));
+                        task.getLaunchType(), metadataId, taskRoleEndpoint.vending() || usesInstanceRole(task, taskDef),
+                        taskRoleEndpoint.vending(), flociAccess));
                 String imdsEndpoint = instanceMetadataEndpoint(task, flociAccess);
                 if (imdsEndpoint != null && containerEnv.stream()
                         .noneMatch(kv -> kv.startsWith(INSTANCE_METADATA_ENDPOINT_ENV + "="))) {
@@ -2986,6 +2987,18 @@ public class EcsContainerManager implements DnsClientVpcSource {
      */
     static final boolean TASK_NAMESPACE_IPV6 = true;
 
+    /** Where AWS serves a task's credentials and metadata, and where Floci's credentials proxy listens. */
+    static final String TASK_ENDPOINT_BASE = "http://" + EcsTaskLinkLocalAddresses.CREDENTIALS_ENDPOINT_ADDRESS;
+
+    /**
+     * Where a task reads its metadata. A task given role credentials reaches 169.254.170.2, so its metadata is
+     * served there, as on AWS: that address stays reachable from a VPC-routed task whose route table has no path
+     * to Floci's own port. Any other task has no address in that range, and reads it from Floci's port.
+     */
+    static String taskMetadataBase(boolean reachesTaskEndpoint, String flociEndpoint) {
+        return reachesTaskEndpoint ? TASK_ENDPOINT_BASE : flociEndpoint;
+    }
+
     /**
      * Floci's SDK endpoint variables. A sealed task does not get them: it reaches AWS by the
      * service's real names through the operator's DNS, as an ECS task does.
@@ -2994,7 +3007,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
     private List<String> buildEnvVars(ContainerDefinition def, ContainerOverride override, String region,
                                       LaunchType launchType, String metadataId, boolean vendingTaskRoleCredentials,
-                                      TaskFlociAccess flociAccess) {
+                                      boolean reachesTaskEndpoint, TaskFlociAccess flociAccess) {
         // AWS SDK baseline (endpoint + region + credentials) first so the task can reach the
         // emulator, then the task-def environment, then task-def secrets, then the override
         // environment. Later entries win on key conflict, so an explicit task-def value or
@@ -3031,11 +3044,12 @@ public class EcsContainerManager implements DnsClientVpcSource {
             envMap.computeIfPresent("FLOCI_ENDPOINT", (key, value) -> resolution.rewrite(value));
             envMap.computeIfPresent("FLOCI_HOSTNAME", (key, value) -> resolution.rewriteHost(value));
         }
-        // The task metadata endpoint, which an application, the ECS SDK integrations and the
-        // aws-for-fluent-bit init process all read from this variable.
-        String flociEndpoint = flociEndpointFor(flociAccess);
-        if (metadataId != null && flociEndpoint != null) {
-            envMap.put("ECS_CONTAINER_METADATA_URI_V4", flociEndpoint + "/v4/" + metadataId);
+        // The task metadata endpoint, versions 3 and 4, which an application, the ECS SDK integrations
+        // and aws-for-fluent-bit read from these variables.
+        String metadataBase = taskMetadataBase(reachesTaskEndpoint, flociEndpointFor(flociAccess));
+        if (metadataId != null && metadataBase != null) {
+            envMap.put("ECS_CONTAINER_METADATA_URI", metadataBase + "/v3/" + metadataId);
+            envMap.put("ECS_CONTAINER_METADATA_URI_V4", metadataBase + "/v4/" + metadataId);
         }
         if (def.getEnvironment() != null) {
             for (KeyValuePair kv : def.getEnvironment()) {

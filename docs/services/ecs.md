@@ -458,12 +458,16 @@ one, where AWS would leave it unplaced. Placement constraints and strategies are
 
 #### Task metadata endpoint
 
-Floci serves the [task metadata endpoint version
+Floci serves the task metadata endpoint, [version
 4](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-metadata-endpoint-v4-fargate.html)
-and injects `ECS_CONTAINER_METADATA_URI_V4` into every container it launches. AWS serves it on the
-link-local address `169.254.170.2`, which a local container cannot be given, so Floci serves the
-same paths on its own port; applications and the AWS SDKs read the environment variable rather than
-the address, so they work unchanged.
+and [version 3](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-metadata-endpoint-v3-fargate.html),
+and injects `ECS_CONTAINER_METADATA_URI_V4` and `ECS_CONTAINER_METADATA_URI` into every container it
+launches. AWS serves both on the link-local address `169.254.170.2`. A task that gets [role
+credentials](#task-iam-role-credentials) reaches that address through Floci's credentials proxy, so
+its two variables point there, as on AWS. That keeps the endpoint reachable from a task whose route
+table has no path to Floci's own port, such as an `awsvpc` task in an isolated subnet with VPC
+routing on. Any other task is pointed at the same paths on Floci's own port. Applications and the
+AWS SDKs read the environment variables rather than the address, so they work unchanged either way.
 
 | Path | Returns |
 |---|---|
@@ -472,6 +476,13 @@ the address, so they work unchanged.
 | `/v4/{id}/taskWithTags` | The task's metadata with its tags and its container instance's (EC2 only) |
 | `/v4/{id}/stats` | The container's Docker stats |
 | `/v4/{id}/task/stats` | The Docker stats of every container in the task, keyed by Docker id |
+| `/v3/{id}`, `/v3/{id}/task`, `/v3/{id}/taskWithTags`, `/v3/{id}/stats`, `/v3/{id}/task/stats` | The same documents in version 3's shape |
+
+A version 3 document is the version 4 one without the members version 4 added: `LaunchType`,
+`ServiceName`, `VPCID` and `EphemeralStorageMetrics` on the task; `ContainerARN`, `LogDriver`,
+`LogOptions` and `Snapshotter` on a container; everything in a network but `NetworkMode` and its
+addresses; and the stats' `network_rate_stats`. Clients that still read version 3, such as the
+aws-for-fluent-bit `cloudwatch` output, take `Cluster` and `TaskARN` from `/task`.
 
 The `{id}` is minted per container at launch, as the ECS agent mints it. The task document carries
 `Cluster`, `TaskARN`, `Family`, `Revision`, the statuses, `Limits` (CPU in vCPUs), the pull
@@ -1250,6 +1261,13 @@ the helper's ruleset always lets TCP to `169.254.170.2:80` through. AWS security
 filter traffic to the ECS task metadata endpoints either. The exception covers that one listener
 and nothing else on the network. With VPC routing on, the helper's route rules let the same
 listener through, since AWS route tables never carry it either.
+
+The helper's interface on that network is the one the task's containers see as `eth0`, and it keeps
+IPv6 on with its `fe80::` link-local address, as a Fargate task's `eth0` does even in an IPv4-only
+VPC. Software that binds `_eth0:ipv6_`, such as an OpenSearch node with a dual-stack
+`transport.bind_host`, needs it to start. Docker turns IPv6 off on an IPv4-only network's
+interface, so Floci asks for it on the interface's endpoint as well as for the namespace. The task
+gets no routable IPv6 address or route from this.
 
 ```bash
 docker network create floci-net
