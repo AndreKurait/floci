@@ -4,6 +4,7 @@ import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecr.EcrClient;
@@ -17,6 +18,8 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
 
 @QuarkusTest
 class EcrCrossAccountRegistryIdIntegrationTest {
@@ -28,6 +31,22 @@ class EcrCrossAccountRegistryIdIntegrationTest {
 
     @InjectMock
     EcrRegistryManager registryManager;
+
+    @BeforeEach
+    void registryPathsAreOwnerScoped() {
+        when(registryManager.internalRepoName(anyString(), anyString(), anyString())).thenAnswer(invocation -> {
+            String account = invocation.getArgument(0);
+            String region = invocation.getArgument(1);
+            String name = invocation.getArgument(2);
+            return account + "/" + region + "/" + name;
+        });
+        when(registryManager.getRepositoryUri(anyString(), anyString(), anyString())).thenAnswer(invocation -> {
+            String account = invocation.getArgument(0);
+            String region = invocation.getArgument(1);
+            String name = invocation.getArgument(2);
+            return "registry.example.test/" + account + "/" + region + "/" + name;
+        });
+    }
 
     @Test
     void aCallNamingAnotherAccountsRegistryReadsAndChangesThatAccountsRepository() {

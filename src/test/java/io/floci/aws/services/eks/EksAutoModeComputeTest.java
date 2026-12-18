@@ -8,32 +8,48 @@ import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.GuestVmFileSource;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.InstanceOperator;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ComputeConfig;
+import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -173,6 +189,24 @@ class EksAutoModeComputeTest {
     }
 
     /**
+     * nodeadm refuses a NodeConfig without the cluster's service CIDR ("CIDR is missing in cluster configuration",
+     * Q5-04): the instance is told the one the cluster's k3s runs with, its own or EKS's default.
+     */
+    @Test
+    void anInstanceIsToldTheClustersServiceCidr() {
+        Cluster cluster = cluster("prod");
+        KubernetesNetworkConfig network = new KubernetesNetworkConfig();
+        network.setServiceIpv4Cidr("172.20.0.0/16");
+        cluster.setKubernetesNetworkConfig(network);
+
+        compute.reconcile(cluster, REGION);
+
+        assertEquals(List.of("    cidr: 172.20.0.0/16"), verifyInstanceLaunched().lines()
+                .filter(line -> line.contains("cidr:")).toList());
+        assertEquals("10.100.0.0/16", EksClusterManager.serviceCidr(cluster("default-network")));
+    }
+
+    /**
      * The instance's kubelet trusts the API server's client certificate for logs, exec and port-forward: k3s signs it
      * with a client CA of its own, where EKS's one CA signs everything, so the node gets both.
      */
@@ -216,6 +250,28 @@ class EksAutoModeComputeTest {
         String userData = verifyInstanceLaunched();
         assertTrue(userData.contains("  kubelet:\n    flags:\n"), userData);
         assertFalse(userData.contains("systemReserved"), userData);
+    }
+
+    /**
+     * A guest VM worker is its instance type's size already: its kubelet reserves only what nodeadm reserves, as on
+     * AWS. The Docker host's size beyond the type would exceed the VM's own capacity, and the kubelet would refuse to
+     * start ("invalid Node Allocatable configuration"; observed: 29920m and 122662Mi on a 2-vCPU, 4-GiB c5.large).
+     * A container worker keeps the reservation (above).
+     */
+    @Test
+    void aGuestVmInstancesKubeletReservesNothingOfTheHost() {
+        for (String amiType : List.of("AL2023_x86_64_STANDARD", "AL2023_ARM_64_STANDARD")) {
+            EksAmiReleaseVersions.recommendedImage(imageCatalog, EksService.DEFAULT_K8S_VERSION, amiType)
+                    .orElseThrow().guestVmMemoryOverheadMib = 256;
+        }
+        when(clusterManager.hostReservation(any())).thenReturn(Optional.of(new EksNodeCapacity.Reserved(29920, 122662)));
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        String userData = verifyInstanceLaunched();
+        assertTrue(userData.contains("  kubelet:\n    flags:\n"), userData);
+        assertFalse(userData.contains("systemReserved"), userData);
+        verify(clusterManager, never()).hostReservation(any());
     }
 
     /**
@@ -361,6 +417,7 @@ class EksAutoModeComputeTest {
                     name: prod
                     apiServerEndpoint: https://prod.example
                     certificateAuthority: Q0E=
+                    cidr: 10.100.0.0/16
                   featureGates:
                     InstanceIdNodeName: true
                   kubelet:
@@ -834,6 +891,36 @@ class EksAutoModeComputeTest {
         return commands.getAllValues().stream()
                 .filter(cmd -> cmd.length > 3 && "patch".equals(cmd[1]) && "nodepool".equals(cmd[2]))
                 .map(cmd -> MAPPER.readTree(cmd[cmd.length - 1])).toList();
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {1, 181})
+    void registrationWindowUsesTheSameClockAsEc2(long ageSeconds) {
+        Instant now = Instant.parse("2026-01-01T00:00:00Z");
+        EksAutoModeCompute controlled = new EksAutoModeCompute(eksService, clusterManager, ec2,
+                iam, instanceTypes, mock(EmulatorConfig.class), Clock.fixed(now, ZoneOffset.UTC));
+        Instance instance = new Instance();
+        instance.setInstanceId("i-awaiting-registration");
+        instance.setInstanceType("c7a.large");
+        instance.setLaunchTime(now.minusSeconds(ageSeconds));
+        instance.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose")));
+        Reservation reservation = new Reservation();
+        reservation.setInstances(List.of(instance));
+        when(ec2.describeInstances(eq(REGION), anyList(), any())).thenReturn(List.of(reservation));
+        when(clusterManager.deriveInstanceNodeName(any(), eq(REGION))).thenReturn("node-1");
+        CatalogInstanceType type = instanceTypes.instanceTypes().getFirst();
+        when(instanceTypes.find("c7a.large")).thenReturn(Optional.of(type));
+
+        controlled.reconcile(cluster("prod"), REGION);
+
+        if (ageSeconds < EksAutoModeCompute.REGISTRATION_WAIT.toSeconds()) {
+            verify(ec2, never()).terminateInstances(anyString(), anyList());
+            verify(ec2, never()).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
+                    anyString(), anyString(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(), any(),
+                    any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        } else {
+            verify(ec2).terminateInstances(REGION, List.of(instance.getInstanceId()));
+        }
     }
 
     @Test
@@ -1453,6 +1540,43 @@ class EksAutoModeComputeTest {
     }
 
     /**
+     * A node a guest's own kubelet registered with {@code --cloud-provider=external} waits under the uninitialized
+     * taint until the cloud provider vouches for it, as EKS's cloud controller manager does: Floci takes the taint off
+     * the node whose provider ID is its launched instance's, and off no other node of that name.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"aws:///us-east-1a/i-joined", "aws:///us-east-1a/i-someone-else", ""})
+    void aRealKubeletsNodeIsInitializedOnlyWhenItIsTheLaunchedInstances(String providerId) {
+        Instance joined = new Instance();
+        joined.setInstanceId("i-joined");
+        joined.setInstanceType("c7a.large");
+        joined.setLaunchTime(clock.instant());
+        joined.setTags(List.of(new Tag(EksAutoModeCompute.POOL_TAG, "general-purpose")));
+        Reservation reservation = new Reservation();
+        reservation.setInstances(List.of(joined));
+        when(ec2.describeInstances(eq(REGION), anyList(), any())).thenReturn(List.of(reservation));
+        when(clusterManager.deriveInstanceNodeName(any(), eq(REGION))).thenReturn("i-joined");
+        CatalogInstanceType large = new CatalogInstanceType();
+        large.instanceType = "c7a.large";
+        large.vcpu = 2;
+        large.memoryMib = 4096;
+        large.supportedArchitectures = List.of("x86_64");
+        when(instanceTypes.find("c7a.large")).thenReturn(Optional.of(large));
+        lists.put("nodes", ("{\"items\": [{\"metadata\": {\"name\": \"i-joined\", \"labels\": {}}, \"spec\": "
+                + "{\"providerID\": \"%s\", \"taints\": [{\"key\": \"node.cloudprovider.kubernetes.io/uninitialized\", "
+                + "\"value\": \"true\", \"effect\": \"NoSchedule\"}]}}]}").formatted(providerId));
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        String[] initialize = {"kubectl", "taint", "node", "i-joined", "node.cloudprovider.kubernetes.io/uninitialized-"};
+        if (providerId.endsWith("/i-joined")) {
+            verify(clusterManager).execInContainerForResult(eq("k3s-1"), eq(initialize), anyInt());
+        } else {
+            verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), eq(initialize), anyInt());
+        }
+    }
+
+    /**
      * Turning compute off deletes each node before its instance is terminated: an instance whose node can't be
      * deleted is kept running, so the next pass, finding it still there, tries again.
      */
@@ -1955,6 +2079,298 @@ class EksAutoModeComputeTest {
         ArgumentCaptor<String> userData = ArgumentCaptor.forClass(String.class);
         runInstancesWithAnyArguments(verify(ec2), userData);
         return userData.getValue();
+    }
+
+    /** The client token the one instance launched was launched with. */
+    private String launchedClientToken() {
+        ArgumentCaptor<String> token = ArgumentCaptor.forClass(String.class);
+        verify(ec2).runInstances(anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), anyList(),
+                anyString(), token.capture(), anyList(), anyString(), anyString(), any(), any(), anyInt(), any(),
+                any(), any(), anyString(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any());
+        return token.getValue();
+    }
+
+    private static Instance autoModeInstance(String clientToken, String owner, boolean markedByEks) {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        instance.setClientToken(clientToken);
+        instance.setOwnerId(owner);
+        instance.setRegion(REGION);
+        instance.setTags(new ArrayList<>(List.of(new Tag(EksAutoModeCompute.AWS_CLUSTER_TAG, "prod"))));
+        if (markedByEks) {
+            instance.setOperator(new InstanceOperator(true, EksAutoModeCompute.MANAGED_BY, true));
+        }
+        return instance;
+    }
+
+    /**
+     * A worker of a cluster whose nodes serve cluster DNS gets the cluster DNS address and CoreDNS's kubeconfig, for the
+     * launch this compute made (its client token) or an instance it marked as Auto Mode's; nothing for anyone else.
+     */
+    @Test
+    void aWorkerOfAClusterWhoseNodesServeClusterDnsIsGivenItsDnsConfigurationAndNoOtherInstanceIs() throws Exception {
+        when(clusterManager.autoModeNodesServeClusterDns(any(Cluster.class))).thenReturn(true);
+        when(clusterManager.vpcApiServerEndpoint(any(Cluster.class))).thenReturn(Optional.of("https://10.202.0.2:6443"));
+        lists.put("secret", Base64.getEncoder().encodeToString("node-dns-token".getBytes(StandardCharsets.UTF_8)));
+
+        compute.reconcile(cluster("prod"), REGION);
+        String token = launchedClientToken();
+
+        assertTrue(compute.guestVmFiles(autoModeInstance(token, "111111111111", false)).files().isEmpty(),
+                "the same client token in another account");
+        GuestVmFileSource.GuestVmFiles served = compute.guestVmFiles(autoModeInstance(token, "000000000000", false));
+        assertTrue(served.required(), "the cluster runs no CoreDNS Deployment, so a worker can't do without them");
+        Map<String, byte[]> files = served.files();
+        assertEquals("10.100.0.10", new String(files.get("coredns-cluster-dns"), StandardCharsets.UTF_8));
+        JsonNode kubeconfig = new ObjectMapper().readTree(files.get("coredns-kubeconfig"));
+        assertEquals("https://10.202.0.2:6443", kubeconfig.at("/clusters/0/cluster/server").asText());
+        assertEquals("Q0E=", kubeconfig.at("/clusters/0/cluster/certificate-authority-data").asText());
+        assertEquals("node-dns-token", kubeconfig.at("/users/0/user/token").asText());
+        assertEquals(1, kubeconfig.at("/users/0/user").size(), "a bearer token and nothing else");
+        verify(clusterManager).execInContainerForResult(eq("k3s-1"), argThat(cmd -> String.join(" ", cmd)
+                .contains("\"kind\":\"ClusterRole\"")), anyInt());
+
+        assertTrue(compute.guestVmFiles(autoModeInstance(token, "000000000000", false)).files().isEmpty(),
+                "a launch's client token is used once");
+        assertFalse(compute.guestVmFiles(autoModeInstance(token, "000000000000", true)).files().isEmpty(),
+                "an instance this compute marked as Auto Mode's, after a restart or reboot");
+        assertTrue(compute.guestVmFiles(autoModeInstance("forged", "000000000000", false)).files().isEmpty(),
+                "a tag anyone can set names no cluster on its own");
+    }
+
+    @Test
+    void aWorkerOfAClusterThatKeepsItsCoreDnsDeploymentIsGivenNoDnsConfiguration() {
+        compute.reconcile(cluster("prod"), REGION);
+        String token = launchedClientToken();
+
+        assertTrue(compute.guestVmFiles(autoModeInstance(token, "000000000000", true)).files().isEmpty());
+        assertFalse(compute.guestVmFiles(autoModeInstance(token, "000000000000", true)).required());
+        verify(clusterManager, never()).execInContainerForResult(eq("k3s-1"), argThat(cmd -> String.join(" ", cmd)
+                .contains(EksAutoModeCompute.NODE_DNS_NAME)), anyInt());
+    }
+
+    // ── The node DNS token's signer (clusters from before the controller manager signed with the OIDC key) ──
+
+    private static String jwt(String kid) {
+        String header = kid == null ? "{\"alg\":\"RS256\"}" : "{\"alg\":\"RS256\",\"kid\":\"" + kid + "\"}";
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(header.getBytes(StandardCharsets.UTF_8))
+                + ".e30.c2ln";
+    }
+
+    /** The Secret's token is {@code stale} until a delete, then {@code fresh}; returns the delete count. */
+    private AtomicInteger secretTokens(String stale, String fresh) {
+        AtomicInteger deletes = new AtomicInteger();
+        AtomicReference<String> current = new AtomicReference<>(stale);
+        when(clusterManager.autoModeNodesServeClusterDns(any(Cluster.class))).thenReturn(true);
+        when(clusterManager.saTokenSignerKeyId(any(Cluster.class))).thenReturn(Optional.of("oidc-kid"));
+        when(clusterManager.execInContainerForResult(eq("k3s-1"),
+                argThat(cmd -> cmd.length > 3 && "secret".equals(cmd[2])), anyInt())).thenAnswer(invocation -> {
+                    String[] cmd = invocation.getArgument(1);
+                    if ("delete".equals(cmd[1])) {
+                        deletes.incrementAndGet();
+                        current.set(fresh);
+                        return new ContainerExec.Result(0, "", "", false);
+                    }
+                    // Widen the window two launches could both read the stale token in.
+                    Thread.sleep(50);
+                    return new ContainerExec.Result(0, Base64.getEncoder().encodeToString(
+                            current.get().getBytes(StandardCharsets.UTF_8)), "", false);
+                });
+        return deletes;
+    }
+
+    private static String servedToken(GuestVmFileSource.GuestVmFiles files) throws Exception {
+        return new ObjectMapper().readTree(files.files().get("coredns-kubeconfig")).at("/users/0/user/token").asText();
+    }
+
+    @Test
+    void aNodeDnsTokenSignedWithTheNodesKeyIsUsedAsItIs() throws Exception {
+        AtomicInteger deletes = secretTokens(jwt("oidc-kid"), jwt("unused"));
+
+        assertEquals(jwt("oidc-kid"), servedToken(compute.guestVmFiles(autoModeInstance("t", "000000000000", true))));
+        assertEquals(0, deletes.get());
+    }
+
+    /** A token another key signed is minted again once, and the fresh one is used. */
+    @ParameterizedTest
+    @ValueSource(strings = {"k3s-kid", "NONE", "not-a-jwt"})
+    void aNodeDnsTokenSignedWithAnotherKeyIsMintedAgainOnce(String stale) throws Exception {
+        String token = "NONE".equals(stale) ? jwt(null) : "not-a-jwt".equals(stale) ? "not-a-jwt" : jwt(stale);
+        AtomicInteger deletes = secretTokens(token, jwt("oidc-kid"));
+
+        assertEquals(jwt("oidc-kid"), servedToken(compute.guestVmFiles(autoModeInstance("t", "000000000000", true))));
+        assertEquals(1, deletes.get());
+        assertEquals(jwt("oidc-kid"), servedToken(compute.guestVmFiles(autoModeInstance("t", "000000000000", true))));
+        assertEquals(1, deletes.get(), "a fresh token is not minted again");
+    }
+
+    /** A re-mint that still gives a token of another key fails the launch, and the next launch deletes nothing. */
+    @Test
+    void aNodeDnsTokenStillSignedWithAnotherKeyFailsClosedWithoutChurn() {
+        AtomicInteger deletes = secretTokens(jwt("k3s-kid"), jwt("k3s-kid"));
+
+        GuestVmFileSource.Unavailable first = assertThrows(GuestVmFileSource.Unavailable.class,
+                () -> compute.guestVmFiles(autoModeInstance("t", "000000000000", true)));
+        assertThrows(GuestVmFileSource.Unavailable.class,
+                () -> compute.guestVmFiles(autoModeInstance("t", "000000000000", true)));
+
+        assertEquals(1, deletes.get(), "one re-mint per k3s container");
+        assertFalse(first.getMessage().contains(jwt("k3s-kid")), first.getMessage());
+        assertFalse(first.getMessage().contains("k3s-kid"), "no header text either: " + first.getMessage());
+    }
+
+    /** Two launches at once that both find a stale token delete it once and both get the fresh one (review D-1). */
+    @Test
+    void concurrentLaunchesMintAStaleNodeDnsTokenAgainOnce() throws Exception {
+        AtomicInteger deletes = secretTokens(jwt("k3s-kid"), jwt("oidc-kid"));
+        ExecutorService launches = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<String>> served = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                served.add(launches.submit(() -> {
+                    start.await();
+                    return servedToken(compute.guestVmFiles(autoModeInstance("t", "000000000000", true)));
+                }));
+            }
+            start.countDown();
+            for (Future<String> token : served) {
+                assertEquals(jwt("oidc-kid"), token.get(30, TimeUnit.SECONDS));
+            }
+        } finally {
+            launches.shutdownNow();
+        }
+        assertEquals(1, deletes.get());
+    }
+
+    /** Review N1: the re-mint record names the signing key too, so a node signing with another key may mint again. */
+    @Test
+    void aNodeSigningWithAnotherKeyMayMintItsTokenAgain() {
+        AtomicInteger deletes = secretTokens(jwt("k3s-kid"), jwt("k3s-kid"));
+        assertThrows(GuestVmFileSource.Unavailable.class,
+                () -> compute.guestVmFiles(autoModeInstance("t", "000000000000", true)));
+        when(clusterManager.saTokenSignerKeyId(any(Cluster.class))).thenReturn(Optional.of("rotated-kid"));
+
+        assertThrows(GuestVmFileSource.Unavailable.class,
+                () -> compute.guestVmFiles(autoModeInstance("t", "000000000000", true)));
+
+        assertEquals(2, deletes.get());
+    }
+
+    /** Review N5: a deleted cluster's node DNS records go with it, so one recreated under its name starts afresh. */
+    @Test
+    void aDeletedClustersNodeDnsRecordsGoWithIt() {
+        AtomicInteger deletes = secretTokens(jwt("k3s-kid"), jwt("k3s-kid"));
+        assertThrows(GuestVmFileSource.Unavailable.class,
+                () -> compute.guestVmFiles(autoModeInstance("t", "000000000000", true)));
+        assertEquals(1, deletes.get());
+
+        compute.clusterDeleted(cluster("prod"), REGION);
+        assertThrows(GuestVmFileSource.Unavailable.class,
+                () -> compute.guestVmFiles(autoModeInstance("t", "000000000000", true)));
+
+        assertEquals(2, deletes.get(), "the re-mint record did not outlive the cluster");
+    }
+
+    /** Review N5: a launch that never asked for its files is forgotten with its cluster. */
+    @Test
+    void aDeletedClustersPendingLaunchesGoWithIt() {
+        when(clusterManager.autoModeNodesServeClusterDns(any(Cluster.class))).thenReturn(true);
+        compute.reconcile(cluster("prod"), REGION);
+        String token = launchedClientToken();
+
+        compute.clusterDeleted(cluster("prod"), REGION);
+
+        assertTrue(compute.guestVmFiles(autoModeInstance(token, "000000000000", false)).files().isEmpty());
+    }
+
+    /** Review N6: a cluster without a k3s container says so, and runs nothing. */
+    @Test
+    void aClusterWithoutAK3sContainerSaysSo() {
+        Cluster containerless = cluster("prod");
+        containerless.setContainerId(null);
+        when(eksService.runningClusters()).thenReturn(List.of(new AccountAwareStorageBackend.AccountEntry<>(
+                "000000000000", "prod", containerless)));
+        when(clusterManager.autoModeNodesServeClusterDns(any(Cluster.class))).thenReturn(true);
+
+        GuestVmFileSource.Unavailable failed = assertThrows(GuestVmFileSource.Unavailable.class,
+                () -> compute.guestVmFiles(autoModeInstance("t", "000000000000", true)));
+
+        assertTrue(failed.getMessage().contains("has no k3s container"), failed.getMessage());
+        assertFalse(failed.getMessage().contains("minted again"), failed.getMessage());
+    }
+
+    @Test
+    void onlyAJwtHeadersKidIsRead() {
+        // Review N2: a header longer than any service-account token's is not decoded.
+        assertEquals(null, EksAutoModeCompute.keyId(Base64.getUrlEncoder().withoutPadding().encodeToString(
+                ("{\"kid\":\"" + "x".repeat(2000) + "\"}").getBytes(StandardCharsets.UTF_8)) + ".e30.c2ln"));
+        assertEquals("abc", EksAutoModeCompute.keyId(jwt("abc")));
+        assertEquals(null, EksAutoModeCompute.keyId(jwt(null)));
+        assertEquals(null, EksAutoModeCompute.keyId("not-a-jwt"));
+        assertEquals(null, EksAutoModeCompute.keyId("!!!.e30.c2ln"));
+        assertEquals(null, EksAutoModeCompute.keyId(null));
+    }
+
+    /** The node's CoreDNS reads the cluster as a ServiceAccount that may only list and watch what DNS answers from. */
+    @Test
+    void theNodeCoreDnsCredentialMayOnlyListAndWatchServicesNamespacesAndEndpointSlices() throws Exception {
+        JsonNode items = new ObjectMapper().readTree(EksAutoModeCompute.nodeDnsObjects()).path("items");
+        Map<String, JsonNode> byKind = new HashMap<>();
+        items.forEach(item -> byKind.put(item.path("kind").asText(), item));
+        assertEquals(Set.of("ServiceAccount", "ClusterRole", "ClusterRoleBinding", "Secret"), byKind.keySet());
+        assertFalse(byKind.get("ServiceAccount").path("automountServiceAccountToken").asBoolean(true));
+        JsonNode rules = byKind.get("ClusterRole").path("rules");
+        assertEquals(2, rules.size());
+        rules.forEach(rule -> {
+            // Nothing beyond the groups, resources and verbs: no resourceNames, nonResourceURLs or wildcard.
+            assertEquals(Set.of("apiGroups", "resources", "verbs"), fieldNames(rule));
+            assertEquals(1, rule.path("apiGroups").size());
+        });
+        assertEquals(Set.of("apiVersion", "kind", "metadata", "rules"), fieldNames(byKind.get("ClusterRole")),
+                "no aggregationRule, which would widen it");
+        Set<String> granted = new HashSet<>();
+        byKind.get("ClusterRole").path("rules").forEach(rule -> rule.path("resources").forEach(resource ->
+                rule.path("verbs").forEach(verb -> granted.add(rule.path("apiGroups").get(0).asText() + "/"
+                        + resource.asText() + ":" + verb.asText()))));
+        assertEquals(Set.of("/services:list", "/services:watch", "/namespaces:list", "/namespaces:watch",
+                "discovery.k8s.io/endpointslices:list", "discovery.k8s.io/endpointslices:watch"), granted);
+        assertEquals("kubernetes.io/service-account-token", byKind.get("Secret").path("type").asText());
+        assertEquals(EksAutoModeCompute.NODE_DNS_NAME,
+                byKind.get("ClusterRoleBinding").at("/subjects/0/name").asText());
+    }
+
+    private static Set<String> fieldNames(JsonNode node) {
+        Set<String> names = new HashSet<>();
+        node.properties().forEach(property -> names.add(property.getKey()));
+        return names;
+    }
+
+    /** A failed read of the token says so without the command's output, which may hold the token. */
+    @Test
+    void aFailedTokenReadNamesNoOutput() {
+        when(clusterManager.autoModeNodesServeClusterDns(any(Cluster.class))).thenReturn(true);
+        when(clusterManager.execInContainerForResult(eq("k3s-1"),
+                argThat(cmd -> cmd.length > 3 && "secret".equals(cmd[2])), anyInt()))
+                .thenReturn(new ContainerExec.Result(1, "c2VjcmV0LXRva2Vu", "denied", false));
+
+        compute.reconcile(cluster("prod"), REGION);
+        String token = launchedClientToken();
+        GuestVmFileSource.Unavailable failed = assertThrows(GuestVmFileSource.Unavailable.class,
+                () -> compute.guestVmFiles(autoModeInstance(token, "000000000000", false)));
+
+        assertFalse(failed.getMessage().contains("c2VjcmV0LXRva2Vu"), failed.getMessage());
+        assertFalse(failed.getMessage().contains("denied"), failed.getMessage());
+    }
+
+    @Test
+    void theClusterDnsAddressIsTheServiceCidrsTenth() {
+        Cluster cluster = cluster("prod");
+        assertEquals("10.100.0.10", EksAutoModeCompute.clusterDnsAddress(cluster));
+        KubernetesNetworkConfig network = new KubernetesNetworkConfig();
+        network.setServiceIpv4Cidr("172.20.0.0/16");
+        cluster.setKubernetesNetworkConfig(network);
+        assertEquals("172.20.0.10", EksAutoModeCompute.clusterDnsAddress(cluster));
     }
 
     /** Verifies that no instance was launched. */
