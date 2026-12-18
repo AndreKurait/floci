@@ -95,6 +95,26 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, String> recoverMissingAttributes(StackResource resource, String region, String accountId) {
+        if (!SUBNET.equals(resource.getResourceType())
+                || resource.getAttributes().containsKey("AvailabilityZoneId")) {
+            return Map.of();
+        }
+        Subnet subnet = findSubnet(resource.getPhysicalId(), region);
+        if (subnet == null || !Objects.equals(resource.getPhysicalId(), subnet.getSubnetId())
+                || !region.equals(subnet.getRegion()) || !accountId.equals(subnet.getOwnerId())) {
+            throw new AwsException("ValidationError", "Cannot recover subnet attributes for "
+                    + resource.getLogicalId() + " from its physical resource", 400);
+        }
+        String zoneId = subnet.getAvailabilityZoneId();
+        if (zoneId == null || zoneId.isBlank()) {
+            throw new AwsException("ValidationError", "Subnet " + resource.getLogicalId()
+                    + " has no availability zone ID", 400);
+        }
+        return Map.of("AvailabilityZoneId", zoneId);
+    }
+
+    @Override
     public Map<String, Set<String>> integerAttributes() {
         return Map.of(PREFIX_LIST, Set.of("Version"));
     }
@@ -495,20 +515,39 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         String vpcId = ctx.resolveOptional(props, "VpcId");
         String cidr = ctx.resolveOptional(props, "CidrBlock");
         String az = ctx.resolveOptional(props, "AvailabilityZone");
+        String azId = ctx.resolveOptional(props, "AvailabilityZoneId");
         String mapPublicIpOnLaunch = ctx.resolveOptional(props, "MapPublicIpOnLaunch");
+        String ipv6Cidr = ctx.resolveOptionalWritten(props, "Ipv6CidrBlock");
+        String assignIpv6 = ctx.resolveOptionalWritten(props, "AssignIpv6AddressOnCreation");
         require(SUBNET, "VpcId", vpcId);
-        // VpcId, CidrBlock and AvailabilityZone are createOnly: unchanged, the subnet is kept and
+        // VpcId, CidrBlock and zone selectors are createOnly: unchanged, the subnet is kept and
         // only MapPublicIpOnLaunch is applied; changed, a new subnet replaces it.
         Subnet existing = ctx.isUpdate() ? findSubnet(ctx.priorPhysicalId(), ctx.region()) : null;
-        boolean reuse = existing != null && Objects.equals(vpcId, existing.getVpcId())
+        boolean sameSubnet = existing != null && Objects.equals(vpcId, existing.getVpcId())
                 // Both sides canonical: a subnet saved before canonicalization may still hold host bits.
                 && CidrCanonicalizer.sameBlock(cidr, existing.getCidrBlock())
-                && (az == null || az.equals(existing.getAvailabilityZone()));
-        Subnet subnet = reuse ? existing : ec2Service.createSubnet(ctx.region(), vpcId, cidr, az);
+                && (az == null || az.equals(existing.getAvailabilityZone()))
+                && matchesSubnetZoneId(azId, existing.getAvailabilityZoneId());
+        boolean ipv6Dropped = sameSubnet && ipv6Cidr == null && !existing.getIpv6CidrBlockAssociationSet().isEmpty()
+                && ctx.droppedProperties(props).contains("Ipv6CidrBlock");
+        boolean reuse = sameSubnet && !ipv6Dropped && (ipv6Cidr == null
+                || existing.getIpv6CidrBlockAssociationSet().stream()
+                        .anyMatch(a -> CidrCanonicalizer.sameBlock(ipv6Cidr, a.getIpv6CidrBlock())));
+        if (sameSubnet && !reuse) {
+            // Ipv6CidrBlock updates without replacing the subnet on AWS (it is associated and disassociated), which
+            // Floci has no EC2 operation for; refuse a change or a removal instead of keeping a stale block or
+            // trying to create a second subnet on the same range.
+            throw new AwsException("ValidationError",
+                    "Changing or removing the Ipv6CidrBlock of an existing subnet is not supported by Floci", 400);
+        }
+        Subnet subnet = reuse ? existing
+                : ipv6Cidr == null ? ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId)
+                : ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId, ipv6Cidr);
         r.setPhysicalId(subnet.getSubnetId());
         r.getAttributes().put("SubnetId", subnet.getSubnetId());
         r.getAttributes().put("VpcId", subnet.getVpcId());
         r.getAttributes().put("AvailabilityZone", subnet.getAvailabilityZone());
+        r.getAttributes().put("AvailabilityZoneId", subnet.getAvailabilityZoneId());
         CfnRollback.guarded(r, ctx, !reuse, () -> ec2Service.deleteSubnet(ctx.region(), subnet.getSubnetId()),
                 () -> undoInPlace(r), () -> {
             applyTags(r, reuse, subnet.getSubnetId(), props, ctx);
@@ -523,7 +562,18 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 }
                 ec2Service.modifySubnetAttribute(ctx.region(), subnet.getSubnetId(), "mapPublicIpOnLaunch", desiredMapPublicIp);
             }
+            String desiredAssignIpv6 = assignIpv6 == null && reuse && ctx.droppedProperties(props)
+                    .contains("AssignIpv6AddressOnCreation") ? "false" : assignIpv6;
+            if (desiredAssignIpv6 != null) {
+                ec2Service.modifySubnetAttribute(ctx.region(), subnet.getSubnetId(), "assignIpv6AddressOnCreation",
+                        desiredAssignIpv6);
+            }
         });
+    }
+
+    /** A blank zone id is no preference, as CreateSubnet reads it; any other must be the subnet's own. */
+    private static boolean matchesSubnetZoneId(String requested, String current) {
+        return requested == null || requested.isBlank() || requested.equals(current);
     }
 
     /**
