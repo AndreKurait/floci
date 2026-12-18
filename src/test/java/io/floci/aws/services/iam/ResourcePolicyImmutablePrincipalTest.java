@@ -1,7 +1,10 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
+import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -87,6 +90,61 @@ class ResourcePolicyImmutablePrincipalTest {
         assertNull(principal.identityId());
         assertEquals(ResourcePolicyDecision.NEUTRAL, decide("Allow", "Principal", "AROAORIGINAL", principal));
         assertEquals(ResourcePolicyDecision.NEUTRAL, decide("Allow", "Principal", "AIDAORIGINAL", principal));
+    }
+
+    @Test
+    void aRoleIdGrantStaysLimitedByTheSessionPolicyAndBoundaryWhileAUserIdGrantIsDirect() {
+        // A role's ID names the role, so a grant to it is one "to an IAM role ARN", which is "limited by an implicit
+        // deny in a permissions boundary or session policy". A user's ID names the user, and within the account a
+        // grant to "an IAM user ARN" is not limited by the boundary's implicit deny. Across accounts neither is.
+        String bucketObject = "arn:aws:s3:::bucket/key";
+        String onlyDynamo = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:*","Resource":"*"}]}""";
+        String allowS3 = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}""";
+        ResourcePolicyDecision byRoleId = objectGrant("AROAORIGINAL", role("AROAORIGINAL:session"), bucketObject);
+        ResourcePolicyDecision bySession = objectGrant(SESSION, role("AROAORIGINAL:session"), bucketObject);
+        ResourcePolicyDecision byUserId = objectGrant("AIDAORIGINAL", user("AIDAORIGINAL"), bucketObject);
+
+        assertEquals(ResourcePolicyDecision.ALLOW, byRoleId);
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT, bySession);
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT, byUserId);
+        for (CallerContext capped : List.of(new CallerContext(List.of(allowS3), onlyDynamo, null),
+                new CallerContext(List.of(allowS3), null, onlyDynamo))) {
+            assertEquals(Decision.DENY, evaluator.evaluateResolvedResourcePolicy(capped, byRoleId,
+                    ResourceAccountRelationship.SAME_ACCOUNT, "s3:GetObject", bucketObject, Map.of()));
+            assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(capped, bySession,
+                    ResourceAccountRelationship.SAME_ACCOUNT, "s3:GetObject", bucketObject, Map.of()));
+        }
+        CallerContext bounded = new CallerContext(List.of(allowS3), null, onlyDynamo);
+        assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(bounded, byUserId,
+                ResourceAccountRelationship.SAME_ACCOUNT, "s3:GetObject", bucketObject, Map.of()));
+        assertEquals(Decision.DENY, evaluator.evaluateResolvedResourcePolicy(bounded, byUserId,
+                ResourceAccountRelationship.CROSS_ACCOUNT, "s3:GetObject", bucketObject, Map.of()));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"\"AIDAORIGINAL\"", "[\"AIDAORIGINAL\"]"})
+    void anIdInABarePrincipalNamesNoOne(String principal) {
+        // A bare Principal string or list is not an AWS entry: "*" there means anyone, and an immutable ID names no
+        // one, for a direct grant as for any other match. An ID matches only as an AWS principal.
+        String bare = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"%s","Principal":%s,
+                "Action":"sts:AssumeRole","Resource":"%s"}]}""";
+        RequestPrincipal original = user("AIDAORIGINAL");
+
+        assertEquals(ResourcePolicyDecision.NEUTRAL, evaluator.evaluateResourcePolicyFor(
+                List.of(bare.formatted("Allow", principal, TARGET)), original, "sts:AssumeRole", TARGET, Map.of()));
+        assertEquals(ResourcePolicyDecision.NEUTRAL, evaluator.evaluateResourcePolicyFor(
+                List.of(bare.formatted("Deny", principal, TARGET)), original, "sts:AssumeRole", TARGET, Map.of()));
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT, decide("Allow", "Principal", "AIDAORIGINAL", original));
+    }
+
+    private ResourcePolicyDecision objectGrant(String principal, RequestPrincipal caller, String resource) {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
+                "Action":"s3:GetObject","Resource":"%s"}]}""".formatted(principal, resource);
+        return evaluator.evaluateResourcePolicyFor(List.of(policy), caller, "s3:GetObject", resource, Map.of());
     }
 
     private RequestPrincipal role(String id) {

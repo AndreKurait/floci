@@ -1633,9 +1633,10 @@ public class IamPolicyEvaluator {
      * "Resource-based policies that grant permissions to an IAM role ARN are limited by an implicit deny in a
      * permissions boundary or session policy".
      *
-     * <p>A Principal may also hold an identity's immutable ID. An IAM user's names that user, as its ARN does.
-     * A role session carries its role's ID, which names the role: such a statement grants through the role, like
-     * one naming the role's ARN, and is not a direct grant to the session.
+     * <p>An {@code AWS} principal may also hold an identity's immutable ID. An IAM user's names that user, as its ARN
+     * does. A role session carries its role's ID, which names the role: such a statement grants through the role, like
+     * one naming the role's ARN, and is not a direct grant to the session. A bare Principal string or list is not an
+     * {@code AWS} entry, and an ID there names no one, as {@link #matchAnyPrincipal} reads it too.
      */
     private boolean matchesDirectGrantStatement(PolicyStatement stmt, RequestPrincipal principal,
                                                 String action, String resource, Map<String, List<String>> ctx) {
@@ -1663,7 +1664,8 @@ public class IamPolicyEvaluator {
             if ("AWS".equalsIgnoreCase(type) || "*".equals(type)) {
                 for (String pattern : patterns) {
                     if (pattern.equals(callerArn)
-                            || AwsArnShapes.isIamUser(caller) && TrustPolicyPrincipalIds.isIdentityId(pattern)
+                            || "AWS".equalsIgnoreCase(type) && AwsArnShapes.isIamUser(caller)
+                                    && TrustPolicyPrincipalIds.isIdentityId(pattern)
                                     && pattern.equals(principal.identityId())) {
                         directMatch = true;
                         break;
