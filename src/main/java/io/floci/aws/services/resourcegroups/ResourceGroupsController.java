@@ -10,6 +10,7 @@ import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -17,6 +18,7 @@ import jakarta.ws.rs.core.Response;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -71,6 +73,30 @@ public class ResourceGroupsController {
     @Path("/list-group-resources")
     public Response listGroupResources(@Context HttpHeaders headers, String body) {
         return Response.ok(service.list(regions.resolveRegion(headers), context.getAccountId(), parse(body))).build();
+    }
+
+    @POST
+    @Path("/groups-list")
+    public Response listGroups(@Context HttpHeaders headers, @QueryParam("maxResults") String maximum,
+                               @QueryParam("nextToken") String token, String body) {
+        JsonNode request = parse(body == null || body.isBlank() ? "{}" : body);
+        if (!(request instanceof ObjectNode object)) {
+            throw new AwsException("BadRequestException", "The request must contain a JSON object.", 400);
+        }
+        // These two ListGroups members are query parameters in the AWS REST protocol.
+        object.remove("MaxResults");
+        object.remove("NextToken");
+        if (maximum != null) {
+            try {
+                object.put("MaxResults", Integer.parseInt(maximum));
+            } catch (NumberFormatException error) {
+                throw new AwsException("BadRequestException", "MaxResults must be an integer between 1 and 50.", 400);
+            }
+        }
+        if (token != null) {
+            object.put("NextToken", token);
+        }
+        return Response.ok(service.listGroups(regions.resolveRegion(headers), context.getAccountId(), object)).build();
     }
 
     private Map<String, Object> groupMetadata(ResourceGroup group) {
