@@ -62,7 +62,7 @@ public class HostListenerAddresses implements ConnectionAdmission {
     /** How long a peer found to be an address of this host is admitted before it is checked again. */
     private static final long HOST_PEER_NANOS = TimeUnit.SECONDS.toNanos(60);
     /** The datagram peers {@link #learnInBackground} queues at most; past it, a peer is dropped unlearned. */
-    private static final int MAX_PENDING_PEERS = 1024;
+    static final int MAX_PENDING_PEERS = 1024;
     /** The least time between the starts of two reads of Docker's networks, for every listener together. */
     static final long READ_GAP_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
     /** The connections that may wait for a read at once; past it, the rest are refused, unremembered. */
@@ -367,10 +367,11 @@ public class HostListenerAddresses implements ConnectionAdmission {
      * sources costs at most about four reads a second and never a worker per packet.
      */
     public void learnInBackground(InetAddress peer) {
-        if (pendingPeers.size() >= MAX_PENDING_PEERS) {
-            return;
+        if (pendingPeers.size() < MAX_PENDING_PEERS) {
+            pendingPeers.add(peer);
         }
-        pendingPeers.add(peer);
+        // Even when the queue is full: a learner that stopped, as an interrupted one does, leaves its queue full,
+        // and only a new learner drains it.
         if (learning.compareAndSet(false, true)) {
             Thread.ofVirtual().name("floci-bridge-admission").start(this::learnPending);
         }

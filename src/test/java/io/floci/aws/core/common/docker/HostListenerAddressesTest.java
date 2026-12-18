@@ -8,6 +8,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -659,5 +660,56 @@ class HostListenerAddressesTest {
         assertEquals(0, readsWhileInterrupted.get(), "the interrupted learner read again");
         assertEquals(ConnectionAdmission.Verdict.ADMIT, addresses.datagramVerdict(local, queued),
                 "the next learner settles the peer still queued");
+    }
+
+    /**
+     * A learner that stopped with its queue full, as an interrupted one does, leaves the queue to the next: a datagram
+     * arriving then starts one even though the queue has no room for its own source, and the queued sources are
+     * learned.
+     */
+    @Test
+    void aFullQueueLeftByAStoppedLearnerStillStartsTheNext() throws Exception {
+        AtomicLong clock = new AtomicLong(TimeUnit.SECONDS.toNanos(100));
+        AtomicInteger reads = new AtomicInteger();
+        HostListenerAddresses[] holder = new HostListenerAddresses[1];
+        when(bridge.resolve()).thenReturn(Optional.of("172.17.0.1"));
+        HostListenerAddresses addresses = new HostListenerAddresses(config, () -> "127.0.0.1", detector, bridge,
+                address -> false, Map::of, () -> {
+                    if (reads.incrementAndGet() == 1) {
+                        for (int i = 0; i <= HostListenerAddresses.MAX_PENDING_PEERS; i++) {
+                            try {
+                                holder[0].learnInBackground(InetAddress.getByAddress(
+                                        new byte[] {10, 7, (byte) (i >> 8), (byte) i}));
+                            } catch (UnknownHostException e) {
+                                throw new IllegalStateException(e);
+                            }
+                        }
+                        clock.addAndGet(TimeUnit.SECONDS.toNanos(1));
+                        Thread.currentThread().interrupt();
+                        return List.of("10.6.0.0/24");
+                    }
+                    return List.of("10.6.0.0/24", "10.7.0.0/16");
+                });
+        holder[0] = addresses;
+        addresses.nanoTime(clock::get);
+        addresses.resolve(PROXY);
+        InetAddress local = ip("172.17.0.1");
+        InetAddress queued = ip("10.7.0.0");
+
+        addresses.learnInBackground(ip("10.6.0.5"));
+        for (int attempt = 0; attempt < 200
+                && addresses.datagramVerdict(local, ip("10.6.0.5")) != ConnectionAdmission.Verdict.ADMIT; attempt++) {
+            Thread.sleep(10);
+        }
+        assertEquals(ConnectionAdmission.Verdict.ADMIT, addresses.datagramVerdict(local, ip("10.6.0.5")));
+        for (int attempt = 0; attempt < 200
+                && addresses.datagramVerdict(local, queued) != ConnectionAdmission.Verdict.ADMIT; attempt++) {
+            addresses.learnInBackground(ip("10.6.0.6"));
+            Thread.sleep(10);
+        }
+
+        assertEquals(ConnectionAdmission.Verdict.ADMIT, addresses.datagramVerdict(local, queued),
+                "a datagram arriving at a full queue starts the learner that drains it");
+        assertEquals(2, reads.get());
     }
 }
