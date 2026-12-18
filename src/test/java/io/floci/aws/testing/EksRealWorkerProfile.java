@@ -19,7 +19,7 @@ import java.util.Map;
  * <p>{@value #HTTP_HOST_PROPERTY} moves only the listener ({@code quarkus.http.host} and {@code quarkus.http.test-host});
  * every address Floci advertises, its base URL and Docker host override among them, stays the private controller
  * address. Unset, the listener is that address too; set, it is that address or {@code 0.0.0.0}, and the 0.0.0.0
- * listener is allowed only inside a controller netns with no published port (constraints.md bind-all ruling), which
+ * listener is allowed only inside a controller netns with no published port, which
  * is why it needs {@value #GUEST_VM_KVM_PROPERTY} {@code true}.
  *
  * <p>Only the private worker harness sets these properties. JUnit resolves a class's profile while it discovers the

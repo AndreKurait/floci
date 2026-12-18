@@ -4941,7 +4941,7 @@ class RdsServiceTest {
     }
 
     /**
-     * RDS's tag limits, as measured in us-east-1 (AWSREF-01 RDS-TAGS-1), on CreateDBParameterGroup and
+     * RDS's tag limits, as measured in us-east-1, on CreateDBParameterGroup and
      * AddTagsToResource alike: at most 50 user tags, a change past them refused whole with InvalidParameterCombination;
      * a key of 1 to 128 characters, not starting with aws:, of the documented characters; a value of at most 256. A
      * key starting with rds: and a value starting with aws: are accepted.
@@ -4994,7 +4994,7 @@ class RdsServiceTest {
     }
 
     /**
-     * A global cluster's tags, as measured in us-east-1 and us-west-2 (AWSREF-01 RDS-TAGS-1): its Region-less ARN is
+     * A global cluster's tags, as measured in us-east-1 and us-west-2: its Region-less ARN is
      * listed, tagged and untagged from any Region's endpoint, one Region's change seen from the other; the same ARN
      * with a Region in it names no RDS resource; and IAM reads its stored tags.
      */
@@ -9734,7 +9734,7 @@ class RdsServiceTest {
 
     /**
      * CopyTags merges the source snapshot's tags with the request's Tags into one set, which RDS holds to its 50-tag
-     * quota as on a create (AWSREF-01 RDS-TAGS-1): a merge past 50 is refused with InvalidParameterCombination and no
+     * quota as on a create (measured on AWS): a merge past 50 is refused with InvalidParameterCombination and no
      * copy is made; a merge of 50, a request Tags key overriding a source one, is accepted.
      */
     @Test

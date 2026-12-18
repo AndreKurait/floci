@@ -4449,7 +4449,7 @@ public class Ec2QueryHandler {
     /**
      * A GroupId sent blank, which AuthorizeSecurityGroupIngress, RevokeSecurityGroupIngress and DeleteSecurityGroup
      * refuse as malformed before anything else, a DryRun included, whatever GroupName the request gives beside it:
-     * "The security-group ID '' is malformed" (measured in us-east-1, AWSREF-01 SG-BLANK-ID and SG-REVOKE-NAME).
+     * "The security-group ID '' is malformed" (measured in us-east-1).
      */
     private static void refuseBlankGroupId(MultivaluedMap<String, String> p) {
         String groupId = p.getFirst("GroupId");
@@ -4484,7 +4484,7 @@ public class Ec2QueryHandler {
             // "[Default VPC] The name of the security group", as AuthorizeSecurityGroupIngress takes it: the group the
             // default VPC holds under the name, the one IAM authorized the request on, else InvalidGroup.NotFound
             // "... does not exist in default VPC", a DryRun answered before the name is looked up (measured in
-            // us-east-1, AWSREF-01 SG-REVOKE-NAME).
+            // us-east-1).
             groupId = service.authorizeIngressTargetByName(region, p.getFirst("GroupName"), dryRun(p));
         }
         List<IpPermission> parsed = parseIpPermissions(p, "IpPermissions");
@@ -4580,7 +4580,7 @@ public class Ec2QueryHandler {
     private Response updateSgRuleDescriptions(MultivaluedMap<String, String> p, String region, boolean egress) {
         String sentId = p.getFirst("GroupId");
         if (sentId != null && (sentId.isBlank() || p.getFirst("GroupName") != null)) {
-            // Measured in us-east-1 (AWSREF-01 SG-BLANK-ID, SG-DESC-COMBO): a DryRun is answered first; then a GroupId
+            // Measured in us-east-1: a DryRun is answered first; then a GroupId
             // sent beside a GroupName, blank, the named group's own or another's, is the pair the call refuses, never
             // resolved or compared; and a GroupId sent blank alone is a malformed id, never read as absent.
             checkDryRun(p);

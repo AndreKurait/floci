@@ -4147,7 +4147,7 @@ class EksClusterManagerTest {
                     config, regionResolver, null, oidcService, null, null, nodeGroupStorage);
         }
 
-        /** Review R2: the label follows the signing keys' outcome, absent when they failed or IRSA signing is off. */
+        /** The label follows the signing keys' outcome, absent when they failed or IRSA signing is off. */
         @ParameterizedTest
         @CsvSource({"true,false,true", "true,true,false", "false,false,false"})
         void theSignerLabelIsSetOnlyWhenTheNodeGotTheSigningKeys(boolean irsa, boolean keysFail, boolean labelled,
@@ -4180,7 +4180,7 @@ class EksClusterManagerTest {
         }
 
         /**
-         * Review R3: the expected key ID comes from a read-only look-up of the key the issuer names, only for a node
+         * The expected key ID comes from a read-only look-up of the key the issuer names, only for a node
          * labelled as signing with it, and never mints or stores a key.
          */
         @ParameterizedTest
@@ -4231,7 +4231,7 @@ class EksClusterManagerTest {
          */
         @ParameterizedTest
         @CsvSource(value = {"true,NULL,false,true", "true,oidc,false,false", "false,NULL,false,false",
-                            // Review R1: no signing keys for this restore, so no replacement at every restart.
+                            // No signing keys for this restore, so no replacement at every restart.
                             "true,NULL,true,false"}, nullValues = "NULL")
         void restoreReplacesASurvivorWhoseControllerManagerSignsWithK3sOwnKey(boolean irsa, String signer,
                                                                              boolean keysFail, boolean replaced,
@@ -5991,7 +5991,7 @@ class EksClusterManagerTest {
 
         /**
          * An agentless control plane has no node of its own: nothing labels or taints one that never registers
-         * (Q5-03: "nodes … not found"), and its workers' nodes are left to Auto Mode's pass.
+         * (observed: "nodes … not found"), and its workers' nodes are left to Auto Mode's pass.
          */
         @Test
         void anAgentlessControlPlanesMissingNodeIsNeitherLabelledNorTainted() {

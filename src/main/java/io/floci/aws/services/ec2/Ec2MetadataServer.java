@@ -910,7 +910,7 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             case "/meta-data/public-ipv4" -> instance.getPublicIpAddress() != null;
             case "/meta-data/public-hostname" -> instance.getPublicDnsName() != null;
             // Listed only for an instance with an IPv6 address, as on EC2: cloud-init's EC2 datasource fetches every
-            // listed key and gives up on the whole metadata on one 404 (Q5-05).
+            // listed key and gives up on the whole metadata on one 404.
             case "/meta-data/ipv6" -> primaryIpv6(instance) != null;
             case "/meta-data/placement/availability-zone-id" ->
                     AvailabilityZoneIds.forZoneName(instance.getRegion(), availabilityZone(instance)) != null;

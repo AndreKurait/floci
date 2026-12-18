@@ -14,8 +14,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
- * A GroupId sent blank is never read as absent, as measured on AWS (us-east-1, 2026-12-17, AWSREF-01 SG-BLANK-ID and
- * SG-REVOKE-NAME): AuthorizeSecurityGroupIngress, RevokeSecurityGroupIngress and DeleteSecurityGroup refuse it as
+ * A GroupId sent blank is never read as absent, as measured on AWS (us-east-1, 2026-12-17):
+ * AuthorizeSecurityGroupIngress, RevokeSecurityGroupIngress and DeleteSecurityGroup refuse it as
  * malformed, before a DryRun is answered, with or without a GroupName beside it;
  * UpdateSecurityGroupRuleDescriptionsIngress/Egress answer a DryRun first, then refuse it beside a GroupName as a
  * combination and alone as a malformed id. Nothing reaches the service.
@@ -28,7 +28,7 @@ class Ec2SecurityGroupBlankGroupIdTest {
 
     /**
      * A rule-description update sending a GroupId beside a GroupName, the named group's own id or another's, is the
-     * pair AWS refuses, never resolved or compared, after a DryRun is answered (AWSREF-01 SG-DESC-COMBO); a blank
+     * pair AWS refuses, never resolved or compared, after a DryRun is answered (measured on AWS); a blank
      * GroupId alone with a DryRun is answered as the DryRun.
      */
     @ParameterizedTest

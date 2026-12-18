@@ -421,7 +421,7 @@ class AppConfigIntegrationTest {
                 .body("Items[0].PercentageComplete", equalTo(100.0f))
                 .body("Items[0].ConfigurationName", equalTo("test-profile"))
                 // A summary's Type is the deployment type (USER or MANAGED), not the profile type:
-                // AWS lists a deployment a user started as USER (measured, AWSREF-01 check 20).
+                // AWS lists a deployment a user started as USER (measured on AWS).
                 .body("Items[0].Type", equalTo("USER"))
                 .extract().path("NextToken");
     }

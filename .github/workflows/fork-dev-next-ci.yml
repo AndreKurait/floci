@@ -7,7 +7,7 @@
 #     Vendored AWS data, Docs in sync, and the fork's ARN prefix ownership), with their steps copied
 #     verbatim. A parity job fails this
 #     workflow if upstream adds, removes or changes one of those steps and this file is not updated.
-# The sync trusts only push-event runs of THIS file in AndreKurait/floci (see fork_sync.py).
+# The sync trusts only push-event runs of THIS file in AndreKurait/floci.
 name: Fork dev-next CI
 
 on:

@@ -78,7 +78,7 @@ class Ec2MetadataDirectoryTest {
     /**
      * Every key a directory lists answers, as cloud-init's EC2 datasource requires: it crawls the whole tree and
      * gives up on the instance's metadata on the first 404, then falls through to another datasource. An instance
-     * without IPv6 lists no {@code ipv6} (Q5-05: {@code 404 … /2021-03-23/meta-data/ipv6}).
+     * without IPv6 lists no {@code ipv6} (observed: {@code 404 … /2021-03-23/meta-data/ipv6}).
      */
     @ParameterizedTest
     @ValueSource(strings = {"latest", "2021-03-23", "2016-09-02"})

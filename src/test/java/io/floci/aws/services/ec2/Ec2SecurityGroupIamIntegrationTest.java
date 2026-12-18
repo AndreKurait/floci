@@ -289,7 +289,7 @@ class Ec2SecurityGroupIamIntegrationTest {
 
     /**
      * A GroupId sent blank beside a GroupName, which IAM authorizes, is then refused as AWS refuses it (measured in
-     * us-east-1, AWSREF-01 SG-BLANK-ID): Authorize, Revoke and Delete as a malformed id, the rule-description updates as
+     * us-east-1): Authorize, Revoke and Delete as a malformed id, the rule-description updates as
      * a combination of both. The group keeps its rules.
      */
     @Test

@@ -94,7 +94,7 @@ class ElbV2ManagedNamespacePacketTest {
                 when(config.services().ec2().vpcNetworks().fallbackPool()).thenReturn("10.240.0.0/12");
                 when(config.services().ec2().vpcNetworks().fallbackPrefixLength()).thenReturn(24);
                 // Fork divergence: an internal VPC network, so the NET_ADMIN helpers run
-                // only on an owned internal network (constraints.md NET_ADMIN ruling); the assertions are unchanged.
+                // only on an owned internal network; the assertions are unchanged.
                 when(config.services().ec2().vpcNetworks().internal()).thenReturn(true);
                 // Fork divergence: the ALB namespace's transport network is an owned bridge this test creates,
                 // with no masquerade (no NAT egress), instead of Docker's default bridge, so the NET_ADMIN

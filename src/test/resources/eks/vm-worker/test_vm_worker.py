@@ -85,7 +85,7 @@ class CommandTest(unittest.TestCase):
         self.assertEqual('eth1', launcher.interface_for('10.201.1.17', addresses))
         with self.assertRaises(ValueError):
             launcher.interface_for('10.9.9.9', addresses)
-        # The guest's netmask is the subnet's, not the classful /8 passt would give a 10.x address (Q5-04).
+        # The guest's netmask is the subnet's, not the classful /8 passt would give a 10.x address.
         self.assertEqual(24, launcher.prefix_for('10.201.1.17', addresses))
         for missing in ('10.9.9.9', '172.18.0.12'):
             with self.assertRaises(ValueError):
@@ -258,7 +258,7 @@ class PackageRootfsTest(unittest.TestCase):
 
     def test_the_recipe_finds_the_kubernetes_plugin_in_either_coredns_plugin_listing(self):
         # CoreDNS before its caddy fork of 2025 lists plugins under headers, indented, as dns.<name>; CoreDNS 1.14.7
-        # (caddy 15135a999495) prints one bare name per line (q3h-g4a-image-03). The recipe accepts both, and only the
+        # (caddy 15135a999495) prints one bare name per line. The recipe accepts both, and only the
         # kubernetes plugin.
         with open(os.path.join(HERE, 'rootfs.Dockerfile')) as handle:
             recipe = handle.read()
@@ -370,7 +370,7 @@ class PackageRootfsTest(unittest.TestCase):
     def test_the_recipe_ships_al2023s_stock_hosts_file_proven_by_the_setup_packages_digest(self):
         with open(os.path.join(HERE, 'rootfs.Dockerfile')) as handle:
             recipe = handle.read().replace('\\\n', ' ')
-        # The GUEST-47 stage form: the CoreDNS stage and the root image, no base stage (q3h-g4a-image-06).
+        # The stage form: the CoreDNS stage and the root image, no base stage.
         self.assertEqual(['FROM ${COREDNS_IMAGE} AS coredns', 'FROM ${ROOTFS_IMAGE}'],
                          [line for line in recipe.splitlines() if line.startswith('FROM ')])
         self.assertNotIn('--from=base', recipe)

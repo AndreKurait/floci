@@ -66,10 +66,10 @@ a backup. If upstream is ahead, merge it into an isolated checkout of fork
 the resulting tree. Publish a signed commit with DCO using an ordinary
 fast-forward push. Never reset fork `main` to upstream or force-push it.
 
-The server's `sync-fork-main.py` checks both histories, protected feature
-commits, the scheduling controls, and the shared Maven cache/bootstrap before
-publication. It requires exact-candidate qualification evidence and the common
-worker lock. A GitHub branch ruleset also blocks force pushes and deletion.
+The fork sync checks both histories, protected feature commits, the scheduling
+controls, and the shared Maven cache/bootstrap before publication. It requires
+qualification evidence for the exact candidate. A GitHub branch ruleset also
+blocks force pushes and deletion.
 Protected feature changes require an explicit policy update with fresh
 qualification; a failed preservation check is a reason to reconcile the
 candidate.

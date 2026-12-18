@@ -21,7 +21,7 @@ class DocumentationRangesTest {
     @Test
     void aRangeHoldingAnAddressOfThisHostIsPassedOver() throws Exception {
         assertEquals(Optional.of("192.0.2.0/24"), DocumentationRanges.rangeHolding(List.of(address("10.253.125.135"))));
-        // A namespace whose only address is 192.0.2.1 (qualification's RC2 isolated0).
+        // A namespace whose only address is 192.0.2.1.
         assertEquals(Optional.of("198.51.100.0/24"), DocumentationRanges.rangeHolding(List.of(address("192.0.2.1"))));
         assertEquals(Optional.of("203.0.113.0/24"), DocumentationRanges.rangeHolding(
                 List.of(address("192.0.2.1"), address("198.51.100.200"))));

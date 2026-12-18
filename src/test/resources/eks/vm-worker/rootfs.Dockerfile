@@ -54,7 +54,7 @@ COPY --chmod=0644 guest/90-kubelet.conf /etc/sysctl.d/90-kubelet.conf
 COPY kubelet_sysctl_check.py /tmp/kubelet_sysctl_check.py
 # The recipe's hosts file is the one the image's installed setup package records (its SHA-256 file digest), maps
 # localhost to 127.0.0.1 and ::1, and the guest's hosts lookups read files before DNS. Each check prints what it
-# compares and names itself when it fails (q3h-g4a-image-06 failed here without a word). No getent: in a build step
+# compares and names itself when it fails (an earlier build failed here without a word). No getent: in a build step
 # /etc/hosts is BuildKit's own, not this file.
 RUN hosts=/usr/share/floci-guest/etc-hosts \
  && fail() { echo "floci-hosts-check: FAILED: $1" >&2; exit 1; } \

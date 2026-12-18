@@ -189,8 +189,8 @@ class EksAutoModeComputeTest {
     }
 
     /**
-     * nodeadm refuses a NodeConfig without the cluster's service CIDR ("CIDR is missing in cluster configuration",
-     * Q5-04): the instance is told the one the cluster's k3s runs with, its own or EKS's default.
+     * nodeadm refuses a NodeConfig without the cluster's service CIDR ("CIDR is missing in cluster configuration"):
+     * the instance is told the one the cluster's k3s runs with, its own or EKS's default.
      */
     @Test
     void anInstanceIsToldTheClustersServiceCidr() {

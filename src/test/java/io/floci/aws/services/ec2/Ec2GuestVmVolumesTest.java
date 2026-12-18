@@ -236,8 +236,8 @@ class Ec2GuestVmVolumesTest {
         verify(builder).withEntrypoint(List.of("/usr/bin/qemu-nbd"));
         verify(builder).withCmd(List.of("--bind", "127.0.0.1", "--port", "10813", "--export-name", VOLUME,
                 "--format", "raw", "--persistent", "--shared", "1", "/volume/disk.raw"));
-        // Its own backing file only, as a subpath of the volumes' named volume: never the whole store (review R1).
-        // Its own volume's named volume, whole, and nothing else: it can reach no other volume (review R1).
+        // Its own backing file only, as a subpath of the volumes' named volume: never the whole store.
+        // Its own volume's named volume, whole, and nothing else: it can reach no other volume.
         verify(builder).withNamedVolume(volumes.ebsVolumeName(VOLUME), "/volume");
         verify(builder, never()).withMount(any());
         verify(builder).withReadonlyRootfs();
@@ -325,7 +325,7 @@ class Ec2GuestVmVolumesTest {
         return process.exitValue();
     }
 
-    /** A deleted volume's own named volume goes, with its data, once it is confirmed this emulator's (review R3). */
+    /** A deleted volume's own named volume goes, with its data, once it is confirmed this emulator's. */
     @Test
     void aDeletedVolumesOwnDockerVolumeIsRemovedAndConfirmedGoneAndAForeignOneIsLeft() {
         assertTrue(volumes.deleteBackingFile(VOLUME));

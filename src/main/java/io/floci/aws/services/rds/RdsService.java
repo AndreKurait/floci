@@ -3896,7 +3896,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
-    /** The user tags a resource may carry (measured in us-east-1, AWSREF-01 RDS-TAGS-1). */
+    /** The user tags a resource may carry (measured in us-east-1). */
     static final int MAX_USER_TAGS = 50;
 
     private static final Pattern TAG_KEY_CHARACTERS =
@@ -3904,7 +3904,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     /**
      * A change of a resource's tags past {@link #MAX_USER_TAGS}, which RDS refuses whole, on a create and on
-     * AddTagsToResource alike (measured in us-east-1, AWSREF-01 RDS-TAGS-1).
+     * AddTagsToResource alike (measured in us-east-1).
      */
     static AwsException tooManyTags() {
         return new AwsException("InvalidParameterCombination",
@@ -3912,8 +3912,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
-     * RDS's checks of each tag a create or AddTagsToResource gives, with its messages (measured in us-east-1,
-     * AWSREF-01 RDS-TAGS-1): a key of 1 to 128 characters, not starting with the reserved {@code aws:}, of unicode
+     * RDS's checks of each tag a create or AddTagsToResource gives, with its messages (measured in us-east-1):
+     * a key of 1 to 128 characters, not starting with the reserved {@code aws:}, of unicode
      * letters, digits, whitespace and {@code _ . : / = + - @} only; a value of at most 256 characters. A key or value
      * starting with {@code rds:} and a value starting with {@code aws:} are accepted, as measured.
      */
@@ -4016,11 +4016,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             boolean globalCluster = arn.resource().startsWith(RdsResourceType.GLOBAL_CLUSTER.prefix());
             if (globalCluster && !arn.region().isEmpty()) {
                 // A global cluster's ARN names no Region; one that names one names no RDS resource (measured in
-                // us-east-1, AWSREF-01 RDS-TAGS-1).
+                // us-east-1).
                 throw new AwsException("InvalidParameterValue",
                         "The specified resource name does not match an RDS resource in this region.", 400);
             }
-            // The Region-less ARN of a global cluster is read and tagged from any Region (AWSREF-01 RDS-TAGS-1).
+            // The Region-less ARN of a global cluster is read and tagged from any Region (measured on AWS).
             if (!globalCluster && !effectiveRegion.equals(arn.region())) {
                 throw new AwsException("InvalidParameterValue",
                         "ResourceName is not in region " + effectiveRegion + ": " + resourceName, 400);

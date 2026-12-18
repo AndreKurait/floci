@@ -1411,8 +1411,7 @@ class Ec2ServiceTest {
         verify(devices, never()).attachVolume(any(), any(), anyString());
         verify(devices, never()).detachVolume(any(), any(), anyString());
 
-        // Terminated with the volume attached: its helper goes, and every other helper of the instance by its label
-        // (review R4).
+        // Terminated with the volume attached: its helper goes, and every other helper of the instance by its label.
         service.attachVolume("us-east-1", volume.getVolumeId(), instance.getInstanceId(), "/dev/sdf");
         doAnswer(invocation -> {
             ((Runnable) invocation.getArgument(1)).run();
