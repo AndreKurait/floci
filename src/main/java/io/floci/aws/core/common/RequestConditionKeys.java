@@ -77,6 +77,12 @@ final class RequestConditionKeys {
         return keys;
     }
 
+    /** A wire member's SDK input path, or its own path where its name and layout are unchanged. */
+    static String inputMember(String action, String member) {
+        JsonNode path = TABLE.path("inputMembers").path(action).path(member);
+        return path.isString() ? JsonNodes.asText(path) : member;
+    }
+
     /**
      * The keys {@code action} takes that hold the caller's account, read from no member: the Service Authorization
      * Reference gives {@code kms:CallerAccount} as "based on the AWS account ID of the caller". Empty when none.

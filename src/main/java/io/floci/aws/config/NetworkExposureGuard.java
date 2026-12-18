@@ -51,12 +51,45 @@ public class NetworkExposureGuard {
         requireConsent(publicHost(mpConfig), config.security());
         requirePublishConsent(config.docker().publishedPortBindAddress().orElse(null), config.security());
         requireImdsConsent(configuredImdsHost(config), config.security());
+        requireTaskCredentialsConsent(configuredTaskCredentialsHost(config), config.security());
+        EmulatorConfig.ServicesConfig services = config.services();
+        EmulatorConfig.ElbV2ServiceConfig elbv2 = services == null ? null : services.elbv2();
+        requireListenerConsent(elbv2 == null ? null : orNull(elbv2.listenerBindAddress()), "ELBv2 listener port",
+                "floci.services.elbv2.listener-bind-address", "FLOCI_SERVICES_ELBV2_LISTENER_BIND_ADDRESS",
+                config.security());
+        EmulatorConfig.RdsServiceConfig rds = services == null ? null : services.rds();
+        requireListenerConsent(rds == null ? null : orNull(rds.proxyBindAddress()), "RDS proxy",
+                "floci.services.rds.proxy-bind-address", "FLOCI_SERVICES_RDS_PROXY_BIND_ADDRESS", config.security());
+        EmulatorConfig.RedshiftServiceConfig redshift = services == null ? null : services.redshift();
+        requireListenerConsent(redshift == null ? null : orNull(redshift.proxyBindAddress()), "Redshift proxy",
+                "floci.services.redshift.proxy-bind-address", "FLOCI_SERVICES_REDSHIFT_PROXY_BIND_ADDRESS",
+                config.security());
+        EmulatorConfig.LambdaServiceConfig lambda = services == null ? null : services.lambda();
+        requireListenerConsent(lambda == null ? null : orNull(lambda.runtimeApiBindHost()), "Lambda Runtime API",
+                "floci.services.lambda.runtime-api-bind-host", "FLOCI_SERVICES_LAMBDA_RUNTIME_API_BIND_HOST",
+                config.security());
+        EmulatorConfig.IotServiceConfig iot = services == null ? null : services.iot();
+        EmulatorConfig.MqttConfig mqtt = iot == null ? null : iot.mqtt();
+        requireListenerConsent(mqtt == null ? null : orNull(mqtt.host()), "IoT MQTT broker",
+                "floci.services.iot.mqtt.host", "FLOCI_SERVICES_IOT_MQTT_HOST", config.security());
+    }
+
+    private static String orNull(Optional<String> value) {
+        return value == null ? null : value.orElse(null);
     }
 
     private static String configuredImdsHost(EmulatorConfig config) {
         EmulatorConfig.ServicesConfig services = config.services();
         EmulatorConfig.Ec2ServiceConfig ec2 = services == null ? null : services.ec2();
         Optional<String> host = ec2 == null ? null : ec2.imdsHost();
+        return host == null ? null : host.orElse(null);
+    }
+
+    private static String configuredTaskCredentialsHost(EmulatorConfig config) {
+        EmulatorConfig.ServicesConfig services = config.services();
+        EmulatorConfig.EcsServiceConfig ecs = services == null ? null : services.ecs();
+        EmulatorConfig.EcsTaskRoleCredentialsConfig credentials = ecs == null ? null : ecs.taskRoleCredentials();
+        Optional<String> host = credentials == null ? null : credentials.host();
         return host == null ? null : host.orElse(null);
     }
 
@@ -138,6 +171,55 @@ public class NetworkExposureGuard {
                 + ": it is not a loopback address, so anyone who can reach it can read the instance credentials it"
                 + " serves. Unset floci.services.ec2.imds-host (FLOCI_SERVICES_EC2_IMDS_HOST) to follow Floci's"
                 + " own listener, set it to 127.0.0.1, or set floci.security.allow-unsafe-network-exposure"
+                + " (FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE) to true to allow it.");
+    }
+
+    /**
+     * Refuses a configured {@code floci.services.ecs.task-role-credentials.host} that is malformed, or outside loopback
+     * without consent: the credentials server has no authentication of its own, so anyone who can reach it and learns
+     * a task's path can read that task's role credentials and metadata. Null, the key unset, needs nothing: the server
+     * then listens only where the task networks' proxies forward to.
+     */
+    public static void requireTaskCredentialsConsent(String configured, EmulatorConfig.SecurityConfig security) {
+        if (configured == null) {
+            return;
+        }
+        if (!isValidHost(configured)) {
+            throw new IllegalStateException("Refusing to serve ECS task-role credentials on malformed host: "
+                    + configured);
+        }
+        if (isLoopback(configured) || security.allowUnsafeNetworkExposure()) {
+            return;
+        }
+        throw new IllegalStateException("Refusing to serve ECS task-role credentials on " + configured.strip()
+                + ": it is not a loopback address, so anyone who can reach it can read the task-role credentials"
+                + " and task metadata it serves. Unset floci.services.ecs.task-role-credentials.host"
+                + " (FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST) to listen only where the task networks' proxies"
+                + " forward, set it to 127.0.0.1, or set floci.security.allow-unsafe-network-exposure"
+                + " (FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE) to true to allow it.");
+    }
+
+    /**
+     * Refuses a data-plane listener's configured address that is malformed, or outside loopback without consent:
+     * anyone who can reach it reaches what the listener serves. Null, the key unset, needs nothing: the listener then
+     * follows Floci's own listener. {@code key} and {@code env} name the setting in the refusal.
+     */
+    public static void requireListenerConsent(String configured, String listener, String key, String env,
+                                              EmulatorConfig.SecurityConfig security) {
+        if (configured == null || configured.isBlank()) {
+            return;
+        }
+        if (!isValidHost(configured)) {
+            throw new IllegalStateException("Refusing to open the " + listener + " on malformed host: " + configured);
+        }
+        if (isLoopback(configured) || security.allowUnsafeNetworkExposure()) {
+            return;
+        }
+        String setting = key == null ? "" : " Unset " + key + (env == null ? "" : " (" + env + ")")
+                + " to follow Floci's own listener, set it to 127.0.0.1, or";
+        throw new IllegalStateException("Refusing to open the " + listener + " on " + configured.strip()
+                + ": it is not a loopback address, so anyone who can reach it can reach what it serves." + setting
+                + (key == null ? " Set" : " set") + " floci.security.allow-unsafe-network-exposure"
                 + " (FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE) to true to allow it.");
     }
 

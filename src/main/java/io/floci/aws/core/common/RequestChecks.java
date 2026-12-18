@@ -1,7 +1,11 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.dynamodb.DynamoDbConditionKeys;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -10,14 +14,16 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * What a JSON request needs from IAM, read as the enforcement filter reads the same request made directly, for a call
+ * What a JSON or Query request needs from IAM, read as the enforcement filter reads the same request directly, for a call
  * that is not an HTTP request of its own: a state machine's task to its integrated service, made as the role the task
  * runs as. That is the operation's action on each resource it names ({@link RequestResources#ofBody}), or on
- * {@code *} when it names none, as the filter falls back to, with the tags it carries where the action takes them;
+ * {@code *} when it names none, as the filter falls back to; an operation AWS authorizes by actions its request's
+ * parts each take is checked as each of them, keeping each part's action, resources and condition keys together,
+ * with a key of whether the parts are checked on the same resource ({@code kms:ReEncryptOnSameKey}) from the
+ * resources of all of them. Checks carry the tags where the operation's own action takes them;
  * {@code iam:PassRole} on each role it passes ({@link PassedRoles}), with {@code iam:PassedToService}; and the
- * service's tagging action on what it creates, for each set of tags it carries ({@link TagOnCreate}). An operation AWS
- * authorizes by actions its request's parts each take is checked as each of them instead ({@link #partChecks}), and
- * each action the operation needs beside its own as the request sets it is checked too ({@link #companionChecks}). A
+ * service's tagging action on what it creates, for each set of tags it carries ({@link TagOnCreate}). Each action
+ * the operation needs beside its own as the request sets it is checked too ({@link #companionChecks}). A
  * regeneration of any of those tables moves the call and the direct request together.
  */
 public final class RequestChecks {
@@ -32,6 +38,12 @@ public final class RequestChecks {
         public Check(String action, String resource, Map<String, List<String>> context) {
             this(action, resource, context, null);
         }
+    }
+
+    /** Reads request condition keys for a check, with the element an operation authorizes separately, if any. */
+    @FunctionalInterface
+    public interface ContextReader {
+        Map<String, List<String>> read(String action, JsonNode part);
     }
 
     private RequestChecks() {
@@ -55,16 +67,61 @@ public final class RequestChecks {
      */
     public static List<Check> of(String operation, JsonNode body, String partition, String region, String accountId,
                                  StoredResourceArns stored, PassedRoleLookups roles) {
+        return of(operation, body, partition, region, accountId, stored, roles, null);
+    }
+
+    /** The same checks, with the request condition keys its service can resolve from stored metadata. */
+    public static List<Check> of(String operation, JsonNode body, String partition, String region, String accountId,
+                                 StoredResourceArns stored, PassedRoleLookups roles, ContextReader conditionKeys) {
+        return of(operation, body, partition, region, accountId, stored, roles, conditionKeys, null);
+    }
+
+    /** The same checks with the namespace's registered spelling and execution defaults. */
+    public static List<Check> of(String operation, JsonNode body, String partition, String region, String accountId,
+                                 StoredResourceArns stored, PassedRoleLookups roles, ContextReader conditionKeys,
+                                 RequestConditionSpelling spelling) {
+        return readChecks(operation, body, null, partition, region, accountId, stored, roles, conditionKeys, spelling);
+    }
+
+    /** The same checks for Query parameters, preserving list members and the first value the handler consumes. */
+    public static List<Check> ofForm(String operation, MultivaluedMap<String, String> parameters, String partition,
+                                     String region, String accountId, StoredResourceArns stored) {
+        return ofForm(operation, parameters, partition, region, accountId, stored, null, null);
+    }
+
+    /** Query checks with the same optional stored-role and condition-key readers as a JSON request. */
+    public static List<Check> ofForm(String operation, MultivaluedMap<String, String> parameters, String partition,
+                                     String region, String accountId, StoredResourceArns stored,
+                                     PassedRoleLookups roles, ContextReader conditionKeys) {
+        return ofForm(operation, parameters, partition, region, accountId, stored, roles, conditionKeys, null);
+    }
+
+    /** Query checks with the namespace's registered spelling of member values. */
+    public static List<Check> ofForm(String operation, MultivaluedMap<String, String> parameters, String partition,
+                                     String region, String accountId, StoredResourceArns stored,
+                                     PassedRoleLookups roles, ContextReader conditionKeys,
+                                     RequestConditionSpelling spelling) {
+        Map<String, String> form = parameters == null ? Map.of()
+                : IamConditionContextResolver.firstValues(parameters);
+        return readChecks(operation, null, form, partition, region, accountId, stored, roles, conditionKeys, spelling);
+    }
+
+    private static List<Check> readChecks(String operation, JsonNode body, Map<String, String> form,
+                                           String partition, String region, String accountId,
+                                           StoredResourceArns stored, PassedRoleLookups roles,
+                                           ContextReader conditionKeys, RequestConditionSpelling spelling) {
         if (!RequestResources.reads(operation)) {
             return List.of();
         }
         int colon = operation.indexOf(':');
         String action = IamAuthorizedActions.actionFor(operation.substring(0, colon), operation.substring(colon + 1));
         List<String> named = RequestResources.actsOnNoResource(operation) ? List.of()
-                : RequestResources.ofBody(operation, body, partition, region, accountId, stored);
+                : form == null ? RequestResources.ofBody(operation, body, partition, region, accountId, stored)
+                        : RequestResources.ofForm(operation, form, partition, region, accountId, stored);
         // A request naming none of its resources is checked on *, as the filter checks it.
         List<String> resources = named.isEmpty() ? List.of("*") : named;
-        Optional<TagOnCreate.Tagging> tagging = TagOnCreate.ofBody(operation, body);
+        Optional<TagOnCreate.Tagging> tagging = form == null ? TagOnCreate.ofBody(operation, body)
+                : TagOnCreate.ofForm(operation, form);
         if (tagging.filter(TagOnCreate.Tagging::anyTagging).isPresent()) {
             throw new IllegalArgumentException(operation + " needs any one of " + tagging.get().actions()
                     + ", which a list of checks that must all pass cannot say");
@@ -72,60 +129,90 @@ public final class RequestChecks {
         // The operation's own action takes the tags where the table says it does, once for each reading of them.
         List<Map<String, List<String>>> contexts = tagging.filter(TagOnCreate.Tagging::requestTags)
                 .map(TagOnCreate::requestTagContexts).filter(found -> !found.isEmpty()).orElse(List.of(Map.of()));
-        List<Check> checks = new ArrayList<>();
-        if (RequestResources.checkedByParts(operation)) {
-            checks.addAll(partChecks(operation, action, body, contexts, partition, region, accountId, stored));
-        } else {
-            for (String resource : resources) {
-                contexts.forEach(context -> checks.add(new Check(action, resource, Map.copyOf(context))));
-            }
-        }
-        checks.addAll(passedRoles(operation, body, partition, region, accountId, roles));
-        for (String tagAction : tagging.map(TagOnCreate.Tagging::actions).orElse(List.of())) {
-            checks.addAll(tagChecks(operation, body, tagging.get(), tagAction, tagging.get().checked(), resources,
-                    partition, region, accountId));
-        }
-        // A member AWS checks a tagging action of its own for is checked for that action alone, as the filter does.
-        for (TagOnCreate.Scoped scoped : tagging.map(TagOnCreate.Tagging::scoped).orElse(List.of())) {
-            checks.addAll(tagChecks(operation, body, tagging.get(), scoped.action(), scoped.sets(), resources,
-                    partition, region, accountId));
-        }
-        checks.addAll(companionChecks(operation, body, contexts, resources, partition, region, accountId));
-        return List.copyOf(checks);
-    }
-
-    /**
-     * The checks of an operation AWS authorizes by actions its request's parts each take, as the filter makes them:
-     * each part's action on what it names ({@link RequestResources#targetsOfBody}), KMS's ReEncrypt as
-     * {@code kms:ReEncryptFrom} on its source key and {@code kms:ReEncryptTo} on its destination key, each of a
-     * DynamoDB transaction's items as the action of its kind on its table, and each PartiQL statement as the action of
-     * its verb on what it names, that part carried for its own keys. A request naming nothing of any is checked as the
-     * operation's own action on {@code *}, with each action the table checks on the same resources
-     * ({@link RequestResources#checkedWith}). The operation's own action, where it is one of those, is checked with
-     * {@code contexts}, the keys its request's tags give it. A part taking a key of whether the parts are checked on
-     * the same resource ({@code kms:ReEncryptOnSameKey}) has it from the resources of all of them.
-     */
-    private static List<Check> partChecks(String operation, String action, JsonNode body,
-                                          List<Map<String, List<String>>> contexts, String partition, String region,
-                                          String accountId, StoredResourceArns stored) {
-        List<RequestResources.Target> targets = RequestResources.targetsOfBody(operation, body, partition, region,
-                accountId, stored);
+        List<RequestResources.Target> targets = RequestResources.checkedByParts(operation)
+                ? form == null ? RequestResources.targetsOfBody(operation, body, partition, region, accountId, stored)
+                        : RequestResources.targetsOfForm(operation, form, partition, region, accountId, stored)
+                : List.of(new RequestResources.Target(action, resources, null));
         if (targets.isEmpty()) {
             targets = RequestResources.checkedWith(operation, action).stream()
                     .map(checked -> new RequestResources.Target(checked, List.of("*"), null)).toList();
         }
+        Map<String, List<String>> memberConditions = form == null
+                ? IamConditionContextResolver.requestConditionsOfBody(operation, body, spelling)
+                : IamConditionContextResolver.requestConditionsOfForm(operation, form, spelling);
+        // What each part is checked on, for a key of whether the parts are checked on the same resource.
         List<List<String>> partResources = targets.stream().map(RequestResources.Target::resources).toList();
         List<Check> checks = new ArrayList<>();
         for (RequestResources.Target target : targets) {
+            Map<String, List<String>> requestContext = new LinkedHashMap<>(isDynamoDbPart(operation, target.element())
+                    ? Map.of() : memberConditions);
+            requestContext.putAll(partConditions(operation, target.action(), target.element(), region));
+            Map<String, List<String>> resolved = conditionKeys == null ? null
+                    : conditionKeys.read(target.action(), target.element());
+            if (resolved != null) {
+                requestContext.putAll(resolved);
+            }
+            // As the filter gives them to a direct request: the request's tags go to the operation's own
+            // action, not to another action a part of it is checked as, and a part taking a key of whether
+            // the parts are checked on the same resource (kms:ReEncryptOnSameKey) has it from the resources
+            // of all of them.
             boolean ownAction = target.action().equals(action) && target.element() == null;
-            List<Map<String, List<String>>> partContexts = IamConditionContextResolver.withSameResourceKeys(
+            List<Map<String, List<String>>> tagContexts = IamConditionContextResolver.withSameResourceKeys(
                     ownAction ? contexts : List.of(Map.of()), target.action(), partResources);
             for (String resource : target.resources()) {
-                partContexts.forEach(context -> checks.add(new Check(target.action(), resource, Map.copyOf(context),
-                        target.element())));
+                for (Map<String, List<String>> context : tagContexts) {
+                    Map<String, List<String>> combined = new LinkedHashMap<>(requestContext);
+                    combined.putAll(context);
+                    checks.add(new Check(target.action(), resource, Map.copyOf(combined), target.element()));
+                }
             }
         }
-        return checks;
+        checks.addAll(form == null ? passedRoles(operation, body, partition, region, accountId, roles)
+                : passedRolesOfForm(operation, form, partition, region, accountId, roles));
+        for (String tagAction : tagging.map(TagOnCreate.Tagging::actions).orElse(List.of())) {
+            checks.addAll(tagChecks(operation, body, form, tagging.get(), tagAction, tagging.get().checked(), resources,
+                    partition, region, accountId));
+        }
+        // A member AWS checks a tagging action of its own for is checked for that action alone, as the filter does.
+        for (TagOnCreate.Scoped scoped : tagging.map(TagOnCreate.Tagging::scoped).orElse(List.of())) {
+            checks.addAll(tagChecks(operation, body, form, tagging.get(), scoped.action(), scoped.sets(), resources,
+                    partition, region, accountId));
+        }
+        // An action the operation needs beside its own takes the keys the request gives the operation's own
+        // action, as the filter gives it them, with the tags. A Query request sets a member where it names the
+        // parameter, as the filter reads one.
+        Map<String, List<String>> ownKeys = new LinkedHashMap<>(memberConditions);
+        Map<String, List<String>> ownResolved = conditionKeys == null ? null : conditionKeys.read(action, null);
+        if (ownResolved != null) {
+            ownKeys.putAll(ownResolved);
+        }
+        List<Map<String, List<String>>> besideContexts = new ArrayList<>();
+        for (Map<String, List<String>> context : contexts) {
+            Map<String, List<String>> combined = new LinkedHashMap<>(ownKeys);
+            combined.putAll(context);
+            besideContexts.add(combined);
+        }
+        checks.addAll(companionChecks(operation, form == null ? body : formMembers(form), besideContexts, resources,
+                partition, region, accountId));
+        return List.copyOf(checks);
+    }
+
+    /** A Query request's parameters as the members a JSON request names, each holding the value its handler reads. */
+    private static JsonNode formMembers(Map<String, String> form) {
+        ObjectNode members = JsonNodeFactory.instance.objectNode();
+        form.forEach((member, value) -> members.put(member, value));
+        return members;
+    }
+
+    private static Map<String, List<String>> partConditions(String operation, String action, JsonNode part,
+                                                            String region) {
+        return isDynamoDbPart(operation, part)
+                ? DynamoDbConditionKeys.partConditionKeys(action, operation.substring(operation.indexOf(':') + 1),
+                        part, ignored -> null, region) : Map.of();
+    }
+
+    private static boolean isDynamoDbPart(String operation, JsonNode part) {
+        return part != null && operation.startsWith("dynamodb:");
     }
 
     /**
@@ -210,10 +297,13 @@ public final class RequestChecks {
     }
 
     /** {@code tagAction} for each of {@code sets}, on the resources each goes to. */
-    private static List<Check> tagChecks(String operation, JsonNode body, TagOnCreate.Tagging tagging,
+    private static List<Check> tagChecks(String operation, JsonNode body, Map<String, String> form,
+                                         TagOnCreate.Tagging tagging,
                                          String tagAction, List<TagOnCreate.TagSet> sets, List<String> resources,
                                          String partition, String region, String accountId) {
-        List<String> created = RequestResources.created(operation, tagAction, body, partition, region, accountId);
+        List<String> created = form == null
+                ? RequestResources.created(operation, tagAction, body, partition, region, accountId)
+                : RequestResources.createdOfForm(operation, tagAction, form, partition, region, accountId);
         List<Check> checks = new ArrayList<>();
         for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
                 partition, region, accountId)) {
@@ -232,9 +322,18 @@ public final class RequestChecks {
     public static List<Check> passedRoles(String operation, JsonNode body, String partition, String region,
                                           String accountId, PassedRoleLookups roles) {
         PassedRoleLookups lookups = roles != null ? roles : new PassedRoleLookups(null, List.of());
+        return passedRoleChecks(PassedRoles.ofBody(operation, body, lookups.in(partition, accountId, region)));
+    }
+
+    private static List<Check> passedRolesOfForm(String operation, Map<String, String> form, String partition,
+                                                 String region, String accountId, PassedRoleLookups roles) {
+        PassedRoleLookups lookups = roles != null ? roles : new PassedRoleLookups(null, List.of());
+        return passedRoleChecks(PassedRoles.ofForm(operation, form, lookups.in(partition, accountId, region)));
+    }
+
+    private static List<Check> passedRoleChecks(List<PassedRoles.PassedRole> passedRoles) {
         List<Check> checks = new ArrayList<>();
-        for (PassedRoles.PassedRole passed : PassedRoles.ofBody(operation, body,
-                lookups.in(partition, accountId, region))) {
+        for (PassedRoles.PassedRole passed : passedRoles) {
             checks.add(new Check("iam:PassRole", passed.roleArn(), passed.passedToService() == null ? Map.of()
                     : Map.of("iam:PassedToService", List.of(passed.passedToService()))));
         }

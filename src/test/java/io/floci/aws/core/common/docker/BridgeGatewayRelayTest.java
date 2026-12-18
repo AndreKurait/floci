@@ -4,6 +4,8 @@ import com.github.dockerjava.api.model.Network;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
@@ -59,10 +61,77 @@ class BridgeGatewayRelayTest {
     }
 
     @Test
-    void subnetsAreReadFromEveryNetwork() {
-        assertThat(BridgeGatewayRelay.subnetsOf(List.of(network(subnet("172.17.0.0/16"), subnet(null)),
-                        network(subnet("172.18.0.0/16"), subnet("fd00:d0c::/64")), mock(Network.class))),
+    void subnetsAreReadFromEveryBridgeNetwork() {
+        Network first = network(subnet("172.17.0.0/16"), subnet(null));
+        Network second = network(subnet("172.18.0.0/16"), subnet("fd00:d0c::/64"));
+        when(first.getDriver()).thenReturn("bridge");
+        when(second.getDriver()).thenReturn("bridge");
+        assertThat(BridgeGatewayRelay.subnetsOf(List.of(first, second, mock(Network.class))),
                 equalTo(List.of("172.17.0.0/16", "172.18.0.0/16", "fd00:d0c::/64")));
+    }
+
+    /** A network that names no driver is trusted only when Floci created it, never as a bridge by default. */
+    @Test
+    void aNetworkWithoutADriverIsTrustedOnlyWhenFlociCreatedIt() {
+        Network unnamed = network(subnet("10.5.0.0/16"));
+        Network blank = driven(" ", "10.6.0.0/16");
+        Network flocis = flocis(network(subnet("10.7.0.0/16")));
+
+        assertThat(BridgeGatewayRelay.subnetsOf(List.of(unnamed, blank, flocis), Set.of("bridge")),
+                equalTo(List.of("10.7.0.0/16")));
+        assertThat(BridgeGatewayRelay.subnetsOfCreated(unnamed), equalTo(List.of("10.5.0.0/16")));
+    }
+
+    /**
+     * A macvlan or ipvlan network on the LAN's own range, such as a home server's, is not Docker's: admitting its
+     * subnet would admit the whole LAN. Overlay, host and null networks are left out too; bridges and the driver Floci's
+     * VPC networks are made with count.
+     */
+    @Test
+    void onlyBridgeAndTrustedDriverSubnetsAreDockers() {
+        assertThat(BridgeGatewayRelay.subnetsOf(List.of(
+                        driven("bridge", "172.17.0.0/16"), driven("macvlan", "192.168.1.0/24"),
+                        driven("ipvlan", "192.168.2.0/24"), driven("overlay", "10.0.9.0/24"),
+                        driven("host", "10.0.10.0/24"), driven("null", "10.0.11.0/24"),
+                        flocis(driven("floci-vpc", "10.20.0.0/16"))), Set.of("floci-vpc")),
+                equalTo(List.of("172.17.0.0/16", "10.20.0.0/16")));
+        assertThat(BridgeGatewayRelay.subnetsOf(List.of(driven("macvlan", "192.168.1.0/24"),
+                driven("BRIDGE", "172.18.0.0/16"))), equalTo(List.of("172.18.0.0/16")));
+    }
+
+    /**
+     * With VPC networks made with macvlan, Floci's own macvlan networks are trusted, but a user's macvlan network on
+     * the LAN, which shares the driver and carries no Floci owner label, is not: trusting it would admit the LAN.
+     */
+    @Test
+    void theVpcDriverIsTrustedOnlyForFlocisOwnNetworks() {
+        Network usersLan = driven("macvlan", "192.168.1.0/24");
+        Network labelledFlociOnly = driven("macvlan", "192.168.3.0/24");
+        when(labelledFlociOnly.getLabels()).thenReturn(Map.of("floci", "true"));
+        Network flocis = flocis(driven("macvlan", "10.30.0.0/16"));
+
+        assertThat(BridgeGatewayRelay.subnetsOf(List.of(usersLan, labelledFlociOnly, flocis), Set.of("macvlan")),
+                equalTo(List.of("10.30.0.0/16")));
+    }
+
+    /** A VPC network an older Floci made carries only the owner label it had then, and is still Floci's own. */
+    @Test
+    void aVpcNetworkWithOnlyTheLegacyOwnerLabelIsStillTrusted() {
+        Network legacy = driven("macvlan", "10.40.0.0/16");
+        when(legacy.getLabels()).thenReturn(Map.of("floci_vpc_owner_port", "4566"));
+
+        assertThat(BridgeGatewayRelay.subnetsOf(List.of(legacy), Set.of("macvlan")), equalTo(List.of("10.40.0.0/16")));
+    }
+
+    private static Network driven(String driver, String cidr) {
+        Network network = network(subnet(cidr));
+        when(network.getDriver()).thenReturn(driver);
+        return network;
+    }
+
+    private static Network flocis(Network network) {
+        when(network.getLabels()).thenReturn(Map.of(ContainerStorageHelper.OWNER_LABEL, "floci-test"));
+        return network;
     }
 
     @Test

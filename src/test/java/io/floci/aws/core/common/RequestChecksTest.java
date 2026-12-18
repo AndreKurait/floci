@@ -22,6 +22,67 @@ class RequestChecksTest {
     }
 
     @Test
+    void transactionWritesKeepEachItemsActionTableAndEnclosingOperation() throws Exception {
+        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactWriteItems"));
+        JsonNode body = MAPPER.readTree("""
+                {"TransactItems":[{"Put":{"TableName":"aaa"}},{"Delete":{"TableName":"bbb"}},
+                 {"Update":{"TableName":"aaa"}},{"ConditionCheck":{"TableName":"ccc"}}]}""");
+        JsonNode items = body.path("TransactItems");
+        assertEquals(List.of(
+                        new RequestChecks.Check("dynamodb:ConditionCheckItem", table("ccc"), enclosing,
+                                items.at("/3/ConditionCheck")),
+                        new RequestChecks.Check("dynamodb:PutItem", table("aaa"), enclosing, items.at("/0/Put")),
+                        new RequestChecks.Check("dynamodb:DeleteItem", table("bbb"), enclosing, items.at("/1/Delete")),
+                        new RequestChecks.Check("dynamodb:UpdateItem", table("aaa"), enclosing, items.at("/2/Update"))),
+                RequestChecks.of("dynamodb:TransactWriteItems", body, "aws", "us-east-1", "000000000000", null));
+    }
+
+    @Test
+    void transactionReadsNeedGetItemOnEachTable() throws Exception {
+        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactGetItems"),
+                "dynamodb:Select", List.of("ALL_ATTRIBUTES"));
+        JsonNode body = MAPPER.readTree("""
+                {"TransactItems":[{"Get":{"TableName":"aaa"}},{"Get":{"TableName":"bbb"}}]}""");
+        JsonNode items = body.path("TransactItems");
+        assertEquals(List.of(new RequestChecks.Check("dynamodb:GetItem", table("aaa"), enclosing, items.at("/0/Get")),
+                        new RequestChecks.Check("dynamodb:GetItem", table("bbb"), enclosing, items.at("/1/Get"))),
+                RequestChecks.of("dynamodb:TransactGetItems", body, "aws", "us-east-1", "000000000000", null));
+    }
+
+    @Test
+    void repeatedTransactionItemsKeepTheirOwnReturnFailureConditions() throws Exception {
+        List<RequestChecks.Check> found = checks("dynamodb:TransactWriteItems", """
+                {"TransactItems":[
+                  {"Delete":{"TableName":"aaa","ReturnValuesOnConditionCheckFailure":"ALL_OLD"}},
+                  {"Delete":{"TableName":"aaa","ReturnValuesOnConditionCheckFailure":"NONE"}}]}""");
+        assertEquals(List.of("dynamodb:DeleteItem", "dynamodb:DeleteItem"),
+                found.stream().map(RequestChecks.Check::action).toList());
+        assertEquals(List.of(List.of("ALL_OLD"), List.of("NONE")),
+                found.stream().map(check -> check.context().get("dynamodb:ReturnValues")).toList());
+    }
+
+    @Test
+    void reEncryptChecksSourceAndDestinationUnderTheirOwnActions() throws Exception {
+        String source = "arn:aws:kms:us-east-1:000000000000:key/source";
+        String destination = "arn:aws:kms:us-east-1:000000000000:key/destination";
+        Map<String, List<String>> differentKeys = Map.of("kms:ReEncryptOnSameKey", List.of("false"));
+        assertEquals(List.of(new RequestChecks.Check("kms:ReEncryptFrom", source, differentKeys),
+                        new RequestChecks.Check("kms:ReEncryptTo", destination, differentKeys)),
+                checks("kms:ReEncrypt", """
+                        {"SourceKeyId":"%s","DestinationKeyId":"%s"}""".formatted(source, destination)));
+    }
+
+    @Test
+    void aTransactionNamingNoTargetRetainsTheDirectFiltersFallback() throws Exception {
+        assertEquals(List.of(new RequestChecks.Check("dynamodb:TransactWriteItems", "*", Map.of())),
+                checks("dynamodb:TransactWriteItems", "{\"TransactItems\":[]}"));
+    }
+
+    private static String table(String name) {
+        return "arn:aws:dynamodb:us-east-1:000000000000:table/" + name;
+    }
+
+    @Test
     void anOperationIsCheckedOnTheResourcesItsRequestNames() throws Exception {
         assertEquals(List.of(new RequestChecks.Check("emr-serverless:StartApplication", APPLICATION, Map.of())),
                 checks("emr-serverless:StartApplication", "{\"applicationId\":\"a\"}"));
@@ -106,10 +167,12 @@ class RequestChecksTest {
         JsonNode body = MAPPER.readTree("{\"TransactItems\":[{\"Put\":{\"TableName\":\"a\",\"Item\":{}}},"
                 + "{\"Delete\":{\"TableName\":\"b\",\"Key\":{}}}]}");
         String tables = "arn:aws:dynamodb:us-east-1:000000000000:table/";
+        // The keys an item gives without its table are on the check already.
+        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactWriteItems"));
         assertEquals(List.of(
-                        new RequestChecks.Check("dynamodb:PutItem", tables + "a", Map.of(),
+                        new RequestChecks.Check("dynamodb:PutItem", tables + "a", enclosing,
                                 body.at("/TransactItems/0/Put")),
-                        new RequestChecks.Check("dynamodb:DeleteItem", tables + "b", Map.of(),
+                        new RequestChecks.Check("dynamodb:DeleteItem", tables + "b", enclosing,
                                 body.at("/TransactItems/1/Delete"))),
                 RequestChecks.of("dynamodb:TransactWriteItems", body, "aws", "us-east-1", "000000000000", null));
     }
@@ -129,6 +192,37 @@ class RequestChecksTest {
                         + "\",\"DestinationKeyId\":\"" + to + "\"}"));
     }
 
+    /** A ReEncrypt under the key its ciphertext was encrypted with says so on both of its parts. */
+    @Test
+    void aReEncryptUnderTheSameKeySaysSoOnBothParts() throws Exception {
+        String key = "arn:aws:kms:us-east-1:000000000000:key/1111";
+        Map<String, List<String>> sameKey = Map.of("kms:ReEncryptOnSameKey", List.of("true"));
+        assertEquals(List.of(new RequestChecks.Check("kms:ReEncryptFrom", key, sameKey),
+                        new RequestChecks.Check("kms:ReEncryptTo", key, sameKey)),
+                checks("kms:ReEncrypt", "{\"CiphertextBlob\":\"AAAA\",\"SourceKeyId\":\"" + key
+                        + "\",\"DestinationKeyId\":\"" + key + "\"}"));
+    }
+
+    /**
+     * The request's tags go to the operation's own action, as a direct request's do, and not to another action a
+     * part of it is checked as: a tagged CreateFunction with a layer is checked for
+     * {@code lambda:GetLayerVersion} without them.
+     */
+    @Test
+    void aPartCheckedAsAnotherActionDoesNotCarryTheRequestsTags() throws Exception {
+        String layer = "arn:aws:lambda:us-east-1:000000000000:layer:l:1";
+        List<RequestChecks.Check> found = checks("lambda:CreateFunction", "{\"FunctionName\":\"f\",\"Layers\":[\""
+                + layer + "\"],\"Tags\":{\"team\":\"data\"}}");
+        RequestChecks.Check own = found.stream()
+                .filter(check -> check.action().equals("lambda:CreateFunction")).findFirst().orElseThrow();
+        RequestChecks.Check layerVersion = found.stream()
+                .filter(check -> check.action().equals("lambda:GetLayerVersion")).findFirst().orElseThrow();
+        assertEquals(List.of("data"), own.context().get("aws:RequestTag/team"));
+        assertEquals(List.of("team"), own.context().get("aws:TagKeys"));
+        assertEquals(layer, layerVersion.resource());
+        assertEquals(Map.of("lambda:Layer", List.of(layer)), layerVersion.context());
+    }
+
     /**
      * An operation checked as its own action and another's on the same resources is checked as both, the other on what
      * the request names too: a Secrets Manager ValidateResourcePolicy needs {@code secretsmanager:PutResourcePolicy}.
@@ -136,8 +230,10 @@ class RequestChecksTest {
     @Test
     void anOperationCheckedAsItsOwnActionAndAnotherIsCheckedAsBoth() throws Exception {
         String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:s-AbCdEf";
-        assertEquals(List.of(new RequestChecks.Check("secretsmanager:ValidateResourcePolicy", secret, Map.of()),
-                        new RequestChecks.Check("secretsmanager:PutResourcePolicy", secret, Map.of())),
+        // Each carries the key the request's own member gives it.
+        Map<String, List<String>> named = Map.of("secretsmanager:SecretId", List.of(secret));
+        assertEquals(List.of(new RequestChecks.Check("secretsmanager:ValidateResourcePolicy", secret, named),
+                        new RequestChecks.Check("secretsmanager:PutResourcePolicy", secret, named)),
                 checks("secretsmanager:ValidateResourcePolicy", "{\"SecretId\":\"" + secret
                         + "\",\"ResourcePolicy\":\"{}\"}"));
     }
@@ -181,6 +277,26 @@ class RequestChecksTest {
                 .map(RequestChecks.Check::resource).toList());
         assertEquals(List.of("secretsmanager:CreateSecret"), checks("secretsmanager:CreateSecret", "{\"Name\":\"s\"}")
                 .stream().map(RequestChecks.Check::action).distinct().toList());
+    }
+
+    /**
+     * That action takes the keys the request gives the operation's own action, as the filter gives it them, with the
+     * request's tags: a CreateSecret's {@code secretsmanager:Name} goes to
+     * {@code secretsmanager:ReplicateSecretToRegions} too.
+     */
+    @Test
+    void anActionAMemberCallsForTakesTheKeysOfTheOperationsOwnAction() throws Exception {
+        List<RequestChecks.Check> checks = checks("secretsmanager:CreateSecret", "{\"Name\":\"s\","
+                + "\"AddReplicaRegions\":[{\"Region\":\"us-west-2\"}],"
+                + "\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}");
+        RequestChecks.Check own = checks.stream()
+                .filter(check -> check.action().equals("secretsmanager:CreateSecret")).findFirst().orElseThrow();
+        RequestChecks.Check beside = checks.stream()
+                .filter(check -> check.action().equals("secretsmanager:ReplicateSecretToRegions"))
+                .findFirst().orElseThrow();
+        assertEquals(List.of("s"), beside.context().get("secretsmanager:Name"));
+        assertEquals(List.of("data"), beside.context().get("aws:RequestTag/team"));
+        assertEquals(own.context(), beside.context());
     }
 
     /** One the table checks on what a member names is checked on the ARN the body gives there: a Rerank's model. */
