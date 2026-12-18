@@ -31,14 +31,20 @@ public class SchedulerExecutionRole {
         this.passedRoles = passedRoles;
     }
 
+    /** Why the role cannot be checked: under IAM enforcement a missing authorizer refuses, never allows. */
+    private static final String NO_ROLE_AUTHORIZER = "no role authorizer";
+
     /** Scheduler gives {@code aws:SourceArn} the schedule group's ARN when it assumes the role. */
     Optional<String> assumeRefusal(Schedule schedule) {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
+        if (serviceRoles == null) {
+            return Optional.of(NO_ROLE_AUTHORIZER);
+        }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(schedule.getArn());
         String groupArn = new AwsArnUtils.Arn(owner.partition(), "scheduler", owner.region(), owner.accountId(),
-                "schedule-group/" + schedule.getGroupName()).toString();
+                SchedulerResourceType.SCHEDULE_GROUP.prefix() + schedule.getGroupName()).toString();
         return serviceRoles.refusal(schedule.getTarget().getRoleArn(), owner.accountId(),
                 ServicePrincipals.of("scheduler"), groupArn, List.of());
     }
@@ -46,6 +52,9 @@ public class SchedulerExecutionRole {
     Optional<String> refusal(Schedule schedule, String operation, JsonNode request, String region) {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
+        }
+        if (roleAccess == null) {
+            return Optional.of(NO_ROLE_AUTHORIZER);
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(schedule.getArn());
         return roleAccess.requestRefusal(schedule.getTarget().getRoleArn(), operation, request, owner.partition(),

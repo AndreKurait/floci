@@ -13,6 +13,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -70,6 +71,9 @@ class SchedulerEcsIntegrationTest {
         for (String cluster : clusters) {
             for (String taskArn : ecsService.listTasks(cluster, null, null, null, REGION)) {
                 ecsService.stopTask(cluster, taskArn, "test teardown", REGION);
+            }
+            for (String containerInstance : ecsService.listContainerInstances(cluster, null, REGION)) {
+                ecsService.deregisterContainerInstance(cluster, containerInstance, false, REGION);
             }
             ecsService.deleteCluster(cluster, REGION);
         }
@@ -158,11 +162,22 @@ class SchedulerEcsIntegrationTest {
 
     private String createCluster(String name) {
         clusters.add(name);
-        return ecs("CreateCluster")
+        String clusterArn = ecs("CreateCluster")
                 .body("{\"clusterName\":\"" + name + "\"}")
                 .when().post("/")
                 .then().statusCode(200)
                 .extract().path("cluster.clusterArn");
+        // The mock-mode management fixture still needs registered capacity for an EC2 task.
+        ObjectNode registration = JacksonConfig.jsonMapper().createObjectNode().put("cluster", clusterArn);
+        ArrayNode resources = registration.putArray("totalResources");
+        resources.addObject().put("name", "CPU").put("type", "INTEGER").put("integerValue", 2048);
+        resources.addObject().put("name", "MEMORY").put("type", "INTEGER").put("integerValue", 4096);
+        ecs("RegisterContainerInstance").body(registration.toString())
+                .when().post("/")
+                .then().statusCode(200)
+                .body("containerInstance.status", equalTo("ACTIVE"))
+                .body("containerInstance.agentConnected", equalTo(true));
+        return clusterArn;
     }
 
     private String registerTaskDefinition(String family) {

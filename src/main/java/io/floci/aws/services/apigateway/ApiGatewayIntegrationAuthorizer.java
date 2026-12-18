@@ -2,21 +2,25 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * Decides the call an API Gateway integration makes to its backend. An integration without credentials calls as
@@ -35,18 +39,41 @@ public class ApiGatewayIntegrationAuthorizer {
     private final ServiceCallAuthorizer serviceCalls;
     private final ServiceRoleAuthorizer serviceRoles;
     private final RoleResourceAccessAuthorizer roleAccess;
+    private final ServiceRoleCallAuthorizer roleCalls;
     private final ResolvedServiceCatalog catalog;
     private final RegionResolver regionResolver;
+
+    public ApiGatewayIntegrationAuthorizer(EmulatorConfig config, ServiceCallAuthorizer serviceCalls,
+                                           ServiceRoleAuthorizer serviceRoles,
+                                           RoleResourceAccessAuthorizer roleAccess) {
+        this(config, serviceCalls, serviceRoles, roleAccess, null, null, null);
+    }
+
+    public ApiGatewayIntegrationAuthorizer(EmulatorConfig config, ServiceCallAuthorizer serviceCalls,
+                                           ServiceRoleAuthorizer serviceRoles,
+                                           RoleResourceAccessAuthorizer roleAccess,
+                                           ServiceRoleCallAuthorizer roleCalls) {
+        this(config, serviceCalls, serviceRoles, roleAccess, roleCalls, null, null);
+    }
+
+    public ApiGatewayIntegrationAuthorizer(EmulatorConfig config, ServiceCallAuthorizer serviceCalls,
+                                           ServiceRoleAuthorizer serviceRoles,
+                                           RoleResourceAccessAuthorizer roleAccess, ResolvedServiceCatalog catalog,
+                                           RegionResolver regionResolver) {
+        this(config, serviceCalls, serviceRoles, roleAccess, null, catalog, regionResolver);
+    }
 
     @Inject
     public ApiGatewayIntegrationAuthorizer(EmulatorConfig config, ServiceCallAuthorizer serviceCalls,
                                            ServiceRoleAuthorizer serviceRoles,
-                                           RoleResourceAccessAuthorizer roleAccess, ResolvedServiceCatalog catalog,
+                                           RoleResourceAccessAuthorizer roleAccess,
+                                           ServiceRoleCallAuthorizer roleCalls, ResolvedServiceCatalog catalog,
                                            RegionResolver regionResolver) {
         this.config = config;
         this.serviceCalls = serviceCalls;
         this.serviceRoles = serviceRoles;
         this.roleAccess = roleAccess;
+        this.roleCalls = roleCalls;
         this.catalog = catalog;
         this.regionResolver = regionResolver;
     }
@@ -64,7 +91,7 @@ public class ApiGatewayIntegrationAuthorizer {
      */
     public boolean mayCall(String credentials, String action, String resourceArn, String region, String sourceArn,
                            String accountId) {
-        if (!config.services().iam().enforcementEnabled()) {
+        if (!enforcementEnabled()) {
             return true;
         }
         if (credentials == null || credentials.isBlank()) {
@@ -76,11 +103,38 @@ public class ApiGatewayIntegrationAuthorizer {
         Optional<String> refusal = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE),
                 sourceArn, List.of());
         if (refusal.isEmpty()) {
-            refusal = roleAccess.refusal(credentials, action, resourceArn, region, Map.of());
+            if (roleCalls == null) {
+                refusal = roleAccess.refusal(credentials, action, resourceArn, region, Map.of());
+            } else {
+                Decision decision = !AwsArnUtils.isArn(sourceArn) ? Decision.DENY
+                        : "*".equals(resourceArn)
+                            ? roleCalls.authorizeUnscopedWithoutSourceContext(SERVICE, credentials, action, accountId, region)
+                            : roleCalls.authorizeWithoutSourceContext(SERVICE, credentials, action, resourceArn,
+                                    accountId, AwsArnUtils.parse(sourceArn).partition());
+                if (decision != Decision.ALLOW) {
+                    refusal = Optional.of("The registered execution-role session does not allow the backend call");
+                }
+            }
         }
         refusal.ifPresent(reason -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
                 sourceArn, reason));
         return refusal.isEmpty();
+    }
+
+    /** Whether backend IAM policy evaluation is enabled for this emulator. */
+    public boolean enforcementEnabled() {
+        return config.services().iam().enforcementEnabled();
+    }
+
+    /** Whether role calls already evaluate a registered, subsequently revoked execution-role session. */
+    public boolean evaluatesRegisteredRoleSessions() {
+        return roleCalls != null;
+    }
+
+    /** Only an execution-role ARN can reuse an already evaluated role session. */
+    public boolean evaluatesRegisteredRoleSessions(String credentials) {
+        return evaluatesRegisteredRoleSessions() && AwsArnUtils.isArnFor(credentials, "iam")
+                && AwsArnUtils.parse(credentials).resource().startsWith(IamResourceType.ROLE.prefix());
     }
 
     /**
@@ -102,74 +156,133 @@ public class ApiGatewayIntegrationAuthorizer {
      * integration URI names it, on a request that carries no caller identity
      * ({@link #mayCallWithoutCallerIdentity}), or nothing when it may, as {@link #serviceCallRefusal} decides it.
      */
-    public Optional<String> serviceRequestRefusal(String credentials, String service, String action,
-                                                  JsonNode request, String region, String sourceArn,
-                                                  String accountId) {
-        return serviceCallRefusal(credentials, service, action, request, region, sourceArn, accountId, false)
-                .map(ServiceCallRefusal::reason);
-    }
+    public record ServiceCallRefusal(boolean roleNotAssumable, String reason) {}
 
-    /**
-     * Why an integration may not send {@code request}, the JSON request for {@code action} of {@code service} as an
-     * integration URI names it, or nothing when it may. The action is the service's IAM namespace's
-     * ({@code cloudwatch} for the {@code monitoring} endpoint), and the checks are the ones the same request made
-     * directly needs, each with the condition keys its resource gives a direct request
-     * ({@link RoleResourceAccessAuthorizer#requestRefusalAs}). An integration with a role calls as the role, which
-     * has to be one API Gateway can assume first. One without is decided by each target's resource policy, and so is
-     * one naming the caller-passthrough value on a request that carries no caller identity; on one whose caller was
-     * authenticated that value means the caller's own identity, and the call is not checked, as {@link #mayCall}
-     * leaves it. An operation the IAM tables do not read is refused, since nothing says what it acts on.
-     *
-     * @param callerIdentified whether the request carries a caller identity: an {@code AWS_IAM} method's verified
-     *                         signature
-     */
+    /** The typed backend refusal, after the controller has independently verified any caller identity. */
     public Optional<ServiceCallRefusal> serviceCallRefusal(String credentials, String service, String action,
                                                            JsonNode request, String region, String sourceArn,
                                                            String accountId, boolean callerIdentified) {
+        if (!enforcementEnabled() || (callerIdentified && passesCallerThrough(credentials))) {
+            return Optional.empty();
+        }
+        return serviceCallRefusal(credentials, region, sourceArn, accountId,
+                decision -> roleAccess.requestRefusalAs(catalog.canonicalCredentialScope(service) + ":" + action,
+                        request, regionResolver.partitionForRegion(region), region, accountId, decision));
+    }
+
+    /** The same typed refusal for the original Query parameters. */
+    public Optional<ServiceCallRefusal> serviceFormCallRefusal(String credentials, String service, String action,
+                                                               MultivaluedMap<String, String> request, String region,
+                                                               String sourceArn, String accountId,
+                                                               boolean callerIdentified) {
+        if (!enforcementEnabled() || (callerIdentified && passesCallerThrough(credentials))) {
+            return Optional.empty();
+        }
+        return serviceCallRefusal(credentials, region, sourceArn, accountId,
+                decision -> roleAccess.requestRefusalAsForm(catalog.canonicalCredentialScope(service) + ":" + action,
+                        request, regionResolver.partitionForRegion(region), region, accountId, decision));
+    }
+
+    public Optional<String> serviceRequestRefusal(String credentials, String service, String action,
+                                                  JsonNode request, String region, String sourceArn,
+                                                  String accountId) {
+        return serviceCallRefusal(credentials, region, sourceArn, accountId,
+                decision -> roleAccess.requestRefusalAs(catalog.canonicalCredentialScope(service) + ":" + action,
+                        request, regionResolver.partitionForRegion(region), region, accountId, decision))
+                .map(ServiceCallRefusal::reason);
+    }
+
+    /** Evaluates the original Query parameters through the same role and resource-policy layers. */
+    public Optional<String> serviceFormRequestRefusal(String credentials, String service, String action,
+                                                      MultivaluedMap<String, String> request, String region,
+                                                      String sourceArn, String accountId) {
+        return serviceCallRefusal(credentials, region, sourceArn, accountId,
+                decision -> roleAccess.requestRefusalAsForm(catalog.canonicalCredentialScope(service) + ":" + action,
+                        request, regionResolver.partitionForRegion(region), region, accountId, decision))
+                .map(ServiceCallRefusal::reason);
+    }
+
+    private Optional<ServiceCallRefusal> serviceCallRefusal(String credentials, String region, String sourceArn,
+                                                    String accountId,
+                                                    Function<RoleResourceAccessAuthorizer.CheckDecision,
+                                                            Optional<String>> request) {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
-        boolean passthrough = passesCallerThrough(credentials);
-        if (passthrough && callerIdentified) {
-            return Optional.empty();
+        if (catalog == null || regionResolver == null || roleAccess == null) {
+            return Optional.of(new ServiceCallRefusal(false, "Backend request authorization is not configured"));
         }
-        String operation = catalog.canonicalCredentialScope(service) + ":" + action;
         String partition = regionResolver.partitionForRegion(region);
-        Optional<ServiceCallRefusal> refusal;
+        Optional<String> refusal;
+        boolean roleNotAssumable = false;
         try {
-            if (credentials == null || credentials.isBlank() || passthrough) {
-                refusal = resourcePolicyRefusal(operation, request, partition, region, sourceArn, accountId)
-                        .map(reason -> new ServiceCallRefusal(false, reason));
+            if (credentials == null || credentials.isBlank() || passesCallerThrough(credentials)) {
+                refusal = request.apply((check, context) ->
+                        serviceCalls.authorize(SERVICE, check.action(), check.resource(), sourceArn, accountId, context)
+                                == Decision.ALLOW ? Optional.empty()
+                                : Optional.of("no resource policy allows " + check.action() + " on " + check.resource()));
             } else {
-                Optional<String> assume = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE),
-                        sourceArn, List.of());
-                refusal = assume.isPresent() ? assume.map(reason -> new ServiceCallRefusal(true, reason))
-                        : roleAccess.requestRefusal(credentials, operation, request, partition, region, accountId)
-                                .map(reason -> new ServiceCallRefusal(false, reason));
+                refusal = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE), sourceArn,
+                        List.of());
+                roleNotAssumable = refusal.isPresent();
+                if (refusal.isEmpty()) {
+                    refusal = request.apply((check, context) -> {
+                        if (roleCalls == null) {
+                            return roleAccess.refusal(credentials, check.action(), check.resource(), region, context);
+                        }
+                        Decision decision = "*".equals(check.resource())
+                                ? roleCalls.authorizeUnscopedWithoutSourceContext(SERVICE, credentials,
+                                        check.action(), accountId, region, context)
+                                : roleCalls.authorizeWithoutSourceContext(SERVICE, credentials,
+                                        check.action(), check.resource(), accountId, partition, context);
+                        return decision == Decision.ALLOW ? Optional.empty()
+                                : Optional.of(RoleResourceAccessAuthorizer.denied(credentials,
+                                        check.action(), check.resource(), null));
+                    });
+                }
             }
         } catch (IllegalArgumentException e) {
-            refusal = Optional.of(new ServiceCallRefusal(false, e.getMessage()));
+            refusal = Optional.of(e.getMessage());
         }
-        refusal.ifPresent(refused -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
-                sourceArn, refused.reason()));
-        return refusal;
+        refusal.ifPresent(reason -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
+                sourceArn, reason));
+        boolean refusedRole = roleNotAssumable;
+        return refusal.map(reason -> new ServiceCallRefusal(refusedRole, reason));
     }
 
-    /**
-     * Why an integration's call to a service was refused.
-     *
-     * @param roleNotAssumable whether API Gateway could not take on the integration's role at all, so the call was
-     *                         never made, rather than the call being one the role or the target may not make
-     * @param reason           what refused it
-     */
-    public record ServiceCallRefusal(boolean roleNotAssumable, String reason) {}
+    /** Decides the same generated backend checks as a verified caller or an additional authorization layer. */
+    public Optional<String> serviceRequestRefusalAs(String service, String action, JsonNode request, String region,
+                                                   String accountId,
+                                                   RoleResourceAccessAuthorizer.CheckDecision decision) {
+        return serviceRequestRefusalAs(check -> roleAccess.requestRefusalAs(
+                catalog.canonicalCredentialScope(service) + ":" + action, request,
+                regionResolver.partitionForRegion(region), region, accountId, check), decision);
+    }
 
-    private Optional<String> resourcePolicyRefusal(String operation, JsonNode request, String partition,
-                                                   String region, String sourceArn, String accountId) {
-        return roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) ->
-                serviceCalls.authorize(SERVICE, check.action(), check.resource(), sourceArn, accountId, context)
-                        == Decision.ALLOW ? Optional.empty()
-                        : Optional.of("no resource policy allows " + check.action() + " on " + check.resource()));
+    /** The Query equivalent for a verified caller or an additional legacy authorization layer. */
+    public Optional<String> serviceFormRequestRefusalAs(String service, String action,
+                                                       MultivaluedMap<String, String> request, String region,
+                                                       String accountId,
+                                                       RoleResourceAccessAuthorizer.CheckDecision decision) {
+        return serviceRequestRefusalAs(check -> roleAccess.requestRefusalAsForm(
+                catalog.canonicalCredentialScope(service) + ":" + action, request,
+                regionResolver.partitionForRegion(region), region, accountId, check), decision);
+    }
+
+    private Optional<String> serviceRequestRefusalAs(
+            Function<RoleResourceAccessAuthorizer.CheckDecision, Optional<String>> request,
+            RoleResourceAccessAuthorizer.CheckDecision decision) {
+        if (!enforcementEnabled()) {
+            return Optional.empty();
+        }
+        if (catalog == null || regionResolver == null || roleAccess == null) {
+            return Optional.of("Backend request authorization is not configured");
+        }
+        try {
+            return request.apply(decision);
+        } catch (IllegalArgumentException e) {
+            return Optional.of(e.getMessage());
+        }
     }
 
     /** Whether the credentials are {@code arn:<partition>:iam::*:user/*}, the caller's identity and not a role. */
@@ -178,6 +291,6 @@ public class ApiGatewayIntegrationAuthorizer {
             return false;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(credentials);
-        return "*".equals(arn.accountId()) && "user/*".equals(arn.resource());
+        return "*".equals(arn.accountId()) && IamResourceType.USER.resource("*").equals(arn.resource());
     }
 }
