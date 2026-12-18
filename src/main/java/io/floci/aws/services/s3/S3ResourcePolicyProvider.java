@@ -40,8 +40,14 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
 
     @Override
     public List<ResourcePolicy> getResourcePolicies(String credentialScope, String action, String resourceArn) {
+        return getResourcePolicies(credentialScope, action, action, resourceArn);
+    }
+
+    @Override
+    public List<ResourcePolicy> getResourcePolicies(String credentialScope, String action,
+                                                   String operationAction, String resourceArn) {
         List<ResourcePolicy> policies = getResourcePolicies(credentialScope, resourceArn);
-        if ("s3:CreateBucket".equals(action) && !policies.isEmpty()
+        if ("s3:CreateBucket".equals(operationAction) && !policies.isEmpty()
                 && !s3Service.ownsBucket(extractBucketName(resourceArn))) {
             return List.of();
         }
