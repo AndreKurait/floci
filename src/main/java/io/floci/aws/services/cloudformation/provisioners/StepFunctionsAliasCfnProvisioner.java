@@ -25,7 +25,7 @@ import java.util.Set;
  * and {@code RoutingConfiguration} update the alias in place, and a rolled-back update puts the prior
  * description and routing back. {@code DeploymentPreference} (gradual traffic shifting) is accepted in place of
  * {@code RoutingConfiguration}, with which it is mutually exclusive: the alias points at its
- * {@code StateMachineVersionArn} with all traffic at once. That is exact for {@code ALL_AT_ONCE}; for {@code LINEAR}
+ * {@code StateMachineVersionArn} with all traffic at once. That is exact for {@code ALL_AT_ONCE} without {@code Alarms}; for {@code LINEAR}
  * and {@code CANARY} it is the end state only, without the increments over {@code Interval} minutes, and
  * {@code Alarms} are never evaluated, which a stack event and a warning in the log say when the type is not
  * {@code ALL_AT_ONCE}. See {@link #deploymentPreferenceRouting}.
@@ -134,7 +134,7 @@ public class StepFunctionsAliasCfnProvisioner implements CfnResourceProvisioner 
     /**
      * The routing a {@code DeploymentPreference} ends in: all traffic to its {@code StateMachineVersionArn}, "the final
      * version to which the alias points to when the traffic shifting is complete". Floci does not shift gradually, so
-     * the alias points there at once, which is exactly what {@code ALL_AT_ONCE} does and is the end state of
+     * the alias points there at once, which is exactly what {@code ALL_AT_ONCE} does without {@code Alarms} and is the end state of
      * {@code LINEAR} and {@code CANARY} without the intermediate weights, which a stack waiting out
      * {@code Interval} minutes would show on AWS. On a create, where no version is current, the alias points at the
      * named version with all traffic. {@code Alarms} are accepted and never evaluated, so a deployment is never rolled
@@ -162,7 +162,8 @@ public class StepFunctionsAliasCfnProvisioner implements CfnResourceProvisioner 
     /**
      * Says, as a stack event and in the log, when a {@code LINEAR} or {@code CANARY} preference was completed at once:
      * the stack does not stay in progress for the {@code Interval} minutes a gradual deployment takes on AWS, and its
-     * {@code Alarms} were not evaluated. {@code ALL_AT_ONCE} is exact and says nothing.
+     * {@code Alarms} were not evaluated. {@code ALL_AT_ONCE} is exact without {@code Alarms} and says nothing; with
+     * them it says the alarms were not evaluated, since AWS would roll back on one in {@code ALARM}.
      */
     private static void reportUnemulatedShift(StackResource resource, JsonNode props, ProvisionContext ctx) {
         if (props == null || !props.hasNonNull("DeploymentPreference")) {
@@ -170,12 +171,20 @@ public class StepFunctionsAliasCfnProvisioner implements CfnResourceProvisioner 
         }
         JsonNode preference = ctx.engine().resolveNode(props.get("DeploymentPreference"));
         String type = text(preference, "Type");
-        if (type == null || "ALL_AT_ONCE".equals(type)) {
+        JsonNode alarms = preference == null ? null : preference.get("Alarms");
+        boolean hasAlarms = alarms != null && alarms.isArray() && !alarms.isEmpty();
+        if (type == null || "ALL_AT_ONCE".equals(type) && !hasAlarms) {
             return;
         }
-        String interval = text(preference, "Interval");
-        String reason = type + " shift" + (interval == null ? "" : " over " + interval + " minutes")
-                + " not emulated: the alias points at its version with all traffic at once; Alarms not evaluated";
+        String reason;
+        if ("ALL_AT_ONCE".equals(type)) {
+            // All at once is exact, but AWS would monitor its alarms and roll back on one in ALARM.
+            reason = "ALL_AT_ONCE: the alias points at its version with all traffic at once; Alarms not evaluated";
+        } else {
+            String interval = text(preference, "Interval");
+            reason = type + " shift" + (interval == null ? "" : " over " + interval + " minutes")
+                    + " not emulated: the alias points at its version with all traffic at once; Alarms not evaluated";
+        }
         LOG.warnv("StateMachineAlias {0}: {1}", resource.getLogicalId(), reason);
         ProvisionContext.report(ctx.progress(), resource.getPhysicalId(),
                 ctx.isUpdate() ? "UPDATE_IN_PROGRESS" : "CREATE_IN_PROGRESS", reason);

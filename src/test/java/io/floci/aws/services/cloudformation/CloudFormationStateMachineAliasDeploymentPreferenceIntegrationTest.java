@@ -167,8 +167,9 @@ class CloudFormationStateMachineAliasDeploymentPreferenceIntegrationTest {
     @Test
     void aFailedUpdateWithAPreferenceRollsBackToThePriorRouting() {
         String stack = "cfn-alias-rollback-" + UUID.randomUUID();
-        // A role under the reserved service-linked path is refused, which fails the update after the alias moved.
-        String failing = ",\"Reserved\":{\"Type\":\"AWS::IAM::Role\",\"Properties\":{\"Path\":\"/aws-service-role/x.example/\","
+        // A role under the reserved service-linked path is refused. It depends on the alias, so it is created, and fails,
+        // only after the alias moved: the rollback then has a real change to undo.
+        String failing = ",\"Reserved\":{\"Type\":\"AWS::IAM::Role\",\"DependsOn\":\"Alias\",\"Properties\":{\"Path\":\"/aws-service-role/x.example/\","
                 + "\"AssumeRolePolicyDocument\":{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                 + "\"Action\":\"sts:AssumeRole\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}]}}}";
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_WEST_2);
@@ -183,11 +184,40 @@ class CloudFormationStateMachineAliasDeploymentPreferenceIntegrationTest {
                 CfnStackWaits.updateStack(cfn, stack,
                         template("\"Description\":\"after\",\"DeploymentPreference\":"
                                 + preference("CANARY", "VersionB"), failing), "UPDATE_ROLLBACK_COMPLETE");
+                // The alias was updated before the stack failed, or the test would pass without undoing anything.
+                assertTrue(cfn.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
+                                .anyMatch(event -> "Alias".equals(event.logicalResourceId())
+                                        && "UPDATE_COMPLETE".equals(event.resourceStatusAsString())),
+                        "the alias reached UPDATE_COMPLETE before the rollback");
                 assertRoutedTo(sfn, alias, out.get("VersionA"));
                 assertEquals("before", sfn.describeStateMachineAlias(request -> request.stateMachineAliasArn(alias))
                         .description());
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
+    }
+
+    @Test
+    void allAtOnceWithAlarmsSaysItsAlarmsWereNotEvaluated() {
+        String stack = "cfn-alias-alarms-" + UUID.randomUUID();
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_WEST_2)) {
+            try {
+                CfnStackWaits.createStack(cfn, stack,
+                        template("\"DeploymentPreference\":" + preference("ALL_AT_ONCE", "VersionA")), "CREATE_COMPLETE");
+                assertTrue(aliasReasons(cfn, stack).stream().anyMatch(reason -> reason.startsWith("ALL_AT_ONCE")
+                        && reason.contains("Alarms not evaluated")), aliasReasons(cfn, stack).toString());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+            String bare = "cfn-alias-noalarms-" + UUID.randomUUID();
+            try {
+                CfnStackWaits.createStack(cfn, bare, template("\"DeploymentPreference\":{\"StateMachineVersionArn\":"
+                        + "{\"Ref\":\"VersionA\"},\"Type\":\"ALL_AT_ONCE\"}"), "CREATE_COMPLETE");
+                assertTrue(aliasReasons(cfn, bare).stream().noneMatch(reason -> reason.contains("not evaluated")),
+                        "ALL_AT_ONCE without Alarms is exact and says nothing: " + aliasReasons(cfn, bare));
+            } finally {
+                CfnStackWaits.deleteStack(cfn, bare);
             }
         }
     }
