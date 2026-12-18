@@ -1,6 +1,8 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.tls.ReloadingKeyManager;
 import io.floci.aws.core.common.tls.SniHostNames;
 import io.floci.aws.services.iot.model.IotRetainedMessage;
@@ -46,6 +48,7 @@ import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.X509ExtendedTrustManager;
+
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.Certificate;
@@ -75,6 +78,8 @@ import java.util.regex.Pattern;
 public class IotMqttBrokerService implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(IotMqttBrokerService.class);
+    static final HostListenerAddresses.Listener LISTENER = new HostListenerAddresses.Listener("IoT MQTT broker",
+            "floci.services.iot.mqtt.host", "FLOCI_SERVICES_IOT_MQTT_HOST");
 
     /**
      * The TLS listener asks for a client certificate and lets the handshake complete with whichever
@@ -181,16 +186,34 @@ public class IotMqttBrokerService implements Resettable {
     private final Map<SocketAddress, IotCustomAuthorizer.WebSocketUpgrade> webSocketUpgrades = new ConcurrentHashMap<>();
     private MqttServer server;
     private MqttServer tlsServer;
+    /** The listeners on the broker's other addresses, plaintext and TLS, which open and close with it. */
+    private List<MqttServer> siblingServers = List.of();
+    private final HostListenerAddresses listenerAddresses;
     private ReloadingKeyManager keyManager;
 
-    @Inject
+    /** A broker outside CDI, as in tests, listening on loopback unless its host is configured. */
     public IotMqttBrokerService(EmulatorConfig config, Vertx vertx, Instance<IotService> iotService,
                                 IotCustomAuthorizer customAuthorizer, TlsConfigurationRegistry tlsRegistry) {
         this(config, vertx, iotService, customAuthorizer, tlsRegistry, System::nanoTime);
     }
 
+    @Inject
+    public IotMqttBrokerService(EmulatorConfig config, Vertx vertx, Instance<IotService> iotService,
+                                IotCustomAuthorizer customAuthorizer, TlsConfigurationRegistry tlsRegistry,
+                                HostListenerAddresses listenerAddresses) {
+        this(config, vertx, iotService, customAuthorizer, tlsRegistry, System::nanoTime, listenerAddresses);
+    }
+
     IotMqttBrokerService(EmulatorConfig config, Vertx vertx, Instance<IotService> iotService,
                          IotCustomAuthorizer customAuthorizer, TlsConfigurationRegistry tlsRegistry, LongSupplier nanoTime) {
+        this(config, vertx, iotService, customAuthorizer, tlsRegistry, nanoTime,
+                HostListenerAddresses.fixed(HostListenerAddresses.LOOPBACK));
+    }
+
+    IotMqttBrokerService(EmulatorConfig config, Vertx vertx, Instance<IotService> iotService,
+                         IotCustomAuthorizer customAuthorizer, TlsConfigurationRegistry tlsRegistry, LongSupplier nanoTime,
+                         HostListenerAddresses listenerAddresses) {
+        this.listenerAddresses = listenerAddresses;
         this.config = config;
         this.vertx = vertx;
         this.iotService = iotService;
@@ -268,21 +291,47 @@ public class IotMqttBrokerService implements Resettable {
         // Rules resume before either listener accepts a connection, so a shutdown starting during the listen
         // keeps them off, and a failed start suspends them again.
         resumeRules(RULES_STOPPED);
-        MqttServer mqttServer = null;
+        List<MqttServer> opened = new ArrayList<>();
         try {
-            mqttServer = listen(new MqttServerOptions()
-                    .setHost(config.services().iot().mqtt().host())
+            List<String> hosts = listenerAddresses.resolve(config.services().iot().mqtt().host(), LISTENER);
+            opened.addAll(listenAll(new MqttServerOptions()
                     .setPort(config.services().iot().mqtt().port())
-                    .setMaxMessageSize(MAX_PACKET_SIZE), "IoT MQTT broker", false);
-            startTlsListener();
+                    .setMaxMessageSize(MAX_PACKET_SIZE), hosts, "IoT MQTT broker", false));
+            opened.addAll(startTlsListener(hosts));
         } catch (RuntimeException e) {
             suspendRules(RULES_STOPPED);
-            if (mqttServer != null) {
-                mqttServer.close().toCompletionStage().toCompletableFuture().join();
+            tlsServer = null;
+            keyManager = null;
+            for (MqttServer opening : opened) {
+                opening.close().toCompletionStage().toCompletableFuture().join();
             }
             throw e;
         }
-        server = mqttServer;
+        server = opened.getFirst();
+        List<MqttServer> siblings = new ArrayList<>(opened);
+        siblings.remove(server);
+        siblings.remove(tlsServer);
+        siblingServers = List.copyOf(siblings);
+    }
+
+    /**
+     * Opens one listener per address with {@code options}, closing those already open when one fails. The first is
+     * the listener's own; the rest are its siblings.
+     */
+    private List<MqttServer> listenAll(MqttServerOptions options, List<String> hosts, String name,
+                                       boolean verifyDevice) {
+        List<MqttServer> opened = new ArrayList<>();
+        try {
+            for (String host : hosts) {
+                opened.add(listen(new MqttServerOptions(options).setHost(host), name, verifyDevice));
+            }
+        } catch (RuntimeException e) {
+            for (MqttServer opening : opened) {
+                opening.close().toCompletionStage().toCompletableFuture().join();
+            }
+            throw e;
+        }
+        return opened;
     }
 
     /**
@@ -291,36 +340,39 @@ public class IotMqttBrokerService implements Resettable {
      * TLS registry's default configuration, the same certificate the HTTPS endpoint presents. Not
      * opened when the port is 0 or TLS is off.
      */
-    private void startTlsListener() {
+    private List<MqttServer> startTlsListener(List<String> hosts) {
         int tlsPort = config.services().iot().mqtt().tlsPort();
         if (tlsPort <= 0) {
-            return;
+            return List.of();
         }
         if (!config.tls().enabled()) {
             LOG.infov("IoT MQTT TLS listener not started on port {0}: floci.tls.enabled is false", Integer.toString(tlsPort));
-            return;
+            return List.of();
         }
         TlsConfiguration tls = tlsRegistry.getDefault().orElse(null);
         if (tls == null) {
             LOG.warnv("IoT MQTT TLS listener not started on port {0}: no default TLS configuration is registered",
                     Integer.toString(tlsPort));
-            return;
+            return List.of();
         }
         ReloadingKeyManager manager = new ReloadingKeyManager(ReloadingKeyManager.keyManagerOf(vertx, tls.getKeyStoreOptions()));
-        tlsServer = listen(new MqttServerOptions()
-                .setHost(config.services().iot().mqtt().host())
+        List<MqttServer> opened = listenAll(new MqttServerOptions()
                 .setPort(tlsPort)
                 .setMaxMessageSize(MAX_PACKET_SIZE)
                 .setSsl(true)
                 .setKeyCertOptions(KeyCertOptions.wrap(manager))
                 .setTrustOptions(TrustOptions.wrap(ACCEPT_ANY_CLIENT_CERTIFICATE))
-                .setClientAuth(ClientAuth.REQUEST), "IoT MQTT TLS broker", true);
+                .setClientAuth(ClientAuth.REQUEST), hosts, "IoT MQTT TLS broker", true);
+        tlsServer = opened.getFirst();
         keyManager = manager;
+        return opened;
     }
 
     private MqttServer listen(MqttServerOptions options, String name, boolean verifyDevice) {
         MqttServer mqttServer = MqttServer.create(vertx, options);
-        mqttServer.endpointHandler(endpoint -> handleEndpoint(endpoint, verifyDevice));
+        mqttServer.endpointHandler(ConnectionAdmission.connections(vertx, listenerAddresses,
+                endpoint -> handleEndpoint(endpoint, verifyDevice), MqttEndpoint::localAddress,
+                MqttEndpoint::remoteAddress, MqttEndpoint::close));
         mqttServer.exceptionHandler(error -> LOG.warnv("{0} error: {1}", name, error.getMessage()));
         try {
             mqttServer.listen().toCompletionStage().toCompletableFuture().join();
@@ -355,11 +407,13 @@ public class IotMqttBrokerService implements Resettable {
         suspendRules(RULES_STOPPED);
         MqttServer mqttServer = server;
         MqttServer mqttTlsServer = tlsServer;
+        List<MqttServer> siblings = siblingServers;
         if (mqttServer == null && mqttTlsServer == null) {
             return;
         }
         server = null;
         tlsServer = null;
+        siblingServers = List.of();
         keyManager = null;
         sessionsByClient.values().forEach(session -> {
             // Ended before the close, so a broker shutdown publishes neither the will nor a disconnected event.
@@ -375,6 +429,9 @@ public class IotMqttBrokerService implements Resettable {
         }
         if (mqttTlsServer != null) {
             mqttTlsServer.close().toCompletionStage().toCompletableFuture().join();
+        }
+        for (MqttServer sibling : siblings) {
+            sibling.close().toCompletionStage().toCompletableFuture().join();
         }
         LOG.info("IoT MQTT broker stopped");
     }
@@ -698,7 +755,7 @@ public class IotMqttBrokerService implements Resettable {
                 }
             }
             for (QueuedMessage message : resumed) {
-                if (!isAllowed(session, "iot:Receive", "topic/" + message.topic())) {
+                if (!isAllowed(session, "iot:Receive", IotResourceType.TOPIC.prefix() + message.topic())) {
                     continue;
                 }
                 if (nanoTime.getAsLong() - message.receivedNanos() >= message.expiryNanos()) {
@@ -756,7 +813,7 @@ public class IotMqttBrokerService implements Resettable {
             return true;
         }
         try {
-            if (!iotService.get().isAllowed(policies, "iot:Publish", "topic/" + will.getWillTopic())) {
+            if (!iotService.get().isAllowed(policies, "iot:Publish", IotResourceType.TOPIC.resource(will.getWillTopic()))) {
                 LOG.debugv("IoT MQTT client {0} refused: iot:Publish on its will topic is not allowed", clientId);
                 return false;
             }
@@ -894,11 +951,11 @@ public class IotMqttBrokerService implements Resettable {
      * the plain filter cannot be sidestepped through {@code $share/}.
      */
     private boolean isSubscribeAllowed(ClientSession session, String topicFilter) {
-        boolean allowed = isAllowed(session, "iot:Subscribe", "topicfilter/" + topicFilter);
+        boolean allowed = isAllowed(session, "iot:Subscribe", IotResourceType.TOPIC_FILTER.prefix() + topicFilter);
         if (!allowed || !topicFilter.startsWith(SHARED_SUBSCRIPTION_PREFIX)) {
             return allowed;
         }
-        return isAllowed(session, "iot:Subscribe", "topicfilter/" + sharedTopicFilter(topicFilter));
+        return isAllowed(session, "iot:Subscribe", IotResourceType.TOPIC_FILTER.prefix() + sharedTopicFilter(topicFilter));
     }
 
     /** The topic filter of a {@code $share/<name>/<filter>} subscription. */
@@ -942,7 +999,7 @@ public class IotMqttBrokerService implements Resettable {
             return;
         }
         String topic = message.topicName();
-        if (!isAllowed(session, "iot:Publish", "topic/" + topic)) {
+        if (!isAllowed(session, "iot:Publish", IotResourceType.TOPIC.prefix() + topic)) {
             refusePublish(session, message);
             return;
         }
@@ -1090,7 +1147,7 @@ public class IotMqttBrokerService implements Resettable {
             List<Subscription> shared = subscriptions.values().stream()
                     .filter(subscription -> subscription.isShared() && topicMatches(subscription.sharedTopicFilter(), topic))
                     .toList();
-            if ((granted < 0 && shared.isEmpty()) || !isAllowed(session, "iot:Receive", "topic/" + topic)) {
+            if ((granted < 0 && shared.isEmpty()) || !isAllowed(session, "iot:Receive", IotResourceType.TOPIC.prefix() + topic)) {
                 continue;
             }
             if (granted >= 0) {
@@ -1139,7 +1196,7 @@ public class IotMqttBrokerService implements Resettable {
                 continue;
             }
             int granted = grantedQos(subscriptions, retained.getTopic());
-            if (granted < 0 || !isAllowed(session, "iot:Receive", "topic/" + retained.getTopic())) {
+            if (granted < 0 || !isAllowed(session, "iot:Receive", IotResourceType.TOPIC.prefix() + retained.getTopic())) {
                 continue;
             }
             byte[] payload = Base64.getDecoder().decode(retained.getPayload());

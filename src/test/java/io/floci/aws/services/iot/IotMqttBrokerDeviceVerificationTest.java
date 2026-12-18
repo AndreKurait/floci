@@ -111,7 +111,7 @@ class IotMqttBrokerDeviceVerificationTest {
         tlsPort = ports[1];
         when(config.services().iot().enabled()).thenReturn(true);
         when(config.services().iot().mqtt().enabled()).thenReturn(true);
-        when(config.services().iot().mqtt().host()).thenReturn("127.0.0.1");
+        when(config.services().iot().mqtt().host()).thenReturn(Optional.of("127.0.0.1"));
         when(config.services().iot().mqtt().port()).thenReturn(plainPort);
         when(config.services().iot().mqtt().tlsPort()).thenReturn(tlsPort);
         when(config.tls().enabled()).thenReturn(true);
@@ -264,7 +264,10 @@ class IotMqttBrokerDeviceVerificationTest {
         try {
             assertNotAuthorized(() -> connectTls("shared-id", otherLeaf, null));
 
-            Thread.sleep(200);
+            // A round trip on the holder's own connection, sent after the refusal came back: the
+            // broker answers it only for a session the refused connect left open.
+            holder.setTimeToWait(10_000);
+            holder.unsubscribe("after/the/refusal");
             assertTrue(holder.isConnected());
             assertTrue(broker.getConnection("shared-id").isPresent());
         } finally {
