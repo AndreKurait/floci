@@ -40,7 +40,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
             "ALL_REGIONS", "ALL_REGIONS_EXCEPT_SPECIFIED", "SPECIFIED_REGIONS", "NO_REGIONS");
 
     /** What a configuration policy's ARN resource starts with, its id following. */
-    private static final String POLICY_RESOURCE = "configuration-policy/";
+    private static final String POLICY_RESOURCE = SecurityHubResourceType.CONFIGURATION_POLICY.prefix();
 
     private final AccountAwareStorageBackend<SecurityHubState> states;
     private final RegionResolver regionResolver;
@@ -371,21 +371,21 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
     public record Standard(String path, String name, boolean global, boolean enabledByDefault) {}
 
     public static final List<Standard> STANDARDS = List.of(
-            new Standard("ruleset/cis-aws-foundations-benchmark/v/1.2.0",
+            new Standard(SecurityHubResourceType.RULESET.resource("cis-aws-foundations-benchmark/v/1.2.0"),
                     "CIS AWS Foundations Benchmark v1.2.0", true, true),
-            new Standard("standards/aws-foundational-security-best-practices/v/1.0.0",
+            new Standard(SecurityHubResourceType.STANDARD.resource("aws-foundational-security-best-practices/v/1.0.0"),
                     "AWS Foundational Security Best Practices v1.0.0", false, true),
-            new Standard("standards/cis-aws-foundations-benchmark/v/1.4.0",
+            new Standard(SecurityHubResourceType.STANDARD.resource("cis-aws-foundations-benchmark/v/1.4.0"),
                     "CIS AWS Foundations Benchmark v1.4.0", false, false),
-            new Standard("standards/cis-aws-foundations-benchmark/v/3.0.0",
+            new Standard(SecurityHubResourceType.STANDARD.resource("cis-aws-foundations-benchmark/v/3.0.0"),
                     "CIS AWS Foundations Benchmark v3.0.0", false, false),
-            new Standard("standards/cis-aws-foundations-benchmark/v/5.0.0",
+            new Standard(SecurityHubResourceType.STANDARD.resource("cis-aws-foundations-benchmark/v/5.0.0"),
                     "CIS AWS Foundations Benchmark v5.0.0", false, false),
-            new Standard("standards/nist-800-53/v/5.0.0",
+            new Standard(SecurityHubResourceType.STANDARD.resource("nist-800-53/v/5.0.0"),
                     "NIST Special Publication 800-53 Revision 5", false, false),
-            new Standard("standards/pci-dss/v/3.2.1", "PCI DSS v3.2.1", false, false),
-            new Standard("standards/pci-dss/v/4.0.1", "PCI DSS v4.0.1", false, false),
-            new Standard("standards/aws-resource-tagging-standard/v/1.0.0",
+            new Standard(SecurityHubResourceType.STANDARD.resource("pci-dss/v/3.2.1"), "PCI DSS v3.2.1", false, false),
+            new Standard(SecurityHubResourceType.STANDARD.resource("pci-dss/v/4.0.1"), "PCI DSS v4.0.1", false, false),
+            new Standard(SecurityHubResourceType.STANDARD.resource("aws-resource-tagging-standard/v/1.0.0"),
                     "AWS Resource Tagging Standard v1.0.0", false, false));
 
     public PaginatedResult<Standard> standardsPage(Integer maxResults, String nextToken) {
@@ -405,7 +405,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
 
     private String subscriptionArn(String region, String accountId, Standard standard) {
         return regionResolver.buildArn("securityhub", region, accountId,
-                "subscription/" + standard.path().substring(standard.path().indexOf('/') + 1));
+                SecurityHubResourceType.SUBSCRIPTION.prefix() + standard.path().substring(standard.path().indexOf('/') + 1));
     }
 
     /** BatchEnableStandards: subscribes each requested standard; enabling one twice is not an error. */
@@ -524,7 +524,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         String mode = requireLinkingMode(request);
         JsonNode regions = validateAggregatorRegions(mode, request.get("Regions"));
         state.setAggregatorArn(regionResolver.buildArn("securityhub", region,
-                "finding-aggregator/" + UUID.randomUUID()));
+                SecurityHubResourceType.FINDING_AGGREGATOR.prefix() + UUID.randomUUID()));
         state.setRegionLinkingMode(mode);
         state.setRegions(regions);
         save(region, state);
@@ -944,7 +944,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
     }
 
     public String hubArn(String region) {
-        return regionResolver.buildArn("securityhub", region, "hub/default");
+        return regionResolver.buildArn("securityhub", region, SecurityHubResourceType.HUB.resource("default"));
     }
 
     public String policyArn(String region, String id) {
