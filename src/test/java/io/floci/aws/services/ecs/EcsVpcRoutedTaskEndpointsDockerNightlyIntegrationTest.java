@@ -58,6 +58,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * An awsvpc task in an isolated subnet, with VPC routing, security-group enforcement and isolated
  * address spaces on, sees what a Fargate task sees from inside: an IPv6 link-local address on eth0,
  * its role credentials at 169.254.170.2, and the task metadata documents at both the v3 and v4 URIs.
+ * A task without a role reads its metadata from 169.254.170.2 too, as on Fargate, and has no
+ * credentials variable.
  *
  * <p>Skipped without a Linux Docker daemon, which security-group enforcement and VPC routing require.
  */
@@ -78,11 +80,15 @@ class EcsVpcRoutedTaskEndpointsDockerNightlyIntegrationTest {
      * whether the document has an access key, so the log never carries a secret.
      */
     private static final String TASK_SCRIPT = """
-            import json, os, time, urllib.request
+            import json, os, time, urllib.error, urllib.request, uuid
+            def reply_type(doc):
+                return "object" if isinstance(doc, dict) else "other"
             def get(url):
                 try:
                     reply = urllib.request.urlopen(url, timeout=5)
                     return reply.status, reply.read().decode()
+                except urllib.error.HTTPError as e:
+                    return e.code, ""
                 except Exception as e:
                     return None, type(e).__name__ + ": " + str(e)
             try:
@@ -100,8 +106,15 @@ class EcsVpcRoutedTaskEndpointsDockerNightlyIntegrationTest {
                     return type(e).__name__
             print("IPV6_DISABLED all=" + sysctl("all") + " default=" + sysctl("default") + " eth0=" + sysctl("eth0"),
                   flush=True)
+            print("CREDENTIALS_VAR " + ("set" if "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI" in os.environ else "unset"),
+                  flush=True)
+            for name in ("ECS_CONTAINER_METADATA_URI", "ECS_CONTAINER_METADATA_URI_V4"):
+                value = os.environ.get(name, "unset")
+                print("URI " + name + " " + value.rsplit("/", 1)[0], flush=True)
             status, body = get("http://169.254.170.2" + os.environ.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/unset"))
             print("CREDENTIALS " + str(status) + " " + str("AccessKeyId" in body), flush=True)
+            status, body = get("http://169.254.170.2/v2/credentials/" + str(uuid.uuid4()))
+            print("GUESSED_CREDENTIALS " + str(status) + " " + str("AccessKeyId" in body), flush=True)
             for name in ("ECS_CONTAINER_METADATA_URI", "ECS_CONTAINER_METADATA_URI_V4"):
                 base = os.environ.get(name)
                 if not base:
@@ -110,7 +123,7 @@ class EcsVpcRoutedTaskEndpointsDockerNightlyIntegrationTest {
                 status, body = get(base + "/task")
                 try:
                     doc = json.loads(body)
-                    print("METADATA " + name + " " + str(status) + " " + str(doc.get("Cluster")) + " "
+                    print("METADATA " + name + " " + str(status) + " " + str(reply_type(doc)) + " " + str(doc.get("Cluster")) + " "
                           + str(doc.get("TaskARN")) + " " + str(doc.get("Family")), flush=True)
                 except ValueError:
                     print("METADATA " + name + " " + str(status) + " invalid " + json.dumps(body[:200]), flush=True)
@@ -173,7 +186,7 @@ class EcsVpcRoutedTaskEndpointsDockerNightlyIntegrationTest {
     }
 
     @Test
-    void anIsolatedTaskSeesItsLinkLocalIpv6CredentialsAndMetadata() throws Exception {
+    void isolatedTasksWithAndWithoutARoleSeeWhatAFargateTaskSees() throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String networkId = dockerClient.createNetworkCmd().withName(taskNetwork).exec().getId();
         cleanup.addFirst(() -> {
@@ -212,20 +225,67 @@ class EcsVpcRoutedTaskEndpointsDockerNightlyIntegrationTest {
 
         String cluster = "ecs-vpc-routed-" + suffix;
         ecsService.createCluster(cluster, REGION);
-        ContainerDefinition app = new ContainerDefinition();
-        app.setName("app");
-        app.setImage(TestImages.PYTHON_ALPINE);
-        app.setEntryPoint(List.of("python3", "-u", "-c"));
-        app.setCommand(List.of(TASK_SCRIPT));
-        String family = "ecs-vpc-routed-" + suffix;
-        TaskDefinition taskDef = ecsService.registerTaskDefinition(family, List.of(app), NetworkMode.awsvpc,
-                null, null, "arn:aws:iam::" + ACCOUNT + ":role/" + roleName, null, null, REGION);
-
         AwsVpcConfiguration awsvpc = new AwsVpcConfiguration();
         awsvpc.setSubnets(List.of(subnet));
         awsvpc.setSecurityGroups(List.of(group));
         NetworkConfiguration network = new NetworkConfiguration();
         network.setAwsvpcConfiguration(awsvpc);
+
+        Probes withRole = runProbes(cluster, "ecs-vpc-routed-" + suffix,
+                "arn:aws:iam::" + ACCOUNT + ":role/" + roleName, network);
+        Probes withoutRole = runProbes(cluster, "ecs-vpc-routed-norole-" + suffix, null, network);
+
+        String logs = withRole.logs();
+        assertAll("what the task with a role sees from inside its namespace",
+                () -> assertTrue(logs.contains("IPV6_ETH0 fe80"),
+                        "eth0 must carry an IPv6 link-local address, as a Fargate task's does:\n" + logs),
+                () -> assertTrue(logs.contains("IPV6_DISABLED all=0 default=0 eth0=0"),
+                        "IPv6 must be on for the namespace and for eth0:\n" + logs),
+                () -> assertTrue(logs.contains("CREDENTIALS_VAR set"),
+                        "a task with a role must get its credentials variable:\n" + logs),
+                () -> assertTrue(logs.contains("CREDENTIALS 200 True"),
+                        "the task must read its role credentials from 169.254.170.2:\n" + logs),
+                () -> assertMetadataOnTheEndpointAddress(withRole));
+        String bare = withoutRole.logs();
+        assertAll("what the task without a role sees from inside its namespace",
+                () -> assertTrue(bare.contains("IPV6_ETH0 fe80"),
+                        "eth0 must carry an IPv6 link-local address without a role too:\n" + bare),
+                () -> assertTrue(bare.contains("CREDENTIALS_VAR unset"),
+                        "a task without a role must get no credentials variable, as on AWS:\n" + bare),
+                () -> assertTrue(bare.contains("GUESSED_CREDENTIALS 404 False"),
+                        "a credentials path the task was not given must answer 404, never another task's role:\n"
+                                + bare),
+                () -> assertMetadataOnTheEndpointAddress(withoutRole));
+    }
+
+    /** Both metadata URIs on 169.254.170.2, and both task documents a 200 JSON object naming the task. */
+    private static void assertMetadataOnTheEndpointAddress(Probes probes) {
+        String logs = probes.logs();
+        String names = probes.clusterArn() + " " + probes.taskArn() + " " + probes.family();
+        assertAll("task metadata of " + probes.family(),
+                () -> assertTrue(logs.contains("URI ECS_CONTAINER_METADATA_URI http://169.254.170.2/v3\n"),
+                        "the v3 URI must be on 169.254.170.2, as on Fargate:\n" + logs),
+                () -> assertTrue(logs.contains("URI ECS_CONTAINER_METADATA_URI_V4 http://169.254.170.2/v4\n"),
+                        "the v4 URI must be on 169.254.170.2, as on Fargate:\n" + logs),
+                () -> assertTrue(logs.contains("METADATA ECS_CONTAINER_METADATA_URI 200 object " + names),
+                        "the v3 task metadata document must be reachable and name the task:\n" + logs),
+                () -> assertTrue(logs.contains("METADATA ECS_CONTAINER_METADATA_URI_V4 200 object " + names),
+                        "the v4 task metadata document must be reachable and name the task:\n" + logs));
+    }
+
+    /** What one task printed, and the names its metadata must carry. */
+    private record Probes(String logs, String clusterArn, String taskArn, String family) {
+    }
+
+    private Probes runProbes(String cluster, String family, String taskRoleArn, NetworkConfiguration network)
+            throws Exception {
+        ContainerDefinition app = new ContainerDefinition();
+        app.setName("app");
+        app.setImage(TestImages.PYTHON_ALPINE);
+        app.setEntryPoint(List.of("python3", "-u", "-c"));
+        app.setCommand(List.of(TASK_SCRIPT));
+        TaskDefinition taskDef = ecsService.registerTaskDefinition(family, List.of(app), NetworkMode.awsvpc,
+                null, null, taskRoleArn, null, null, REGION);
         String taskArn = ecsService.runTask(cluster, taskDef.getTaskDefinitionArn(), 1, LaunchType.FARGATE,
                 null, null, List.of(), network, REGION).getFirst().getTaskArn();
         cleanup.addFirst(() -> {
@@ -241,21 +301,8 @@ class EcsVpcRoutedTaskEndpointsDockerNightlyIntegrationTest {
         String logs = await("the task's probes").atMost(Duration.ofSeconds(120))
                 .pollInterval(Duration.ofMillis(500))
                 .until(() -> logs(dockerId), output -> output.contains("PROBES_DONE"));
-        LOG.infov("Task probes:\n{0}", logs);
-        String clusterArn = described.getClusterArn();
-        assertAll("what the task sees from inside its namespace",
-                () -> assertTrue(logs.contains("IPV6_ETH0 fe80"),
-                        "eth0 must carry an IPv6 link-local address, as a Fargate task's does:\n" + logs),
-                () -> assertTrue(logs.contains("IPV6_DISABLED all=0 default=0 eth0=0"),
-                        "IPv6 must be on for the namespace and for eth0:\n" + logs),
-                () -> assertTrue(logs.contains("CREDENTIALS 200 True"),
-                        "the task must read its role credentials from 169.254.170.2:\n" + logs),
-                () -> assertTrue(logs.contains("METADATA ECS_CONTAINER_METADATA_URI " + "200 " + clusterArn + " "
-                                + taskArn + " " + family),
-                        "the v3 task metadata document must be reachable and name the task:\n" + logs),
-                () -> assertTrue(logs.contains("METADATA ECS_CONTAINER_METADATA_URI_V4 200 " + clusterArn + " "
-                                + taskArn + " " + family),
-                        "the v4 task metadata document must be reachable and name the task:\n" + logs));
+        LOG.infov("Probes of {0}:\n{1}", family, logs);
+        return new Probes(logs, described.getClusterArn(), taskArn, family);
     }
 
     private String logs(String containerId) throws InterruptedException {

@@ -11,6 +11,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -51,7 +52,11 @@ class EcsTaskMetadataV3ControllerTest {
         assertEquals("3", task.get("Revision").asString());
         assertEquals("us-east-1a", task.get("AvailabilityZone").asString());
         assertEquals(List.of("Cluster", "TaskARN", "Family", "Revision", "DesiredStatus", "KnownStatus",
-                "AvailabilityZone", "Containers", "ClockDrift"), List.copyOf(task.propertyNames()));
+                "AvailabilityZone", "Containers"), List.copyOf(task.propertyNames()));
+        for (String v4Only : List.of("AvailabilityZoneID", "ClockDrift", "EphemeralStorageMetrics",
+                "FaultInjectionEnabled", "Group", "LaunchType", "ServiceName", "VPCID")) {
+            assertFalse(task.has(v4Only), v4Only + " is a version 4 member");
+        }
         JsonNode container = task.get("Containers").get(0);
         assertEquals(List.of("DockerId", "Name", "Image", "Labels", "Type", "Networks"),
                 List.copyOf(container.propertyNames()));
@@ -113,6 +118,9 @@ class EcsTaskMetadataV3ControllerTest {
         task.putArray("Containers").add(v4Container());
         task.putObject("ClockDrift").put("ClockSynchronizationStatus", "SYNCHRONIZED");
         task.putObject("EphemeralStorageMetrics").put("Utilized", 0);
+        task.put("AvailabilityZoneID", "use1-az1");
+        task.put("FaultInjectionEnabled", false);
+        task.put("Group", "family:metadata-family");
         return task;
     }
 

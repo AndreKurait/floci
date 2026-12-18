@@ -462,12 +462,16 @@ Floci serves the task metadata endpoint, [version
 4](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-metadata-endpoint-v4-fargate.html)
 and [version 3](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-metadata-endpoint-v3-fargate.html),
 and injects `ECS_CONTAINER_METADATA_URI_V4` and `ECS_CONTAINER_METADATA_URI` into every container it
-launches. AWS serves both on the link-local address `169.254.170.2`. A task that gets [role
-credentials](#task-iam-role-credentials) reaches that address through Floci's credentials proxy, so
-its two variables point there, as on AWS. That keeps the endpoint reachable from a task whose route
-table has no path to Floci's own port, such as an `awsvpc` task in an isolated subnet with VPC
-routing on. Any other task is pointed at the same paths on Floci's own port. Applications and the
-AWS SDKs read the environment variables rather than the address, so they work unchanged either way.
+launches. AWS serves both on the link-local address `169.254.170.2`, for every Fargate task, with
+or without a task role. While the `169.254.170.2` endpoint is on (`task-role-credentials.enabled`,
+see [Task IAM role credentials](#task-iam-role-credentials)), every `awsvpc` task reaches that
+address through Floci's proxy, and its two variables point there, as on AWS. That keeps the endpoint
+reachable from a task whose route table has no path to Floci's own port, such as an `awsvpc` task in
+an isolated subnet with VPC routing on. Only a task with a role also gets
+`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`. A `bridge` or `host` task reaches `169.254.170.2` only
+when it has a role; without one, it is pointed at the same paths on Floci's own port, which it can
+reach, as is every task while the endpoint is off. Applications and the AWS SDKs read the
+environment variables rather than the address, so they work unchanged either way.
 
 | Path | Returns |
 |---|---|
@@ -479,7 +483,7 @@ AWS SDKs read the environment variables rather than the address, so they work un
 | `/v3/{id}`, `/v3/{id}/task`, `/v3/{id}/taskWithTags`, `/v3/{id}/stats`, `/v3/{id}/task/stats` | The same documents in version 3's shape |
 
 A version 3 document is the version 4 one without the members version 4 added: `LaunchType`,
-`ServiceName`, `VPCID` and `EphemeralStorageMetrics` on the task; `ContainerARN`, `LogDriver`,
+`ServiceName`, `VPCID`, `ClockDrift` and `EphemeralStorageMetrics` on the task; `ContainerARN`, `LogDriver`,
 `LogOptions` and `Snapshotter` on a container; everything in a network but `NetworkMode` and its
 addresses; and the stats' `network_rate_stats`. Clients that still read version 3, such as the
 aws-for-fluent-bit `cloudwatch` output, take `Cluster` and `TaskARN` from `/task`.
@@ -1244,6 +1248,12 @@ writes `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` into every container in the task
 `/v2/credentials/{id}` path per task, and the AWS SDKs pick it up with no code change. A
 `taskRoleArn` in RunTask's `overrides` takes the place of the definition's.
 
+The same setting turns on the `169.254.170.2` endpoint for every `awsvpc` task, as Fargate gives
+it to every task: one without a role reads its [task metadata](#task-metadata-endpoint) there, and
+gets an address on the endpoint's network, but no `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`. If the
+proxy cannot be started for such a task, the task still starts, with its metadata on Floci's own
+port; a task with a role fails to start instead, since its credentials would be unreachable.
+
 The published path stays the same when credentials renew, including when a task first reads it
 after the previous credentials expire. Reads near expiry return a fresh session. Credentials
 already cached by another client remain valid until their original expiry; stopping the task
@@ -1275,8 +1285,9 @@ and nothing else on the network. With VPC routing on, the helper's route rules l
 listener through, since AWS route tables never carry it either.
 
 The helper's interface on that network is the one the task's containers see as `eth0`, and it keeps
-IPv6 on with its `fe80::` link-local address, as a Fargate task's `eth0` does even in an IPv4-only
-VPC. Software that binds `_eth0:ipv6_`, such as an OpenSearch node with a dual-stack
+IPv6 on with its `fe80::` link-local address ([RFC 4291, section
+2.5.6](https://www.rfc-editor.org/rfc/rfc4291#section-2.5.6)), as a Fargate task's `eth0` does even
+in an IPv4-only VPC. Software that binds `_eth0:ipv6_`, such as an OpenSearch node with a dual-stack
 `transport.bind_host`, needs it to start. Docker turns IPv6 off on an IPv4-only network's
 interface, so Floci asks for it on the interface's endpoint as well as for the namespace. The task
 gets no routable IPv6 address or route from this.

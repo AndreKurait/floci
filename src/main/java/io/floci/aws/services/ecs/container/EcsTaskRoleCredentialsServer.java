@@ -306,10 +306,14 @@ public class EcsTaskRoleCredentialsServer {
     }
 
     private static void metadataRoute(Router router, String path, Function<String, Response> handler) {
-        router.get(path).blockingHandler(ctx -> serveMetadata(ctx, handler), false);
+        router.get(path).blockingHandler(ctx -> serveMetadata(ctx, path, handler), false);
     }
 
-    private static void serveMetadata(RoutingContext ctx, Function<String, Response> handler) {
+    /**
+     * Serves one metadata document. A failure is logged with the route, such as {@code /v4/:id/task}, rather than
+     * the request path, which carries the task's metadata id.
+     */
+    private static void serveMetadata(RoutingContext ctx, String route, Function<String, Response> handler) {
         Response response;
         String body;
         try {
@@ -317,7 +321,7 @@ public class EcsTaskRoleCredentialsServer {
             Object entity = response.getEntity();
             body = entity == null ? "" : METADATA_MAPPER.writeValueAsString(entity);
         } catch (RuntimeException e) {
-            LOG.warnv("Task metadata request {0} failed: {1}", ctx.normalizedPath(), e.getMessage());
+            LOG.warnv("Task metadata request on {0} failed: {1}", route, e.getMessage());
             ctx.response().setStatusCode(500).end();
             return;
         }

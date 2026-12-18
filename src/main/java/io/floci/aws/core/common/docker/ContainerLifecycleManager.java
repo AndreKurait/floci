@@ -926,7 +926,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     }
 
     /** Docker's endpoint option for the interface's own sysctls, applied as the interface is created. */
-    static final String ENDPOINT_SYSCTLS_OPTION = "com.docker.network.endpoint.sysctls";
+    public static final String ENDPOINT_SYSCTLS_OPTION = "com.docker.network.endpoint.sysctls";
 
     /** Docker's comma-separated {@code name=value} list, in a stable order. */
     static String endpointSysctls(Map<String, String> sysctls) {

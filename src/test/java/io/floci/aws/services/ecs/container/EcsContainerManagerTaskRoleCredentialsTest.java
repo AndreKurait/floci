@@ -13,6 +13,7 @@ import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.KeyValuePair;
+import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.TaskOverride;
 import io.floci.aws.services.s3.S3Service;
@@ -182,6 +183,89 @@ class EcsContainerManagerTaskRoleCredentialsTest {
                 .orElseThrow();
         assertEquals(v3.substring(v3.lastIndexOf('/')), v4.substring(v4.lastIndexOf('/')),
                 "both versions name the same container");
+    }
+
+    @Test
+    void pointsAnAwsvpcTaskWithoutARoleAtItsMetadataOnTheEndpointAddress() {
+        manager.startTask(task(), awsvpc(taskDef(null, "app", "sidecar")), null, "us-east-1");
+
+        // Every Fargate task reads its metadata from 169.254.170.2, with or without a role.
+        verify(credentialsProxy).ensureProxyOn(NETWORK);
+        verify(taskRoleCredentials, never()).issue(any(), any(), any(), any());
+        ArgumentCaptor<String> addresses = ArgumentCaptor.forClass(String.class);
+        verify(builder, times(2)).withLinkLocalIp(addresses.capture());
+        assertEquals(2, addresses.getAllValues().stream().distinct().count(), addresses.getAllValues().toString());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass(List.class);
+        verify(builder, times(2)).withEnv(env.capture());
+        for (List<String> containerEnv : env.getAllValues()) {
+            assertTrue(containerEnv.stream().anyMatch(e -> e.matches(
+                    "ECS_CONTAINER_METADATA_URI=http://169\\.254\\.170\\.2/v3/[0-9a-f]{32}")), containerEnv.toString());
+            assertTrue(containerEnv.stream().anyMatch(e -> e.matches(
+                    "ECS_CONTAINER_METADATA_URI_V4=http://169\\.254\\.170\\.2/v4/[0-9a-f]{32}")), containerEnv.toString());
+            // As on AWS: no role, no credentials variable, and the task keeps the baseline credentials.
+            assertTrue(containerEnv.stream().noneMatch(e -> e.startsWith("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")),
+                    containerEnv.toString());
+            assertTrue(containerEnv.contains("AWS_ACCESS_KEY_ID=test"), containerEnv.toString());
+        }
+    }
+
+    @Test
+    void freesTheAddressesOfAnAwsvpcTaskWithoutARoleWhenItStops() {
+        EcsTaskHandle handle = manager.startTask(task(), awsvpc(taskDef(null, "app")), null, "us-east-1");
+
+        manager.cleanupStoppedTask(handle);
+
+        assertEquals("169.254.170.1", linkLocalAddresses.allocate(NETWORK, "arn:aws:ecs:us-east-1:000000000000:task/c/next"));
+    }
+
+    @Test
+    void startsAnAwsvpcTaskWithoutARoleOnFlocisPortWhenTheProxyCannotBeStarted() {
+        doThrow(new IllegalStateException("no route")).when(credentialsProxy).ensureProxyOn(any());
+
+        manager.startTask(task(), awsvpc(taskDef(null, "app")), null, "us-east-1");
+
+        // It has no credentials a missing endpoint would break, so it starts, as it did before.
+        verify(builder, never()).withLinkLocalIp(any());
+        assertNoMetadataOnTheEndpointAddress();
+    }
+
+    @Test
+    void leavesAnAwsvpcTaskWithoutARoleOnFlocisPortWhenTheEndpointIsOff() {
+        when(config.services().ecs().taskRoleCredentials().enabled()).thenReturn(false);
+
+        manager.startTask(task(), awsvpc(taskDef(null, "app")), null, "us-east-1");
+
+        verify(credentialsProxy, never()).ensureProxyOn(any());
+        verify(builder, never()).withLinkLocalIp(any());
+        assertNoMetadataOnTheEndpointAddress();
+    }
+
+    @Test
+    void leavesABridgeTaskWithoutARoleOnFlocisPort() {
+        TaskDefinition taskDef = taskDef(null, "app");
+        taskDef.setNetworkMode(NetworkMode.bridge);
+
+        manager.startTask(task(), taskDef, null, "us-east-1");
+
+        verify(credentialsProxy, never()).ensureProxyOn(any());
+        verify(builder, never()).withLinkLocalIp(any());
+        assertNoMetadataOnTheEndpointAddress();
+    }
+
+    private void assertNoMetadataOnTheEndpointAddress() {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass(List.class);
+        verify(builder).withEnv(env.capture());
+        assertTrue(env.getValue().stream().noneMatch(e -> e.contains("169.254.170.2")), env.getValue().toString());
+        assertTrue(env.getValue().stream().noneMatch(e -> e.startsWith("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")),
+                env.getValue().toString());
+    }
+
+    private static TaskDefinition awsvpc(TaskDefinition taskDef) {
+        taskDef.setNetworkMode(NetworkMode.awsvpc);
+        return taskDef;
     }
 
     @Test
