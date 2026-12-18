@@ -4,6 +4,9 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
+import io.floci.aws.services.lambda.LambdaLayerPolicyService;
+import io.floci.aws.services.lambda.LambdaResourcePolicyProvider;
+import io.floci.aws.services.lambda.LambdaService;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -226,5 +229,47 @@ class ServiceCallAuthorizerTest {
 
         assertEquals(Decision.ALLOW,
                 authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, LOAD_BALANCER, OWNER));
+    }
+
+    /**
+     * For an alias or version ARN the Lambda provider returns every statement of the function, and each statement's
+     * Resource scopes it, as AddPermission --qualifier records it. A grant to S3 on the function does not
+     * cover an alias or a version, and one on an alias covers that alias only (Lambda Developer Guide, "Referencing
+     * functions in the Resource section of policies").
+     */
+    @Test
+    void aFunctionGrantToS3CoversOnlyTheQualifierItWasAddedFor() {
+        String function = "arn:aws:lambda:us-east-1:" + OWNER + ":function:handler";
+        String alias = function + ":live";
+        String bucket = "arn:aws:s3:::uploads";
+        List<Map<String, Object>> statements = new ArrayList<>();
+        LambdaService lambda = mock(LambdaService.class);
+        when(lambda.policyStatements(OWNER, "us-east-1", "handler")).thenAnswer(invocation -> List.copyOf(statements));
+        providers.add(new LambdaResourcePolicyProvider(lambda, mock(LambdaLayerPolicyService.class),
+                JacksonConfig.jsonMapper()));
+
+        statements.add(s3InvokeGrant("function", function, bucket));
+        assertEquals(Decision.ALLOW, s3Invoke(function, bucket));
+        assertEquals(Decision.DENY, s3Invoke(alias, bucket), "a grant on the function does not cover its alias");
+        assertEquals(Decision.DENY, s3Invoke(function + ":1", bucket), "nor one of its versions");
+
+        statements.clear();
+        statements.add(s3InvokeGrant("alias", alias, bucket));
+        assertEquals(Decision.ALLOW, s3Invoke(alias, bucket));
+        assertEquals(Decision.DENY, s3Invoke(function, bucket), "a grant on the alias does not cover the function");
+        assertEquals(Decision.DENY, s3Invoke(function + ":other", bucket), "nor another alias");
+        assertEquals(Decision.DENY, s3Invoke(alias, "arn:aws:s3:::elsewhere"), "nor another bucket");
+    }
+
+    /** The statement {@code AddPermission} records for S3: the service principal, the bucket and its owner. */
+    private static Map<String, Object> s3InvokeGrant(String sid, String resource, String bucket) {
+        return Map.of("Sid", sid, "Effect", "Allow", "Principal", Map.of("Service", "s3.amazonaws.com"),
+                "Action", "lambda:InvokeFunction", "Resource", resource,
+                "Condition", Map.of("ArnLike", Map.of("AWS:SourceArn", bucket),
+                        "StringEquals", Map.of("AWS:SourceAccount", OWNER)));
+    }
+
+    private Decision s3Invoke(String functionArn, String bucket) {
+        return authorizer.authorize("s3", "lambda:InvokeFunction", functionArn, bucket, OWNER);
     }
 }

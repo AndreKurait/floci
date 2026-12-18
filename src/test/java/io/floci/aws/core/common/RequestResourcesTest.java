@@ -7,11 +7,14 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -29,7 +32,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** How {@link RequestResources} builds the ARNs of the resources a request names. */
@@ -139,6 +147,7 @@ class RequestResourcesTest {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";
         StoredResourceArns stored = mock(StoredResourceArns.class);
         // The reader asks with the members' paths too, which a service finding by the values alone leaves to them.
+        when(stored.findByMembers(any(), any(), any(), any(), any(), anyBoolean())).thenCallRealMethod();
         when(stored.findByMembers(any(), any(), any(), any())).thenCallRealMethod();
         when(stored.findByMembers("instance", List.of("eni-attach-one"), "us-east-1"))
                 .thenReturn(Optional.of(prefix + "instance/i-one"));
@@ -150,6 +159,52 @@ class RequestResourcesTest {
         assertEquals(missing, of("ec2:DetachNetworkInterface", form("AttachmentId=eni-attach-missing"), stored));
         assertEquals(missing, of("ec2:DetachNetworkInterface", form("AttachmentId=eni-attach-one")));
         assertEquals(missing, of("ec2:DetachNetworkInterface", json("{\"AttachmentId\":\"eni-attach-missing\"}"), stored));
+    }
+
+    @Test
+    void aFindReachesTheStoredFinderInTheCallersAccountToldWhetherTheRequestMakesTheResource() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.findByMembers(any(), any(), any(), any(), any(), anyBoolean())).thenReturn(Optional.empty());
+        when(stored.findByMembers("security-group", List.of("GroupName"), List.of("web"), "us-east-1",
+                "000000000000", false)).thenReturn(Optional.of(prefix + "security-group/sg-0web"));
+
+        // CreateSecurityGroup makes the group it names: the finder is told so, and its ARN stays open.
+        List<String> create = of("ec2:CreateSecurityGroup",
+                form("GroupName=web&GroupDescription=d&VpcId=vpc-0other"), stored);
+        verify(stored).findByMembers("security-group", List.of("GroupName"), List.of("web"), "us-east-1",
+                "000000000000", true);
+        assertTrue(create.contains(prefix + "security-group/*"));
+        assertFalse(create.contains(prefix + "security-group/sg-0web"));
+
+        // DeleteSecurityGroup acts on the group it names: the finder is told it is not made, and finds it.
+        List<String> delete = of("ec2:DeleteSecurityGroup", form("GroupName=web"), stored);
+        verify(stored).findByMembers("security-group", List.of("GroupName"), List.of("web"), "us-east-1",
+                "000000000000", false);
+        assertTrue(delete.contains(prefix + "security-group/sg-0web"));
+    }
+
+    @Test
+    void commandTargetsRetainDocumentAndDistinguishEc2FromManagedInstances() throws IOException {
+        String body = """
+                {"DocumentName":"run","InstanceIds":["i-12345678","mi-12345678901234567","unknown"]}
+                """;
+        List<String> expected = List.of("arn:aws:ssm:us-east-1:000000000000:document/run",
+                "arn:aws:ec2:us-east-1:000000000000:instance/i-12345678",
+                "arn:aws:ssm:us-east-1:000000000000:managed-instance/mi-12345678901234567", "*");
+        assertEquals(expected, of("ssm:SendCommand", json(body)));
+        assertEquals(expected, RequestResources.ofBody("ssm:SendCommand", new ObjectMapper().readTree(body),
+                "aws", "us-east-1", "000000000000", null));
+        assertEquals(List.of(expected.getFirst()), of("ssm:SendCommand", json("{\"DocumentName\":\"run\"}")));
+    }
+
+    @Test
+    void mixedCommandTargetsPreserveExplicitPartitionAndUncataloguedRegion() {
+        assertEquals(List.of("arn:aws-iso:ssm:us-iso-future-1:123456789012:document/run",
+                        "arn:aws-iso:ec2:us-iso-future-1:123456789012:instance/i-12345678"),
+                RequestResources.of("ssm:SendCommand", json("""
+                        {"DocumentName":"run","InstanceIds":["i-12345678"]}
+                        """), "aws-iso", "us-iso-future-1", "123456789012"));
     }
 
     @Test
@@ -541,6 +596,46 @@ class RequestResourcesTest {
     }
 
     @Test
+    void ec2StructureListsSkipAbsentOptionalResourceFields() {
+        List<String> expected = of("ec2:RunInstances", json("""
+                {"NetworkInterfaces":[{"SubnetId":"subnet-one"},{"Groups":["sg-two"]}]}
+                """));
+        assertTrue(expected.contains("arn:aws:ec2:us-east-1:000000000000:security-group/sg-two"));
+        assertEquals(expected, of("ec2:RunInstances", form("NetworkInterface.1.SubnetId=subnet-one"
+                + "&NetworkInterface.2.SecurityGroupId.1=sg-two")));
+    }
+
+    @Test
+    void ec2StructureListsRetainElementsWithOnlyNonResourceFields() {
+        List<String> expected = of("ec2:RunInstances", json("""
+                {"NetworkInterfaces":[{"DeviceIndex":0},{"Groups":["sg-two"],
+                 "SubnetId":"subnet-two","NetworkInterfaceId":"eni-two"}]}
+                """));
+        assertTrue(expected.contains("arn:aws:ec2:us-east-1:000000000000:security-group/sg-two"));
+        assertTrue(expected.contains("arn:aws:ec2:us-east-1:000000000000:subnet/subnet-two"));
+        assertTrue(expected.contains("arn:aws:ec2:us-east-1:000000000000:network-interface/eni-two"));
+        assertEquals(expected, of("ec2:RunInstances", form("NetworkInterface.1.DeviceIndex=0"
+                + "&NetworkInterface.2.SecurityGroupId.1=sg-two&NetworkInterface.2.SubnetId=subnet-two"
+                + "&NetworkInterface.2.NetworkInterfaceId=eni-two")));
+    }
+
+    @Test
+    void ec2StructureListsStillStopAtAnAbsentElement() {
+        assertEquals(of("ec2:RunInstances", json("""
+                {"NetworkInterfaces":[{"SubnetId":"subnet-one"}]}
+                """)), of("ec2:RunInstances", form("NetworkInterface.1.SubnetId=subnet-one"
+                + "&NetworkInterface.3.SecurityGroupId.1=sg-three&NetworkInterface.3.SubnetId=subnet-three")));
+    }
+
+    @Test
+    void ec2NestedScalarListsStillStopAtTheirFirstMissingIndex() {
+        assertEquals(of("ec2:RunInstances", json("""
+                {"NetworkInterfaces":[{"Groups":["sg-one"]},{"Groups":["sg-two"]}]}
+                """)), of("ec2:RunInstances", form("NetworkInterface.1.SecurityGroupId.1=sg-one"
+                + "&NetworkInterface.1.SecurityGroupId.3=sg-skipped&NetworkInterface.2.SecurityGroupId.1=sg-two")));
+    }
+
+    @Test
     void vpcEndpointModificationChecksAddedAndRemovedResources() {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";
         List<String> expected = List.of(prefix + "route-table/rtb-add", prefix + "security-group/sg-add",
@@ -715,6 +810,89 @@ class RequestResourcesTest {
     }
 
     @Test
+    void aConfigurationSessionAuthorizesItsCanonicalConfiguration() {
+        StoredResourceArns stored = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "appconfig";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> findByVariables(String type, Map<String, String> variables, String region) {
+                assertEquals("configuration", type);
+                assertEquals(Map.of("ApplicationId", "orders", "EnvironmentId", "production",
+                        "ConfigurationProfileId", "settings"), variables);
+                assertEquals("cn-north-1", region);
+                return Optional.of("arn:aws-cn:appconfig:cn-north-1:111122223333:application/app1234"
+                        + "/environment/env1234/configuration/pro1234");
+            }
+        };
+        assertEquals(List.of("arn:aws-cn:appconfig:cn-north-1:111122223333:application/app1234"
+                        + "/environment/env1234/configuration/pro1234"),
+                RequestResources.of("appconfig:StartConfigurationSession", json("""
+                        {"ApplicationIdentifier":"orders","EnvironmentIdentifier":"production",
+                         "ConfigurationProfileIdentifier":"settings"}
+                        """), "aws-cn", "cn-north-1", "111122223333", stored));
+    }
+
+    /** An AppConfig create is authorized on a wildcard resource of the type it mints, and its tags on that type alone. */
+    @ParameterizedTest
+    @CsvSource({
+        "CreateApplication,application",
+        "CreateDeploymentStrategy,deploymentstrategy",
+        "CreateExtension,extension",
+        "CreateExtensionAssociation,extensionassociation"
+    })
+    void appConfigCreatesKeepWildcardActionScopeAndTagOnlyTheirMintedResource(String operation, String type) {
+        String action = "appconfig:" + operation;
+        for (Map.Entry<String, String> location : Map.of(
+                "aws", "us-east-1", "aws-cn", "cn-north-1", "aws-us-gov", "us-gov-west-1").entrySet()) {
+            ContainerRequestContext request = json("{\"Name\":\"schema-owned\",\"Tags\":{\"audit\":\"owned\"}}");
+            assertEquals(List.of(), RequestResources.of(action, request,
+                    location.getKey(), location.getValue(), "111122223333"));
+            // Extension ARNs include both the extension ID and version number.
+            assertEquals(List.of("arn:" + location.getKey() + ":appconfig:" + location.getValue()
+                    + ":111122223333:" + type + ("extension".equals(type) ? "/*/*" : "/*")),
+                    RequestResources.created(action, "appconfig:TagResource",
+                    request, location.getKey(), location.getValue(), "111122223333", Map.of()));
+        }
+    }
+
+    @Test
+    void anExtensionArnDoesNotAlsoNameEveryVersionOfTheExtension() {
+        String arn = "arn:aws:appconfig:us-east-1:000000000000:extension/ext1234/7";
+        for (String operation : List.of("GetExtension", "UpdateExtension", "DeleteExtension")) {
+            assertEquals(List.of(arn), RequestResources.of("appconfig:" + operation, json("{}"),
+                    "aws", "us-east-1", "000000000000", null, Map.of("ExtensionIdentifier", arn)));
+        }
+    }
+
+    @Test
+    void swfDomainOperationsUseTheDomainNameAndTagOperationsUseItsArn() {
+        String domain = "arn:aws:swf:us-east-1:000000000000:/domain/orders";
+        assertEquals(List.of(domain), of("swf:StartWorkflowExecution",
+                json("{\"domain\":\"orders\",\"workflowId\":\"delivery\"}")));
+        assertEquals(List.of(domain), of("swf:SignalWorkflowExecution", json("{\"domain\":\"orders\"}")));
+        assertEquals(List.of(domain), of("swf:DescribeDomain", json("{\"name\":\"orders\"}")));
+        assertEquals(List.of(domain), of("swf:TagResource", json("{\"resourceArn\":\"" + domain + "\"}")));
+        assertEquals(List.of("arn:aws-us-gov:swf:us-gov-west-1:123456789012:/domain/orders"),
+                RequestResources.of("swf:StartWorkflowExecution", json("{\"domain\":\"orders\"}"),
+                        "aws-us-gov", "us-gov-west-1", "123456789012"));
+    }
+
+    @Test
+    void injectingADomainDoesNotScopeGlobalSwfOperationsOrAnUnknownOperation() {
+        for (String operation : List.of("swf:ListDomains", "swf:RegisterDomain", "swf:NoSuchOperation")) {
+            assertEquals(List.of(), of(operation, json("{\"name\":\"orders\",\"domain\":\"orders\"}")));
+        }
+    }
+
+    @Test
     void endpointDeletionReadsDistinctEndpointsUsingItsActualQueryListName() throws Exception {
         List<String> expected = List.of(
                 "arn:aws:ec2:us-east-1:000000000000:vpc-endpoint/vpce-11111111",
@@ -791,6 +969,85 @@ class RequestResourcesTest {
                 null);
         assertTrue(arns.contains(shared), arns.toString());
         assertFalse(arns.stream().anyMatch(arn -> arn.contains("document/arn:")), arns.toString());
+    }
+
+    /**
+     * An association's node, named by its InstanceId, is checked as the EC2 instance or the managed node its prefix
+     * gives.
+     */
+    @ParameterizedTest
+    @CsvSource({"i-0123456789abcdef0,arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0",
+            "mi-0123456789abcdef0,arn:aws:ssm:us-east-1:000000000000:managed-instance/mi-0123456789abcdef0"})
+    void createAssociationChecksTheNodeItsInstanceIdNames(String instanceId, String node) {
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.through("InstanceId", instanceId, "us-east-1")).thenReturn(List.of(node));
+        List<String> arns = of("ssm:CreateAssociation",
+                json("{\"Name\":\"AWS-RunShellScript\",\"InstanceId\":\"" + instanceId + "\"}"), stored);
+        assertTrue(arns.contains(node), arns.toString());
+    }
+
+    /**
+     * A Targets entry keyed InstanceIds names nodes, each read by its prefix; one keyed by a tag names none until the
+     * association runs, so its values are never read, whatever they look like.
+     */
+    @Test
+    void associationTargetsAreReadOnlyWhereKeyedByInstanceIds() {
+        String ec2 = "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0";
+        String managed = "arn:aws:ssm:us-east-1:000000000000:managed-instance/mi-0123456789abcdef0";
+        String tagged = "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef1";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.through("Targets[].Values[]", "i-0123456789abcdef0", "us-east-1")).thenReturn(List.of(ec2));
+        when(stored.through("Targets[].Values[]", "mi-0123456789abcdef0", "us-east-1")).thenReturn(List.of(managed));
+        when(stored.through("Targets[].Values[]", "i-0123456789abcdef1", "us-east-1")).thenReturn(List.of(tagged));
+        String targets = """
+                "Targets":[{"Key":"InstanceIds","Values":["i-0123456789abcdef0","mi-0123456789abcdef0"]},
+                  {"Key":"tag:Env","Values":["i-0123456789abcdef1"]}]""";
+
+        List<String> created = of("ssm:CreateAssociation",
+                json("{\"Name\":\"AWS-RunShellScript\"," + targets + "}"), stored);
+        List<String> updated = of("ssm:UpdateAssociation",
+                json("{\"AssociationId\":\"a1b2c3d4-5678-90ab-cdef-EXAMPLE11111\"," + targets + "}"), stored);
+        List<String> sent = of("ssm:SendCommand", json("{\"DocumentName\":\"AWS-RunShellScript\"," + targets + "}"),
+                stored);
+
+        for (List<String> arns : List.of(created, updated, sent)) {
+            assertTrue(arns.contains(ec2), arns.toString());
+            assertTrue(arns.contains(managed), arns.toString());
+            assertFalse(arns.contains(tagged), arns.toString());
+        }
+    }
+
+    /**
+     * A through whose element-wise condition no element meets reads nothing and refuses nothing: the request's
+     * other resources are checked as before, as for a request giving no Targets at all.
+     */
+    @Test
+    void targetsWithNoEntryKeyedInstanceIdsReadNoNodeAndKeepTheOtherResources() {
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        String body = "{\"AssociationId\":\"a1b2c3d4-5678-90ab-cdef-EXAMPLE11111\","
+                + "\"Targets\":[{\"Key\":\"tag:Env\",\"Values\":[\"i-0123456789abcdef0\"]},"
+                + "{\"Key\":\"resource-groups:Name\",\"Values\":[\"web\"]}]}";
+        List<String> withTargets = of("ssm:UpdateAssociation", json(body), stored);
+        List<String> withoutTargets = of("ssm:UpdateAssociation",
+                json("{\"AssociationId\":\"a1b2c3d4-5678-90ab-cdef-EXAMPLE11111\"}"), stored);
+
+        assertEquals(withoutTargets, withTargets);
+        assertFalse(withTargets.isEmpty());
+        verify(stored, never()).through(eq("Targets[].Values[]"), anyString(), anyString());
+    }
+
+    @Test
+    void startSessionChecksTheManagedInstanceTargetAndDefaultDocument() {
+        String target = "mi-0123456789abcdef0";
+        String instance = "arn:aws:ssm:us-east-1:000000000000:managed-instance/" + target;
+        String document = "arn:aws:ssm:us-east-1:000000000000:document/SSM-SessionManagerRunShell";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.through("Target", target, "us-east-1")).thenReturn(List.of(instance));
+        when(stored.findDefault("document", "us-east-1")).thenReturn(Optional.of(document));
+        assertEquals(List.of(document, instance),
+                of("ssm:StartSession", json("{\"Target\":\"" + target + "\"}"), stored));
+        assertEquals(List.of(instance),
+                of("ssm:GetConnectionStatus", json("{\"Target\":\"" + target + "\"}"), stored));
     }
 
     @Test
@@ -945,6 +1202,27 @@ class RequestResourcesTest {
                 json("{" + actions + "}"), "aws", "us-east-1", "000000000000", null, Map.of("id", "EXT1")));
         assertEquals(List.of(prefix + "experiment-template/EXT1"), RequestResources.of("fis:UpdateExperimentTemplate",
                 json("{\"actions\":{}}"), "aws", "us-east-1", "000000000000", null, Map.of("id", "EXT1")));
+    }
+
+    @Test
+    void memoryDbNamesAndAllCreatedResourcePathsUseCanonicalIdentity() throws Exception {
+        String body = "{\"ParameterGroupName\":\"Mixed-Name\"}";
+        String operation = "memorydb:CreateParameterGroup";
+        String expected = "arn:aws-cn:memorydb:future-memorydb-1:000000000000:parametergroup/mixed-name";
+        assertEquals(List.of(), of(operation, json(body)));
+        assertEquals(List.of(expected), RequestResources.of("memorydb:DescribeParameters", json(body),
+                "aws-cn", "future-memorydb-1", "000000000000"));
+        assertEquals(List.of(expected), RequestResources.created(operation, json(body),
+                "aws-cn", "future-memorydb-1", "000000000000"));
+        assertEquals(List.of(expected), RequestResources.created(operation, json(body),
+                "aws-cn", "future-memorydb-1", "000000000000", Map.of()));
+        assertEquals(List.of(expected), RequestResources.created(operation, "memorydb:TagResource", json(body),
+                "aws-cn", "future-memorydb-1", "000000000000", Map.of()));
+        assertEquals(List.of(expected), RequestResources.created(operation, "memorydb:TagResource",
+                new ObjectMapper().readTree(body), "aws-cn", "future-memorydb-1", "000000000000"));
+        String explicit = expected.replace("mixed-name", "Mixed-Name");
+        assertEquals(List.of(explicit), RequestResources.of("memorydb:TagResource",
+                json("{\"ResourceArn\":\"" + explicit + "\"}"), "aws-cn", "future-memorydb-1", "000000000000"));
     }
 
     /**
@@ -1103,6 +1381,18 @@ class RequestResourcesTest {
                 + "\"ACLName\":\"open-access\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"a\"}]}");
         assertEquals(List.of("arn:aws:memorydb:us-east-1:000000000000:cluster/cache"),
                 created("memorydb:CreateCluster", cluster));
+    }
+
+    @Test
+    void privateCaCreateTagsTheNewAuthorityWithoutScopingItsPrimaryAction() {
+        ContainerRequestContext request = json("{}");
+        String authority = "arn:aws-cn:acm-pca:cn-north-1:123456789012:certificate-authority/*";
+        assertEquals(List.of(), RequestResources.of("acm-pca:CreateCertificateAuthority", request,
+                "aws-cn", "cn-north-1", "123456789012"));
+        assertEquals(List.of(authority), RequestResources.created("acm-pca:CreateCertificateAuthority",
+                "acm-pca:TagCertificateAuthority", request, "aws-cn", "cn-north-1", "123456789012", Map.of()));
+        assertEquals(List.of(authority), RequestResources.created("acm-pca:CreateCertificateAuthority",
+                json("{}"), "aws-cn", "cn-north-1", "123456789012", Map.of()));
     }
 
     /**
@@ -1299,17 +1589,19 @@ class RequestResourcesTest {
     }
 
     /**
-     * Step Functions Local's {@code <stateMachineArn>#<test case>} is no ARN AWS has, and neither botocore nor the
-     * Service Reference says to read it otherwise, so a request giving one is checked on it as given.
+     * Execution starts run the machine before Step Functions Local's {@code #<test case>} suffix. Other operations
+     * keep the selector whole.
      */
     @Test
-    void aStateMachinesTestCaseIsCheckedAsGiven() {
-        assertEquals(List.of(MACHINE + "#HappyPath"), of("states:StartExecution",
+    void aStateMachinesTestCaseIsCheckedOnTheMachineItRuns() {
+        assertEquals(List.of(MACHINE), of("states:StartExecution",
                 json("{\"stateMachineArn\":\"" + MACHINE + "#HappyPath\"}")));
+        assertEquals(List.of(MACHINE), of("states:StartSyncExecution",
+                json("{\"stateMachineArn\":\"" + MACHINE + "#\"}")));
         assertEquals(List.of(MACHINE + "#x"), of("states:DescribeStateMachine",
                 json("{\"stateMachineArn\":\"" + MACHINE + "#x\"}")));
         assertEquals(List.of("arn:aws:states:us-east-1:000000000000:execution:orders:*"), created("states:StartExecution",
-                json("{\"stateMachineArn\":\"" + MACHINE + "\"}")));
+                json("{\"stateMachineArn\":\"" + MACHINE + "#HappyPath\"}")));
     }
 
     /**
@@ -1815,10 +2107,12 @@ class RequestResourcesTest {
             }
         };
         String provisioned = "{\"InstanceArn\":\"" + instance + "\",\"PermissionSetArn\":\"" + permissionSet + "\",";
-        assertEquals(List.of(instance, permissionSet), RequestResources.of("sso:ProvisionPermissionSet",
+        List<String> allAccounts = List.of(instance, permissionSet,
+                "arn:aws:sso:::account/111111111111", "arn:aws:sso:::account/222222222222");
+        assertEquals(allAccounts, RequestResources.of("sso:ProvisionPermissionSet",
                 json(provisioned + "\"TargetType\":\"ALL_PROVISIONED_ACCOUNTS\"}"), "aws", "us-east-1",
                 "000000000000", sso));
-        assertEquals(List.of(instance, permissionSet), RequestResources.of("sso:ProvisionPermissionSet",
+        assertEquals(allAccounts, RequestResources.of("sso:ProvisionPermissionSet",
                 json(provisioned + "\"TargetType\":\"ALL_PROVISIONED_ACCOUNTS\",\"TargetId\":null}"), "aws",
                 "us-east-1", "000000000000", sso));
         assertEquals(List.of(instance, permissionSet, "arn:aws:sso:::account/333333333333"), RequestResources.of(

@@ -4,7 +4,9 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.RequestConditionSpelling;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -17,9 +19,11 @@ import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +52,13 @@ public class RoleResourceAccessAuthorizer {
     private final Instance<ScpProvider> scpProvider;
     private final ResourceArnBuilder resourceArns;
     private final IamConditionContextResolver conditionContext;
+
+    public RoleResourceAccessAuthorizer(IamService iamService, IamPolicyEvaluator evaluator,
+                                        Instance<ResourcePolicyProvider> resourcePolicies,
+                                        ResourceArnBuilder resourceArns,
+                                        IamConditionContextResolver conditionContext) {
+        this(iamService, evaluator, resourcePolicies, null, resourceArns, conditionContext);
+    }
 
     @Inject
     public RoleResourceAccessAuthorizer(IamService iamService, IamPolicyEvaluator evaluator,
@@ -85,24 +96,50 @@ public class RoleResourceAccessAuthorizer {
      */
     public Optional<String> requestRefusalAs(String operation, JsonNode request, String partition, String region,
                                              String accountId, CheckDecision decision) {
-        return checksRefusal(operation,
-                resourceArns.requestChecks(operation, request, partition, region, accountId), decision);
+        RequestConditionSpelling spelling = requestConditionSpellingFor(operation);
+        RequestChecks.ContextReader parts =
+                (action, part) -> conditionContext.requestPartConditions(operation, action, part, region);
+        List<RequestChecks.Check> checks = spelling == null
+                ? resourceArns.requestChecks(operation, request, partition, region, accountId, parts)
+                : resourceArns.requestChecks(operation, request, partition, region, accountId, parts, spelling);
+        return requestRefusalAs(operation, checks, decision);
+    }
+
+    /** Decides the same generated checks without converting Query list members into JSON field names. */
+    public Optional<String> requestRefusalAsForm(String operation, MultivaluedMap<String, String> request,
+                                                 String partition, String region, String accountId,
+                                                 CheckDecision decision) {
+        RequestConditionSpelling spelling = requestConditionSpellingFor(operation);
+        List<RequestChecks.Check> checks = spelling == null
+                ? resourceArns.requestChecksOfForm(operation, request, partition, region, accountId)
+                : resourceArns.requestChecksOfForm(operation, request, partition, region, accountId, spelling);
+        return requestRefusalAs(operation, checks, decision);
+    }
+
+    /** The registered namespace spelling used by other internal callers of the same generated request checks. */
+    public RequestConditionSpelling requestConditionSpellingFor(String operation) {
+        return conditionContext.requestConditionSpellingFor(operation);
     }
 
     /**
      * As {@link #requestRefusal(String, String, JsonNode, String, String, String)}, with {@code roles} finding the
      * roles the request passes, a task definition's among them, and the operation's own action also given the keys the
      * request carries ({@link IamConditionContextResolver#jsonRequestConditions}), such as {@code ecs:cluster}, as a
-     * direct request has both.
+     * direct request has both. Each request part's condition keys and the service's spelling are those
+     * {@link #requestRefusalAs(String, JsonNode, String, String, String, CheckDecision)} gives the same request, so a
+     * deny a direct request meets refuses the call a service makes as the role too.
      */
     public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
                                            String region, String accountId, PassedRoleLookups roles) {
         int colon = operation.indexOf(':');
         String action = IamAuthorizedActions.actionFor(operation.substring(0, colon), operation.substring(colon + 1));
         Map<String, List<String>> carried = conditionContext.jsonRequestConditions(action, request, region, accountId);
+        RequestConditionSpelling spelling = requestConditionSpellingFor(operation);
+        RequestChecks.ContextReader parts =
+                (checked, part) -> conditionContext.requestPartConditions(operation, checked, part, region);
         List<RequestChecks.Check> checks = resourceArns.requestChecks(operation, request, partition, region, accountId,
-                roles).stream().map(check -> withCarried(check, action, carried)).toList();
-        return checksRefusal(operation, checks,
+                parts, spelling, roles).stream().map(check -> withCarried(check, action, carried)).toList();
+        return requestRefusalAs(operation, checks,
                 (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context, request));
     }
 
@@ -116,8 +153,8 @@ public class RoleResourceAccessAuthorizer {
         return new RequestChecks.Check(check.action(), check.resource(), context);
     }
 
-    private Optional<String> checksRefusal(String operation, List<RequestChecks.Check> checks,
-                                           CheckDecision decision) {
+    private Optional<String> requestRefusalAs(String operation, List<RequestChecks.Check> checks,
+                                              CheckDecision decision) {
         if (checks.isEmpty()) {
             return Optional.of("the generated IAM tables read no " + operation + " request");
         }
@@ -214,6 +251,9 @@ public class RoleResourceAccessAuthorizer {
         String invokingRoleArn = invokingRole.get().getArn();
         String sessionArn = sessionArn(invokingRoleArn);
         Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
+        String principalTagPrefix = "aws:PrincipalTag/";
+        serviceContext.keySet().removeIf(key ->
+                key.regionMatches(true, 0, principalTagPrefix, 0, principalTagPrefix.length()));
         serviceSession(invokingRole.get()).putPrincipalKeys(serviceContext);
         return principalRefusal(iamService.resolvePrincipalContext(invokingRoleArn), invokingRoleArn,
                 RequestPrincipal.roleSession(sessionArn, invokingRoleArn), sessionArn, action, resourceArn,
@@ -318,7 +358,22 @@ public class RoleResourceAccessAuthorizer {
     }
 
     public List<List<String>> scpLevels(String accountId) {
-        return scpProvider.isResolvable() ? scpProvider.get().effectiveScpLevels(accountId) : null;
+        List<List<String>> canonical = iamService.effectiveScpLevels(accountId);
+        List<List<String>> supplied = scpProvider != null && scpProvider.isResolvable()
+                ? scpProvider.get().effectiveScpLevels(accountId) : null;
+        if (supplied == null || supplied.equals(canonical)) {
+            return canonical;
+        }
+        if (canonical == null) {
+            return supplied;
+        }
+        List<List<String>> levels = new ArrayList<>(canonical);
+        for (List<String> level : supplied) {
+            if (!levels.contains(level)) {
+                levels.add(level);
+            }
+        }
+        return List.copyOf(levels);
     }
 
     /**
@@ -399,7 +454,7 @@ public class RoleResourceAccessAuthorizer {
         try {
             AwsArnUtils.Arn role = AwsArnUtils.parse(roleArn);
             String roleName = role.resourceId();
-            return AwsArnUtils.Arn.global(role.partition(), "sts", role.accountId(), "assumed-role/" + roleName)
+            return AwsArnUtils.Arn.global(role.partition(), "sts", role.accountId(), StsResourceType.ASSUMED_ROLE.prefix() + roleName)
                     .toString();
         } catch (IllegalArgumentException ignored) {
             // A role ARN that does not parse names no session, so the message names the ARN as given.

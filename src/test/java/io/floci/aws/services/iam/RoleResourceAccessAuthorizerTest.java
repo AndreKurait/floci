@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.model.CallerContext;
@@ -9,6 +10,8 @@ import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -53,7 +56,6 @@ class RoleResourceAccessAuthorizerTest {
         when(functionPolicies.getResourcePolicies(anyString(), anyString(), anyString())).thenReturn(List.of());
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies).iterator());
-        Instance<ScpProvider> scps = mock(Instance.class);
         role = new IamRole();
         role.setArn(ROLE);
         role.setRoleId(ROLE_ID);
@@ -64,12 +66,57 @@ class RoleResourceAccessAuthorizerTest {
         when(conditionContext.withResourceContext(any(), anyString(), anyString()))
                 .thenAnswer(call -> call.getArgument(0));
         authorizer = new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
-                providers, scps, new ResourceArnBuilder(), conditionContext);
+                providers, new ResourceArnBuilder(), conditionContext);
     }
 
     @Test
     void aRoleItsOwnPoliciesAllowInvokesAFunctionOfItsAccountWithoutAResourcePolicy() {
         assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"prod,true", "dev,false"})
+    void aConditionalGrantUsesTheInvokingRolesOwnTags(String environment, boolean allowed) {
+        iamService.findRole(ACCOUNT, "exec").orElseThrow().setTags(Map.of("Environment", environment));
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:PrincipalTag/Environment":"prod"}}}]}""")));
+
+        Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
+
+        assertThat(refusal.isEmpty(), equalTo(allowed));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"prod,true", "dev,false"})
+    void aConditionalDenyUsesTheInvokingRolesOwnTags(String environment, boolean denied) {
+        iamService.findRole(ACCOUNT, "exec").orElseThrow().setTags(Map.of("Environment", environment));
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:PrincipalTag/Environment":"prod"}}}]}""")));
+
+        Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
+
+        assertThat(refusal.isPresent(), equalTo(denied));
+        if (denied) {
+            assertThat(refusal.orElseThrow(), containsString("with an explicit deny"));
+        }
+    }
+
+    @Test
+    void requestPrincipalTagsCannotOverrideTheInvokingRolesOwnTags() {
+        iamService.findRole(ACCOUNT, "exec").orElseThrow().setTags(Map.of("Environment", "dev"));
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:PrincipalTag/Environment":"prod"}}}]}""")));
+
+        Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1",
+                Map.of("AWS:PRINCIPALTAG/Environment", List.of("prod")));
+
+        assertThat(refusal.isPresent(), equalTo(true));
     }
 
     @Test
@@ -264,8 +311,7 @@ class RoleResourceAccessAuthorizerTest {
     /**
      * A request a service sends as the role is checked as the same request made directly: Invoke as the
      * lambda:InvokeFunction the generated table gives it, on the function its FunctionName names. A version or alias
-     * written into the name is part of it; a Qualifier given apart names nothing, the Service Reference giving the
-     * action the function alone.
+     * written into the name or given as a separate Qualifier is part of the function it invokes.
      */
     @Test
     void aRequestSentAsTheRoleIsCheckedAsTheSameRequestMadeDirectly() {
@@ -275,9 +321,28 @@ class RoleResourceAccessAuthorizerTest {
         ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", OWN_FUNCTION);
 
         assertThat(requestRefusal(invoke), equalTo(Optional.empty()));
-        assertThat(requestRefusal(invoke.deepCopy().put("Qualifier", "live")), equalTo(Optional.empty()));
+        assertThat(requestRefusal(invoke.deepCopy().put("Qualifier", "live")).isPresent(), equalTo(true));
         String refusal = requestRefusal(invoke.deepCopy().put("FunctionName", OWN_FUNCTION + ":live")).orElseThrow();
         assertThat(refusal, containsString("lambda:InvokeFunction"));
+        assertThat(refusal, containsString(OWN_FUNCTION + ":live"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void anExplicitDenyOnTheEffectiveAliasRefusesTheInvocation(boolean embeddedQualifier) {
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"%s:live"}]}
+                """.formatted(OWN_FUNCTION))));
+        ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode()
+                .put("FunctionName", embeddedQualifier ? OWN_FUNCTION + ":live" : OWN_FUNCTION);
+        if (!embeddedQualifier) {
+            invoke.put("Qualifier", "live");
+        }
+
+        String refusal = requestRefusal(invoke).orElseThrow();
+
+        assertThat(refusal, containsString("with an explicit deny"));
         assertThat(refusal, containsString(OWN_FUNCTION + ":live"));
     }
 
@@ -361,5 +426,65 @@ class RoleResourceAccessAuthorizerTest {
 
     private Optional<String> requestRefusal(ObjectNode invoke) {
         return authorizer.requestRefusal(ROLE, "lambda:Invoke", invoke, "aws", "us-east-1", ACCOUNT);
+    }
+
+    // A role's Deny conditioned on a key a request part carries refuses the call a service makes as the role, a
+    // scheduled RunTask, as it refuses the same request made directly: both read the parts' condition keys.
+    @Test
+    void aRequestPartConditionedDenyRefusesTheScheduledRunTaskAsItDoesTheDirectOne() throws Exception {
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},
+                  {"Effect":"Deny","Action":"ecs:RunTask","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:RequestTag/team":"red"}}}]}""")));
+        when(conditionContext.requestPartConditions(eq("ecs:RunTask"), anyString(), any(), anyString()))
+                .thenReturn(Map.of("aws:RequestTag/team", List.of("red")));
+        ObjectNode runTask = (ObjectNode) JacksonConfig.jsonMapper().readTree("""
+                {"cluster":"default","taskDefinition":"nightly:1"}""");
+
+        Optional<String> direct = authorizer.requestRefusal(ROLE, "ecs:RunTask", runTask, "aws", "us-east-1",
+                ACCOUNT);
+        Optional<String> scheduled = authorizer.requestRefusal(ROLE, "ecs:RunTask", runTask, "aws", "us-east-1",
+                ACCOUNT, (PassedRoleLookups) null);
+
+        assertThat(direct.isPresent(), equalTo(true));
+        assertThat(scheduled.isPresent(), equalTo(true));
+        assertThat(scheduled.orElseThrow(), containsString("ecs:RunTask"));
+    }
+
+    @Test
+    void aDeleteItemDenyRefusesTheTransactionThatContainsIt() throws Exception {
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Statement":[{"Effect":"Allow","Action":"dynamodb:*","Resource":"*"},
+                  {"Effect":"Deny","Action":"dynamodb:DeleteItem","Resource":"*"}]}""")));
+
+        Optional<String> refusal = transactionRefusal();
+
+        assertThat(refusal.isPresent(), equalTo(true));
+        assertThat(refusal.orElseThrow(), containsString("dynamodb:DeleteItem"));
+    }
+
+    @Test
+    void aTransactionNeedsItsItemPermissionsWithoutAnInventedOuterPermission() throws Exception {
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Statement":[{"Effect":"Allow","Action":["dynamodb:PutItem","dynamodb:DeleteItem"],
+                  "Resource":"*"}]}""")));
+
+        assertThat(transactionRefusal(), equalTo(Optional.empty()));
+    }
+
+    @Test
+    void aDeleteDenyConditionOnTheEnclosingTransactionIsPreserved() throws Exception {
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Statement":[{"Effect":"Allow","Action":"dynamodb:*","Resource":"*"},
+                  {"Effect":"Deny","Action":"dynamodb:DeleteItem","Resource":"*",
+                   "Condition":{"StringEquals":{"dynamodb:EnclosingOperation":"TransactWriteItems"}}}]}""")));
+
+        assertThat(transactionRefusal().isPresent(), equalTo(true));
+    }
+
+    private Optional<String> transactionRefusal() throws Exception {
+        return authorizer.requestRefusal(ROLE, "dynamodb:TransactWriteItems", JacksonConfig.jsonMapper().readTree("""
+                {"TransactItems":[{"Put":{"TableName":"aaa"}},{"Delete":{"TableName":"bbb"}}]}"""),
+                "aws", "us-east-1", ACCOUNT);
     }
 }
