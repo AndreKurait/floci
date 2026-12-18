@@ -210,4 +210,38 @@ class EcrRequestShapesTest {
             assertDoesNotThrow(() -> EcrRequestShapes.check(operation, json("{}")), operation);
         }
     }
+
+    @Test
+    void repositoryTagMutabilityActionsFollowTheModel() {
+        String filter = "{\"filterType\":\"WILDCARD\",\"filter\":\"v*\"}";
+        assertDoesNotThrow(() -> EcrRequestShapes.check("CreateRepository", json(
+                "{\"repositoryName\":\"app\",\"imageTagMutability\":\"MUTABLE_WITH_EXCLUSION\","
+                        + "\"imageTagMutabilityExclusionFilters\":[" + filter + "]}")));
+        assertDoesNotThrow(() -> EcrRequestShapes.check("PutImageTagMutability", json(
+                "{\"repositoryName\":\"app\",\"imageTagMutability\":\"IMMUTABLE_WITH_EXCLUSION\","
+                        + "\"imageTagMutabilityExclusionFilters\":[" + filter + "]}")));
+        assertEquals("Invalid parameter at 'repositoryName' failed to satisfy constraint: 'Member must not be null'",
+                refusal("CreateRepository", "{}"));
+        assertEquals("Invalid parameter at 'imageTagMutability' failed to satisfy constraint: 'Member must not be null'",
+                refusal("PutImageTagMutability", "{\"repositoryName\":\"app\"}"));
+        assertEquals("Invalid parameter at 'imageTagMutability' failed to satisfy constraint: "
+                        + "'Member must satisfy enum value set: "
+                        + "[MUTABLE, IMMUTABLE, IMMUTABLE_WITH_EXCLUSION, MUTABLE_WITH_EXCLUSION]'",
+                refusal("CreateRepository", "{\"repositoryName\":\"app\",\"imageTagMutability\":\"FROZEN\"}"));
+        assertEquals("Invalid parameter at 'imageTagMutabilityExclusionFilters' failed to satisfy constraint: "
+                        + "'Member must have length less than or equal to 5'",
+                refusal("PutImageTagMutability", "{\"repositoryName\":\"app\","
+                        + "\"imageTagMutability\":\"IMMUTABLE_WITH_EXCLUSION\","
+                        + "\"imageTagMutabilityExclusionFilters\":["
+                        + String.join(",", Collections.nCopies(6, filter)) + "]}"));
+        assertEquals("Invalid parameter at 'imageTagMutabilityExclusionFilters.filter' failed to satisfy constraint: "
+                        + "'must satisfy regular expression '^[0-9a-zA-Z._*-]{1,128}$''",
+                refusal("CreateRepository", "{\"repositoryName\":\"app\","
+                        + "\"imageTagMutability\":\"IMMUTABLE_WITH_EXCLUSION\","
+                        + "\"imageTagMutabilityExclusionFilters\":[{\"filterType\":\"WILDCARD\",\"filter\":\"a b\"}]}"));
+        assertEquals("Invalid parameter at 'imageScanningConfiguration.scanOnPush' failed to satisfy constraint: "
+                        + "'Member must be a boolean'",
+                refusal("CreateRepository", "{\"repositoryName\":\"app\","
+                        + "\"imageScanningConfiguration\":{\"scanOnPush\":\"yes\"}}"));
+    }
 }

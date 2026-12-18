@@ -393,7 +393,7 @@ class EksClusterGuestSetupTest {
 
     private static Container survivingContainer() {
         try {
-            return JacksonConfig.jsonMapper().readValue("{\"Id\":\"" + CONTAINER_ID + "\",\"Labels\":{"
+            return JacksonConfig.jsonMapper().readValue("{\"Id\":\"" + CONTAINER_ID + "\",\"Labels\":{\"io.floci.service\":\"eks\","
                     + "\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\"}}",
                     Container.class);
         } catch (Exception e) {

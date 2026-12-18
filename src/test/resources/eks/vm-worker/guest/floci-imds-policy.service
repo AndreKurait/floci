@@ -1,0 +1,13 @@
+[Unit]
+Description=Floci guest metadata hop policy (container metadata traffic takes the hop)
+Documentation=file:///usr/local/libexec/floci-imds-hop
+After=systemd-networkd.service
+Before=containerd.service kubelet.service floci-imds-hop.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/floci-imds-hop --configure
+
+[Install]
+WantedBy=multi-user.target

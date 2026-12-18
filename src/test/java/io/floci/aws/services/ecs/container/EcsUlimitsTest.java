@@ -23,7 +23,7 @@ class EcsUlimitsTest {
                 Map.of("name", "nofile", "softLimit", 65536, "hardLimit", 65536),
                 Map.of("name", "memlock", "softLimit", -1, "hardLimit", -1)));
 
-        assertEquals(List.of(new Ulimit("nofile", 65536L, 65536L), new Ulimit("memlock", -1L, -1L)), ulimits);
+        assertEquals(List.of(new Ulimit("memlock", -1L, -1L), new Ulimit("nofile", 65536L, 65536L)), ulimits);
     }
 
     @Test
