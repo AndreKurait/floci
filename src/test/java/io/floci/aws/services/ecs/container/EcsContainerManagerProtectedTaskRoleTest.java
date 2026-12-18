@@ -145,11 +145,13 @@ class EcsContainerManagerProtectedTaskRoleTest {
     }
 
     @Test
-    void aProtectedTaskWithNoRoleGivesItsHelperNoAddress() {
+    void aProtectedTaskWithNoRoleGivesItsHelperAnAddressForItsMetadataButNoCredentials() {
         manager.startTask(awsvpcTask(), taskDef(null, container("app", 0)), List.of(), "us-east-1");
 
+        // Fargate serves every task's metadata on 169.254.170.2, with or without a role.
+        verify(credentialsProxy).ensureProxyOn(NETWORK);
         verify(firewallManager).createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
-                any(), anyBoolean(), eq(List.of()), eq(List.of()));
+                any(), anyBoolean(), eq(List.of("169.254.170.1")), eq(List.of()));
         verify(taskRoleCredentials, never()).issue(any(), any(), any(), any());
     }
 

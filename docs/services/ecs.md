@@ -462,12 +462,16 @@ Floci serves the task metadata endpoint, [version
 4](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-metadata-endpoint-v4-fargate.html)
 and [version 3](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-metadata-endpoint-v3-fargate.html),
 and injects `ECS_CONTAINER_METADATA_URI_V4` and `ECS_CONTAINER_METADATA_URI` into every container it
-launches. AWS serves both on the link-local address `169.254.170.2`. A task that gets [role
-credentials](#task-iam-role-credentials) reaches that address through Floci's credentials proxy, so
-its two variables point there, as on AWS. That keeps the endpoint reachable from a task whose route
-table has no path to Floci's own port, such as an `awsvpc` task in an isolated subnet with VPC
-routing on. Any other task is pointed at the same paths on Floci's own port. Applications and the
-AWS SDKs read the environment variables rather than the address, so they work unchanged either way.
+launches. AWS serves both on the link-local address `169.254.170.2`, for every Fargate task, with
+or without a task role. While the `169.254.170.2` endpoint is on (`task-role-credentials.enabled`,
+see [Task IAM role credentials](#task-iam-role-credentials)), every `awsvpc` task reaches that
+address through Floci's proxy, and its two variables point there, as on AWS. That keeps the endpoint
+reachable from a task whose route table has no path to Floci's own port, such as an `awsvpc` task in
+an isolated subnet with VPC routing on. Only a task with a role also gets
+`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`. A `bridge` or `host` task reaches `169.254.170.2` only
+when it has a role; without one, it is pointed at the same paths on Floci's own port, which it can
+reach, as is every task while the endpoint is off. Applications and the AWS SDKs read the
+environment variables rather than the address, so they work unchanged either way.
 
 | Path | Returns |
 |---|---|
@@ -1243,6 +1247,12 @@ them: Floci
 writes `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` into every container in the task, pointing at one
 `/v2/credentials/{id}` path per task, and the AWS SDKs pick it up with no code change. A
 `taskRoleArn` in RunTask's `overrides` takes the place of the definition's.
+
+The same setting turns on the `169.254.170.2` endpoint for every `awsvpc` task, as Fargate gives
+it to every task: one without a role reads its [task metadata](#task-metadata-endpoint) there, and
+gets an address on the endpoint's network, but no `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`. If the
+proxy cannot be started for such a task, the task still starts, with its metadata on Floci's own
+port; a task with a role fails to start instead, since its credentials would be unreachable.
 
 The published path stays the same when credentials renew, including when a task first reads it
 after the previous credentials expire. Reads near expiry return a fresh session. Credentials

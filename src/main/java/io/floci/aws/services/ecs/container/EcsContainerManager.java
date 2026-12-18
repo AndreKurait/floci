@@ -508,7 +508,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         // Resolved before any environment is built: whether the task gets role credentials decides
         // whether its containers may also carry Floci's baseline static credentials, which would
         // otherwise win over the role in the SDK credential chain.
-        TaskRoleCredentialEndpoint taskRoleEndpoint = prepareTaskRoleCredentials(task, taskDef);
+        TaskEndpoint taskRoleEndpoint = prepareTaskEndpoint(task, taskDef);
         Map<ContainerDefinition, List<String>> envVarsByContainer = new LinkedHashMap<>();
         // Resolved before any container is created, so a registry-startup failure can't leak one already started.
         Map<ContainerDefinition, String> imagesByContainer = new LinkedHashMap<>();
@@ -526,7 +526,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 launchingMetadataIds.add(metadataId);
                 List<String> containerEnv = new ArrayList<>(buildEnvVars(def, overridesByName.get(def.getName()), region,
                         task.getLaunchType(), metadataId, taskRoleEndpoint.vending() || usesInstanceRole(task, taskDef),
-                        taskRoleEndpoint.vending(), flociAccess));
+                        taskRoleEndpoint.reachable(), flociAccess));
                 String imdsEndpoint = instanceMetadataEndpoint(task, flociAccess);
                 if (imdsEndpoint != null && containerEnv.stream()
                         .noneMatch(kv -> kv.startsWith(INSTANCE_METADATA_ENDPOINT_ENV + "="))) {
@@ -708,7 +708,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 // connected route to 169.254.170.2 at all. One per container, not per task: each
                 // has its own network namespace and so its own routing table. A task sharing one
                 // namespace, protected or not, has one address, which its helper holds.
-                if (taskRoleEndpoint.vending() && namespace == null) {
+                if (taskRoleEndpoint.reachable() && namespace == null) {
                     specBuilder.withLinkLocalIp(
                             linkLocalAddresses.allocate(taskRoleEndpoint.network(), task.getTaskArn()));
                 }
@@ -1698,11 +1698,11 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
     /**
      * Builds an awsvpc task's protected namespace around its ENI. The helper holds the task's one link-local
-     * address when it gets role credentials: every container shares the helper's namespace, and the helper's
+     * address when it reaches 169.254.170.2: every container shares the helper's namespace, and the helper's
      * ruleset always lets 169.254.170.2:80 through, as AWS security groups never filter that endpoint.
      */
     private PreparedNetwork prepareNetwork(EcsTask task, TaskDefinition definition, String region, String taskId,
-                                           TaskRoleCredentialEndpoint taskRoleEndpoint, TaskFlociAccess flociAccess) {
+                                           TaskEndpoint taskRoleEndpoint, TaskFlociAccess flociAccess) {
         AwsVpcConfiguration awsvpc = task.getNetworkConfiguration() == null ? null
                 : task.getNetworkConfiguration().getAwsvpcConfiguration();
         if (awsvpc == null || awsvpc.getSubnets() == null || awsvpc.getSubnets().isEmpty()) {
@@ -1723,7 +1723,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     containerDetector.isRunningInContainer(),
                     config.services().ecs().publishAwsvpcPortsToHost(),
                     config.services().ecs().dynamicAwsvpcHostPorts());
-            List<String> linkLocalIps = taskRoleEndpoint.vending()
+            List<String> linkLocalIps = taskRoleEndpoint.reachable()
                     ? List.of(linkLocalAddresses.allocate(taskRoleEndpoint.network(), task.getTaskArn()))
                     : List.of();
             namespace = firewallManager.createNamespace("ecs", taskId, regionResolver.getAccountId(),
@@ -1885,14 +1885,14 @@ public class EcsContainerManager implements DnsClientVpcSource {
      */
     private SecurityGroupFirewallManager.Namespace prepareSharedNetwork(EcsTask task, TaskDefinition definition,
                                                                         String region, String taskId,
-                                                                        TaskRoleCredentialEndpoint taskRoleEndpoint,
+                                                                        TaskEndpoint taskRoleEndpoint,
                                                                         TaskFlociAccess flociAccess) {
         Map<Integer, Integer> bindings = namespacePortBindings(
                 definition,
                 containerDetector.isRunningInContainer(),
                 config.services().ecs().publishAwsvpcPortsToHost(),
                 config.services().ecs().dynamicAwsvpcHostPorts());
-        List<String> linkLocalIps = taskRoleEndpoint.vending()
+        List<String> linkLocalIps = taskRoleEndpoint.reachable()
                 ? List.of(linkLocalAddresses.allocate(taskRoleEndpoint.network(), task.getTaskArn()))
                 : List.of();
         NetworkInterface eni = existingTaskEni(task, region);
@@ -2554,6 +2554,43 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     /**
+     * The task's way to 169.254.170.2. A task with a role gets it with its credentials. An awsvpc task without
+     * one gets it too, for its metadata, as every Fargate task does: its containers are given an address on the
+     * endpoint's network and no credentials variable. A bridge or host task without a role keeps reading its
+     * metadata from Floci's own port, which it can reach. Nothing changes while the endpoint is off.
+     */
+    private TaskEndpoint prepareTaskEndpoint(EcsTask task, TaskDefinition taskDef) {
+        TaskEndpoint withRole = prepareTaskRoleCredentials(task, taskDef);
+        if (withRole.vending() || taskDef.getNetworkMode() != NetworkMode.awsvpc) {
+            return withRole;
+        }
+        return prepareMetadataOnlyEndpoint(task);
+    }
+
+    /**
+     * The endpoint for an awsvpc task without role credentials, or none. Unlike a task with a role, a task whose
+     * proxy cannot be established still starts, with its metadata on Floci's port as before: it has no
+     * credentials a missing endpoint would break.
+     */
+    private TaskEndpoint prepareMetadataOnlyEndpoint(EcsTask task) {
+        if (credentialsProxy == null || !config.services().ecs().taskRoleCredentials().enabled()) {
+            return TaskEndpoint.none();
+        }
+        Optional<String> network = containerBuilder.resolveDockerNetwork(config.services().ecs().dockerNetwork());
+        if (network.isEmpty()) {
+            return TaskEndpoint.none();
+        }
+        try {
+            credentialsProxy.ensureProxyOn(network.get());
+        } catch (RuntimeException e) {
+            LOG.warnv("Task {0} reads its metadata from Floci's port: the 169.254.170.2 endpoint could not be "
+                    + "established on network {1}: {2}", task.getTaskArn(), network.get(), e.getMessage());
+            return TaskEndpoint.none();
+        }
+        return new TaskEndpoint(null, network.get());
+    }
+
+    /**
      * Issues the task's role credentials and makes sure the endpoint that serves them is up,
      * before any of its containers start.
      *
@@ -2563,29 +2600,29 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * {@link #prepareNetwork}). A proxy that cannot be established at all throws, since credentials
      * whose endpoint is unreachable would fail later and further from the cause.
      */
-    private TaskRoleCredentialEndpoint prepareTaskRoleCredentials(EcsTask task, TaskDefinition taskDef) {
+    private TaskEndpoint prepareTaskRoleCredentials(EcsTask task, TaskDefinition taskDef) {
         String taskRoleArn = taskRoleArn(task, taskDef);
         if (taskRoleArn == null || taskRoleArn.isBlank()) {
-            return TaskRoleCredentialEndpoint.none();
+            return TaskEndpoint.none();
         }
         if (taskRoleCredentials == null || credentialsProxy == null
                 || !config.services().ecs().taskRoleCredentials().enabled()) {
             LOG.debugv("Task {0} asks for role {1}, but ECS task-role credentials are disabled",
                     task.getTaskArn(), taskRoleArn);
-            return TaskRoleCredentialEndpoint.none();
+            return TaskEndpoint.none();
         }
         Optional<String> network = containerBuilder.resolveDockerNetwork(config.services().ecs().dockerNetwork());
         if (network.isEmpty()) {
             LOG.warnv("Task {0} asks for role {1}, but no Docker network is configured for ECS tasks, so "
                     + "the credential endpoint has nowhere to listen", task.getTaskArn(), taskRoleArn);
-            return TaskRoleCredentialEndpoint.none();
+            return TaskEndpoint.none();
         }
         Optional<String> relativeUri = taskRoleCredentials.issue(
                 task.getTaskArn(), taskRoleArn, regionResolver.getAccountId(), Instant.now());
         if (relativeUri.isEmpty()) {
             LOG.warnv("Task {0} asks for role {1}, which could not be resolved; its containers start "
                     + "without AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", task.getTaskArn(), taskRoleArn);
-            return TaskRoleCredentialEndpoint.none();
+            return TaskEndpoint.none();
         }
         try {
             credentialsProxy.ensureProxyOn(network.get());
@@ -2597,7 +2634,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             releaseTaskLinkLocalAddresses(task.getTaskArn());
             throw e;
         }
-        return new TaskRoleCredentialEndpoint(relativeUri.get(), network.get());
+        return new TaskEndpoint(relativeUri.get(), network.get());
     }
 
     /** The role RunTask's {@code overrides.taskRoleArn} names, else the task definition's. */
@@ -2779,20 +2816,25 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     /**
-     * What a task's containers need to reach the credential endpoint: the relative URI to publish
-     * to them, and the network to give each of them, or the helper of a task sharing one namespace,
-     * an address on. Both are set or neither is,
-     * which {@link #vending()} answers. Absence is a null rather than an {@code Optional} field,
-     * which this codebase does not use.
+     * What a task's containers need to reach 169.254.170.2: the network to give each of them, or the helper of
+     * a task sharing one namespace, an address on, and the credentials' relative URI to publish to them when the
+     * task has a role. A task with a relative URI always has a network; one with a network may have no relative
+     * URI, as an awsvpc task without a role reads only its metadata there. Absence is a null rather than an
+     * {@code Optional} field, which this codebase does not use.
      */
-    private record TaskRoleCredentialEndpoint(String relativeUri, String network) {
-        static TaskRoleCredentialEndpoint none() {
-            return new TaskRoleCredentialEndpoint(null, null);
+    private record TaskEndpoint(String relativeUri, String network) {
+        static TaskEndpoint none() {
+            return new TaskEndpoint(null, null);
         }
 
-        /** Whether this task gets credentials at all: both fields are set, or neither is. */
+        /** Whether this task gets credentials at all. */
         boolean vending() {
             return relativeUri != null;
+        }
+
+        /** Whether this task's containers reach 169.254.170.2, for its metadata and any credentials. */
+        boolean reachable() {
+            return network != null;
         }
     }
 
@@ -2991,9 +3033,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
     static final String TASK_ENDPOINT_BASE = "http://" + EcsTaskLinkLocalAddresses.CREDENTIALS_ENDPOINT_ADDRESS;
 
     /**
-     * Where a task reads its metadata. A task given role credentials reaches 169.254.170.2, so its metadata is
-     * served there, as on AWS: that address stays reachable from a VPC-routed task whose route table has no path
-     * to Floci's own port. Any other task has no address in that range, and reads it from Floci's port.
+     * Where a task reads its metadata. A task that reaches 169.254.170.2 (every awsvpc task, and any task with role
+     * credentials, while the endpoint is on) reads it there, as on AWS: that address stays reachable from a
+     * VPC-routed task whose route table has no path to Floci's own port. Any other task has no address in that
+     * range, and reads it from Floci's port.
      */
     static String taskMetadataBase(boolean reachesTaskEndpoint, String flociEndpoint) {
         return reachesTaskEndpoint ? TASK_ENDPOINT_BASE : flociEndpoint;
