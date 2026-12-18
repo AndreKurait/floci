@@ -36,6 +36,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * CloudFormation provisioning for RDS: the two parameter-group types, {@code DBSubnetGroup},
@@ -124,6 +125,25 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     private static final CreateOnlyInputs DB_INSTANCE_STORAGE_ENCRYPTED = new CreateOnlyInputs(
             "__FlociDbInstanceStorageEncrypted", "__FlociDbInstanceStorageEncryptedPrior");
+
+    private static final String DB_TAGS_PRIOR_ATTR = "__FlociDbTagsPrior";
+    /**
+     * What an update that changed the stored tags of a DB instance or cluster needs to undo it: a JSON object
+     * with {@code restore}, the value each key it touched held before, and {@code absent}, the keys it touched
+     * that held none. These are the stored tags, which a tag added or changed outside the stack may have made
+     * differ from what the template declared before. {@link #rollbackUpdate} puts them back, and drops the
+     * record once they are.
+     */
+    private static final String DB_TAGS_UNDO_ATTR = "__FlociDbTagsUndo";
+    /**
+     * The {@code Tags} the template declared at the last successful provision of a DB instance or
+     * cluster, a JSON object of key to value. An update removes only keys this record names and the
+     * template no longer declares, so a tag added outside the stack is left in place. The record an
+     * update overwrote is kept until the update commits, so a rollback of an in-place update knows
+     * which tags to put back.
+     */
+    private static final CreateOnlyInputs DB_TAGS = new CreateOnlyInputs("__FlociDbTags", DB_TAGS_PRIOR_ATTR);
+
     /**
      * What an update that kept a DB instance or cluster needs for {@link #rollbackUpdate}: the region,
      * the VPC security groups it had when the update changed them, and whether it changed anything
@@ -221,12 +241,17 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * or instance again and the replacement is deleted. The createOnly and roles records follow it
      * back, since {@link ReplacementCleanup} leaves {@code __Floci} attributes alone, even when the
      * replacement's delete fails, as the resource names the displaced one from then on. Without a
-     * record the update was in place: an instance's VPC security groups are put back, and the
-     * rollback counts as done when the update changed nothing else. Any other in-place change needs
-     * a snapshot this provisioner does not keep, so the engine keeps reporting it as not rolled back.
+     * record the update was in place: an instance's or cluster's VPC security groups are put back, and the
+     * rollback counts as done when the update changed nothing else, which a snapshot taken before the
+     * update says. The tags an in-place update changed are put back first, whichever type it kept. Any
+     * other in-place change needs more than a snapshot, so the engine keeps reporting it as not rolled back.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (!ReplacementCleanup.hasReplacement(resource)) {
+            // Before the records go back, so that a refused restore leaves what a retry needs.
+            restoreTagsOfInPlaceUpdate(resource);
+        }
         boolean replaced;
         try {
             replaced = ReplacementCleanup.rollback(resource, this::delete);
@@ -244,13 +269,155 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         DB_CLUSTER_CREATE_ONLY.restorePrior(resource);
         ASSOCIATED_ROLES.restorePrior(resource);
         DB_INSTANCE_STORAGE_ENCRYPTED.restorePrior(resource);
+        DB_TAGS.restorePrior(resource);
     }
 
     private static void clearPriorRecords(StackResource resource) {
         DB_CLUSTER_CREATE_ONLY.clearPrior(resource);
         ASSOCIATED_ROLES.clearPrior(resource);
         DB_INSTANCE_STORAGE_ENCRYPTED.clearPrior(resource);
+        DB_TAGS.clearPrior(resource);
+        resource.getAttributes().remove(DB_TAGS_UNDO_ATTR);
         resource.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
+    }
+
+    /** The template's {@code Tags}, read as a DB proxy's are; a template without them declares none. */
+    private Map<String, String> declaredTags(JsonNode props, CloudFormationTemplateEngine engine) {
+        return Map.copyOf(parseCfnTags(props != null ? props.get("Tags") : null, engine));
+    }
+
+    /** The tags a {@code __FlociDbTags} record names: none when the resource has no record or it cannot be read. */
+    private static Map<String, String> recordedTags(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return Map.of();
+        }
+        try {
+            JsonNode node = MAPPER.readTree(raw);
+            Map<String, String> tags = new HashMap<>();
+            if (node.isObject()) {
+                node.properties().iterator().forEachRemaining(
+                        e -> tags.put(e.getKey(), JsonNodes.asText(e.getValue(), "")));
+            }
+            return Map.copyOf(tags);
+        } catch (JacksonException e) {
+            LOG.warnv("Ignoring unreadable DB tags record: {0}", raw);
+            return Map.of();
+        }
+    }
+
+    /**
+     * Records the tags the template declared, for the next update to compare against and for a rollback
+     * to put back. A resource that never declared tags carries no record, and one the template leaves as
+     * it was keeps its record and drops a stale prior one.
+     */
+    private static void recordDeclaredTags(StackResource r, ProvisionContext ctx,
+                                           Map<String, String> attributesBefore, Map<String, String> declared) {
+        if (declared.equals(recordedTags(DB_TAGS.read(attributesBefore)))) {
+            DB_TAGS.clearPrior(r);
+            return;
+        }
+        ObjectNode record = MAPPER.createObjectNode();
+        declared.keySet().stream().sorted().forEach(key -> record.put(key, declared.get(key)));
+        DB_TAGS.record(r, ctx, attributesBefore, record.toString());
+    }
+
+    /** What a retag did to the stored tags: the value each key it touched held before, and the ones that held none. */
+    private record TagUndo(Map<String, String> restore, List<String> absent) {
+
+        ObjectNode toJson() {
+            ObjectNode node = MAPPER.createObjectNode();
+            ObjectNode values = node.putObject("restore");
+            restore.keySet().stream().sorted().forEach(key -> values.put(key, restore.get(key)));
+            ArrayNode keys = node.putArray("absent");
+            absent.forEach(keys::add);
+            return node;
+        }
+
+        static TagUndo fromJson(String raw) {
+            try {
+                JsonNode node = MAPPER.readTree(raw);
+                Map<String, String> restore = new LinkedHashMap<>();
+                node.path("restore").properties().iterator().forEachRemaining(
+                        e -> restore.put(e.getKey(), JsonNodes.asText(e.getValue(), "")));
+                List<String> absent = new ArrayList<>();
+                node.path("absent").forEach(key -> absent.add(JsonNodes.asText(key)));
+                return new TagUndo(restore, absent);
+            } catch (JacksonException e) {
+                throw new IllegalStateException("Could not read the saved tag change", e);
+            }
+        }
+    }
+
+    /**
+     * Moves the stored tags of {@code arn} from what the template declared before, {@code from}, to what it
+     * declares now, {@code to}, in one commit: the keys it dropped are removed and the ones it gained or changed
+     * are set. A tag the template did not change is left as it is, and so is one added outside the stack. The
+     * answer says what each key it touched held in the store, taken in the same step, so the change can be undone
+     * exactly.
+     */
+    private TagUndo changeStoredTags(String arn, Map<String, String> from, Map<String, String> to) {
+        List<String> removed = from.keySet().stream().filter(key -> !to.containsKey(key)).sorted().toList();
+        Map<String, String> set = new LinkedHashMap<>();
+        to.keySet().stream().sorted().forEach(key -> {
+            if (!to.get(key).equals(from.get(key))) {
+                set.put(key, to.get(key));
+            }
+        });
+        Map<String, String> before = rdsService.replaceTags(arn, set, removed);
+        Map<String, String> restore = new LinkedHashMap<>();
+        List<String> absent = new ArrayList<>();
+        Stream.concat(removed.stream(), set.keySet().stream()).sorted().forEach(key -> {
+            if (before.containsKey(key)) {
+                restore.put(key, before.get(key));
+            } else {
+                absent.add(key);
+            }
+        });
+        return new TagUndo(restore, absent);
+    }
+
+    private void restoreStoredTags(String arn, TagUndo undo) {
+        rdsService.replaceTags(arn, undo.restore(), undo.absent());
+    }
+
+    /** Puts the tags back after a later step of the same update failed; a failed undo is added to {@code cause}. */
+    private void undoTagChange(String arn, TagUndo undo, RuntimeException cause) {
+        try {
+            restoreStoredTags(arn, undo);
+        } catch (RuntimeException undoFailure) {
+            cause.addSuppressed(undoFailure);
+        }
+    }
+
+    /** Keeps what a rollback needs to undo the retag this update made, or drops what an earlier update kept. */
+    private static void recordTagUndo(StackResource r, TagUndo undo) {
+        if (undo == null) {
+            r.getAttributes().remove(DB_TAGS_UNDO_ATTR);
+        } else {
+            r.getAttributes().put(DB_TAGS_UNDO_ATTR, undo.toJson().toString());
+        }
+    }
+
+    /**
+     * Puts back the tags an update that kept the instance or cluster changed, each as the store held it before.
+     * The saved undo is dropped only after the tags are back, so a refused restore fails the rollback and a
+     * retried one tries again.
+     */
+    private void restoreTagsOfInPlaceUpdate(StackResource resource) {
+        Map<String, String> attributes = resource.getAttributes();
+        String saved = attributes.get(DB_TAGS_UNDO_ATTR);
+        if (saved == null) {
+            return;
+        }
+        String arnAttribute = "AWS::RDS::DBCluster".equals(resource.getResourceType())
+                ? "DBClusterArn" : "DBInstanceArn";
+        String arn = attributes.get(arnAttribute);
+        if (arn == null) {
+            throw new IllegalStateException("Could not restore the tags of " + resource.getLogicalId()
+                    + ": its ARN was not recorded.");
+        }
+        restoreStoredTags(arn, TagUndo.fromJson(saved));
+        attributes.remove(DB_TAGS_UNDO_ATTR);
     }
 
     /**
@@ -352,7 +519,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (existing != null) {
             group = existing;
         } else {
-            group = rdsService.createDbParameterGroup(name, family, description, region);
+            // The template's Tags are stored with the group's first write, as CreateDBParameterGroup stores them.
+            group = rdsService.createDbParameterGroup(name, family, description, declaredTags(props, engine), region);
             deleteRenamedResource(priorPhysicalId, name, id -> rdsService.deleteDbParameterGroup(id, region),
                     "DB parameter group");
         }
@@ -387,7 +555,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (existing != null) {
             group = existing;
         } else {
-            group = rdsService.createDbClusterParameterGroup(name, family, description, region);
+            group = rdsService.createDbClusterParameterGroup(name, family, description, declaredTags(props, engine),
+                    region);
             deleteRenamedResource(priorPhysicalId, name, id -> rdsService.deleteDbClusterParameterGroup(id, region),
                     "DB cluster parameter group");
         }
@@ -420,7 +589,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
         // provision() is re-invoked on every UpdateStack for every resource, so a same-id instance
         // already on file must be reconciled rather than re-created (createDbInstance throws
-        // DBInstanceAlreadyExists). Password, IAM auth, subnet group, CA certificate, roles and VPC
+        // DBInstanceAlreadyExists). Password, IAM auth, subnet group, CA certificate, roles, tags and VPC
         // security groups are reconciled here. modifyDbInstance also takes DBInstanceClass,
         // AllocatedStorage and EngineVersion now; threading them through an UpdateStack is a
         // separate change.
@@ -434,6 +603,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         Boolean storageEncrypted = parseOptionalStrictBoolProp(props, "StorageEncrypted", engine);
         String encryptionRecord = String.valueOf(Boolean.TRUE.equals(storageEncrypted));
+        Map<String, String> declaredTags = declaredTags(props, engine);
+        Map<String, String> tagsBefore = recordedTags(DB_TAGS.read(attributesBefore));
         List<String> vpcSecurityGroups = resolveStringList(props, "VPCSecurityGroups", engine);
         DbInstance instance = sameNameExistingResource(priorPhysicalId, id,
                 name -> rdsService.getDbInstance(name, region));
@@ -486,7 +657,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     resolveOptional(props, "DBParameterGroupName", engine),
                     subnetGroupName,
                     resolveOptional(props, "DBClusterIdentifier", engine),
-                    null, false, false, null, Map.of(), vpcSecurityGroups, null, region, true,
+                    null, false, false, null, declaredTags, vpcSecurityGroups, null, region, true,
                     new DbInstanceSettings(storageEncrypted, null, null, null, null, null)
                             .withCaCertificateIdentifier(caCertificate));
         }
@@ -516,12 +687,26 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (ca.validTill() != null) {
             r.getAttributes().put("CertificateDetails.ValidTill", ca.validTill().toString());
         }
+        // A kept instance's tags change in place; a created one, a replacement included, had them at its
+        // first write. Before the groups, which stay the last change: a step that fails after the tags
+        // changed puts them back, since the engine does not roll back the resource that failed.
+        TagUndo tagUndo = !created && !declaredTags.equals(tagsBefore)
+                ? changeStoredTags(instance.getDbInstanceArn(), tagsBefore, declaredTags) : null;
         if (created) {
             r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
         } else {
-            reconcileInstanceSecurityGroups(r, instance, desiredGroups, stateBefore, ctx);
+            try {
+                reconcileInstanceSecurityGroups(r, instance, desiredGroups, stateBefore, ctx);
+            } catch (RuntimeException failure) {
+                if (tagUndo != null) {
+                    undoTagChange(instance.getDbInstanceArn(), tagUndo, failure);
+                }
+                throw failure;
+            }
         }
         DB_INSTANCE_STORAGE_ENCRYPTED.record(r, ctx, attributesBefore, encryptionRecord);
+        recordDeclaredTags(r, ctx, attributesBefore, declaredTags);
+        recordTagUndo(r, tagUndo);
         // A provision that left the resource with a new physical id for its StorageEncrypted replaced
         // the instance: the displaced one is deleted once the update commits, or kept if it rolls back.
         ReplacementCleanup.record(r, ctx, attributesBefore, replacing);
@@ -620,6 +805,51 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
+     * Saves what a rollback of the in-place update that just ended needs: the groups it replaced, and whether it
+     * changed any other setting, found by reading the cluster again, since the objects the changes return need not
+     * show every one.
+     */
+    private void saveClusterInPlaceUpdate(StackResource r, String region, String id, DbClusterInPlaceState before,
+                                          List<String> groupsBefore) {
+        boolean otherChanges = !before.equals(DbClusterInPlaceState.of(rdsService.getDbCluster(id, region)));
+        ObjectNode saved = MAPPER.createObjectNode().put("region", region).put("cluster", true)
+                .put("otherChanges", otherChanges);
+        if (groupsBefore != null) {
+            ArrayNode priorGroups = saved.putArray("vpcSecurityGroups");
+            groupsBefore.forEach(priorGroups::add);
+        }
+        r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, saved.toString());
+    }
+
+    /**
+     * What an update that keeps a DB cluster can change on it and the rollback cannot undo: the settings it hands
+     * {@code modifyDbCluster}, the endpoint and protection, the windows and the roles, copied so the cluster's later
+     * changes do not reach them. The groups and the tags have a rollback, and are not part of it.
+     */
+    private record DbClusterInPlaceState(String masterPassword, boolean iamAuthentication, Double minCapacity,
+                                         Double maxCapacity, Integer secondsUntilAutoPause, boolean httpEndpoint,
+                                         boolean deletionProtection, String backupWindow, String maintenanceWindow,
+                                         Set<String> roles) {
+
+        static DbClusterInPlaceState of(DbCluster cluster) {
+            Set<String> roles = new HashSet<>();
+            for (DbRoleAssociation role : cluster.getAssociatedRoles()) {
+                roles.add(role.getRoleArn() + " " + blankToNull(role.getFeatureName()));
+            }
+            return new DbClusterInPlaceState(cluster.getMasterPassword(),
+                    cluster.isIamDatabaseAuthenticationEnabled(), cluster.getServerlessV2MinCapacity(),
+                    cluster.getServerlessV2MaxCapacity(), cluster.getServerlessV2SecondsUntilAutoPause(),
+                    cluster.isHttpEndpointEnabled(), cluster.isDeletionProtection(),
+                    cluster.getPreferredBackupWindow(), cluster.getPreferredMaintenanceWindow(), roles);
+        }
+
+        @Override
+        public String toString() {
+            return "DbClusterInPlaceState[roles=" + roles + "]";
+        }
+    }
+
+    /**
      * A DB cluster follows CloudFormation's replacement lifecycle. A change to any of the
      * createOnlyProperties in the {@code AWS::RDS::DBCluster} schema ({@code DBClusterIdentifier},
      * {@code EngineMode}, {@code StorageEncrypted} and {@code DatabaseName} against the cluster on
@@ -687,7 +917,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // null when the template drops it: an update then keeps the stored value, as AWS's null does
         Boolean requestedDeletionProtection = parseOptionalStrictBoolProp(props, "DeletionProtection", engine);
         boolean deletionProtection = Boolean.TRUE.equals(requestedDeletionProtection);
+        Map<String, String> declaredTags = declaredTags(props, engine);
+        Map<String, String> tagsBefore = recordedTags(DB_TAGS.read(attributesBefore));
         boolean created = cluster == null;
+        DbClusterInPlaceState stateBefore = created ? null : DbClusterInPlaceState.of(cluster);
         String backupWindow = resolveOptional(props, "PreferredBackupWindow", engine);
         String maintenanceWindow = resolveOptional(props, "PreferredMaintenanceWindow", engine);
         if (created) {
@@ -730,7 +963,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     masterPassword, databaseName, iamEnabled, parameterGroup, subnetGroup,
                     RdsService.clusterWriterZone(null, false, zones), false, region,
                     serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
-                    false, null, engineMode, storageEncrypted, null, deletionProtection);
+                    false, null, engineMode, storageEncrypted, null, deletionProtection, declaredTags);
             if (!zones.isEmpty()) {
                 cluster = rdsService.setClusterAvailabilityZones(region, cluster.getDbClusterIdentifier(), zones);
             }
@@ -744,16 +977,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     : List.of();
             securityGroupIds = defaultGroup.isEmpty() ? null : defaultGroup;
         }
-        // The groups an in-place update changes are saved, for rollbackUpdate, as an instance's are.
+        // What an in-place update changes is saved when it ends, for rollbackUpdate, as an instance's is; the groups
+        // it replaces are taken now, before they are.
         r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
-        if (!created && securityGroupIds != null
-                && !Set.copyOf(securityGroupIds).equals(Set.copyOf(cluster.getVpcSecurityGroupIds()))) {
-            ObjectNode saved = MAPPER.createObjectNode().put("region", region).put("cluster", true)
-                    .put("otherChanges", true);
-            ArrayNode priorGroups = saved.putArray("vpcSecurityGroups");
-            cluster.getVpcSecurityGroupIds().forEach(priorGroups::add);
-            r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, saved.toString());
-        }
+        List<String> groupsBefore = !created && securityGroupIds != null
+                && !Set.copyOf(securityGroupIds).equals(Set.copyOf(cluster.getVpcSecurityGroupIds()))
+                ? List.copyOf(cluster.getVpcSecurityGroupIds()) : null;
         rdsService.setDbClusterRequestSettings(cluster.getDbClusterIdentifier(), region,
                 securityGroupIds, backupWindow, maintenanceWindow);
         cluster = reconcileClusterRoles(r, cluster, roles, created, region);
@@ -765,6 +994,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (requestedDeletionProtection != null && deletionProtection != cluster.isDeletionProtection()) {
             cluster = rdsService.setDeletionProtection(region, cluster.getDbClusterIdentifier(), deletionProtection);
         }
+        if (!created) {
+            saveClusterInPlaceUpdate(r, region, cluster.getDbClusterIdentifier(), stateBefore, groupsBefore);
+        }
+        // The last change of the update, after every other one has been accepted; a kept cluster's tags
+        // change in place, a created one, a replacement included, had them at its first write.
+        TagUndo tagUndo = !created && !declaredTags.equals(tagsBefore)
+                ? changeStoredTags(cluster.getDbClusterArn(), tagsBefore, declaredTags) : null;
         r.setPhysicalId(cluster.getDbClusterIdentifier());
         r.getAttributes().put("DBClusterIdentifier", cluster.getDbClusterIdentifier());
         if (cluster.getEndpoint() != null) {
@@ -781,6 +1017,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put("DBClusterResourceId", cluster.getDbClusterResourceId());
         }
         recordDbClusterCreateOnly(r, ctx, attributesBefore, createOnly);
+        recordDeclaredTags(r, ctx, attributesBefore, declaredTags);
+        recordTagUndo(r, tagUndo);
         // A provision that left the resource with a new physical id replaced the cluster: the
         // displaced one is deleted once the update commits, or restored if the update rolls back.
         ReplacementCleanup.record(r, ctx, attributesBefore);

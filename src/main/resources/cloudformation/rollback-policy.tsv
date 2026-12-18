@@ -1,3 +1,5 @@
+AWS::ACMPCA::CertificateAuthority	own
+AWS::ACMPCA::Permission	own
 AWS::ApiGateway::Account	none:the update keeps a property the template drops
 AWS::ApiGateway::ApiKey	own
 AWS::ApiGateway::Authorizer	own
@@ -24,8 +26,10 @@ AWS::ApiGatewayV2::Stage	unchecked:replaying the previous properties is not chec
 AWS::ApiGatewayV2::VpcLink	own
 AWS::AppConfig::Application	own
 AWS::AppConfig::ConfigurationProfile	own
+AWS::AppConfig::Deployment	own
 AWS::AppConfig::DeploymentStrategy	own
 AWS::AppConfig::Environment	own
+AWS::AppConfig::HostedConfigurationVersion	own
 AWS::AppSync::ApiKey	own
 AWS::AppSync::DataSource	own
 AWS::AppSync::FunctionConfiguration	own
@@ -66,6 +70,7 @@ AWS::CloudTrail::Trail	none:the update keeps a property the template drops
 AWS::CloudWatch::Alarm	replay
 AWS::CloudWatch::CompositeAlarm	own
 AWS::CloudWatch::Dashboard	own
+AWS::CloudWatch::InsightRule	own
 AWS::CloudWatch::OTelEnrichment	own
 AWS::CloudWatch::ResourceMetricsConfiguration	own
 AWS::CodeBuild::Project	none:the update keeps a property the template drops
@@ -87,6 +92,7 @@ AWS::Config::ConfigRule	replay
 AWS::DSQL::Cluster	none:the update cannot clear every property
 AWS::DynamoDB::GlobalTable	unchecked:replaying the previous properties is not checked yet
 AWS::DynamoDB::Table	own
+AWS::EC2::DHCPOptions	own
 AWS::EC2::EIP	own
 AWS::EC2::EgressOnlyInternetGateway	own
 AWS::EC2::FlowLog	own
@@ -107,7 +113,11 @@ AWS::EC2::Subnet	own
 AWS::EC2::SubnetNetworkAclAssociation	unchecked:replaying the previous properties is not checked yet
 AWS::EC2::SubnetRouteTableAssociation	own
 AWS::EC2::VPC	own
+AWS::EC2::VPCCidrBlock	own
+AWS::EC2::VPCDHCPOptionsAssociation	own
 AWS::EC2::VPCEndpoint	none:no property is updated in place
+AWS::EC2::VPCEndpointService	replay
+AWS::EC2::VPCEndpointServicePermissions	replay
 AWS::EC2::VPCGatewayAttachment	none:no property is updated in place
 AWS::ECR::Repository	own
 AWS::ECS::CapacityProvider	unchecked:replaying the previous properties is not checked yet
@@ -135,6 +145,7 @@ AWS::ElastiCache::ServerlessCache	own
 AWS::ElastiCache::SubnetGroup	own
 AWS::ElastiCache::User	own
 AWS::ElastiCache::UserGroup	own
+AWS::ElasticLoadBalancing::LoadBalancer	own
 AWS::ElasticLoadBalancingV2::Listener	none:the update cannot clear every property
 AWS::ElasticLoadBalancingV2::ListenerCertificate	own
 AWS::ElasticLoadBalancingV2::ListenerRule	unchecked:replaying the previous properties is not checked yet
@@ -155,6 +166,7 @@ AWS::IAM::InstanceProfile	unchecked:replaying the previous properties is not che
 AWS::IAM::ManagedPolicy	unchecked:replaying the previous properties is not checked yet
 AWS::IAM::Policy	unchecked:replaying the previous properties is not checked yet
 AWS::IAM::Role	own
+AWS::IAM::ServiceLinkedRole	own
 AWS::IAM::User	unchecked:replaying the previous properties is not checked yet
 AWS::IoT::Authorizer	own
 AWS::IoT::DomainConfiguration	none:the update cannot clear every property
@@ -182,6 +194,7 @@ AWS::Lambda::WebFunctionRevision	none:no property is updated in place
 AWS::Logs::LogGroup	unchecked:replaying the previous properties is not checked yet
 AWS::Logs::LogStream	own
 AWS::Logs::MetricFilter	own
+AWS::Logs::SubscriptionFilter	own
 AWS::ObservabilityAdmin::TelemetryEnrichment	own
 AWS::Organizations::Account	none:the update keeps a property the template drops
 AWS::Organizations::Organization	none:the update keeps a property the template drops
@@ -220,7 +233,11 @@ AWS::SNS::Topic	unchecked:replaying the previous properties is not checked yet
 AWS::SNS::TopicPolicy	unchecked:replaying the previous properties is not checked yet
 AWS::SQS::Queue	own
 AWS::SQS::QueuePolicy	own
+AWS::SSM::Association	own
+AWS::SSM::Document	own
 AWS::SSM::Parameter	own
+AWS::SSM::PatchBaseline	own
+AWS::SSM::ResourceDataSync	own
 AWS::SSO::Instance	replay
 AWS::Scheduler::Schedule	own
 AWS::Scheduler::ScheduleGroup	own
@@ -231,7 +248,10 @@ AWS::ServiceDiscovery::PrivateDnsNamespace	own
 AWS::ServiceDiscovery::PublicDnsNamespace	own
 AWS::ServiceDiscovery::Service	own
 AWS::Signer::SigningProfile	own
+AWS::StepFunctions::Activity	own
 AWS::StepFunctions::StateMachine	own
+AWS::StepFunctions::StateMachineAlias	own
+AWS::StepFunctions::StateMachineVersion	own
 AWS::Transfer::Server	own
 AWS::Transfer::User	own
 AWS::VerifiedPermissions::Policy	own

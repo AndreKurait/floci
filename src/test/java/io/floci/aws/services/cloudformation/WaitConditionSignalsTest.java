@@ -14,10 +14,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The signal accounting of a wait condition handle, as the User Guide's "Wait condition signal syntax" sets it. */
@@ -195,6 +198,43 @@ class WaitConditionSignalsTest {
         assertEquals(Outcome.Result.SUCCESS, waiting.get(10, TimeUnit.SECONDS).result());
         assertEquals(1, started.get());
         assertEquals(1, ended.get());
+    }
+
+    @Test
+    void completingOneWaitOnASharedHandleDoesNotHideTheOtherFromCancellation() throws Exception {
+        String token = signals.createHandle(ACCOUNT, STACK + "/Shared");
+        CountDownLatch waiting = new CountDownLatch(2);
+        AtomicInteger ended = new AtomicInteger();
+        signals.setWaitListener(new WaitConditionSignals.WaitListener() {
+            @Override
+            public void waitStarted() {
+                waiting.countDown();
+            }
+
+            @Override
+            public void waitEnded() {
+                ended.incrementAndGet();
+            }
+        });
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            CompletableFuture<Outcome> first = CompletableFuture.supplyAsync(
+                    () -> signals.await(token, 1, Duration.ofSeconds(30), STACK), executor);
+            CompletableFuture<Outcome> second = CompletableFuture.supplyAsync(
+                    () -> signals.await(token, 2, Duration.ofSeconds(30), STACK), executor);
+            try {
+                assertTrue(waiting.await(5, TimeUnit.SECONDS));
+                signals.signal(token, signal("SUCCESS", "one", "value"));
+                assertEquals(Outcome.Result.SUCCESS, first.get(5, TimeUnit.SECONDS).result());
+                assertFalse(second.isDone());
+
+                signals.cancel(STACK);
+
+                assertEquals(Outcome.Result.CANCELLED, second.get(5, TimeUnit.SECONDS).result());
+                assertEquals(2, ended.get());
+            } finally {
+                signals.cancel(STACK);
+            }
+        }
     }
 
     private static WaitConditionSignals restarted(AccountAwareStorageBackend<WaitConditionHandle> store) {

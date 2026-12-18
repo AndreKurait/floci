@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -61,11 +62,59 @@ public class CfnResourceDispatcher {
         return registry.isCustomResourceType(resourceType);
     }
 
+    public Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode properties) {
+        return registry.forType(resourceType)
+                .map(owner -> owner.conditionalReplacements(resourceType, properties)).orElse(Map.of());
+    }
+
+    public String referenceValue(String resourceType, String physicalId) {
+        return registry.forType(resourceType).map(owner -> owner.referenceValue(physicalId)).orElse(physicalId);
+    }
+
+    /** Projects response IDs without changing the identity used by lifecycle operations. */
+    public String publicPhysicalId(String resourceType, String physicalId) {
+        if (physicalId == null) {
+            return null;
+        }
+        return registry.forType(resourceType).map(owner -> owner.publicPhysicalId(physicalId)).orElse(physicalId);
+    }
+
     /** Resolve an attribute using its resource owner's declared type. */
     public JsonNode attributeValue(String resourceType, String attributeName, String value) {
         return registry.forType(resourceType)
                 .map(owner -> owner.attributeValue(resourceType, attributeName, value))
                 .orElseGet(() -> objectMapper.getNodeFactory().textNode(value));
+    }
+
+    public Set<String> importIdentifiers(String resourceType) {
+        return registry.forType(resourceType).map(owner -> owner.importIdentifiers(resourceType)).orElse(Set.of());
+    }
+
+    public void importResource(StackResource resource, JsonNode properties, Map<String, String> identifiers,
+                               ProvisionContext ctx) {
+        CfnResourceProvisioner owner = registry.forType(resource.getResourceType()).orElseThrow(() ->
+                new AwsException("ValidationError",
+                        "Resource import is not supported for " + resource.getResourceType(), 400));
+        owner.importResource(resource, properties, identifiers, ctx);
+    }
+
+    public Map<String, String> recoverMissingAttributes(StackResource resource, String region, String accountId) {
+        if (isStub(resource.getPhysicalId(), resource.getAttributes())) {
+            return Map.of();
+        }
+        return registry.forType(resource.getResourceType())
+                .map(owner -> owner.recoverMissingAttributes(resource, region, accountId)).orElse(Map.of());
+    }
+
+    public boolean requiresOwnershipRecovery(StackResource resource) {
+        return !isStub(resource.getPhysicalId(), resource.getAttributes())
+                && registry.forType(resource.getResourceType())
+                .map(owner -> owner.requiresOwnershipRecovery(resource)).orElse(false);
+    }
+
+    public void recoverOwnership(StackResource resource, JsonNode properties, ProvisionContext context) {
+        registry.forType(resource.getResourceType())
+                .ifPresent(owner -> owner.recoverOwnership(resource, properties, context));
     }
 
     /**
@@ -137,7 +186,29 @@ public class CfnResourceDispatcher {
                                    String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine) {
         return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
                 existingPhysicalId, existingAttributes, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, true);
+                delegatedRoleBoundaryArn, priorEngine, null, null);
+    }
+
+    public StackResource provision(String logicalId, String resourceType, JsonNode properties,
+                                   CloudFormationTemplateEngine engine, String region, String accountId,
+                                   String stackName, String existingPhysicalId,
+                                   Map<String, String> existingAttributes, Consumer<StackEvent> progress,
+                                   JsonNode priorProperties, JsonNode updatePolicy, JsonNode priorUpdatePolicy) {
+        return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
+                existingPhysicalId, existingAttributes, progress, priorProperties, null,
+                null, null, updatePolicy, priorUpdatePolicy);
+    }
+
+    public StackResource provision(String logicalId, String resourceType, JsonNode properties,
+                                   CloudFormationTemplateEngine engine, String region, String accountId,
+                                   String stackName, String existingPhysicalId,
+                                   Map<String, String> existingAttributes, Consumer<StackEvent> progress,
+                                   JsonNode priorProperties, PropertyChanges changes,
+                                   String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+                                   JsonNode updatePolicy, JsonNode priorUpdatePolicy) {
+        return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
+                existingPhysicalId, existingAttributes, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, true);
     }
 
     public StackResource provisionPreviousProperties(StackResource previous, JsonNode properties, CloudFormationTemplateEngine engine,
@@ -153,12 +224,24 @@ public class CfnResourceDispatcher {
      * name an ignored property in, so the properties Floci does not apply are neither named nor refused.
      */
     private StackResource provision(String logicalId, String resourceType, JsonNode properties,
-                                    CloudFormationTemplateEngine engine, String region, String accountId,
-                                    String stackName, String existingPhysicalId,
-                                    Map<String, String> existingAttributes, Consumer<StackEvent> progress,
-                                    JsonNode priorProperties, PropertyChanges changes,
-                                    String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
-                                    boolean inStack) {
+                                   CloudFormationTemplateEngine engine, String region, String accountId,
+                                   String stackName, String existingPhysicalId,
+                                   Map<String, String> existingAttributes, Consumer<StackEvent> progress,
+                                   JsonNode priorProperties, PropertyChanges changes,
+                                   String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+                                   boolean inStack) {
+        return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
+                existingPhysicalId, existingAttributes, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, null, null, inStack);
+    }
+
+    private StackResource provision(String logicalId, String resourceType, JsonNode properties,
+                                   CloudFormationTemplateEngine engine, String region, String accountId,
+                                   String stackName, String existingPhysicalId,
+                                   Map<String, String> existingAttributes, Consumer<StackEvent> progress,
+                                   JsonNode priorProperties, PropertyChanges changes,
+                                   String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+                                   JsonNode updatePolicy, JsonNode priorUpdatePolicy, boolean inStack) {
         StackResource resource = new StackResource();
         resource.setLogicalId(logicalId);
         resource.setResourceType(resourceType);
@@ -178,7 +261,8 @@ public class CfnResourceDispatcher {
                     throw new AwsException("ValidationError", ignoredPropertiesMessage(resourceType, ignored), 400);
                 }
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
-                        progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine);
+                        progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine,
+                        updatePolicy, priorUpdatePolicy);
                 // Read on every provision, before the provisioner runs, so a missing or malformed table
                 // fails ahead of any side effect, on a create as on an update.
                 boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
@@ -381,6 +465,9 @@ public class CfnResourceDispatcher {
      * beats the {@code Custom::} fallback the registry applies.
      */
     public void delete(StackResource resource, String region) {
+        if (isStub(resource.getPhysicalId(), resource.getAttributes())) {
+            return;
+        }
         String resourceType = resource.getResourceType();
         CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
         if (owner != null) {
