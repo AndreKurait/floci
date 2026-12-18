@@ -15,6 +15,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerNetworkSubnets;
@@ -1094,7 +1095,7 @@ public class VpcNetworkManager {
     public static ContainerNetwork ipv6Endpoint() {
         ContainerNetwork endpoint = new ContainerNetwork();
         DockerObjectAccessor.overrideRawValue(endpoint, "DriverOpts", Map.of(
-                "com.docker.network.endpoint.sysctls", "net.ipv6.conf.IFNAME.disable_ipv6=0"));
+                ContainerLifecycleManager.ENDPOINT_SYSCTLS_OPTION, "net.ipv6.conf.IFNAME.disable_ipv6=0"));
         return endpoint;
     }
 
