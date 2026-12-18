@@ -18,6 +18,7 @@ import io.floci.aws.services.mwaa.proxy.MwaaWebProxy;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.ParkingStore;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,6 +37,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -44,6 +46,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -62,6 +65,7 @@ class MwaaServiceTest {
     private MwaaService mwaaService;
     private MutableClock clock;
     private AccountAwareStorageBackend<Environment> environmentStorage;
+    private ParkingStore<Environment> parkingEnvironments;
     private String currentAccount;
     private String currentRegion;
 
@@ -74,7 +78,9 @@ class MwaaServiceTest {
                 if (!"mwaa-environments.json".equals(fileName)) {
                     return AccountAwareStorageBackend.inMemory("000000000000");
                 }
-                environmentStorage = AccountAwareStorageBackend.<Environment>inMemory("000000000000");
+                parkingEnvironments = new ParkingStore<>();
+                environmentStorage = Mockito.spy(new AccountAwareStorageBackend<>(parkingEnvironments, null,
+                        "000000000000"));
                 return (AccountAwareStorageBackend<V>) (AccountAwareStorageBackend<?>) environmentStorage;
             }
         };
@@ -657,6 +663,7 @@ class MwaaServiceTest {
         private String storageMode = "memory";
         private AccountAwareStorageBackend<Environment> environmentStore;
         private AccountAwareStorageBackend<EnvironmentRuntime> runtimeStore;
+        private ParkingStore<Environment> parkingRealEnvironments;
 
         @BeforeEach
         @SuppressWarnings("unchecked")
@@ -667,9 +674,13 @@ class MwaaServiceTest {
                         TypeReference<Map<String, V>> typeReference) {
                     AccountAwareStorageBackend<V> store = AccountAwareStorageBackend.inMemory("000000000000");
                     if ("mwaa-environments.json".equals(fileName)) {
-                        // A spy, so a test can tell a write to storage from a change to the instance it holds.
-                        store = Mockito.spy(store);
-                        environmentStore = (AccountAwareStorageBackend<Environment>) store;
+                        // A spy, so a test can tell a write to storage from a change to the instance it holds,
+                        // over a store a test can park a read or a write of.
+                        parkingRealEnvironments = new ParkingStore<>();
+                        AccountAwareStorageBackend<Environment> parked = Mockito.spy(
+                                new AccountAwareStorageBackend<>(parkingRealEnvironments, null, "000000000000"));
+                        environmentStore = parked;
+                        store = (AccountAwareStorageBackend<V>) (AccountAwareStorageBackend<?>) parked;
                     } else {
                         runtimeStore = (AccountAwareStorageBackend<EnvironmentRuntime>) store;
                     }
@@ -720,6 +731,63 @@ class MwaaServiceTest {
 
             realModeService = new MwaaService(storageFactory, config, regionResolver,
                     environmentManager, proxyManager, portAllocator, s3Service, queuedInstalls::add, Clock.systemUTC());
+        }
+
+        private Environment environmentWithTags(String name) {
+            CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
+            request.setTags(new LinkedHashMap<>(Map.of("owner", "platform", "env", "prod")));
+            return realModeService.createEnvironment(name, request);
+        }
+
+        /** UpdateEnvironment stores the environment, so it takes the stored lock a tag write in flight holds. */
+        @Test
+        void anUpdateWaitsForATagWriteInFlight() throws Exception {
+            String arn = environmentWithTags("update-race-env").getArn();
+            parkingRealEnvironments.parkNextWrite();
+            UpdateEnvironmentRequest update = new UpdateEnvironmentRequest();
+            update.setMaxWorkers(7);
+
+            assertOperationWaitsForParkedStore(parkingRealEnvironments,
+                    () -> realModeService.tagResource("us-east-1", arn, Map.of("env", "dev")),
+                    () -> realModeService.updateEnvironment("update-race-env", update));
+
+            assertEquals(Map.of("owner", "platform", "env", "dev"), realModeService.listTags("us-east-1", arn));
+            assertEquals(7, realModeService.getEnvironment("update-race-env").getMaxWorkers());
+        }
+
+        /** The readiness check stores the result of its probes, under the stored lock, after the probes. */
+        @Test
+        void aReadinessResultWaitsForATagWriteInFlight() throws Exception {
+            Environment environment = environmentWithTags("ready-race-env");
+            String arn = environment.getArn();
+            when(environmentManager.isReady(environment)).thenReturn(true);
+            parkingRealEnvironments.parkNextWrite();
+
+            assertOperationWaitsForParkedStore(parkingRealEnvironments,
+                    () -> realModeService.tagResource("us-east-1", arn, Map.of("env", "dev")),
+                    () -> realModeService.checkReadiness(environment));
+
+            assertEquals(EnvironmentStatus.AVAILABLE, environment.getStatus());
+            assertEquals(Map.of("owner", "platform", "env", "dev"), realModeService.listTags("us-east-1", arn));
+        }
+
+        /**
+         * An update reads the environment and stores it under the stored lock the delete takes to mark the environment
+         * DELETING, so a delete cannot finish between the read and the store and have the environment put back.
+         */
+        @Test
+        void aDeleteWaitsForAnUpdateInFlightSoTheUpdateCannotPutTheEnvironmentBack() throws Exception {
+            environmentWithTags("resurrect-env");
+            parkingRealEnvironments.parkNextRead();
+            UpdateEnvironmentRequest update = new UpdateEnvironmentRequest();
+            update.setMaxWorkers(7);
+
+            assertOperationWaitsForParkedStore(parkingRealEnvironments,
+                    () -> realModeService.updateEnvironment("resurrect-env", update),
+                    () -> realModeService.deleteEnvironment("resurrect-env"));
+
+            AwsException gone = assertThrows(AwsException.class, () -> realModeService.getEnvironment("resurrect-env"));
+            assertEquals("ResourceNotFoundException", gone.getErrorCode());
         }
 
         @Test
@@ -1753,5 +1821,45 @@ class MwaaServiceTest {
         assertFalse(json.contains("db-secret"), json);
         assertFalse(json.contains("fernet-secret"), json);
         assertFalse(json.contains("admin-secret"), json);
+    }
+
+    /** Tags are an authorization input: a store that refuses a tag or untag write must leave readers the stored tags. */
+    @Test
+    void aRefusedTagOrUntagWriteLeavesTheStoredTags() {
+        CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
+        request.setTags(new LinkedHashMap<>(Map.of("owner", "platform", "env", "prod")));
+        String arn = mwaaService.createEnvironment("tagged-env", request).getArn();
+        Mockito.doThrow(new IllegalStateException("the environment store refused the write"))
+                .when(environmentStorage).putForAccount(any(), any(), any());
+
+        assertThrows(IllegalStateException.class,
+                () -> mwaaService.tagResource("us-east-1", arn, Map.of("env", "dev", "extra", "x")));
+        assertEquals(Map.of("owner", "platform", "env", "prod"), mwaaService.listTags("us-east-1", arn));
+        assertThrows(IllegalStateException.class,
+                () -> mwaaService.untagResource("us-east-1", arn, List.of("owner", "env")));
+        assertEquals(Map.of("owner", "platform", "env", "prod"), mwaaService.listTags("us-east-1", arn));
+
+        Mockito.doCallRealMethod().when(environmentStorage).putForAccount(any(), any(), any());
+        mwaaService.untagResource("us-east-1", arn, List.of("owner"));
+        assertEquals(Map.of("env", "prod"), mwaaService.listTags("us-east-1", arn));
+    }
+
+    /**
+     * A tag write reads the stored environment, changes its tags and stores it, and a failed store gives it its old
+     * tags back: it takes the environment's stored lock, as the environment's other writes do, so two tag writes never
+     * interleave and a delete cannot be undone by a tag write that read the environment before it.
+     */
+    @Test
+    void aTagWriteInFlightHoldsTheEnvironmentsStoredLock() throws Exception {
+        CreateEnvironmentRequest request = createRequest("arn:aws:s3:::my-bucket", "dags");
+        request.setTags(new LinkedHashMap<>(Map.of("owner", "platform", "env", "prod")));
+        String arn = mwaaService.createEnvironment("locked-env", request).getArn();
+        parkingEnvironments.parkNextWrite();
+
+        assertOperationWaitsForParkedStore(parkingEnvironments,
+                () -> mwaaService.tagResource("us-east-1", arn, Map.of("env", "dev")),
+                () -> mwaaService.untagResource("us-east-1", arn, List.of("owner")));
+
+        assertEquals(Map.of("env", "dev"), mwaaService.listTags("us-east-1", arn));
     }
 }
