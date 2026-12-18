@@ -1506,6 +1506,30 @@ public class IamConditionContextResolver {
         return conditions == null ? Map.of() : Map.copyOf(conditions);
     }
 
+    /**
+     * The generated condition keys of an SDK input whose entries AWS authorizes one by one
+     * ({@link RequestConditionKeys#entryList}: PutEvents' {@code Entries}), one set for each entry in order: the input
+     * with that entry alone in its list, read as {@link #requestConditionsOfBody} reads it, so the keys read from an
+     * entry's fields ({@code events:source}, {@code events:detail-type}) hold that entry's values alone, as
+     * {@link #jsonRequestContexts} gives the same request's entries. Empty for an operation of no such list, or an
+     * input that has none.
+     */
+    public static List<Map<String, List<String>>> requestConditionsOfEntries(String operation, JsonNode body,
+                                                                             RequestConditionSpelling spelling) {
+        String list = RequestConditionKeys.entryList(RequestConditionKeys.entry(requestAction(operation), operation));
+        JsonNode entries = list == null || body == null ? null : body.path(list);
+        if (!(body instanceof ObjectNode request) || entries == null || !entries.isArray()) {
+            return List.of();
+        }
+        List<Map<String, List<String>>> each = new ArrayList<>();
+        for (JsonNode entry : entries) {
+            ObjectNode alone = request.deepCopy();
+            alone.putArray(list).add(entry);
+            each.add(requestConditionsOfBody(operation, alone, spelling));
+        }
+        return List.copyOf(each);
+    }
+
     /** The same generated condition keys read from the original flat Query parameters. */
     public static Map<String, List<String>> requestConditionsOfForm(String operation, Map<String, String> form,
                                                                      RequestConditionSpelling spelling) {

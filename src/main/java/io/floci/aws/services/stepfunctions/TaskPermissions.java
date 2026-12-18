@@ -66,6 +66,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     private static final String EMR_SERVERLESS_PREFIX = "EmrServerless.";
     private static final String LAMBDA_PREFIX = "Lambda.";
     private static final String SECRETS_MANAGER_PREFIX = "SecretsManager.";
+    private static final String PUT_EVENTS = "events:PutEvents";
     private static final Set<String> DYNAMODB_BATCHES = Set.of("dynamodb:BatchGetItem", "dynamodb:BatchWriteItem");
     private static final Set<String> DYNAMODB_OPTIMIZED =
             Set.of("putItem", "getItem", "deleteItem", "updateItem", "scan");
@@ -275,7 +276,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             return Optional.of(snsPublish("Sns.", input));
         }
         if (integration.is("events", "putEvents")) {
-            return Optional.of(eventsPutEvents(input, machine, machineAccount));
+            return Optional.of(eventsPutEvents(input, machine, machineAccount, lookups));
         }
         if (integration.isOptimizedService("dynamodb") && DYNAMODB_OPTIMIZED.contains(integration.api())) {
             return Optional.of(dynamoDbOptimized(integration.api(), input, machine, lookups));
@@ -327,28 +328,44 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * One permission for each distinct bus the entries reach, read as {@code PutEvents}' handler reads
-     * the member: an entry naming none goes to the default bus. An entry that is not an object or whose
-     * member is a malformed ARN reaches no bus, so EventBridge answers it. The bus is the one of the account
-     * the entry is sent in ({@link NestedTaskCredentials#putEventsAccount}), so the check and the delivery
-     * reach the same bus.
+     * One permission for each entry, on the bus it reaches, read as {@code PutEvents}' handler reads the member: an
+     * entry naming none goes to the default bus. An entry that is not an object or whose member is a malformed ARN
+     * reaches no bus, so EventBridge answers it. The bus is the one of the account the entry is sent in
+     * ({@link NestedTaskCredentials#putEventsAccount}), so the check and the delivery reach the same bus. EventBridge
+     * authorizes each entry on its own, as a direct request's are, so each permission carries the condition keys its
+     * entry alone gives ({@link IamConditionContextResolver#requestConditionsOfEntries}: {@code events:source},
+     * {@code events:detail-type}), and a policy allowing one source does not let an entry of another through beside
+     * it. Entries reaching the same bus with the same keys need one permission.
      */
-    private static TaskPermissions eventsPutEvents(JsonNode input, StateMachine machine, String machineAccount) {
+    private static TaskPermissions eventsPutEvents(JsonNode input, StateMachine machine, String machineAccount,
+                                                   RequestLookups lookups) {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         String ownAccount = machineAccount != null ? machineAccount : owner.accountId();
-        Set<String> buses = new LinkedHashSet<>();
+        Set<Permission> permissions = new LinkedHashSet<>();
         JsonNode entries = input.path("Entries");
         if (entries.isArray()) {
-            for (JsonNode entry : entries) {
-                if (entry.isObject()) {
-                    String account = NestedTaskCredentials.putEventsAccount(entry, ownAccount);
-                    EventBridgeService.eventBusArn(JsonNodes.asText(entry.path("EventBusName"), null), owner.partition(),
-                            owner.region(), account != null ? account : owner.accountId()).ifPresent(buses::add);
+            RequestConditionSpelling spelling = lookups.spelling(PUT_EVENTS);
+            List<Map<String, List<String>>> entryKeys = IamConditionContextResolver.requestConditionsOfEntries(
+                    PUT_EVENTS, input, spelling);
+            // Never the whole request's keys for an entry, which would let one allowed source carry another. Not
+            // reachable while the table gives PutEvents its Entries list: an array of entries makes the input an
+            // object, and the table then reads one set for each entry, objects or not.
+            if (entryKeys.size() != entries.size()) {
+                throw new IllegalStateException("The request condition key table reads no PutEvents entry list");
+            }
+            for (int i = 0; i < entries.size(); i++) {
+                JsonNode entry = entries.get(i);
+                if (!entry.isObject()) {
+                    continue;
                 }
+                Map<String, List<String>> keys = entryKeys.get(i);
+                String account = NestedTaskCredentials.putEventsAccount(entry, ownAccount);
+                EventBridgeService.eventBusArn(JsonNodes.asText(entry.path("EventBusName"), null), owner.partition(),
+                        owner.region(), account != null ? account : owner.accountId())
+                        .ifPresent(bus -> permissions.add(new Permission(PUT_EVENTS, bus, keys)));
             }
         }
-        return new TaskPermissions("EventBridge.AccessDeniedException",
-                buses.stream().map(bus -> new Permission("events:PutEvents", bus)).toList());
+        return new TaskPermissions("EventBridge.AccessDeniedException", List.copyOf(permissions));
     }
 
     /**

@@ -140,9 +140,23 @@ class TaskPermissionsTest {
 
     @Test
     void anEntryNamingNoBusNeedsThePermissionOnTheDefaultBus() throws Exception {
-        assertEquals(new TaskPermissions("EventBridge.AccessDeniedException", List.of(new Permission("events:PutEvents", bus("default")))),
+        assertEquals(new TaskPermissions("EventBridge.AccessDeniedException", List.of(new Permission("events:PutEvents",
+                        bus("default"), Map.of("events:source", List.of("a"))))),
                 TaskPermissions.of(integration("events:putEvents"), json("{\"Entries\":[{\"Source\":\"a\"}]}"),
                         machine("aws")).orElseThrow());
+    }
+
+    /** EventBridge authorizes each entry on its own: each carries its own source and detail type, never another's. */
+    @Test
+    void eachEntryNeedsThePermissionWithItsOwnSourceAndDetailType() throws Exception {
+        assertEquals(List.of(
+                        new Permission("events:PutEvents", bus("default"),
+                                Map.of("events:source", List.of("a"), "events:detail-type", List.of("created"))),
+                        new Permission("events:PutEvents", bus("default"), Map.of("events:source", List.of("b"))),
+                        new Permission("events:PutEvents", bus("orders"), Map.of("events:source", List.of("a"))),
+                        new Permission("events:PutEvents", bus("default"))),
+                eventsPermissions("{\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"created\"},{\"Source\":\"b\"},"
+                        + "{\"Source\":\"a\",\"EventBusName\":\"orders\"},{\"Source\":\"b\"},{}]}"));
     }
 
     /** Each form reaches the bus of that name where the call runs, whichever account and Region an ARN names. */

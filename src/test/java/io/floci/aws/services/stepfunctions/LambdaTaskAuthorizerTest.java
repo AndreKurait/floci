@@ -559,6 +559,64 @@ class LambdaTaskAuthorizerTest {
         assertEquals("States.AccessDeniedException", refused.error);
     }
 
+    /** EventBridge authorizes each PutEvents entry on its own, so one allowed source carries no other with it. */
+    @Test
+    void aRoleAllowedOneSourceSendsItAloneAndNoOtherBesideIt() {
+        roleWithPolicies("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"events:PutEvents",
+                  "Resource":"*","Condition":{"StringEquals":{"events:source":"a"}}}]}""");
+        executionRole(STATES_TRUST);
+
+        putEvents(entry("a", "created"));
+        putEvents(entry("a", "created"), entry("a", "deleted"));
+        assertEquals("EventBridge.AccessDeniedException", assertThrows(AslExecutor.FailStateException.class,
+                () -> putEvents(entry("a", "created"), entry("b", "created"))).error);
+        assertThrows(AslExecutor.FailStateException.class, () -> putEvents(entry("b", "created")));
+    }
+
+    @Test
+    void aDenyOnOneSourceRefusesTheEntryOfItWhateverEntriesComeWithIt() {
+        roleWithPolicies("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"events:PutEvents","Resource":"*"},
+                  {"Effect":"Deny","Action":"events:PutEvents","Resource":"*",
+                   "Condition":{"StringEquals":{"events:source":"b"}}}]}""");
+        executionRole(STATES_TRUST);
+
+        putEvents(entry("a", "created"), entry("c", "created"));
+        AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
+                () -> putEvents(entry("a", "created"), entry("b", "created")));
+        assertEquals("EventBridge.AccessDeniedException", refused.error);
+        assertTrue(refused.cause.contains("explicit deny"), refused.cause);
+    }
+
+    @Test
+    void aDenyOnOneDetailTypeRefusesTheEntryOfIt() {
+        roleWithPolicies("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"events:PutEvents","Resource":"*"},
+                  {"Effect":"Deny","Action":"events:PutEvents","Resource":"*",
+                   "Condition":{"StringEquals":{"events:detail-type":"deleted"}}}]}""");
+        executionRole(STATES_TRUST);
+
+        putEvents(entry("a", "created"));
+        assertThrows(AslExecutor.FailStateException.class,
+                () -> putEvents(entry("a", "created"), entry("a", "deleted")));
+    }
+
+    /** Authorizes a PutEvents task sending {@code entries} to the default bus, as the task's call is checked. */
+    @SafeVarargs
+    private void putEvents(Map<String, String>... entries) {
+        TaskPermissions required = TaskPermissions.of(
+                StatesIntegration.parse("arn:aws:states:::events:putEvents").orElseThrow(),
+                JacksonConfig.jsonMapper().valueToTree(Map.of("Entries", List.of(entries))), machine()).orElseThrow();
+        authorizer.authorize(machine(), null, required.deniedError(), required.permissions());
+    }
+
+    private static Map<String, String> entry(String source, String detailType) {
+        return Map.of("Source", source, "DetailType", detailType, "Detail", "{}");
+    }
+
     /** An S3 ARN and {@code *} name no Region, and the task's call still goes to the state machine's. */
     @Test
     void theRequestedRegionIsTheStateMachinesWhateverTheResourceNames() {
