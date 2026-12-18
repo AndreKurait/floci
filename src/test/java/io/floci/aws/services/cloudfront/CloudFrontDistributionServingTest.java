@@ -38,7 +38,6 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -182,7 +181,7 @@ class CloudFrontDistributionServingTest {
         given().header("Host", acmeDomain).when().get("/")
                 .then().statusCode(200).body(equalTo("ACME-BASIC-" + suffix));
         // The serving controller takes the distribution the routing filter resolved, the tenant's copy included.
-        verify(cloudFrontService, times(1)).findByHost(anyString());
+        verify(cloudFrontService, times(1)).matchViewerHost(acmeDomain);
         given().header("Host", globexDomain).when().get("/index.html")
                 .then().statusCode(200).body(equalTo("GLOBEX-DARK-" + suffix));
         given().header("Host", pausedDomain).when().get("/")
