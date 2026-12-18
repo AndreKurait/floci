@@ -37,7 +37,7 @@ public class WebAcl implements WafV2Resource {
     private String lockToken;
     private String region;
     private Instant creationTime;
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
 
     public WebAcl() {}
 

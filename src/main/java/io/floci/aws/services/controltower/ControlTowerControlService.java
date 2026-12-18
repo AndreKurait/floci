@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.controltower.model.EnabledControl;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -57,7 +58,7 @@ public class ControlTowerControlService {
         }
 
         String operationId = UUID.randomUUID().toString();
-        String arn = AwsArnUtils.Arn.of("controltower", region, accountId, "enabledcontrol/" + shortId()).toString();
+        String arn = AwsArnUtils.Arn.of("controltower", region, accountId, ControlTowerResourceType.ENABLED_CONTROL.prefix() + shortId()).toString();
         EnabledControl control = new EnabledControl(arn, controlIdentifier, targetIdentifier,
                 SUCCEEDED, IN_SYNC, operationId, parameters, tags);
         controls.put(key, control);
@@ -123,16 +124,20 @@ public class ControlTowerControlService {
         Map<String, String> merged = new LinkedHashMap<>(listTags(region, arn));
         merged.putAll(tags);
         ControlTowerTags.validate(merged);
+        Map<String, String> previous = control.getTags();
         control.setTags(merged);
-        controls.put(key(region, control.getTargetIdentifier(), control.getControlIdentifier()), control);
+        TagCommits.put(controls, key(region, control.getTargetIdentifier(), control.getControlIdentifier()), control,
+                previous, control::setTags);
     }
 
     public synchronized void untagResource(String region, String arn, List<String> tagKeys) {
         EnabledControl control = get(region, arn);
         Map<String, String> remaining = new LinkedHashMap<>(listTags(region, arn));
         tagKeys.forEach(remaining::remove);
+        Map<String, String> previous = control.getTags();
         control.setTags(remaining);
-        controls.put(key(region, control.getTargetIdentifier(), control.getControlIdentifier()), control);
+        TagCommits.put(controls, key(region, control.getTargetIdentifier(), control.getControlIdentifier()), control,
+                previous, control::setTags);
     }
 
     public synchronized String update(String accountId, String region, JsonNode request) {
