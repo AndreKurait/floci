@@ -3,7 +3,13 @@ package io.floci.aws.services.appconfig;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.appconfig.AppConfigDataService.ConfigurationData;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.*;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HeaderParam;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -20,11 +26,19 @@ public class AppConfigDataController {
 
     private final AppConfigDataService service;
     private final ObjectMapper objectMapper;
+    private final AppConfigRequestTargets targets;
 
     @Inject
-    public AppConfigDataController(AppConfigDataService service, ObjectMapper objectMapper) {
+    public AppConfigDataController(AppConfigDataService service, ObjectMapper objectMapper,
+                                   AppConfigRequestTargets targets) {
         this.service = service;
         this.objectMapper = objectMapper;
+        this.targets = targets;
+    }
+
+    /** A controller whose sessions name their resources as the request wrote them, with no IAM resolution to follow. */
+    public AppConfigDataController(AppConfigDataService service, ObjectMapper objectMapper) {
+        this(service, objectMapper, null);
     }
 
     @POST
@@ -32,7 +46,8 @@ public class AppConfigDataController {
     public Response startConfigurationSession(String body) throws IOException {
         @SuppressWarnings("unchecked")
         Map<String, Object> request = objectMapper.readValue(body, Map.class);
-        String token = service.startConfigurationSession(request);
+        // The application, environment and profile IAM resolved, by ID from here on.
+        String token = service.startConfigurationSession(request, targets);
         return Response.status(201).entity(Map.of("InitialConfigurationToken", token)).build();
     }
 
@@ -46,11 +61,13 @@ public class AppConfigDataController {
     public Response getLatestConfiguration(@QueryParam("configuration_token") String token,
                                            @HeaderParam("Accept") String accept) {
         ConfigurationData data = service.getLatestConfiguration(token, accept);
-        return Response.ok(data.content())
+        Response.ResponseBuilder response = Response.ok(data.content())
                 .header("Content-Type", data.contentType())
-                .header("Version-Label", data.versionLabel())
                 .header("Next-Poll-Configuration-Token", data.nextPollConfigurationToken())
-                .header("Next-Poll-Interval-In-Seconds", data.nextPollIntervalInSeconds())
-                .build();
+                .header("Next-Poll-Interval-In-Seconds", data.nextPollIntervalInSeconds());
+        if (data.versionLabel() != null) {
+            response.header("Version-Label", data.versionLabel());
+        }
+        return response.build();
     }
 }
