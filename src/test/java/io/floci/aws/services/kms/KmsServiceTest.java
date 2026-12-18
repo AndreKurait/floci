@@ -438,6 +438,24 @@ class KmsServiceTest {
         assertEquals(1, customerKeys("eu-west-1").size());
     }
 
+    /**
+     * A grant token is returned by CreateGrant only, so ListGrants does not list it, though authorization still finds
+     * the grant's key by it.
+     */
+    @Test
+    void grantListingsDoNotExposeGrantTokens() {
+        KmsKey key = kmsService.createKey("retirement grant", REGION);
+        KmsGrant grant = kmsService.createGrant(key.getKeyId(),
+                "arn:aws:iam::000000000000:user/grantee", List.of("RetireGrant"), REGION);
+        assertEquals(Optional.of(key.getArn()), kmsService.findGrantKeyArn(grant.getGrantToken(), null, REGION));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> listed = (List<Map<String, Object>>) kmsService
+                .listGrants(key.getKeyId(), REGION, null, null, null, null).get("Grants");
+        assertEquals(1, listed.size());
+        assertFalse(listed.getFirst().containsKey("GrantToken"));
+        assertFalse(listed.getFirst().containsValue(grant.getGrantToken()));
+    }
+
     @Test
     void listGrantsReturnsEmptyListForExistingKey() {
         KmsKey key = kmsService.createKey("grant key", REGION);
@@ -4299,6 +4317,19 @@ class KmsServiceTest {
         // Another service's ARN naming the same alias is not a KMS alias ARN.
         assertThrows(AwsException.class, () -> kmsService.describeKey(
                 "arn:aws:sns:" + REGION + ":000000000000:alias/team:payments", REGION));
+    }
+
+    @Test
+    void createAliasRefusesANameThatAlreadyExists() {
+        KmsKey keyA = kmsService.createKey(null, REGION);
+        KmsKey keyB = kmsService.createKey(null, REGION);
+        kmsService.createAlias("alias/taken", keyA.getKeyId(), REGION);
+
+        AwsException ex = assertThrows(AwsException.class, () ->
+                kmsService.createAlias("alias/taken", keyB.getKeyId(), REGION));
+
+        assertEquals("AlreadyExistsException", ex.getErrorCode());
+        assertEquals(keyA.getKeyId(), customerAliases(REGION).getFirst().getTargetKeyId());
     }
 
     /**
