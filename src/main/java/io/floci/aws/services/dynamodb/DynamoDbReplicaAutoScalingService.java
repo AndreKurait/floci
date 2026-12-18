@@ -350,6 +350,13 @@ public class DynamoDbReplicaAutoScalingService {
         JsonNode update = change.update();
         SuspendedState suspended = null;
         Boolean disabled = flag(update.path("AutoScalingDisabled"));
+        if (Boolean.TRUE.equals(disabled)) {
+            // Turning auto scaling off deregisters the target and its policies, in this Region (AWS, measured).
+            if (change.existing() != null) {
+                autoScaling.deregisterScalableTarget(NAMESPACE, change.resourceId(), change.dimension(), change.region());
+            }
+            return;
+        }
         if (disabled != null) {
             suspended = new SuspendedState();
             suspended.setDynamicScalingInSuspended(disabled);
@@ -441,10 +448,14 @@ public class DynamoDbReplicaAutoScalingService {
         return response;
     }
 
-    /** The settings of one scalable target, left out when nothing is registered for it. */
+    /** The settings of one scalable target, or those of a dimension that has none. */
     private void putSettings(ObjectNode parent, String member, String resourceId, String dimension, String region) {
         Optional<ScalableTarget> found = target(resourceId, dimension, region);
         if (found.isEmpty()) {
+            // A dimension with no target, never configured or turned off, is reported as turned off (AWS, measured).
+            ObjectNode off = parent.putObject(member);
+            off.put("AutoScalingDisabled", true);
+            off.putArray("ScalingPolicies");
             return;
         }
         ScalableTarget target = found.get();
@@ -550,6 +561,9 @@ public class DynamoDbReplicaAutoScalingService {
          * does not have yet needs both bounds, and a policy name must not be blank, which the model's pattern allows.
          */
         void requireAcceptable() {
+            if (Boolean.TRUE.equals(flag(update.path("AutoScalingDisabled")))) {
+                return;
+            }
             if (existing == null) {
                 ApplicationAutoScalingService.requireCapacityBounds(units(update.path("MinimumUnits")),
                         units(update.path("MaximumUnits")));
