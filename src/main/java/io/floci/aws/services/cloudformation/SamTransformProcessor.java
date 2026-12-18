@@ -1100,7 +1100,8 @@ class SamTransformProcessor {
      * {@code StageName} when that is alphanumeric, then {@code Stage} ({@code MyApiprodStage}), the same
      * form as the implicit API's {@code ServerlessRestApiProdStage}. A template's {@code DependsOn} names
      * this id to order a resource, such as a base path mapping, after the stage. SAM hashes any other
-     * stage name into the id; that form keeps the API's id followed by {@code Stage}.
+     * stage name into the id; that form keeps the API's id followed by {@code Stage}. See
+     * https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-api.html
      */
     static String restApiStageLogicalId(String apiLogicalId, JsonNode stageName) {
         String name = stageName == null || stageName.isMissingNode() ? "Prod"

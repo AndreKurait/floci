@@ -40,6 +40,8 @@ class ApiGatewayDomainCfnIntegrationTest {
     private static final String DOMAIN = "api.apigw-domain-cfn-it.example.com";
     private static final String RENAMED_DOMAIN = "gateway.apigw-domain-cfn-it.example.com";
     private static final String INLINE_DOMAIN = "inline.apigw-domain-cfn-it.example.com";
+    private static final String SAM_API_STACK = "apigw-domain-cfn-sam-it";
+    private static final String SAM_DOMAIN = "sam.apigw-domain-cfn-it.example.com";
 
     /**
      * The domain, stage, security policy and tag value are parameters so the same template drives
@@ -120,6 +122,53 @@ class ApiGatewayDomainCfnIntegrationTest {
           }
         }
         """.formatted(INLINE_DOMAIN);
+
+    /**
+     * The way a SAM template maps a custom domain onto an {@code AWS::Serverless::Api}: the mapping
+     * waits for the API's stage by naming the logical id SAM gives it, {@code <Api><StageName>Stage}
+     * (https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-api.html).
+     * The mapping only refers to the API itself, so that DependsOn is all that orders it after the stage.
+     */
+    private static final String SAM_API_TEMPLATE = """
+        {
+          "Transform": "AWS::Serverless-2016-10-31",
+          "Resources": {
+            "Mapping": {
+              "Type": "AWS::ApiGateway::BasePathMapping",
+              "DependsOn": "SamApistagingStage",
+              "Properties": {
+                "DomainName": {"Ref": "ApiDomain"},
+                "BasePath": "v1",
+                "RestApiId": {"Ref": "SamApi"},
+                "Stage": "staging"
+              }
+            },
+            "ApiDomain": {
+              "Type": "AWS::ApiGateway::DomainName",
+              "Properties": {
+                "DomainName": "%s",
+                "RegionalCertificateArn": "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555555"
+              }
+            },
+            "SamApi": {
+              "Type": "AWS::Serverless::Api",
+              "Properties": {
+                "StageName": "staging",
+                "DefinitionBody": {
+                  "swagger": "2.0",
+                  "info": {"title": "apigw-domain-cfn-sam-it", "version": "1"},
+                  "paths": {"/ping": {"get": {"x-amazon-apigateway-integration": {
+                    "type": "mock", "requestTemplates": {"application/json": "{}"},
+                    "responses": {"default": {"statusCode": "200"}}}}}}
+                }
+              }
+            }
+          },
+          "Outputs": {
+            "ApiId": {"Value": {"Ref": "SamApi"}}
+          }
+        }
+        """.formatted(SAM_DOMAIN);
 
     @BeforeAll
     static void configureRestAssured() {
@@ -245,6 +294,21 @@ class ApiGatewayDomainCfnIntegrationTest {
 
         getDomain(INLINE_DOMAIN).statusCode(404);
         given().when().get("/restapis/" + apiId).then().statusCode(404);
+    }
+
+    @Test
+    void mappingThatWaitsForASamApisStageByItsSamIdIsCreatedAfterTheStage() throws Exception {
+        cloudFormation(SAM_API_STACK, "CreateStack", SAM_API_TEMPLATE, Map.of());
+
+        String stacks = describeStacks(SAM_API_STACK, "CREATE_COMPLETE");
+        String apiId = outputValue(stacks, "ApiId");
+        getMapping(SAM_DOMAIN, "v1").statusCode(200)
+              .body("restApiId", equalTo(apiId))
+              .body("stage", equalTo("staging"));
+
+        cloudFormation(SAM_API_STACK, "DeleteStack", null, Map.of());
+        CfnStackWaits.awaitStackDeleted(SAM_API_STACK);
+        getDomain(SAM_DOMAIN).statusCode(404);
     }
 
     private static Map<String, String> parameters(String apiId, String stage, String domain,
