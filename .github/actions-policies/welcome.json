@@ -1,0 +1,23 @@
+{
+  "name": "Allow trusted metadata welcome workflow events",
+  "enforcement": "active",
+  "conditions": {
+    "workflow_path": {
+      "include": [
+        ".github/workflows/welcome.yml"
+      ],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": {
+        "allowed_events": [
+          "issues",
+          "pull_request_target"
+        ]
+      }
+    }
+  ]
+}
