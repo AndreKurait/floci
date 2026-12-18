@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.RequestConditionSpelling;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.dynamodb.DynamoDbConditionKeys;
@@ -125,10 +126,20 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      *               a role given by name is the account's of that name and a resource holding roles holds none
      * @param tables the DynamoDB table of a name in the state machine's Region, null for none, whose partition key a
      *               request's {@code dynamodb:LeadingKeys} are read by; without it a request offers none
+     * @param spellings the namespace's registered member spelling and execution defaults, or none without it
      */
-    record RequestLookups(PassedRoleLookups roles, Function<String, TableDefinition> tables) {
+    record RequestLookups(PassedRoleLookups roles, Function<String, TableDefinition> tables,
+                          Function<String, RequestConditionSpelling> spellings) {
 
         static final RequestLookups NONE = new RequestLookups(null, null);
+
+        RequestLookups(PassedRoleLookups roles, Function<String, TableDefinition> tables) {
+            this(roles, tables, null);
+        }
+
+        RequestConditionSpelling spelling(String operation) {
+            return spellings == null ? null : spellings.apply(operation);
+        }
 
         TableDefinition table(String name) {
             return tables == null || name == null ? null : tables.apply(name);
@@ -599,7 +610,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                                                   StoredResourceArns stored, RequestLookups lookups) {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         return RequestChecks.of(operation, request, owner.partition(), owner.region(), owner.accountId(), stored,
-                        lookups.roles()).stream()
+                        lookups.roles(), null, lookups.spelling(operation)).stream()
                 .map(check -> new Permission(check.action(), check.resource(), check.context()))
                 .toList();
     }
