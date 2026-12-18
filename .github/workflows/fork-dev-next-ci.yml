@@ -38,9 +38,40 @@ jobs:
       - name: Every upstream gate step is mirrored here
         run: python3 -I .github/scripts/check_fork_gate_parity.py
 
+  # The push that moves dev-next moves dev to the same commit, and Fork dev image then runs this same ci.yml
+  # on it. While dev is still at this commit, that run is the CI result, and a second 8-shard matrix only
+  # competes with it for runners. Every other case, including a dev that has moved on, runs CI here.
+  coverage:
+    name: Commit already tested by Fork dev image
+    if: github.repository == 'AndreKurait/floci'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      covered: ${{ steps.dev.outputs.covered }}
+    steps:
+      - id: dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSHED_REF: ${{ github.ref }}
+        run: |
+          covered=false
+          if [[ "$PUSHED_REF" == "refs/heads/dev-next" ]]; then
+            dev="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq '.object.sha' || true)"
+            if [[ "$dev" == "$GITHUB_SHA" ]]; then
+              covered=true
+            fi
+          fi
+          echo "covered=$covered" >> "$GITHUB_OUTPUT"
+          if [[ "$covered" == "true" ]]; then
+            echo "dev is at $GITHUB_SHA: its Fork dev image run is this commit's CI run, so CI is not repeated here." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   ci:
     name: CI
-    if: github.repository == 'AndreKurait/floci'
+    needs: coverage
+    if: github.repository == 'AndreKurait/floci' && needs.coverage.outputs.covered != 'true'
     # ci.yml's prune-maven-cache job declares actions: write (it only runs on main). A caller must
     # grant at least what a called job declares, exactly as fork-dev-image.yml does.
     permissions:
@@ -181,10 +212,11 @@ jobs:
         if: always()
         run: make arn-prefix-audit
 
-  # One stable name for humans; the sync itself requires the whole run to conclude success.
+  # One stable name for humans; the sync itself requires the whole run to conclude success. When Fork dev image
+  # ran this commit's CI, the name says so, and the CI job reads skipped instead of success.
   gate:
-    name: dev-next gate
-    needs: [gate-parity, ci, checkstyle, partition-literals, aws-data, docs, arn-prefix-ownership]
+    name: dev-next gate${{ needs.coverage.outputs.covered == 'true' && ' (CI run by Fork dev image)' || '' }}
+    needs: [gate-parity, coverage, ci, checkstyle, partition-literals, aws-data, docs, arn-prefix-ownership]
     if: always() && github.repository == 'AndreKurait/floci'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -197,6 +229,9 @@ jobs:
           python3 -I -c '
           import json, os, sys
           needs = json.loads(os.environ["RESULTS"])
-          bad = {k: v["result"] for k, v in needs.items() if v["result"] != "success"}
+          covered = needs["coverage"]["outputs"].get("covered") == "true"
+          def passed(name, need):
+              return need["result"] == "success" or (name == "ci" and covered and need["result"] == "skipped")
+          bad = {k: v["result"] for k, v in needs.items() if not passed(k, v)}
           print(json.dumps({k: v["result"] for k, v in needs.items()}, indent=2))
           sys.exit(1 if bad else 0)'
