@@ -2579,8 +2579,11 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     + "the credential endpoint has nowhere to listen", task.getTaskArn(), taskRoleArn);
             return TaskRoleCredentialEndpoint.none();
         }
+        // The account that owns the task, which the role must be in, whatever scope this launch runs in: a launch
+        // outside a request scope would otherwise answer the default account, and the role would not be found.
         Optional<String> relativeUri = taskRoleCredentials.issue(
-                task.getTaskArn(), taskRoleArn, regionResolver.getAccountId(), Instant.now());
+                task.getTaskArn(), taskRoleArn,
+                AwsArnUtils.accountOrDefault(task.getTaskArn(), regionResolver.getAccountId()), Instant.now());
         if (relativeUri.isEmpty()) {
             LOG.warnv("Task {0} asks for role {1}, which could not be resolved; its containers start "
                     + "without AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", task.getTaskArn(), taskRoleArn);

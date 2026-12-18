@@ -434,6 +434,23 @@ class EcsContainerManagerTaskRoleCredentialsTest {
         return registry;
     }
 
+    /**
+     * The role is issued in the account that owns the task, not in the account the launch happens to run as: a launch
+     * outside a request scope answers the default account, and a role of the task's own account would then not be found.
+     */
+    @Test
+    void issuesTheRoleInTheAccountThatOwnsTheTask() {
+        String otherAccount = "767375768507";
+        String taskArn = "arn:aws:ecs:us-east-1:" + otherAccount + ":task/test-cluster/def456";
+        String roleArn = "arn:aws:iam::" + otherAccount + ":role/ecsTaskRole";
+        EcsTask owned = new EcsTask();
+        owned.setTaskArn(taskArn);
+
+        manager.startTask(owned, taskDef(roleArn, "app"), null, "us-east-1");
+
+        verify(taskRoleCredentials).issue(eq(taskArn), eq(roleArn), eq(otherAccount), any(Instant.class));
+    }
+
     private static EcsTask task() {
         EcsTask task = new EcsTask();
         task.setTaskArn(TASK_ARN);
