@@ -1285,8 +1285,9 @@ and nothing else on the network. With VPC routing on, the helper's route rules l
 listener through, since AWS route tables never carry it either.
 
 The helper's interface on that network is the one the task's containers see as `eth0`, and it keeps
-IPv6 on with its `fe80::` link-local address, as a Fargate task's `eth0` does even in an IPv4-only
-VPC. Software that binds `_eth0:ipv6_`, such as an OpenSearch node with a dual-stack
+IPv6 on with its `fe80::` link-local address ([RFC 4291, section
+2.5.6](https://www.rfc-editor.org/rfc/rfc4291#section-2.5.6)), as a Fargate task's `eth0` does even
+in an IPv4-only VPC. Software that binds `_eth0:ipv6_`, such as an OpenSearch node with a dual-stack
 `transport.bind_host`, needs it to start. Docker turns IPv6 off on an IPv4-only network's
 interface, so Floci asks for it on the interface's endpoint as well as for the namespace. The task
 gets no routable IPv6 address or route from this.
