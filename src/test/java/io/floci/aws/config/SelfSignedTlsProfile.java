@@ -1,8 +1,8 @@
 package io.floci.aws.config;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
 import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
-import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.core.tls.CertificateMetadata;
@@ -92,7 +92,7 @@ public class SelfSignedTlsProfile implements QuarkusTestProfile {
             // the SNI name does not match, so a 127.0.0.1 SAN would let those handshakes through.
             sans.remove("127.0.0.1");
             sans.add(TlsHttp2HostRoutingIntegrationTest.API_DOMAIN);
-            CertificateGenerator.GeneratedCertificate leaf =
+            GeneratedCertificate leaf =
                     ca.issueServerCertificate("localhost", sans, TlsKeyAlgorithm.RSA_2048, null);
             Files.writeString(tlsDir.resolve("floci-server.crt"), leaf.certificatePem());
             Files.writeString(tlsDir.resolve("floci-server.key"), leaf.privateKeyPem());
@@ -110,6 +110,8 @@ public class SelfSignedTlsProfile implements QuarkusTestProfile {
         return Map.ofEntries(
                 Map.entry("floci.tls.enabled", "true"),
                 Map.entry("floci.tls.self-signed", "true"),
+                Map.entry("quarkus.http.test-port", String.valueOf(TlsConfigSource.HTTP_INTERNAL_PORT)),
+                Map.entry("quarkus.http.test-ssl-port", String.valueOf(TlsConfigSource.HTTPS_INTERNAL_PORT)),
                 Map.entry("floci.tls.https-port", String.valueOf(AWS_HTTPS_PORT)),
                 Map.entry("floci.services.elbv2.mock", "false"),
                 Map.entry("floci.services.iot.endpoint-address", IOT_ENDPOINT_HOST + ":8443"),

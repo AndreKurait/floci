@@ -13,6 +13,8 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
@@ -44,6 +46,7 @@ import java.util.UUID;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -68,6 +71,32 @@ class NamedRequestConditionKeysIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @ParameterizedTest
+    @CsvSource({
+            "ListAssessments,AssessmentSummaryList",
+            "ListChangeSets,ChangeSetSummaryList",
+            "ListEntities,EntitySummaryList"
+    })
+    void aMarketplaceCatalogConditionControlsValidRestJsonRequests(String operation, String summaryMember) {
+        String body = "ListEntities".equals(operation)
+                ? "{\"Catalog\":\"AWSMarketplace\",\"EntityType\":\"SaaSProduct\"}"
+                : "{\"Catalog\":\"AWSMarketplace\"}";
+        UserCredentials matching = deniedWhen("aws-marketplace:" + operation,
+                "{\"StringEquals\":{\"aws-marketplace:Catalog\":\"AWSMarketplace\"}}");
+        UserCredentials nonmatching = deniedWhen("aws-marketplace:" + operation,
+                "{\"StringEquals\":{\"aws-marketplace:Catalog\":\"OtherCatalog\"}}");
+
+        given().port(endpoint.getPort()).contentType("application/json")
+                .header("Authorization", auth(matching.accessKeyId(), "aws-marketplace"))
+                .body(body).post("/" + operation).then().statusCode(403)
+                .body(containsString("AccessDenied"))
+                .body(containsString("with an explicit deny"));
+        given().port(endpoint.getPort()).contentType("application/json")
+                .header("Authorization", auth(nonmatching.accessKeyId(), "aws-marketplace"))
+                .body(body).post("/" + operation).then().statusCode(200)
+                .body(summaryMember, instanceOf(List.class));
+    }
 
     @Test
     void aSecretsManagerNameIsReadFromItsJsonBody() {
@@ -483,6 +512,42 @@ class NamedRequestConditionKeysIntegrationTest {
         createProject(byVariable, source.formatted("restricted")).statusCode(400)
                 .body(containsString("AccessDenied"));
         servedProject(byVariable, source.formatted("other"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"null,false", "missing,false", "null,true", "missing,true"})
+    void aCodeBuildEmptyEnvironmentValueCannotEvadeAnExplicitDeny(String value, boolean duplicate) {
+        UserCredentials user = deniedWhen("codebuild:CreateProject",
+                "{\"StringEquals\":{\"codebuild:environment.environmentVariables/MODE.value\":\"\"}}");
+        String variables = (duplicate ? "{\"name\":\"MODE\",\"value\":\"safe\"}," : "")
+                + "{\"name\":\"MODE\"" + ("null".equals(value) ? ",\"value\":null" : "") + "}";
+        projectWithVariables(user, variables).statusCode(400)
+                .body(containsString("AccessDenied")).body(containsString("with an explicit deny"));
+    }
+
+    @Test
+    void codeBuildEnvironmentConditionsPreserveExplicitEmptyAndNonemptyValues() {
+        UserCredentials user = deniedWhen("codebuild:CreateProject",
+                "{\"StringEquals\":{\"codebuild:environment.environmentVariables/MODE.value\":\"\"}}");
+        projectWithVariables(user, "{\"name\":\"MODE\",\"value\":\"\"}").statusCode(400)
+                .body(containsString("AccessDenied"));
+        projectWithVariables(user, "{\"name\":\"MODE\",\"value\":\"safe\"}").statusCode(200);
+    }
+
+    private ValidatableResponse projectWithVariables(UserCredentials user, String variables) {
+        String name = "empty-env-" + suffix();
+        ValidatableResponse response = json("codebuild", "CodeBuild_20161006.CreateProject", user.accessKeyId(),
+                """
+                {"name":"%s","source":{"type":"NO_SOURCE","buildspec":"version: 0.2"},
+                 "artifacts":{"type":"NO_ARTIFACTS"},"environment":{"type":"LINUX_CONTAINER",
+                 "image":"aws/codebuild/standard:7.0","computeType":"BUILD_GENERAL1_SMALL",
+                 "environmentVariables":[%s]},"serviceRole":"arn:aws:iam::%s:role/named-keys"}
+                """.formatted(name, variables, ACCOUNT));
+        if (response.extract().statusCode() == 200) {
+            json("codebuild", "CodeBuild_20161006.DeleteProject", ACCOUNT, "{\"name\":\"" + name + "\"}")
+                    .statusCode(200);
+        }
+        return response;
     }
 
     /**

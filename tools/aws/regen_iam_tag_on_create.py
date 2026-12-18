@@ -158,7 +158,7 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
 # `lex` is read ahead of its service, so a Lex V2 bot created with tags is checked for them as soon as
 # Floci serves it.
 NAMESPACES = (
-    "access-analyzer", "acm", "airflow", "apigateway", "app-integrations", "appconfig", "application-autoscaling",
+    "access-analyzer", "acm", "acm-pca", "airflow", "apigateway", "app-integrations", "appconfig", "application-autoscaling",
     "appsync", "aps", "athena", "autoscaling", "aws-marketplace", "backup", "batch", "bcm-data-exports",
     "bcm-pricing-calculator", "bedrock", "bedrock-agentcore", "budgets", "ce", "cloudformation", "cloudfront",
     "cloudhsm", "cloudtrail", "cloudwatch", "codeartifact", "codebuild", "codedeploy", "codeguru-reviewer",
@@ -174,6 +174,15 @@ NAMESPACES = (
     "servicequotas", "ses", "signer", "sns", "sqs", "ssm", "sso", "states", "sts", "swf", "textract",
     "timestream-influxdb", "transcribe", "transfer", "translate", "verifiedpermissions", "wafv2", "xray",
 )
+
+# An explicitly bounded REST addition must not enable unrelated creation operations on regeneration.
+PARTIAL_NAMESPACES = {
+    "appconfig": [
+        "CreateApplication", "CreateConfigurationProfile", "CreateDeploymentStrategy", "CreateEnvironment",
+        "CreateExperimentDefinition", "CreateExtension", "CreateExtensionAssociation", "StartDeployment",
+        "StartExperimentRun", "TagResource", "UntagResource",
+    ],
+}
 
 # Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with
 # why. `TagOnCreateNamespacesIntegrationTest` fails for a namespace Floci serves that is in neither list.
@@ -932,6 +941,11 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict]) -> dict:
     return {**head, "tags": [members[path] for path in sorted(members)], **({"tagKeys": tag_keys} if tag_keys else {})}
 
 
+def in_partial_scope(operation: str, partial: dict[str, list[str]]) -> bool:
+    namespace, name = operation.split(":", 1)
+    return namespace not in partial or name in partial[namespace]
+
+
 def key_lists(operation: str, models: dict[str, dict]) -> list[dict]:
     """The lists of the keys of the tags `operation` removes, in the body or the query string of any of its models:
     one named as tag keys, or one its API reference says lists them."""
@@ -1112,9 +1126,10 @@ def covered_operations(documents: list[dict], data: Path) -> tuple[dict[str, dic
     SDK clients of each of those namespaces."""
     upstream = with_stated_tagging(with_rest_operations(tag_on_create_operations(documents), documents,
                                                         rest_operations(data, rest_scopes(data), NAMESPACES),
-                                                        rest_scopes(data)),
-                                   documents)
-    covered = {operation: value for operation, value in upstream.items() if namespace_of(operation) in NAMESPACES}
+                                                        rest_scopes(data)), documents)
+    partial = {namespace: names for namespace, names in PARTIAL_NAMESPACES.items() if namespace in NAMESPACES}
+    covered = {operation: value for operation, value in upstream.items()
+               if namespace_of(operation) in NAMESPACES and in_partial_scope(operation, partial)}
     namespaces: dict[str, list[str]] = {}
     for namespace in sorted(NAMESPACES):
         namespaces[namespace] = sorted({client for operation, value in covered.items()
@@ -1194,6 +1209,7 @@ def query_name_problems(namespaces: dict[str, list[str]], data: Path) -> list[st
 
 def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
     upstream, covered, namespaces = covered_operations(documents, data)
+    partial = {namespace: names for namespace, names in PARTIAL_NAMESPACES.items() if namespace in NAMESPACES}
     _check_overrides(covered)
     _check_scoped(covered)
     keyed = request_tag_key_problems(documents, covered) + stated_tagging_problems(documents, upstream)
@@ -1219,7 +1235,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     elsewhere = sorted({namespace_of(operation) for operation in upstream} - set(NAMESPACES))
     typed = {namespace_of(operation) for operation, entry in operations.items()
              for member in entry.get("tags", []) if "resourceType" in member}
-    return {
+    document = {
         "_source": {
             "generator": "tools/aws/regen_iam_tag_on_create.py",
             "reference": provenance,
@@ -1234,6 +1250,9 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "resourceArns": resource_arns(documents, typed),
         "operations": operations,
     }
+    if partial:
+        document["partialNamespaces"] = partial
+    return document
 
 
 def stale_namespaces(document: dict) -> list[str]:
@@ -1249,6 +1268,7 @@ def _check_scoped(covered: dict[str, dict]) -> None:
              f"which the reference does not list for it"
              for entry in _descriptions().get("scopedTagging", [])
              if namespace_of(entry["operation"]) in NAMESPACES
+             and in_partial_scope(entry["operation"], PARTIAL_NAMESPACES)
              and entry["action"] not in covered.get(entry["operation"], {}).get("tagging", [])]
     if stale:
         raise ValueError("; ".join(stale))
@@ -1273,6 +1293,8 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "resourceArns"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
+    if "partialNamespaces" in document:
+        lines.append(f'  "partialNamespaces": {json.dumps(document["partialNamespaces"])},')
     lines.append('  "operations": {')
     operations = list(document["operations"].items())
     for index, (operation, entry) in enumerate(operations):
@@ -1298,6 +1320,20 @@ def validate(document: dict) -> list[str]:
         problems.append("namespaces is not sorted")
     if list(operations) != sorted(operations):
         problems.append("operations is not sorted")
+    partial = document.get("partialNamespaces", {})
+    if not isinstance(partial, dict):
+        problems.append("partialNamespaces must be an object")
+        partial = {}
+    for namespace, names in partial.items():
+        if (namespace not in namespaces or not isinstance(names, list) or not names
+                or not all(isinstance(name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", name) for name in names)
+                or len(set(names)) != len(names)):
+            problems.append(f"partialNamespaces has invalid operation names for {namespace!r}")
+            continue
+        permitted = {namespace + ":" + name for name in names}
+        present = {operation for operation in operations if namespace_of(operation) == namespace}
+        if permitted != present:
+            problems.append(f"partialNamespaces does not exactly match the operations read for {namespace}")
     arns = document.get("resourceArns", {})
     if not isinstance(arns, dict) or not all(
             namespace in namespaces and isinstance(types, dict) and types and all(
@@ -1542,7 +1578,9 @@ def verify_against(vendored: dict, upstream: dict[str, dict],
         elif not set(actual["clients"]) <= set(vendored["namespaces"][namespace_of(operation)]):
             untrue.append(f"AWS lists {operation} for {actual['clients']}, which the file does not read")
     added = sorted(operation for operation in upstream
-                   if namespace_of(operation) in vendored["namespaces"] and operation not in vendored["operations"])
+                   if namespace_of(operation) in vendored["namespaces"]
+                   and in_partial_scope(operation, vendored.get("partialNamespaces", {}))
+                   and operation not in vendored["operations"])
     return untrue, added
 
 

@@ -1,6 +1,8 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.model.IamGroup;
@@ -14,6 +16,7 @@ import jakarta.inject.Inject;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -32,7 +35,7 @@ import java.util.Optional;
 @ApplicationScoped
 public class IamStoredResourceArns implements StoredResourceArns {
 
-    private static final String DELEGATION_REQUEST = "delegation-request/";
+    private static final String DELEGATION_REQUEST = IamResourceType.DELEGATION_REQUEST.prefix();
     private static final String OWNER = "OwnerId";
     private static final String ROOT = ":root";
 
@@ -71,13 +74,14 @@ public class IamStoredResourceArns implements StoredResourceArns {
         IamService iam = iamService.get();
         String account = regionResolver.getAccountId();
         String name = names.getFirst();
-        Optional<String> arn = switch (type) {
-            case "user" -> iam.findUser(account, name).map(IamUser::getArn);
-            case "group" -> iam.findGroup(account, name).map(IamGroup::getArn);
-            case "role" -> iam.findRole(account, name).map(IamRole::getArn);
-            case "instance-profile" -> iam.findInstanceProfile(account, name).map(InstanceProfile::getArn);
-            case "server-certificate" -> iam.findServerCertificate(name).map(ServerCertificate::getArn);
-            default -> Optional.empty();
+        Optional<String> arn = switch (ArnResourcePrefix.forStem(
+                IamResourceType.values(), Objects.requireNonNull(type))) {
+            case USER -> iam.findUser(account, name).map(IamUser::getArn);
+            case GROUP -> iam.findGroup(account, name).map(IamGroup::getArn);
+            case ROLE -> iam.findRole(account, name).map(IamRole::getArn);
+            case INSTANCE_PROFILE -> iam.findInstanceProfile(account, name).map(InstanceProfile::getArn);
+            case SERVER_CERTIFICATE -> iam.findServerCertificate(name).map(ServerCertificate::getArn);
+            case null, default -> Optional.empty();
         };
         return arn.filter(stored -> !stored.isBlank());
     }
@@ -98,11 +102,11 @@ public class IamStoredResourceArns implements StoredResourceArns {
         IamService iam = iamService.get();
         Optional<String> arn = switch (member) {
             case "AccessKeyId" -> iam.findAccessKeyOwnerInThisAccount(value)
-                    .flatMap(user -> find("user", List.of(user), region));
+                    .flatMap(user -> find(IamResourceType.USER.stem(), List.of(user), region));
             case "SSHPublicKeyId" -> iam.findSshPublicKeyOwner(value)
-                    .flatMap(user -> find("user", List.of(user), region));
+                    .flatMap(user -> find(IamResourceType.USER.stem(), List.of(user), region));
             case "ServiceSpecificCredentialId" -> iam.findServiceSpecificCredentialOwner(value)
-                    .flatMap(user -> find("user", List.of(user), region));
+                    .flatMap(user -> find(IamResourceType.USER.stem(), List.of(user), region));
             case "DeletionTaskId" -> iam.findServiceLinkedRoleDeletionArn(value);
             default -> Optional.empty();
         };
@@ -122,7 +126,7 @@ public class IamStoredResourceArns implements StoredResourceArns {
         }
         IamService iam = iamService.get();
         Optional<String> user = iam.findUserNameByAccessKeyId(accessKeyId)
-                .flatMap(name -> find("user", List.of(name), ""));
+                .flatMap(name -> find(IamResourceType.USER.stem(), List.of(name), ""));
         return user.isPresent() ? user : iam.resolveCallerArn(accessKeyId).filter(arn -> arn.endsWith(ROOT));
     }
 
@@ -170,15 +174,15 @@ public class IamStoredResourceArns implements StoredResourceArns {
         IamService iam = iamService.get();
         String name = resource.substring(resource.lastIndexOf('/') + 1);
         Optional<Map<String, String>> tags;
-        if (resource.startsWith("role/")) {
+        if (resource.startsWith(IamResourceType.ROLE.prefix())) {
             tags = iam.findRole(parsed.accountId(), name)
                     .filter(role -> IamService.roleArnMatches(arn, role))
                     .map(IamRole::getTags);
-        } else if (resource.startsWith("user/")) {
+        } else if (resource.startsWith(IamResourceType.USER.prefix())) {
             tags = iam.findUser(parsed.accountId(), name)
                     .filter(user -> namesTheSameResource(parsed, user.getArn()))
                     .map(IamUser::getTags);
-        } else if (resource.startsWith("saml-provider/")) {
+        } else if (resource.startsWith(IamResourceType.SAML_PROVIDER.prefix())) {
             tags = samlProviders.isUnsatisfied() ? Optional.empty() : Optional.of(samlProviders.get().heldTags(arn));
         } else {
             tags = Optional.of(iam.heldTags(arn));
