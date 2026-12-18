@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
@@ -17,8 +18,8 @@ enum TargetType {
     CLASSIC_BUS("events", null, 10, 10, Long.MAX_VALUE, "events:PutEvents"),
     UNIVERSAL("events", "UniversalTargetParameters", 500, 500, Long.MAX_VALUE, null);
 
-    private static final String EVENT_BUS_V2 = "event-busv2";
-    private static final String CLASSIC_EVENT_BUS = "event-bus";
+    private static final String EVENT_BUS_V2 = EventBridgeV2ResourceType.EVENT_BUS.stem();
+    private static final String CLASSIC_EVENT_BUS = EventBridgeResourceType.EVENT_BUS.stem();
 
     private final String service;
     private final String parametersBlock;

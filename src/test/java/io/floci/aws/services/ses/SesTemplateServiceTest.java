@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ses.model.EmailContent;
 import io.floci.aws.services.ses.model.EmailTemplate;
 import io.floci.aws.services.ses.model.Tag;
+import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.MutableClock;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -319,6 +320,17 @@ class SesTemplateServiceTest {
         service.deleteTemplate("welcome", REGION);
         assertThrows(AwsException.class, () -> service.getTemplate("welcome", REGION));
         assertThrows(AwsException.class, () -> service.deleteTemplate("welcome", REGION));
+    }
+
+    @Test
+    void renderTestTemplate_datesTheMessageFromTheInjectedClock() {
+        SesTemplateService fixed = new SesTemplateService(new InMemoryStorage<>(), new ObjectMapper(),
+                new SecureRandom(), new ManualClock(Instant.parse("2031-03-04T05:06:07Z")));
+        fixed.createTemplate(template("welcome"), REGION, ACCOUNT);
+
+        String mime = fixed.renderTestTemplate("welcome", "{}", REGION, ACCOUNT);
+
+        assertTrue(mime.startsWith("Date: 2031-03-04T05:06:07.000Z\r\n"), mime);
     }
 
     @Test

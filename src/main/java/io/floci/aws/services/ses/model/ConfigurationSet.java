@@ -20,7 +20,7 @@ public class ConfigurationSet {
     private Instant createdTimestamp;
 
     @JsonProperty("Tags")
-    private List<Tag> tags = new ArrayList<>();
+    private volatile List<Tag> tags = new ArrayList<>();
 
     @JsonProperty("EventDestinations")
     private List<EventDestination> eventDestinations = new ArrayList<>();
