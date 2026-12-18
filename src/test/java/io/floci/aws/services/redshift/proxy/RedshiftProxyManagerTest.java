@@ -13,8 +13,10 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
@@ -70,7 +72,45 @@ class RedshiftProxyManagerTest {
         try {
             start(manager, KEY, port);
             assertTrue(registry(manager).containsKey(KEY));
+            Field listener = RedshiftAuthProxy.class.getDeclaredField("serverSocket");
+            listener.setAccessible(true);
+            assertTrue(((ServerSocket) listener.get(registry(manager).get(KEY))).getInetAddress().isAnyLocalAddress());
             assertPortUnavailable(port);
+        } finally {
+            manager.stopAll();
+        }
+    }
+
+    @Test
+    void explicitBindAddressRestrictsTheActualListener() throws Exception {
+        EmulatorConfig config = testConfig();
+        when(config.services().redshift().proxyBindAddress()).thenReturn(Optional.of("127.0.0.1"));
+        RedshiftProxyManager manager = new RedshiftProxyManager(
+                mock(RdsSigV4Validator.class), mock(RdsProxyTlsCertificates.class),
+                mock(S3Service.class), mock(IamService.class), config);
+        try {
+            start(manager, KEY, 0);
+            Field listener = RedshiftAuthProxy.class.getDeclaredField("serverSocket");
+            listener.setAccessible(true);
+            ServerSocket socket = (ServerSocket) listener.get(registry(manager).get(KEY));
+            assertEquals(InetAddress.getByName("127.0.0.1"), socket.getInetAddress());
+            assertTrue(socket.isBound());
+            assertFalse(socket.getInetAddress().isAnyLocalAddress());
+        } finally {
+            manager.stopAll();
+        }
+    }
+
+    @Test
+    void unbindableExplicitAddressDoesNotRegisterAProxy() throws Exception {
+        EmulatorConfig config = testConfig();
+        when(config.services().redshift().proxyBindAddress()).thenReturn(Optional.of("203.0.113.254"));
+        RedshiftProxyManager manager = new RedshiftProxyManager(
+                mock(RdsSigV4Validator.class), mock(RdsProxyTlsCertificates.class),
+                mock(S3Service.class), mock(IamService.class), config);
+        try {
+            assertThrows(RuntimeException.class, () -> start(manager, KEY, 0));
+            assertFalse(registry(manager).containsKey(KEY));
         } finally {
             manager.stopAll();
         }
