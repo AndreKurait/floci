@@ -1507,6 +1507,16 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * The condition keys a request for {@code action} reads from a field of each entry of a list AWS authorizes entry by
+     * entry ({@link RequestConditionKeys#entryList}: PutEvents' {@code events:source}, from {@code Entries.*.Source}),
+     * which a check of one entry holds that entry's value of alone; empty for an action of no such list. The one
+     * definition the direct request, an integration's call and a state machine's task all read entries by.
+     */
+    public static Set<String> entryKeys(String action) {
+        return RequestConditionKeys.entryKeys(action);
+    }
+
+    /**
      * The generated condition keys of an SDK input whose entries AWS authorizes one by one
      * ({@link RequestConditionKeys#entryList}: PutEvents' {@code Entries}), one set for each entry in order: the input
      * with that entry alone in its list, read as {@link #requestConditionsOfBody} reads it, so the keys read from an
@@ -1824,8 +1834,7 @@ public class IamConditionContextResolver {
         // Each entry is authorized on its own, so each is read alone: the first's keys are the request's, the others'
         // are kept for entryContexts.
         String field = list + ".*.";
-        Set<String> entryKeys = Set.copyOf(keys.stream().filter(key -> RequestConditionKeys.members(entry, key)
-                .stream().anyMatch(member -> member.startsWith(field))).toList());
+        Set<String> entryKeys = RequestConditionKeys.entryKeys(entry);
         List<Map<String, List<String>>> each = new ArrayList<>();
         for (JsonNode element : entries) {
             Function<String, List<String>> own = member -> !member.startsWith(field) ? values.apply(member)

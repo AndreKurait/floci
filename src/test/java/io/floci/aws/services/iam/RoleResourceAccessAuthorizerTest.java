@@ -22,6 +22,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -532,6 +533,38 @@ class RoleResourceAccessAuthorizerTest {
 
         assertThat(decided.stream().map(context -> context.get("events:source")).toList(),
                 equalTo(Arrays.asList(List.of("allowed.source"), null)));
+    }
+
+    // Only a key read from a field of each entry of a list AWS authorizes entry by entry is an entry's own. Sets the
+    // request gives that differ in another key, as tags an entry carried would, leave the check its own value of it.
+    @Test
+    void aTagKeyTheRequestsSetsDifferInKeepsTheChecksOwnValue() throws Exception {
+        JsonNode request = JacksonConfig.jsonMapper().readTree("""
+                {"applicationId":"a","executionRoleArn":"arn:aws:iam::%s:role/job","tags":{"team":"data"}}"""
+                .formatted(ACCOUNT));
+        when(conditionContext.jsonRequestContexts(eq("emr-serverless:StartJobRun"), eq(request), anyString(),
+                anyString(), anyString())).thenReturn(List.of(Map.of("aws:RequestTag/team", List.of("entry-one")),
+                        Map.of("aws:RequestTag/team", List.of("entry-two"))));
+        List<Map<String, List<String>>> decided = new ArrayList<>();
+
+        authorizer.requestRefusalAs("emr-serverless:StartJobRun", request, "aws", "us-east-1", ACCOUNT,
+                (check, context) -> {
+                    if ("emr-serverless:StartJobRun".equals(check.action())) {
+                        decided.add(context);
+                    }
+                    return Optional.empty();
+                });
+
+        assertThat(decided.stream().map(context -> context.get("aws:RequestTag/team")).toList(),
+                equalTo(List.of(List.of("data"), List.of("data"))));
+    }
+
+    // The keys an entry holds alone are those the request condition key table reads from its entry list's fields.
+    @Test
+    void anEntrysOwnKeysAreThoseReadFromItsEntryListsFields() {
+        assertThat(IamConditionContextResolver.entryKeys("events:PutEvents"),
+                equalTo(Set.of("events:source", "events:detail-type")));
+        assertThat(IamConditionContextResolver.entryKeys("emr-serverless:StartJobRun"), equalTo(Set.of()));
     }
 
     // A Query request is read for the keys its request carries by its parameters' first values, and keeps the keys

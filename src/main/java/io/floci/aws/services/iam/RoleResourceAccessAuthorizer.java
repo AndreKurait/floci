@@ -27,10 +27,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -174,20 +172,23 @@ public class RoleResourceAccessAuthorizer {
             return Optional.of("the generated IAM tables read no " + operation + " request");
         }
         for (RequestChecks.Check check : checks) {
-            List<Map<String, List<String>>> carried = RequestChecks.requestKeysOf(operation, check)
-                    .map(keysOf -> conditionContext.jsonRequestContexts(keysOf, request, check.resource(), region,
+            Optional<String> keysOf = RequestChecks.requestKeysOf(operation, check);
+            List<Map<String, List<String>>> carried = keysOf
+                    .map(action -> conditionContext.jsonRequestContexts(action, request, check.resource(), region,
                             accountId))
                     .orElse(List.of());
+            // A check carries the keys its request's members give, read once for the whole request. A key read from
+            // a field of each entry of a list AWS authorizes entry by entry (PutEvents' events:source, from
+            // Entries.*.Source) is an entry's own: each set the request gives keeps its value of it, which the
+            // check's, read over every entry, does not override. Every other key is the check's.
+            Set<String> ownKeys = carried.isEmpty() ? Set.of()
+                    : keysOf.map(IamConditionContextResolver::entryKeys).orElse(Set.of());
             // A check is decided at least once, with no keys of the request where it carries none.
             if (carried.isEmpty()) {
                 carried = List.of(Map.of());
             }
             Map<String, List<String>> partKeys = conditionContext.jsonPartConditions(check.action(), operation,
                     check.part(), region, accountId);
-            // A check carries the keys its request's members give, read once for the whole request. Where the
-            // request gives several sets, one for each entry AWS authorizes on its own, a key the sets differ
-            // in is an entry's own, and each set keeps its value of it.
-            Set<String> ownKeys = differingKeys(carried);
             for (Map<String, List<String>> each : carried) {
                 Map<String, List<String>> requestKeys = new LinkedHashMap<>(each);
                 if (partKeys != null) {
@@ -210,22 +211,6 @@ public class RoleResourceAccessAuthorizer {
             }
         }
         return Optional.empty();
-    }
-
-    /** The keys {@code sets} do not all give the same values of; none for fewer than two sets. */
-    private static Set<String> differingKeys(List<Map<String, List<String>>> sets) {
-        Set<String> differing = new LinkedHashSet<>();
-        for (Map<String, List<String>> set : sets.subList(Math.min(1, sets.size()), sets.size())) {
-            Map<String, List<String>> first = sets.getFirst();
-            Set<String> keys = new LinkedHashSet<>(first.keySet());
-            keys.addAll(set.keySet());
-            for (String key : keys) {
-                if (first.containsKey(key) != set.containsKey(key) || !Objects.equals(first.get(key), set.get(key))) {
-                    differing.add(key);
-                }
-            }
-        }
-        return differing;
     }
 
     /** Why one check of a request is refused, given the condition keys its resource gives it, or nothing. */

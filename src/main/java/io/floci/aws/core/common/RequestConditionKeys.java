@@ -3,8 +3,10 @@ package io.floci.aws.core.common;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -173,6 +175,26 @@ final class RequestConditionKeys {
     static String entryList(String action) {
         JsonNode list = TABLE.path("entryLists").path(action);
         return list.isString() ? JsonNodes.asText(list) : null;
+    }
+
+    /**
+     * The keys of {@code action} read from a field of each entry of its {@link #entryList} ({@code events:source},
+     * from {@code Entries.*.Source}), which a check of one entry holds that entry's value of alone; empty for an action
+     * of no such list.
+     */
+    static Set<String> entryKeys(String action) {
+        String list = entryList(action);
+        if (list == null) {
+            return Set.of();
+        }
+        String field = list + ".*.";
+        Set<String> keys = new LinkedHashSet<>();
+        for (String key : requestKeys(action)) {
+            if (members(action, key).stream().anyMatch(member -> member.startsWith(field))) {
+                keys.add(key);
+            }
+        }
+        return Collections.unmodifiableSet(keys);
     }
 
     /** The botocore shape of the request member at {@code member} of {@code action}; null when the table has none. */
