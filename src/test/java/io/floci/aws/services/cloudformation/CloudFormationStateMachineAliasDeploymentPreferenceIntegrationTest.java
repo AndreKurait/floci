@@ -1,0 +1,168 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Output;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.sfn.SfnClient;
+import software.amazon.awssdk.services.sfn.model.DescribeStateMachineAliasResponse;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * {@code DeploymentPreference} of {@code AWS::StepFunctions::StateMachineAlias}, which replaces
+ * {@code RoutingConfiguration} to shift traffic gradually. Floci points the alias at the preference's version with all
+ * traffic at once: exact for {@code ALL_AT_ONCE}, and the end state of {@code LINEAR} and {@code CANARY} without their
+ * increments or the alarm rollback, which these tests pin as the documented gap rather than leave implied.
+ */
+@QuarkusTest
+class CloudFormationStateMachineAliasDeploymentPreferenceIntegrationTest {
+    private static final String ACCOUNT = "867530900005";
+
+    private static String preference(String type, String version) {
+        String shifting = "ALL_AT_ONCE".equals(type) ? "" : ",\"Percentage\":30,\"Interval\":90";
+        return "{\"StateMachineVersionArn\":{\"Ref\":\"" + version + "\"},\"Type\":\"" + type + "\""
+                + shifting + ",\"Alarms\":[\"never-evaluated\"]}";
+    }
+
+    private static String template(String aliasProperties) {
+        return """
+                {
+                  "Resources":{
+                    "Role":{"Type":"AWS::IAM::Role","Properties":{
+                      "AssumeRolePolicyDocument":{"Version":"2012-10-17","Statement":[{
+                        "Effect":"Allow","Principal":{"Service":"states.amazonaws.com"},
+                        "Action":"sts:AssumeRole"}]}}},
+                    "Machine":{"Type":"AWS::StepFunctions::StateMachine","Properties":{
+                      "RoleArn":{"Fn::GetAtt":["Role","Arn"]},
+                      "Definition":{"StartAt":"Done","States":{"Done":{"Type":"Succeed"}}}}},
+                    "VersionA":{"Type":"AWS::StepFunctions::StateMachineVersion","Properties":{
+                      "StateMachineArn":{"Ref":"Machine"},"Description":"a"}},
+                    "VersionB":{"Type":"AWS::StepFunctions::StateMachineVersion","DependsOn":"VersionA","Properties":{
+                      "StateMachineArn":{"Ref":"Machine"},"StateMachineRevisionId":"INITIAL","Description":"b"}},
+                    "Alias":{"Type":"AWS::StepFunctions::StateMachineAlias","DependsOn":"VersionB","Properties":{
+                      "Name":"live",%s}}
+                  },
+                  "Outputs":{
+                    "VersionA":{"Value":{"Ref":"VersionA"}},
+                    "VersionB":{"Value":{"Ref":"VersionB"}},
+                    "Alias":{"Value":{"Ref":"Alias"}}
+                  }
+                }
+                """.formatted(aliasProperties);
+    }
+
+    private static Map<String, String> outputs(Stack stack) {
+        return stack.outputs().stream().collect(Collectors.toMap(Output::outputKey, Output::outputValue));
+    }
+
+    /** The reason the Alias resource failed, from the stack's events: the stack's own reason only says it failed. */
+    private static String aliasFailure(CloudFormationClient cfn, String stack) {
+        return cfn.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
+                .filter(event -> "Alias".equals(event.logicalResourceId())
+                        && "CREATE_FAILED".equals(event.resourceStatusAsString()))
+                .map(event -> event.resourceStatusReason()).findFirst().orElse("no failure event");
+    }
+
+    private static void assertRoutedTo(SfnClient sfn, String alias, String version) {
+        DescribeStateMachineAliasResponse described = sfn.describeStateMachineAlias(request ->
+                request.stateMachineAliasArn(alias));
+        assertEquals(1, described.routingConfiguration().size());
+        assertEquals(version, described.routingConfiguration().get(0).stateMachineVersionArn());
+        assertEquals(100, described.routingConfiguration().get(0).weight());
+    }
+
+    @Test
+    void anAliasCreatedWithAPreferencePointsAtItsVersionWithAllTraffic() {
+        String stack = "cfn-alias-pref-" + UUID.randomUUID();
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_WEST_2);
+             SfnClient sfn = AwsTestClients.create(SfnClient.builder(), ACCOUNT, Region.US_WEST_2)) {
+            try {
+                // A canary of 30 percent over 90 minutes, with an alarm that does not exist: nothing waits and nothing fails.
+                Stack created = CfnStackWaits.createStack(cfn, stack,
+                        template("\"DeploymentPreference\":" + preference("CANARY", "VersionA")), "CREATE_COMPLETE");
+                Map<String, String> out = outputs(created);
+                assertEquals("arn:aws:states", out.get("Alias").substring(0, 14));
+                assertRoutedTo(sfn, out.get("Alias"), out.get("VersionA"));
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
+    }
+
+    @Test
+    void anUpdateShiftsAllTrafficToThePreferencesVersionForEveryType() {
+        String stack = "cfn-alias-shift-" + UUID.randomUUID();
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_WEST_2);
+             SfnClient sfn = AwsTestClients.create(SfnClient.builder(), ACCOUNT, Region.US_WEST_2)) {
+            try {
+                Stack created = CfnStackWaits.createStack(cfn, stack,
+                        template("\"DeploymentPreference\":" + preference("ALL_AT_ONCE", "VersionA")), "CREATE_COMPLETE");
+                Map<String, String> out = outputs(created);
+                String alias = out.get("Alias");
+                assertRoutedTo(sfn, alias, out.get("VersionA"));
+
+                for (String type : new String[] {"ALL_AT_ONCE", "LINEAR", "CANARY"}) {
+                    String target = "ALL_AT_ONCE".equals(type) ? "VersionB" : "VersionA";
+                    Stack updated = CfnStackWaits.updateStack(cfn, stack,
+                            template("\"Description\":\"" + type + "\",\"DeploymentPreference\":"
+                                    + preference(type, target)), "UPDATE_COMPLETE");
+                    assertEquals(alias, outputs(updated).get("Alias"), "the alias is updated in place");
+                    assertRoutedTo(sfn, alias, out.get(target));
+                }
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
+    }
+
+    @Test
+    void aPreferenceTogetherWithARoutingConfigurationIsRefused() {
+        String stack = "cfn-alias-both-" + UUID.randomUUID();
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_WEST_2)) {
+            try {
+                CfnStackWaits.createStack(cfn, stack, template(
+                        "\"RoutingConfiguration\":[{\"StateMachineVersionArn\":{\"Ref\":\"VersionA\"},\"Weight\":100}],"
+                                + "\"DeploymentPreference\":" + preference("ALL_AT_ONCE", "VersionA")), "ROLLBACK_COMPLETE");
+                assertTrue(aliasFailure(cfn, stack).contains("mutually exclusive"), aliasFailure(cfn, stack));
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
+    }
+
+    @Test
+    void anIncompletePreferenceIsRefusedWithItsReason() {
+        Map<String, String> broken = new LinkedHashMap<>();
+        broken.put("{\"Type\":\"ALL_AT_ONCE\"}", "requires StateMachineVersionArn");
+        broken.put("{\"StateMachineVersionArn\":{\"Ref\":\"VersionA\"},\"Type\":\"WOBBLY\"}",
+                "Type must be LINEAR, ALL_AT_ONCE or CANARY");
+        broken.put("{\"StateMachineVersionArn\":{\"Ref\":\"VersionA\"},\"Type\":\"LINEAR\",\"Percentage\":20}",
+                "Interval must be an integer from 1 to 2100");
+        broken.put("{\"StateMachineVersionArn\":{\"Ref\":\"VersionA\"},\"Type\":\"CANARY\","
+                + "\"Percentage\":100,\"Interval\":5}", "Percentage must be an integer from 1 to 99");
+        for (Map.Entry<String, String> entry : broken.entrySet()) {
+            String stack = "cfn-alias-bad-" + UUID.randomUUID();
+            try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_WEST_2)) {
+                try {
+                    CfnStackWaits.createStack(cfn, stack, template("\"DeploymentPreference\":" + entry.getKey()),
+                            "ROLLBACK_COMPLETE");
+                    assertTrue(aliasFailure(cfn, stack).contains(entry.getValue()),
+                            entry.getKey() + " -> " + aliasFailure(cfn, stack));
+                } finally {
+                    CfnStackWaits.deleteStack(cfn, stack);
+                }
+            }
+        }
+    }
+}

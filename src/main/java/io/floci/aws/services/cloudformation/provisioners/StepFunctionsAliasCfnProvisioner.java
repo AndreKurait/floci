@@ -21,9 +21,11 @@ import java.util.Set;
  * Provisions {@code AWS::StepFunctions::StateMachineAlias}. {@code Ref} and {@code Fn::GetAtt Arn} are the
  * alias ARN. {@code Name} is create-only and generated from the logical ID when omitted; {@code Description}
  * and {@code RoutingConfiguration} update the alias in place, and a rolled-back update puts the prior
- * description and routing back. {@code DeploymentPreference} (gradual traffic shifting) is a real property of
- * the resource that Floci does not support: it is refused with a ValidationError rather than ignored, which
- * is why {@code RoutingConfiguration} is required here.
+ * description and routing back. {@code DeploymentPreference} (gradual traffic shifting) is accepted in place of
+ * {@code RoutingConfiguration}, with which it is mutually exclusive: the alias points at its
+ * {@code StateMachineVersionArn} with all traffic at once. That is exact for {@code ALL_AT_ONCE}; for {@code LINEAR}
+ * and {@code CANARY} it is the end state only, without the increments over {@code Interval} minutes, and
+ * {@code Alarms} are never evaluated. See {@link #deploymentPreferenceRouting}.
  */
 @ApplicationScoped
 public class StepFunctionsAliasCfnProvisioner implements CfnResourceProvisioner {
@@ -46,10 +48,6 @@ public class StepFunctionsAliasCfnProvisioner implements CfnResourceProvisioner 
 
     @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
-        if (props != null && props.hasNonNull("DeploymentPreference")) {
-            throw new AwsException("ValidationError",
-                    TYPE + " DeploymentPreference is not supported by Floci; use RoutingConfiguration", 400);
-        }
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         if (ctx.isUpdate()) {
@@ -99,9 +97,20 @@ public class StepFunctionsAliasCfnProvisioner implements CfnResourceProvisioner 
     }
 
     private static List<RoutingConfiguration> routing(JsonNode props, ProvisionContext ctx) {
+        boolean hasPreference = props != null && props.hasNonNull("DeploymentPreference");
+        boolean hasRouting = props != null && props.hasNonNull("RoutingConfiguration");
+        if (hasPreference && hasRouting) {
+            // "RoutingConfiguration and DeploymentPreference are mutually exclusive properties."
+            throw new AwsException("ValidationError",
+                    TYPE + " RoutingConfiguration and DeploymentPreference are mutually exclusive", 400);
+        }
+        if (hasPreference) {
+            return deploymentPreferenceRouting(props.get("DeploymentPreference"), ctx);
+        }
         JsonNode raw = props == null ? null : ctx.engine().resolveNode(props.get("RoutingConfiguration"));
         if (raw == null || !raw.isArray() || raw.isEmpty()) {
-            throw new AwsException("ValidationError", TYPE + " requires RoutingConfiguration", 400);
+            throw new AwsException("ValidationError",
+                    TYPE + " requires RoutingConfiguration or DeploymentPreference", 400);
         }
         List<RoutingConfiguration> routes = new ArrayList<>();
         for (JsonNode route : raw) {
@@ -115,6 +124,52 @@ public class StepFunctionsAliasCfnProvisioner implements CfnResourceProvisioner 
             }
         }
         return routes;
+    }
+
+    /**
+     * The routing a {@code DeploymentPreference} ends in: all traffic to its {@code StateMachineVersionArn}, "the final
+     * version to which the alias points to when the traffic shifting is complete". Floci does not shift gradually, so
+     * the alias points there at once, which is exactly what {@code ALL_AT_ONCE} does and is the end state of
+     * {@code LINEAR} and {@code CANARY} without the intermediate weights, which a stack waiting out
+     * {@code Interval} minutes would show on AWS. On a create, where no version is current, the alias points at the
+     * named version with all traffic. {@code Alarms} are accepted and never evaluated, so a deployment is never rolled
+     * back; the documentation counts a nonexistent alarm as {@code OK} too. Both gaps are tested.
+     */
+    private static List<RoutingConfiguration> deploymentPreferenceRouting(JsonNode preference, ProvisionContext ctx) {
+        JsonNode resolved = ctx.engine().resolveNode(preference);
+        String version = text(resolved, "StateMachineVersionArn");
+        String type = text(resolved, "Type");
+        if (version == null || version.isBlank()) {
+            throw new AwsException("ValidationError", TYPE + " DeploymentPreference requires StateMachineVersionArn", 400);
+        }
+        if (!Set.of("LINEAR", "ALL_AT_ONCE", "CANARY").contains(type)) {
+            throw new AwsException("ValidationError",
+                    TYPE + " DeploymentPreference Type must be LINEAR, ALL_AT_ONCE or CANARY", 400);
+        }
+        if (!"ALL_AT_ONCE".equals(type)) {
+            requireInRange(resolved, "Percentage", 1, 99);
+            requireInRange(resolved, "Interval", 1, 2100);
+        }
+        return List.of(new RoutingConfiguration(version, 100));
+    }
+
+    private static String text(JsonNode node, String member) {
+        JsonNode value = node == null ? null : node.get(member);
+        return value == null || value.isNull() ? null : value.asString();
+    }
+
+    private static void requireInRange(JsonNode node, String member, int min, int max) {
+        JsonNode value = node == null ? null : node.get(member);
+        int number;
+        try {
+            number = value == null || value.isNull() ? Integer.MIN_VALUE : Integer.parseInt(value.asString().trim());
+        } catch (NumberFormatException invalid) {
+            number = Integer.MIN_VALUE;
+        }
+        if (number < min || number > max) {
+            throw new AwsException("ValidationError", TYPE + " DeploymentPreference " + member
+                    + " must be an integer from " + min + " to " + max, 400);
+        }
     }
 
     @Override
