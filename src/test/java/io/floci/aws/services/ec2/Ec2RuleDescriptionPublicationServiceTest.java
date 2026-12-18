@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.Ipv6Range;
@@ -153,6 +154,9 @@ class Ec2RuleDescriptionPublicationServiceTest {
     @ValueSource(booleans = {false, true})
     void groupReferenceUpdateAndRemovalUseTheRecordedOwner(boolean egress) {
         Fixture fixture = new Fixture(egress, directory);
+        // AWS looks a group up in the account it names, so each foreign owner has to hold the group it is named for.
+        fixture.seedGroupOf("111122223333");
+        fixture.seedGroupOf("444455556666");
         UserIdGroupPair retained = new UserIdGroupPair();
         retained.setGroupId(fixture.retainedGroup);
         retained.setUserId("111122223333");
@@ -200,6 +204,7 @@ class Ec2RuleDescriptionPublicationServiceTest {
         private final String group;
         private final String retainedGroup;
         private final SecurityGroupRule rule;
+        private final AccountAwareStorageBackend<SecurityGroup> groupStore;
 
         private Fixture(boolean egress, Path directory) {
             groups = new PersistentStorage<>(directory.resolve("groups.json"), new TypeReference<>() {});
@@ -207,6 +212,8 @@ class Ec2RuleDescriptionPublicationServiceTest {
                     .withStore("ec2-security-group-rules.json", rules)
                     .withStore("ec2-security-groups.json", groups);
             service = Ec2ServiceFixtures.mockModeService(stores);
+            groupStore = stores.create("ec2", "ec2-security-groups.json",
+                    new TypeReference<Map<String, SecurityGroup>>() {});
             String vpc = service.createVpc(REGION, "10.66.0.0/16", false).getVpcId();
             group = service.createSecurityGroup(REGION, "owned", "owned", vpc).getGroupId();
             retainedGroup = service.createSecurityGroup(REGION, "retained", "retained", vpc).getGroupId();
@@ -236,6 +243,17 @@ class Ec2RuleDescriptionPublicationServiceTest {
             permission.setPrefixListIds(List.of(new PrefixListId(prefixList, "before")));
             permission.setUserIdGroupPairs(List.of(pair));
             return permission;
+        }
+
+        /** The retained group as another account holds it, which is where a reference naming that owner is looked up. */
+        private void seedGroupOf(String account) {
+            SecurityGroup foreign = new SecurityGroup();
+            foreign.setGroupId(retainedGroup);
+            foreign.setGroupName("retained-" + account);
+            foreign.setDescription("retained");
+            foreign.setOwnerId(account);
+            foreign.setRegion(REGION);
+            groupStore.putForAccount(account, REGION + "::" + retainedGroup, foreign);
         }
 
         private SecurityGroup groupValue() {
