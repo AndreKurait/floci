@@ -483,7 +483,7 @@ environment variables rather than the address, so they work unchanged either way
 | `/v3/{id}`, `/v3/{id}/task`, `/v3/{id}/taskWithTags`, `/v3/{id}/stats`, `/v3/{id}/task/stats` | The same documents in version 3's shape |
 
 A version 3 document is the version 4 one without the members version 4 added: `LaunchType`,
-`ServiceName`, `VPCID` and `EphemeralStorageMetrics` on the task; `ContainerARN`, `LogDriver`,
+`ServiceName`, `VPCID`, `ClockDrift` and `EphemeralStorageMetrics` on the task; `ContainerARN`, `LogDriver`,
 `LogOptions` and `Snapshotter` on a container; everything in a network but `NetworkMode` and its
 addresses; and the stats' `network_rate_stats`. Clients that still read version 3, such as the
 aws-for-fluent-bit `cloudwatch` output, take `Cluster` and `TaskARN` from `/task`.

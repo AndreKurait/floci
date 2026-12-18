@@ -19,8 +19,9 @@ import java.util.function.UnaryOperator;
  *
  * <p>Version 4 extends version 3 with members of its own, so each document here is the version 4
  * document of {@link EcsTaskMetadataController} cut down to the members AWS documents for version 3:
- * no {@code LaunchType}, {@code ServiceName}, {@code VPCID} or {@code EphemeralStorageMetrics} on the
- * task, no {@code ContainerARN}, log configuration or {@code Snapshotter} on a container, only
+ * no {@code LaunchType}, {@code ServiceName}, {@code VPCID}, {@code ClockDrift} or
+ * {@code EphemeralStorageMetrics} on the task (a Fargate task's version 3 document has no clock drift;
+ * its version 4 one does), no {@code ContainerARN}, log configuration or {@code Snapshotter} on a container, only
  * {@code NetworkMode} and the addresses in a network, and no {@code network_rate_stats} in the stats,
  * which the version 4 agent computes. Clients that still read version 3, such as the
  * aws-for-fluent-bit {@code cloudwatch} output, take the cluster and task ARN from {@code /task}.
@@ -31,7 +32,7 @@ public class EcsTaskMetadataV3Controller {
 
     static final List<String> TASK_MEMBERS = List.of("Cluster", "TaskARN", "Family", "Revision", "DesiredStatus",
             "KnownStatus", "Limits", "PullStartedAt", "PullStoppedAt", "ExecutionStoppedAt", "AvailabilityZone",
-            "Containers", "ClockDrift", "TaskTags", "ContainerInstanceTags", "Errors");
+            "Containers", "TaskTags", "ContainerInstanceTags", "Errors");
     static final List<String> CONTAINER_MEMBERS = List.of("DockerId", "Name", "DockerName", "Image", "ImageID",
             "Ports", "Labels", "DesiredStatus", "KnownStatus", "ExitCode", "Limits", "CreatedAt", "StartedAt",
             "FinishedAt", "Type", "Health", "Networks");
