@@ -48,6 +48,43 @@ class S3MissingObjectListBucketIamEnforcementIntegrationTest {
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     @Test
+    void aSignatureConditionedListGrantAppliesToMissingObjects() throws Exception {
+        String bucket = EnforcementFixtures.createBucketWithDeleteMarker(cleanup, endpoint.getPort(), ROOT);
+        S3RequestSigner caller = user(READS.formatted(bucket) + """
+                ,{"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::%s",
+                  "Condition":{"StringEquals":{"s3:signatureversion":"AWS4-HMAC-SHA256"}}}
+                """.formatted(bucket));
+
+        given().filter(caller).when().get("/" + bucket + "?list-type=2").then().statusCode(200);
+        for (String key : new String[] {"missing.txt", "deleted.txt"}) {
+            given().filter(caller).when().get("/" + bucket + "/" + key)
+                    .then().statusCode(404).body("Error.Code", equalTo("NoSuchKey"));
+        }
+        String query = caller.presignedQuery("GET", URI.create(endpoint + bucket + "/missing.txt"), 300);
+        given().urlEncodingEnabled(false).when().get("/" + bucket + "/missing.txt?" + query)
+                .then().statusCode(404).body("Error.Code", equalTo("NoSuchKey"));
+    }
+
+    @Test
+    void aSignatureConditionedListDenyAppliesToMissingObjects() throws Exception {
+        String bucket = EnforcementFixtures.createBucketWithDeleteMarker(cleanup, endpoint.getPort(), ROOT);
+        S3RequestSigner caller = user(READS.formatted(bucket) + "," + LIST.formatted(bucket) + """
+                ,{"Effect":"Deny","Action":"s3:ListBucket","Resource":"arn:aws:s3:::%s",
+                  "Condition":{"StringEquals":{"s3:signatureversion":"AWS4-HMAC-SHA256"}}}
+                """.formatted(bucket));
+
+        given().filter(caller).when().get("/" + bucket + "?list-type=2")
+                .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+        for (String key : new String[] {"missing.txt", "deleted.txt"}) {
+            given().filter(caller).when().get("/" + bucket + "/" + key)
+                    .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+        }
+        String query = caller.presignedQuery("GET", URI.create(endpoint + bucket + "/missing.txt"), 300);
+        given().urlEncodingEnabled(false).when().get("/" + bucket + "/missing.txt?" + query)
+                .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+    }
+
+    @Test
     void aCallerWhoCannotListTheBucketIsDeniedAMissingKeyAndADeleteMarker() throws Exception {
         String bucket = EnforcementFixtures.createBucketWithDeleteMarker(cleanup, endpoint.getPort(), ROOT);
         S3RequestSigner caller = user(bucket, false);
