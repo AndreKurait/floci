@@ -192,6 +192,7 @@ floci:
       default-timeout-seconds: 3
       runtime-api-base-port: 12000            # Port range for Lambda Runtime API
       runtime-api-max-port: 12499             # One port per running container = concurrency ceiling
+      # runtime-api-bind-host: 127.0.0.1      # unset: loopback + docker0; every address only with a wildcard API
       code-path: ./data/lambda-code           # Where ZIP archives are stored
       zip-max-entries: 100000                  # Maximum ZIP entries extracted per deployment package
       poll-interval-ms: 1000
@@ -226,6 +227,8 @@ floci:
                                            # route its UUID keys can be configured before any token
                                            # exists. Unset mints one, as AWS does for a new account.
                                            # Env: FLOCI_SERVICES_IAM_OUTBOUND_FEDERATION_ISSUER_ID
+
+      # bootstrap-principals-file: /run/secrets/floci-bootstrap.json  # explicit owner-only account administrators
 
     networkfirewall:
       enabled: true
@@ -306,6 +309,8 @@ floci:
     acm:
       enabled: true
       validation-wait-seconds: 0              # Seconds before transitioning PENDING_VALIDATION → ISSUED
+      expiry-sweep-enabled: false             # Opt in to managed renewal of private certificates and expiry events
+      expiry-sweep-seconds: 3600              # Seconds between expiry sweeps
 
     ses:
       enabled: true
@@ -343,6 +348,7 @@ floci:
         enabled: false                        # vend real task IAM role credentials to task containers
         ttl-seconds: 21600                    # six hours, matching AWS
         port: 51679                           # Floci-side port; containers always use 169.254.170.2:80
+        # host: 127.0.0.1                     # unset: loopback + docker0; every address only in a container with a wildcard API
 
     appsync:
       enabled: true

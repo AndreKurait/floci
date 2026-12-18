@@ -8,11 +8,13 @@ Built-in helper Dockerfiles may declare additional source files in a sibling
 `<Dockerfile>.files` manifest, with one filename per line. The local builder includes
 those files from the Dockerfile's classpath directory in its Docker build context.
 Blank lines are ignored; duplicate, missing, and non-basename filenames fail the build.
-Set executable permissions in the Dockerfile when needed.
+The publishing workflow stages the same declared files in an empty directory, so an
+undeclared `COPY` input fails in both build paths. Files use mode `0644`; set executable
+permissions in the Dockerfile when needed.
 
 The helper cache label covers the Dockerfile and every declared file, so changing
-source invalidates the cached image even when the Dockerfile is unchanged. For multiple files,
-the local builder hashes the concatenated
+source invalidates the cached image even when the Dockerfile is unchanged. Local
+and published builds use the same digest: for multiple files, hash the concatenated
 `filename`, NUL, content SHA-256, and newline records in filename order. Dockerfile-only
 helpers keep their existing Dockerfile SHA-256 label. Custom image references remain
 the caller's responsibility and do not trigger a local build.
@@ -78,12 +80,26 @@ The entrypoint needs to start as root to read the socket's group and to honour t
 !!! warning "The mounted socket is root on the host"
     Whoever controls a Docker daemon can start a container with the host's `/` mounted in it. Access to the socket of a rootful daemon is therefore access to the host as root, and Docker's own guidance is that [only trusted users should control the daemon](https://docs.docker.com/engine/security/#docker-daemon-attack-surface).
 
-    Floci drives that daemon for whoever calls its API, and it accepts any credentials. That includes code running in the containers it starts: a Lambda function or an ECS task reaches Floci over the Docker network, whichever host address port 4566 is published on. Some services also start privileged containers, among them EKS in real mode, [EC2 instances](../services/ec2.md#instance-execution-model) once `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` is set and security-group enforcement is off, CodeBuild builds with `privilegedMode` once `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS` is set, and ECS tasks once `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS` is set.
+    In its default configuration, Floci drives that daemon for whoever calls its API, and it accepts any credentials. That includes code running in the containers it starts: a Lambda function or an ECS task reaches Floci over the Docker network, whichever host address port 4566 is published on. Some services also start privileged containers, among them EKS in real mode, [EC2 instances](../services/ec2.md#instance-execution-model) once `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` is set and security-group enforcement is off, CodeBuild builds with `privilegedMode` once `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS` is set, and ECS tasks once `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS` is set.
 
     To limit who gets that access:
 
     - Publish Floci's port on loopback only, as [Network Exposure](environment-variables.md#network-exposure) describes. The ports Floci publishes for the containers it starts then stay on loopback too: see [Published Port Address](#published-port-address).
     - Run only code you would run as root on that machine, or mount the socket of a daemon that is not root: see [Running on Rootless Docker](#running-on-rootless-docker).
+
+## DNS on Internal Bridges
+
+A managed container on an internal Docker bridge keeps Docker peer DNS first,
+followed by its explicitly configured DNS servers. The resolver file is mounted
+read-only before the native entrypoint starts, so non-root users, read-only root
+filesystems and container restarts do not need a startup wrapper.
+
+Containers with an explicit resolver mount, inherited volumes, a special network
+mode, or a security-group namespace helper keep their existing resolver.
+Unused resolver volumes are reclaimed during ordered teardown; Docker references
+and an in-flight container creation prevent early removal. Failed resolver
+preparation stops workload creation, and a cleanup failure preserves the original
+preparation error.
 
 ## Connection Pool
 
@@ -428,7 +444,7 @@ Startup cleanup acts on an object only when every owner key it carries, new or l
 
 Containers spawned by Floci (Lambda, RDS, ElastiCache, OpenSearch, MSK, ECS) need to be on the same Docker network to communicate with each other and with Floci itself.
 
-When Floci itself runs inside Docker and no network is configured, it automatically detects the current container's Docker network and uses it for spawned containers. You only need to set this manually when you want to force a specific network.
+When Floci itself runs inside Docker and no shared network is configured, it prefers the network selected when its container was created. Attaching managed VPC networks later does not move service endpoints or embedded DNS after a restart. Set the shared network explicitly when service containers should use a different attachment.
 
 Set the shared network at the top level:
 
@@ -441,6 +457,10 @@ floci:
 Environment variable: `FLOCI_DOCKER_NETWORK`
 
 Individual services can override the network with their own `docker-network` setting (e.g. `floci.services.lambda.docker-network`).
+
+Spawned containers join the declared network at creation, including when they publish host
+ports. Floci does not add Docker's default bridge as a side effect of publishing ports.
+Services such as EC2 may explicitly attach additional networks, including their VPC network.
 
 A network mode of `host`, `none` or `container:<id>` places the spawned containers in that network namespace instead of on a Docker network. Docker publishes no host ports there, so a container on the host network serves its own port directly on the host (an OpenSearch domain listens on `9200` rather than on a port from its configured range), and Floci reaches it via `localhost`. A container placed in another container's namespace (`container:<id>`) is reached through that container's address instead: its IP on the Docker network, or `localhost` when it is itself on the host network.
 
