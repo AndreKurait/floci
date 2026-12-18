@@ -1183,6 +1183,7 @@ VPC peers reach the task at the private address reported by `DescribeTasks`.
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED` | `false` | Vend real task IAM role credentials to task containers |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS` | `21600` | Lifetime of the vended credentials |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PORT` | `51679` | Floci-side port serving the credentials endpoint |
+| `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST` | (unset) | The one address that port listens on; unset, only where the proxies forward (see below) |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PROXY_IMAGE` | `floci/network-helper:local` | Image for the per-network credentials proxy |
 | `FLOCI_SERVICES_ECS_EXTRA_HOSTS` | *(unset)* | Comma-separated `hostname:ip` entries added to every task container's `/etc/hosts` (the ip may be `host-gateway`); see [Hosts entries](#hosts-entries) |
 
@@ -1254,6 +1255,16 @@ so Floci runs a small proxy container that holds that address on the task's netw
 `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PORT`. Each task container is also given its own address
 in `169.254.0.0/16`, without which it would have no route to the endpoint at all. Docker only
 allows both of those on a user-defined network.
+
+That port serves credentials and task metadata to anyone who has a task's path, with no other
+authentication, so it listens only where the proxies connect. In a container, it listens on every
+address of the container, whose port Floci publishes nowhere: the proxies reach Floci at its address
+on their network. Natively, it never listens on every address of the host, only on `127.0.0.1`,
+where Docker Desktop delivers `host.docker.internal`, on the `docker0` bridge address, where
+`host.docker.internal` points on Linux, and on `FLOCI_DOCKER_HOST_OVERRIDE` when that is an address
+of this host (outside loopback, with `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE`).
+`FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST` names the one address instead, for a Docker daemon
+whose `host-gateway-ip` is not the `docker0` address; outside loopback it needs the same consent.
 
 A task under security-group enforcement gets its credentials the same way. Its containers share the
 helper's protected namespace, so the helper takes the one link-local address for the whole task, and

@@ -51,12 +51,21 @@ public class NetworkExposureGuard {
         requireConsent(publicHost(mpConfig), config.security());
         requirePublishConsent(config.docker().publishedPortBindAddress().orElse(null), config.security());
         requireImdsConsent(configuredImdsHost(config), config.security());
+        requireTaskCredentialsConsent(configuredTaskCredentialsHost(config), config.security());
     }
 
     private static String configuredImdsHost(EmulatorConfig config) {
         EmulatorConfig.ServicesConfig services = config.services();
         EmulatorConfig.Ec2ServiceConfig ec2 = services == null ? null : services.ec2();
         Optional<String> host = ec2 == null ? null : ec2.imdsHost();
+        return host == null ? null : host.orElse(null);
+    }
+
+    private static String configuredTaskCredentialsHost(EmulatorConfig config) {
+        EmulatorConfig.ServicesConfig services = config.services();
+        EmulatorConfig.EcsServiceConfig ecs = services == null ? null : services.ecs();
+        EmulatorConfig.EcsTaskRoleCredentialsConfig credentials = ecs == null ? null : ecs.taskRoleCredentials();
+        Optional<String> host = credentials == null ? null : credentials.host();
         return host == null ? null : host.orElse(null);
     }
 
@@ -138,6 +147,31 @@ public class NetworkExposureGuard {
                 + ": it is not a loopback address, so anyone who can reach it can read the instance credentials it"
                 + " serves. Unset floci.services.ec2.imds-host (FLOCI_SERVICES_EC2_IMDS_HOST) to follow Floci's"
                 + " own listener, set it to 127.0.0.1, or set floci.security.allow-unsafe-network-exposure"
+                + " (FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE) to true to allow it.");
+    }
+
+    /**
+     * Refuses a configured {@code floci.services.ecs.task-role-credentials.host} that is malformed, or outside loopback
+     * without consent: the credentials server has no authentication of its own, so anyone who can reach it and learns
+     * a task's path can read that task's role credentials and metadata. Null, the key unset, needs nothing: the server
+     * then listens only where the task networks' proxies forward to.
+     */
+    public static void requireTaskCredentialsConsent(String configured, EmulatorConfig.SecurityConfig security) {
+        if (configured == null) {
+            return;
+        }
+        if (!isValidHost(configured)) {
+            throw new IllegalStateException("Refusing to serve ECS task-role credentials on malformed host: "
+                    + configured);
+        }
+        if (isLoopback(configured) || security.allowUnsafeNetworkExposure()) {
+            return;
+        }
+        throw new IllegalStateException("Refusing to serve ECS task-role credentials on " + configured.strip()
+                + ": it is not a loopback address, so anyone who can reach it can read the task-role credentials"
+                + " and task metadata it serves. Unset floci.services.ecs.task-role-credentials.host"
+                + " (FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST) to listen only where the task networks' proxies"
+                + " forward, set it to 127.0.0.1, or set floci.security.allow-unsafe-network-exposure"
                 + " (FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE) to true to allow it.");
     }
 

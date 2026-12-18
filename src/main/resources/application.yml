@@ -1182,6 +1182,9 @@ floci:
         enabled: false
         ttl-seconds: 21600
         port: 51679
+        # host: unset listens only where the per-network proxies forward: every address in a container,
+        # natively 127.0.0.1, the docker0 bridge and an own-address Docker host override, never 0.0.0.0.
+        # Outside loopback needs floci.security.allow-unsafe-network-exposure.
         proxy-image: floci/network-helper:local
     appconfig:
       enabled: true

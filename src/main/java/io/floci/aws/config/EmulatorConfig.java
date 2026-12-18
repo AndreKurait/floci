@@ -3815,6 +3815,19 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int port();
 
         /**
+         * The one address the credentials server listens on. Unset, it listens only where the
+         * per-network proxies forward to: on every address inside a container, whose port Floci
+         * publishes nowhere, since the proxies reach Floci at its address on each Docker network
+         * it is on; and natively on loopback, the {@code docker0} bridge address that
+         * {@code host.docker.internal} points at, and the Docker host override when that is an
+         * address of this host, never on every address. The server has no authentication of
+         * its own, so an address outside loopback needs
+         * {@code floci.security.allow-unsafe-network-exposure}.
+         * Env var: FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST
+         */
+        Optional<String> host();
+
+        /**
          * Image for the per-network credentials proxy, reusing the same minimal helper image as
          * security-group enforcement: it already carries {@code socat}, and one more single-purpose
          * use of an image Floci already builds and pulls is simpler than shipping a second one.
