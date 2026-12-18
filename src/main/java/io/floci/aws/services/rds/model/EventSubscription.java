@@ -21,7 +21,7 @@ public class EventSubscription {
     private List<String> eventCategoriesList = new ArrayList<>();
     private boolean enabled;
     private String eventSubscriptionArn;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public String getCustomerAwsId() { return customerAwsId; }
     public void setCustomerAwsId(String customerAwsId) { this.customerAwsId = customerAwsId; }

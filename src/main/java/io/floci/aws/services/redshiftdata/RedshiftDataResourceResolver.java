@@ -8,11 +8,13 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.redshift.RedshiftCredentialBroker;
 import io.floci.aws.services.redshift.RedshiftIamDbUserResolver;
+import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.proxy.CopyStatementParser;
 import io.floci.aws.services.redshift.spectrum.SpectrumSession;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessResourceType;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
@@ -73,7 +75,7 @@ class RedshiftDataResourceResolver {
 
     /** The ARN of the serverless workgroup a request names by its name or ARN, as {@link #resolve} reads it. */
     Optional<String> find(String type, List<String> names, String region) {
-        if (!"workgroup".equals(type) || names.size() != 1) {
+        if (!RedshiftServerlessResourceType.WORKGROUP.stem().equals(type) || names.size() != 1) {
             return Optional.empty();
         }
         return serverlessService.findWorkgroupByNameOrArn(names.getFirst(), region).map(Workgroup::getWorkgroupArn);
@@ -293,7 +295,7 @@ class RedshiftDataResourceResolver {
 
     private String clusterArn(String clusterId, String region) {
         String r = (region == null || region.isBlank()) ? regionResolver.getDefaultRegion() : region;
-        return AwsArnUtils.Arn.of("redshift", r, regionResolver.getAccountId(), "cluster:" + clusterId).toString();
+        return AwsArnUtils.Arn.of("redshift", r, regionResolver.getAccountId(), RedshiftResourceType.CLUSTER.prefix() + clusterId).toString();
     }
 
     private static AwsException validation(String message) {

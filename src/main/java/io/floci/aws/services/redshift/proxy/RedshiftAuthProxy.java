@@ -18,6 +18,7 @@ import org.postgresql.ds.PGSimpleDataSource;
 
 import java.io.IOException;
 import java.net.BindException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -39,6 +40,11 @@ import java.util.function.BooleanSupplier;
 public class RedshiftAuthProxy {
 
     private static final Logger LOG = Logger.getLogger(RedshiftAuthProxy.class);
+
+    /** How many times {@link #start} tries to bind the listener before it gives up. */
+    static final int BIND_ATTEMPTS = 40;
+    /** The pause after a bind attempt that found the port still in use. */
+    static final long BIND_RETRY_PAUSE_MILLIS = 25;
 
     private final String clusterKey;
     private final String backendHost;
@@ -171,7 +177,12 @@ public class RedshiftAuthProxy {
     }
 
     public void start(int proxyPort) throws IOException {
-        serverSocket = bindListener(proxyPort);
+        start(proxyPort, null);
+    }
+
+    /** Starts the proxy on the given address; null preserves the all-interface default. */
+    public void start(int proxyPort, InetAddress bindAddress) throws IOException {
+        serverSocket = bindListener(proxyPort, bindAddress);
         running = true;
         Thread.ofVirtual().name("redshift-proxy-accept-" + clusterKey).start(this::acceptLoop);
         LOG.infov("Redshift proxy started for cluster {0} on port {1} -> {2}:{3}",
@@ -186,16 +197,17 @@ public class RedshiftAuthProxy {
      * while the previous accept loop is still tearing down. ~1s of retry absorbs that
      * window; any other {@link IOException} propagates immediately.
      */
-    private ServerSocket bindListener(int proxyPort) throws IOException {
+    private ServerSocket bindListener(int proxyPort, InetAddress bindAddress) throws IOException {
         BindException lastFailure = null;
-        for (int attempt = 0; attempt < 40; attempt++) {
+        for (int attempt = 0; attempt < BIND_ATTEMPTS; attempt++) {
             try {
-                return listenSocket(proxyPort, ListenBacklog.ACCEPT);
+                return bindAddress == null ? listenSocket(proxyPort, ListenBacklog.ACCEPT)
+                        : listenSocket(proxyPort, ListenBacklog.ACCEPT, bindAddress);
             } catch (BindException e) {
                 lastFailure = e;
             }
             try {
-                Thread.sleep(25);
+                pauseBeforeBindRetry(BIND_RETRY_PAUSE_MILLIS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IOException("Interrupted while binding Redshift proxy port " + proxyPort, e);
@@ -210,6 +222,18 @@ public class RedshiftAuthProxy {
      */
     ServerSocket listenSocket(int proxyPort, int backlog) throws IOException {
         return ListenBacklog.acceptSocket(proxyPort, backlog);
+    }
+
+    ServerSocket listenSocket(int proxyPort, int backlog, InetAddress bindAddress) throws IOException {
+        return ListenBacklog.acceptSocket(proxyPort, backlog, bindAddress);
+    }
+
+    /**
+     * Waits between two bind attempts. A seam so a test can hold the retry window on a
+     * controlled timeline instead of sitting it out.
+     */
+    void pauseBeforeBindRetry(long millis) throws InterruptedException {
+        Thread.sleep(millis);
     }
 
     private static void closeQuietly(ServerSocket s) {
