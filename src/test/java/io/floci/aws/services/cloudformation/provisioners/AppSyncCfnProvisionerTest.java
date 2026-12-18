@@ -309,6 +309,21 @@ class AppSyncCfnProvisionerTest {
     }
 
     @Test
+    void schemaStillProcessingAfterTwoMinutesFailsTheResource() {
+        schemaSucceedsAt(null);
+        StackResource r = resource("AWS::AppSync::GraphQLSchema", "GraphQlSchema");
+        ObjectNode props = mapper.createObjectNode().put("ApiId", API_ID).put("Definition", "type Query { ping: String }");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+
+        assertEquals("Schema creation for API " + API_ID + " did not complete within 120s (status PROCESSING).",
+                e.getMessage());
+        assertEquals(TestTime.DEFAULT_START.plusSeconds(120), time.now());
+        verify(appSync, Mockito.times(4801)).getSchemaCreationStatus(API_ID);
+        assertNull(r.getPhysicalId());
+    }
+
+    @Test
     void schemaThatCompilesAtTheTwoMinuteDeadlineStillCompletes() {
         schemaSucceedsAt(TestTime.DEFAULT_START.plusSeconds(120));
         StackResource r = resource("AWS::AppSync::GraphQLSchema", "GraphQlSchema");
@@ -321,13 +336,14 @@ class AppSyncCfnProvisionerTest {
     }
 
     @Test
-    void schemaStillProcessingAtTheDeadlineFailsTheResource() {
+    void schemaThatCompilesJustAfterTheDeadlineIsNotWaitedFor() {
         schemaSucceedsAt(TestTime.DEFAULT_START.plusSeconds(120).plusNanos(1));
         StackResource r = resource("AWS::AppSync::GraphQLSchema", "GraphQlSchema");
         ObjectNode props = mapper.createObjectNode().put("ApiId", API_ID).put("Definition", "type Query { ping: String }");
 
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
 
+        assertTrue(e.getMessage().contains("did not complete within 120s"), e.getMessage());
         assertEquals("ValidationError", e.getErrorCode());
         assertEquals("Schema creation for API " + API_ID + " did not complete within 120s (status PROCESSING).",
                 e.getMessage());
@@ -335,10 +351,11 @@ class AppSyncCfnProvisionerTest {
         assertEquals(TestTime.DEFAULT_START.plusSeconds(120), time.now());
     }
 
+    /** The schema reads as PROCESSING until the timeline reaches {@code instant}; never, when null. */
     private void schemaSucceedsAt(Instant instant) {
         when(appSync.getSchemaCreationStatus(API_ID)).thenAnswer(call -> {
             SchemaCreationStatus status = new SchemaCreationStatus();
-            status.setStatus(time.now().isBefore(instant)
+            status.setStatus(instant == null || time.now().isBefore(instant)
                     ? SchemaCreationStatusType.PROCESSING : SchemaCreationStatusType.SUCCESS);
             return status;
         });
@@ -1313,10 +1330,8 @@ class AppSyncCfnProvisionerTest {
 
     @Test
     void aRollbackThatTheServiceRefusesLeavesTheApiKeyAsTheUpdateLeftItAndKeepsTheSnapshot() throws Exception {
-        Instant start = Instant.parse("2026-01-01T00:00:00Z");
-        AppSyncServiceFixture.MutableClock clock = new AppSyncServiceFixture.MutableClock(start);
-        // CloudFormation provisions in its stack's Region, eu-west-1 here, and the service answers for it.
-        AppSyncService real = AppSyncServiceFixture.create(clock, "eu-west-1");
+        Instant start = time.now();
+        AppSyncService real = AppSyncServiceFixture.create(time.clock(), "eu-west-1");
         AppSyncCfnProvisioner onRealService = new AppSyncCfnProvisioner(real);
         GraphqlApi created = real.createGraphqlApi(Map.of("name", "keys", "authenticationType", "API_KEY"), "eu-west-1");
         long soonExpiry = start.getEpochSecond() + Duration.ofHours(25).getSeconds();
@@ -1330,7 +1345,7 @@ class AppSyncCfnProvisionerTest {
                 updateCtx(key.getId(), "{\"ApiId\":\"" + created.getApiId() + "\",\"Description\":\"before\","
                         + "\"Expires\":" + soonExpiry + "}"));
         // Three hours on, the prior expiry is under a day away, which the service no longer accepts.
-        clock.set(start.plus(Duration.ofHours(3)));
+        time.advance(Duration.ofHours(3));
 
         AwsException refused = assertThrows(AwsException.class, () -> onRealService.rollbackUpdate(r));
 
