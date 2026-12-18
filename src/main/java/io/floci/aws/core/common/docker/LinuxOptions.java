@@ -31,6 +31,8 @@ import java.util.Map;
  * @param noNewPrivileges prevent exec from granting additional privileges
  * @param ulimits resource limits that replace the daemon's default for the resource each names,
  *        {@code -1} meaning unlimited
+ * @param endpointSysctls settings for the interface Docker gives the container on its network, written as Docker's
+ *        {@code com.docker.network.endpoint.sysctls} names them, with {@code IFNAME} for the interface
  */
 public record LinuxOptions(
         List<String> capAdd,
@@ -47,7 +49,8 @@ public record LinuxOptions(
         String stopSignal,
         Long pidsLimit,
         boolean noNewPrivileges,
-        List<Ulimit> ulimits
+        List<Ulimit> ulimits,
+        Map<String, String> endpointSysctls
 ) {
     public LinuxOptions {
         storageOpts = storageOpts == null ? Map.of() : Map.copyOf(storageOpts);
@@ -64,6 +67,21 @@ public record LinuxOptions(
                 throw new IllegalArgumentException("Expected a network-namespace sysctl and value");
             }
         });
+        endpointSysctls = endpointSysctls == null ? Map.of() : Map.copyOf(endpointSysctls);
+        endpointSysctls.forEach((key, value) -> {
+            if (!key.matches("net\\.ipv[46]\\.conf\\.IFNAME\\.[a-z0-9_]+") || !value.matches("[0-9]+")) {
+                throw new IllegalArgumentException("Expected an interface sysctl naming IFNAME, and a number");
+            }
+        });
+    }
+
+    public LinuxOptions(List<String> capAdd, List<String> capDrop, List<Device> devices,
+                        Long shmSizeBytes, Map<String, String> tmpfs, Map<String, String> storageOpts,
+                        Long memorySwapBytes, Long memorySwappiness, Map<String, String> networkSysctls,
+                        String pidMode, String apparmorProfile, String stopSignal, Long pidsLimit,
+                        boolean noNewPrivileges, List<Ulimit> ulimits) {
+        this(capAdd, capDrop, devices, shmSizeBytes, tmpfs, storageOpts, memorySwapBytes, memorySwappiness,
+                networkSysctls, pidMode, apparmorProfile, stopSignal, pidsLimit, noNewPrivileges, ulimits, Map.of());
     }
 
     public LinuxOptions(List<String> capAdd, List<String> capDrop, List<Device> devices,

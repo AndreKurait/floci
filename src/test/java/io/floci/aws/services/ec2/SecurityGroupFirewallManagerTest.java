@@ -1128,8 +1128,12 @@ class SecurityGroupFirewallManagerTest {
         verify(lifecycleManager, times(2)).createAndStart(helpers.capture());
         assertEquals(Map.of("net.ipv6.conf.all.disable_ipv6", "0", "net.ipv6.conf.default.disable_ipv6", "0"),
                 helpers.getAllValues().get(0).linuxOptions().networkSysctls());
+        assertEquals(Map.of("net.ipv6.conf.IFNAME.disable_ipv6", "0"),
+                helpers.getAllValues().get(0).linuxOptions().endpointSysctls(),
+                "Docker turns IPv6 off on an IPv4-only network's interface unless its endpoint asks otherwise");
         assertEquals(Map.of(), helpers.getAllValues().get(1).linuxOptions().networkSysctls(),
                 "a helper for an IPv4-only workload keeps Docker's default");
+        assertEquals(Map.of(), helpers.getAllValues().get(1).linuxOptions().endpointSysctls());
     }
 
     @Test
@@ -1169,6 +1173,9 @@ class SecurityGroupFirewallManagerTest {
         assertEquals(List.of("169.254.170.1"), helper.getValue().linkLocalIps());
         assertEquals(Map.of("net.ipv6.conf.all.disable_ipv6", "0", "net.ipv6.conf.default.disable_ipv6", "0"),
                 helper.getValue().linuxOptions().networkSysctls());
+        assertEquals(Map.of("net.ipv6.conf.IFNAME.disable_ipv6", "0"), helper.getValue().linuxOptions().endpointSysctls(),
+                "the interface workloads see as eth0 keeps IPv6, so it has its fe80:: address");
+        assertTrue(helper.getValue().hasNetworkConfiguration());
     }
     @Test
     void sharedHelperCombinesChosenHostsIpv6AndCredentialAddresses() {
@@ -1207,6 +1214,9 @@ class SecurityGroupFirewallManagerTest {
         assertEquals(List.of("169.254.170.1"), helper.getValue().linkLocalIps());
         assertEquals(Map.of("net.ipv6.conf.all.disable_ipv6", "0", "net.ipv6.conf.default.disable_ipv6", "0"),
                 helper.getValue().linuxOptions().networkSysctls());
+        assertEquals(Map.of("net.ipv6.conf.IFNAME.disable_ipv6", "0"), helper.getValue().linuxOptions().endpointSysctls(),
+                "the interface workloads see as eth0 keeps IPv6, so it has its fe80:: address");
+        assertTrue(helper.getValue().hasNetworkConfiguration());
     }
 
     @Test

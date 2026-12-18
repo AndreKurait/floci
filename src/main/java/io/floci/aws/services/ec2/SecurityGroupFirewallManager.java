@@ -702,8 +702,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
             builder.withExtraHost(entry.substring(0, separator), entry.substring(separator + 1));
         }
         if (ipv6) {
-            builder.withNetworkSysctl("net.ipv6.conf.all.disable_ipv6", "0")
-                    .withNetworkSysctl("net.ipv6.conf.default.disable_ipv6", "0");
+            enableIpv6(builder);
         }
         linkLocalIps.forEach(builder::withLinkLocalIp);
         if (portBindings != null) {
@@ -2358,6 +2357,19 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
                 extraLabels, hostIp, null, false, linkLocalIps, extraHosts);
     }
 
+    /**
+     * IPv6 on for the whole namespace and for the interface Docker gives the helper on its network, which a workload
+     * sharing the namespace sees as its eth0. The namespace-wide settings do not reach that interface: Docker turns
+     * IPv6 off on an IPv4-only network's interface whatever {@code all} says, so it is asked for on the endpoint
+     * too. The kernel then gives the interface its fe80:: link-local address, as an ENI always has one; nothing
+     * here adds a routable IPv6 address or route.
+     */
+    static void enableIpv6(ContainerBuilder.Builder builder) {
+        builder.withNetworkSysctl("net.ipv6.conf.all.disable_ipv6", "0")
+                .withNetworkSysctl("net.ipv6.conf.default.disable_ipv6", "0")
+                .withEndpointSysctl("net.ipv6.conf.IFNAME.disable_ipv6", "0");
+    }
+
     public Namespace createSharedNamespace(String service, String resourceId, String accountId, String region,
                                            Optional<String> dockerNetwork, Map<Integer, Integer> portBindings,
                                            Map<String, String> extraLabels, String hostIp, List<String> workloadHosts,
@@ -2387,8 +2399,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
             builder.withExtraHost(entry.substring(0, separator), entry.substring(separator + 1));
         }
         if (ipv6) {
-            builder.withNetworkSysctl("net.ipv6.conf.all.disable_ipv6", "0")
-                    .withNetworkSysctl("net.ipv6.conf.default.disable_ipv6", "0");
+            enableIpv6(builder);
         }
         linkLocalIps.forEach(builder::withLinkLocalIp);
         return startHelper(builder, resourceId, "shared", helperId -> { });

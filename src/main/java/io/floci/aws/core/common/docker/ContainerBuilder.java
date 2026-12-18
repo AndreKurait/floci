@@ -273,6 +273,7 @@ public class ContainerBuilder {
         private final List<DeviceRequest> deviceRequests = new ArrayList<>();
         private final List<String> capAdd = new ArrayList<>();
         private final Map<String, String> networkSysctls = new LinkedHashMap<>();
+        private final Map<String, String> endpointSysctls = new LinkedHashMap<>();
         private final List<String> capDrop = new ArrayList<>();
         private final List<Device> devices = new ArrayList<>();
         private Long shmSizeBytes;
@@ -859,6 +860,17 @@ public class ContainerBuilder {
         }
 
         /**
+         * A setting for the interface Docker gives the container on its network, such as
+         * {@code net.ipv6.conf.IFNAME.disable_ipv6}. Docker applies it as it creates that interface, which a
+         * namespace-wide setting does not reach: Docker turns IPv6 off on an IPv4-only network's interface
+         * whatever {@code net.ipv6.conf.all} says.
+         */
+        public Builder withEndpointSysctl(String name, String value) {
+            this.endpointSysctls.put(name, value);
+            return this;
+        }
+
+        /**
          * Adds a capability to the daemon's default set ({@code --cap-add}), named without the
          * {@code CAP_} prefix, or {@code ALL}.
          */
@@ -1048,7 +1060,7 @@ public class ContainerBuilder {
                                     .sorted(Map.Entry.comparingByKey())
                                     .map(entry -> new Ulimit(entry.getKey(), entry.getValue().soft(),
                                             entry.getValue().hard()))
-                                    .toList()),
+                                    .toList(), endpointSysctls),
                     javaTrustStore,
                     dnsName,
                     List.copyOf(joinedNetworks),
