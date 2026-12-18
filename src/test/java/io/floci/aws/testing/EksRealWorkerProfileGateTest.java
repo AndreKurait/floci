@@ -87,7 +87,7 @@ class EksRealWorkerProfileGateTest {
 
     @Test
     void aHarnessThatOmitsAPropertyNamesIt() {
-        System.setProperty(EksRealWorkerProfile.NAMESPACE_PROPERTY, "recovery-eks-worker-q5");
+        System.setProperty(EksRealWorkerProfile.NAMESPACE_PROPERTY, "recovery-eks-worker-check");
 
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
                 () -> new EksRealWorkerProfile().getConfigOverrides());

@@ -23,8 +23,8 @@ def row(ref, digest=DIGEST, labels='io.cri-containerd.image=managed'):
     return '%-72s %-43s %s 721.8 KiB linux/amd64 %s' % (ref, MANIFEST, digest, labels)
 
 
-# A guest like that one: the cached sandbox image under its tag and its source name, and no digest record.
-Q5_KVM_12 = '\n'.join([HEADER, row('docker.io/floci-recovery/eks-pause:20261211-01'),
+# A guest's image listing: the cached sandbox image under its tag and its source name, and no digest record.
+CACHED_LISTING = '\n'.join([HEADER, row('docker.io/example/eks-pause:20261211-01'),
                        row('localhost/kubernetes/pause:latest', labels='io.cri-containerd.image=managed,'
                            'io.cri-containerd.pinned=pinned'),
                        row('sha256:df9fb0cb6b6dec22b92950fd71a502846268be09043e81c78f27a943c668ddb6')]) + '\n'
@@ -34,23 +34,23 @@ class PlanTest(unittest.TestCase):
 
     def test_the_digest_record_of_the_cached_image_is_added_as_a_pull_by_digest_leaves_it(self):
         self.assertEqual(['images', 'tag', '--force', 'localhost/kubernetes/pause:latest',
-                          'localhost/kubernetes/pause@' + DIGEST], pause.plan(Q5_KVM_12))
+                          'localhost/kubernetes/pause@' + DIGEST], pause.plan(CACHED_LISTING))
 
     def test_nothing_is_done_when_the_record_names_the_cached_manifest(self):
-        listing = Q5_KVM_12 + row('localhost/kubernetes/pause@' + DIGEST) + '\n'
+        listing = CACHED_LISTING + row('localhost/kubernetes/pause@' + DIGEST) + '\n'
         self.assertIsNone(pause.plan(listing))
 
     def test_a_stale_digest_record_is_replaced_by_the_cached_manifests(self):
-        listing = Q5_KVM_12 + row('localhost/kubernetes/pause@' + OTHER, digest=OTHER) + '\n'
+        listing = CACHED_LISTING + row('localhost/kubernetes/pause@' + OTHER, digest=OTHER) + '\n'
         self.assertEqual('localhost/kubernetes/pause@' + DIGEST, pause.plan(listing)[-1])
 
     def test_the_digest_is_the_cached_images_own_and_never_a_pinned_one(self):
-        listing = Q5_KVM_12.replace(DIGEST, OTHER)
+        listing = CACHED_LISTING.replace(DIGEST, OTHER)
         self.assertEqual('localhost/kubernetes/pause@' + OTHER, pause.plan(listing)[-1])
 
     def test_a_missing_cached_image_or_an_unexpected_listing_fails_closed(self):
         with self.assertRaises(SystemExit):
-            pause.plan('\n'.join([HEADER, row('docker.io/floci-recovery/eks-pause:20261211-01')]))
+            pause.plan('\n'.join([HEADER, row('docker.io/example/eks-pause:20261211-01')]))
         with self.assertRaises(ValueError):
             pause.plan('NAME DIGEST\n')
         with self.assertRaises(ValueError):

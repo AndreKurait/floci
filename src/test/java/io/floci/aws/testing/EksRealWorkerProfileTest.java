@@ -51,7 +51,7 @@ class EksRealWorkerProfileTest {
         System.setProperty(EksRealWorkerProfile.HTTP_PORT_PROPERTY, "4566");
         System.setProperty(EksRealWorkerProfile.CATALOG_PROPERTY, catalog.toString());
         System.setProperty(EksRealWorkerProfile.NETWORK_PROPERTY, "recovery-eks-worker-net");
-        System.setProperty(EksRealWorkerProfile.NAMESPACE_PROPERTY, "recovery-eks-worker-q5");
+        System.setProperty(EksRealWorkerProfile.NAMESPACE_PROPERTY, "recovery-eks-worker-check");
         System.setProperty(EksRealWorkerProfile.CONTROL_PLANE_IMAGE_PROPERTY,
                 "rancher/k3s@sha256:" + "0".repeat(64));
     }
