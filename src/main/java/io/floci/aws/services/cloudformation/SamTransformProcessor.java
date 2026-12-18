@@ -1095,6 +1095,20 @@ class SamTransformProcessor {
         return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
     }
 
+    /**
+     * The logical id SAM gives an {@code AWS::Serverless::Api}'s stage: the API's id, its literal
+     * {@code StageName} when that is alphanumeric, then {@code Stage} ({@code MyApiprodStage}), the same
+     * form as the implicit API's {@code ServerlessRestApiProdStage}. A template's {@code DependsOn} names
+     * this id to order a resource, such as a base path mapping, after the stage. SAM hashes any other
+     * stage name into the id; that form keeps the API's id followed by {@code Stage}.
+     */
+    static String restApiStageLogicalId(String apiLogicalId, JsonNode stageName) {
+        String name = stageName == null || stageName.isMissingNode() ? "Prod"
+                : stageName.isString() ? stageName.asString() : "";
+        return !name.isEmpty() && name.chars().allMatch(c -> c < 128 && Character.isLetterOrDigit(c))
+                ? apiLogicalId + name + "Stage" : apiLogicalId + "Stage";
+    }
+
     private String uniqueId(String base, ObjectNode resources) {
         String id = base;
         int i = 2;
@@ -2133,7 +2147,7 @@ class SamTransformProcessor {
         deployDef.set("DependsOn", deployDeps);
         resources.set(deploymentLogicalId, deployDef);
 
-        String stageLogicalId = logicalId + "Stage";
+        String stageLogicalId = restApiStageLogicalId(logicalId, stageName);
         ObjectNode stageDef = objectMapper.createObjectNode();
         stageDef.put("Type", "AWS::ApiGateway::Stage");
         ObjectNode stageProps = objectMapper.createObjectNode();

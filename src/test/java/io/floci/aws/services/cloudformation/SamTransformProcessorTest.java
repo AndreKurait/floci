@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.Iterator;
 import java.util.List;
@@ -1456,11 +1457,51 @@ class SamTransformProcessorTest {
         // Should create RestApi, Deployment, and Stage
         assertEquals("AWS::ApiGateway::RestApi", resources.path("MyApi").path("Type").asString());
         assertEquals("AWS::ApiGateway::Deployment", resources.path("MyApiDeployment").path("Type").asString());
-        assertEquals("AWS::ApiGateway::Stage", resources.path("MyApiStage").path("Type").asString());
+        // SAM names the stage after the API and its stage name
+        assertEquals("AWS::ApiGateway::Stage", resources.path("MyApiprodStage").path("Type").asString());
+        assertFalse(resources.has("MyApiStage"));
 
         // Stage should have the specified name
         assertEquals("prod",
-                resources.path("MyApiStage").path("Properties").path("StageName").asString());
+                resources.path("MyApiprodStage").path("Properties").path("StageName").asString());
+    }
+
+    @Test
+    void expandSamTemplate_apiStageIdLetsADependsOnOrderAResourceAfterTheStage() throws Exception {
+        // A template orders a base path mapping after the API's stage by naming the id SAM gives it;
+        // without that id the mapping is free to be created before its stage exists.
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "MyApi": {
+                  "Type": "AWS::Serverless::Api",
+                  "Properties": { "StageName": "staging" }
+                },
+                "Mapping": {
+                  "Type": "AWS::ApiGateway::BasePathMapping",
+                  "DependsOn": "MyApistagingStage",
+                  "Properties": { "DomainName": "api.example.com", "RestApiId": { "Ref": "MyApi" },
+                                  "Stage": "staging" }
+                }
+              }
+            }
+            """);
+
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+
+        assertEquals("AWS::ApiGateway::Stage", resources.path("MyApistagingStage").path("Type").asString());
+        assertEquals("MyApistagingStage", resources.path("Mapping").path("DependsOn").asString());
+    }
+
+    @Test
+    void restApiStageLogicalId_followsSamForLiteralAndOtherStageNames() {
+        JsonNodeFactory nodes = objectMapper.getNodeFactory();
+        assertEquals("MyApiProdStage", SamTransformProcessor.restApiStageLogicalId("MyApi", null));
+        assertEquals("MyApiv1Stage", SamTransformProcessor.restApiStageLogicalId("MyApi", nodes.textNode("v1")));
+        assertEquals("MyApiStage", SamTransformProcessor.restApiStageLogicalId("MyApi", nodes.textNode("my-stage")));
+        assertEquals("MyApiStage", SamTransformProcessor.restApiStageLogicalId("MyApi",
+                nodes.objectNode().put("Ref", "StageParam")));
     }
 
     @Test
