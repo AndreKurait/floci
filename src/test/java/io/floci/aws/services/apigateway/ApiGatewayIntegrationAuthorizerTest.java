@@ -3,6 +3,7 @@ package io.floci.aws.services.apigateway;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer.ServiceCallRefusal;
@@ -13,14 +14,16 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
 import tools.jackson.databind.JsonNode;
 
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -59,15 +62,22 @@ class ApiGatewayIntegrationAuthorizerTest {
                 .thenReturn(Optional.of("not trusted"));
 
         assertEquals(Optional.of(new ServiceCallRefusal(true, "not trusted")), refusal(ROLE, true));
-        verify(roleAccess, never()).requestRefusal(any(), any(), any(), any(), any(), any());
+        verifyNoInteractions(roleAccess);
     }
 
     @Test
     void aRoleThatMayNotMakeTheCallIsRefusedTheCall() {
         when(serviceRoles.refusal(anyString(), anyString(), anyString(), anyString(), anyList()))
                 .thenReturn(Optional.empty());
-        when(roleAccess.requestRefusal(ROLE, "sns:Publish", PUBLISH, "aws", "us-east-1", "000000000000"))
+        when(roleAccess.refusal(eq(ROLE), eq("sns:Publish"), eq(PUBLISH.path("TopicArn").asString()),
+                eq("us-east-1"), any()))
                 .thenReturn(Optional.of("no identity-based policy allows the sns:Publish action"));
+        doAnswer(invocation -> {
+            RoleResourceAccessAuthorizer.CheckDecision decision = invocation.getArgument(5);
+            return decision.refusal(new RequestChecks.Check("sns:Publish", PUBLISH.path("TopicArn").asString(),
+                    Map.of()), Map.of());
+        }).when(roleAccess).requestRefusalAs(eq("sns:Publish"), eq(PUBLISH), eq("aws"), eq("us-east-1"),
+                eq("000000000000"), any());
 
         assertEquals(Optional.of(new ServiceCallRefusal(false,
                 "no identity-based policy allows the sns:Publish action")), refusal(ROLE, false));

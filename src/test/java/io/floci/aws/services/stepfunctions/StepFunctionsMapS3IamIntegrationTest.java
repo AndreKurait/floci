@@ -20,6 +20,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -543,6 +544,7 @@ class StepFunctionsMapS3IamIntegrationTest {
 
         String machineArn = machineWithFallback(map,
                 role("STATES".equals(trust) ? STATES_TRUST : LAMBDA_TRUST, READ_ONLY));
+        long started = System.nanoTime();
         Response completed = terminal(start(machineArn, "{}"));
 
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
@@ -550,8 +552,11 @@ class StepFunctionsMapS3IamIntegrationTest {
         assertEquals(error, caught.path("Error").asString(), completed.asString());
         verify(taskAuthorizer, times(2)).authorizeMapS3(
                 argThat(machine -> machineArn.equals(machine.getStateMachineArn())), eq(READER_REFUSED), anyList());
+        // MutableClock advances on reads; retry waits are measured by elapsed time.
+        assertTrue(Duration.ofNanos(System.nanoTime() - started).compareTo(Duration.ofSeconds(1)) >= 0,
+                completed.asString());
         JsonNode described = MAPPER.readTree(completed.asString());
-        assertTrue(described.path("stopDate").asDouble() - described.path("startDate").asDouble() >= 1,
+        assertTrue(described.path("stopDate").asDouble() >= described.path("startDate").asDouble(),
                 completed.asString());
     }
 

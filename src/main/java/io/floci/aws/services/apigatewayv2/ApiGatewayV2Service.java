@@ -11,6 +11,7 @@ import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
+import io.floci.aws.services.apigateway.ApiGatewayResourceType;
 import io.floci.aws.services.apigatewayv2.model.*;
 import io.floci.aws.services.apigatewayv2.proxy.AwsServiceIntegrationMapper;
 import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
@@ -442,6 +443,14 @@ public class ApiGatewayV2Service {
         restored.setAuthorizerResultTtlInSeconds(authorizer.getAuthorizerResultTtlInSeconds());
         restored.setEnableSimpleResponses(authorizer.getEnableSimpleResponses());
         authorizerStore.put(authorizerKey(region, apiId, restored.getAuthorizerId()), restored);
+    }
+
+    /** Replaces template-owned credentials, including clearing a removed CloudFormation property. */
+    public void replaceAuthorizerCredentials(String region, String apiId, String authorizerId,
+                                              String credentialsArn) {
+        Authorizer resource = getAuthorizer(region, apiId, authorizerId);
+        resource.setAuthorizerCredentialsArn(credentialsArn);
+        authorizerStore.put(authorizerKey(region, apiId, authorizerId), resource);
     }
 
     public Authorizer updateAuthorizer(String region, String apiId, String authorizerId,
@@ -1653,14 +1662,15 @@ public class ApiGatewayV2Service {
         String region = arn.region();
         // e.g. "/apis/abc1234567" or "/apis/abc1234567/stages/$default"
         String[] segments = arn.resource().replaceFirst("^/", "").split("/");
-        if (segments.length >= 4 && "apis".equals(segments[0]) && "stages".equals(segments[2])
+        if (segments.length >= 4 && ApiGatewayResourceType.API.segment().equals(segments[0])
+                && ApiGatewayResourceType.STAGE.segment().equals(segments[2])
                 && !segments[1].isEmpty() && !segments[3].isEmpty()) {
             return new TaggedResource(region, segments[1], segments[3], null);
         }
-        if (segments.length >= 2 && "apis".equals(segments[0]) && !segments[1].isEmpty()) {
+        if (segments.length >= 2 && ApiGatewayResourceType.API.segment().equals(segments[0]) && !segments[1].isEmpty()) {
             return new TaggedResource(region, segments[1], null, null);
         }
-        if (segments.length == 2 && "vpclinks".equals(segments[0]) && !segments[1].isEmpty()) {
+        if (segments.length == 2 && ApiGatewayResourceType.VPC_LINK.segment().equals(segments[0]) && !segments[1].isEmpty()) {
             return new TaggedResource(region, null, null, segments[1]);
         }
         throw new AwsException("BadRequestException",
@@ -1754,18 +1764,18 @@ public class ApiGatewayV2Service {
             return Map.of();
         }
         String id = path[2];
-        Optional<Map<String, String>> tags = switch (path[1]) {
-            case "apis" -> AccountAwareStorageBackend.readInAccount(apiStore, account, apiKey(region, id))
+        Optional<Map<String, String>> tags = switch (ApiGatewayResourceType.forSegment(path[1])) {
+            case API -> AccountAwareStorageBackend.readInAccount(apiStore, account, apiKey(region, id))
                     .flatMap(api -> path.length == 3 ? Optional.ofNullable(api.getTags())
-                            : path.length == 5 && "stages".equals(path[3]) && !path[4].isEmpty()
+                            : path.length == 5 && ApiGatewayResourceType.STAGE.segment().equals(path[3]) && !path[4].isEmpty()
                             ? AccountAwareStorageBackend.readInAccount(stageStore, account,
                                     stageKey(region, id, path[4])).map(Stage::getTags)
                             : Optional.empty());
-            case "vpclinks" -> path.length == 3
+            case VPC_LINK -> path.length == 3
                     ? AccountAwareStorageBackend.readInAccount(vpcLinkStore, account, vpcLinkKey(region, id))
                             .map(VpcLink::getTags)
                     : Optional.empty();
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
         return tags.filter(Objects::nonNull).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
