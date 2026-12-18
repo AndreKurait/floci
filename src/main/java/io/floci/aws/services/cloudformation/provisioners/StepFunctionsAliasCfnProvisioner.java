@@ -14,6 +14,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -26,7 +27,7 @@ import java.util.Set;
  * {@code RoutingConfiguration}, with which it is mutually exclusive: the alias points at its
  * {@code StateMachineVersionArn} with all traffic at once. That is exact for {@code ALL_AT_ONCE}; for {@code LINEAR}
  * and {@code CANARY} it is the end state only, without the increments over {@code Interval} minutes, and
- * {@code Alarms} are never evaluated, which a warning in the log says when the type is not
+ * {@code Alarms} are never evaluated, which a stack event and a warning in the log say when the type is not
  * {@code ALL_AT_ONCE}. See {@link #deploymentPreferenceRouting}.
  */
 @ApplicationScoped
@@ -84,6 +85,7 @@ public class StepFunctionsAliasCfnProvisioner implements CfnResourceProvisioner 
         }
         resource.setPhysicalId(alias.getStateMachineAliasArn());
         resource.getAttributes().put("Arn", alias.getStateMachineAliasArn());
+        reportUnemulatedShift(resource, props, ctx);
         ReplacementCleanup.record(resource, ctx, attributesBefore);
     }
 
@@ -153,12 +155,53 @@ public class StepFunctionsAliasCfnProvisioner implements CfnResourceProvisioner 
         // against their documented ranges when given and not required.
         checkRange(resolved, "Percentage", 1, 99);
         checkRange(resolved, "Interval", 1, 2100);
-        if (!"ALL_AT_ONCE".equals(type)) {
-            LOG.warnv("StateMachineAlias DeploymentPreference {0} points {1} at its version with all traffic at once: the "
-                    + "{2} minute shift was not emulated and Alarms were not evaluated", type, version,
-                    resolved.path("Interval").asString("?"));
-        }
+        checkAlarms(resolved.get("Alarms"));
         return List.of(new RoutingConfiguration(version, 100));
+    }
+
+    /**
+     * Says, as a stack event and in the log, when a {@code LINEAR} or {@code CANARY} preference was completed at once:
+     * the stack does not stay in progress for the {@code Interval} minutes a gradual deployment takes on AWS, and its
+     * {@code Alarms} were not evaluated. {@code ALL_AT_ONCE} is exact and says nothing.
+     */
+    private static void reportUnemulatedShift(StackResource resource, JsonNode props, ProvisionContext ctx) {
+        if (props == null || !props.hasNonNull("DeploymentPreference")) {
+            return;
+        }
+        JsonNode preference = ctx.engine().resolveNode(props.get("DeploymentPreference"));
+        String type = text(preference, "Type");
+        if (type == null || "ALL_AT_ONCE".equals(type)) {
+            return;
+        }
+        String interval = text(preference, "Interval");
+        String reason = type + " shift" + (interval == null ? "" : " over " + interval + " minutes")
+                + " not emulated: the alias points at its version with all traffic at once; Alarms not evaluated";
+        LOG.warnv("StateMachineAlias {0}: {1}", resource.getLogicalId(), reason);
+        ProvisionContext.report(ctx.progress(), resource.getPhysicalId(),
+                ctx.isUpdate() ? "UPDATE_IN_PROGRESS" : "CREATE_IN_PROGRESS", reason);
+    }
+
+    /** {@code Alarms}: 1 to 100 unique alarm names of 1 to 256 characters each, as the property documents. */
+    private static void checkAlarms(JsonNode alarms) {
+        if (alarms == null || alarms.isNull()) {
+            return;
+        }
+        if (!alarms.isArray() || alarms.size() < 1 || alarms.size() > 100) {
+            throw new AwsException("ValidationError",
+                    TYPE + " DeploymentPreference Alarms must hold from 1 to 100 alarm names", 400);
+        }
+        Set<String> seen = new HashSet<>();
+        for (JsonNode alarm : alarms) {
+            String name = alarm.isString() ? alarm.asString() : null;
+            if (name == null || name.isEmpty() || name.length() > 256) {
+                throw new AwsException("ValidationError",
+                        TYPE + " DeploymentPreference Alarms must be alarm names of 1 to 256 characters", 400);
+            }
+            if (!seen.add(name)) {
+                throw new AwsException("ValidationError",
+                        TYPE + " DeploymentPreference Alarms must be unique: " + name, 400);
+            }
+        }
     }
 
     private static String text(JsonNode node, String member) {

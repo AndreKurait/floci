@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.DescribeStateMachineAliasResponse;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -78,6 +79,13 @@ class CloudFormationStateMachineAliasDeploymentPreferenceIntegrationTest {
                 .map(event -> event.resourceStatusReason()).findFirst().orElse("no failure event");
     }
 
+    /** The reasons of the Alias events of the stack, in order of arrival. */
+    private static List<String> aliasReasons(CloudFormationClient cfn, String stack) {
+        return cfn.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
+                .filter(event -> "Alias".equals(event.logicalResourceId()) && event.resourceStatusReason() != null)
+                .map(event -> event.resourceStatusReason()).toList();
+    }
+
     private static void assertRoutedTo(SfnClient sfn, String alias, String version) {
         DescribeStateMachineAliasResponse described = sfn.describeStateMachineAlias(request ->
                 request.stateMachineAliasArn(alias));
@@ -97,6 +105,8 @@ class CloudFormationStateMachineAliasDeploymentPreferenceIntegrationTest {
                         template("\"DeploymentPreference\":" + preference("CANARY", "VersionA")), "CREATE_COMPLETE");
                 Map<String, String> out = outputs(created);
                 assertEquals("arn:aws:states", out.get("Alias").substring(0, 14));
+                assertTrue(aliasReasons(cfn, stack).contains("CANARY shift over 90 minutes not emulated: the alias points "
+                        + "at its version with all traffic at once; Alarms not evaluated"), aliasReasons(cfn, stack).toString());
                 assertRoutedTo(sfn, out.get("Alias"), out.get("VersionA"));
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
@@ -125,6 +135,12 @@ class CloudFormationStateMachineAliasDeploymentPreferenceIntegrationTest {
                     assertEquals(alias, outputs(updated).get("Alias"), "the alias is updated in place");
                     assertRoutedTo(sfn, alias, out.get(target));
                 }
+                // ALL_AT_ONCE is exact and says nothing; the other two say their shift was not emulated.
+                List<String> notEmulated = aliasReasons(cfn, stack).stream()
+                        .filter(reason -> reason.contains("not emulated")).toList();
+                assertEquals(2, notEmulated.size(), notEmulated.toString());
+                assertTrue(notEmulated.stream().anyMatch(reason -> reason.startsWith("LINEAR shift over 90 minutes")));
+                assertTrue(notEmulated.stream().anyMatch(reason -> reason.startsWith("CANARY shift over 90 minutes")));
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
             }
@@ -201,6 +217,11 @@ class CloudFormationStateMachineAliasDeploymentPreferenceIntegrationTest {
                 + "\"Percentage\":20,\"Interval\":2101}", "Interval must be an integer from 1 to 2100");
         broken.put("{\"StateMachineVersionArn\":{\"Ref\":\"VersionA\"},\"Type\":\"CANARY\","
                 + "\"Percentage\":100,\"Interval\":5}", "Percentage must be an integer from 1 to 99");
+        String version = "{\"StateMachineVersionArn\":{\"Ref\":\"VersionA\"},\"Type\":\"ALL_AT_ONCE\",\"Alarms\":";
+        broken.put(version + "[]}", "Alarms must hold from 1 to 100 alarm names");
+        broken.put(version + "[\"same\",\"same\"]}", "Alarms must be unique: same");
+        broken.put(version + "[\"\"]}", "alarm names of 1 to 256 characters");
+        broken.put(version + "[\"" + "x".repeat(257) + "\"]}", "alarm names of 1 to 256 characters");
         for (Map.Entry<String, String> entry : broken.entrySet()) {
             String stack = "cfn-alias-bad-" + UUID.randomUUID();
             try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_WEST_2)) {
