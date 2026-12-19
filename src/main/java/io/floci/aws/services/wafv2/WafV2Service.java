@@ -1,5 +1,6 @@
 package io.floci.aws.services.wafv2;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
@@ -8,6 +9,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.RegexPatternSet;
 import io.floci.aws.services.wafv2.model.RuleGroup;
@@ -41,6 +43,11 @@ import java.util.regex.Pattern;
  */
 @ApplicationScoped
 public class WafV2Service {
+
+    // The service's own monitor is the one lock of a stored resource's writes: the tag writes, the updates and the
+    // deletes of web ACLs, IP sets, regex pattern sets and rule groups, so a failed tag store's restore never
+    // overwrites a committed change and an update never stores tags a tag write has not yet had accepted. It is a
+    // leaf: nothing is locked while it is held but the stores.
 
     private static final int MAX_TAGS = 50;
     private static final int MAX_TAG_KEY_LENGTH = 128;
@@ -115,7 +122,7 @@ public class WafV2Service {
         acl.setCreationTime(Instant.now());
         acl.setCapacity(computeCapacity(acl.getRules()));
         acl.setLabelNamespace("awswaf:" + regionResolver.getAccountId() + ":webacl:" + name + ":");
-        acl.setArn(buildArn(scope, "webacl", name, acl.getId(), region));
+        acl.setArn(buildArn(scope, WafV2ResourceType.WEB_ACL, name, acl.getId(), region));
         webAclStore.put(key(scope, acl.getId(), region), acl);
         return acl;
     }
@@ -124,7 +131,7 @@ public class WafV2Service {
         return require(webAclStore, scope, id, name);
     }
 
-    public String updateWebAcl(WebAcl changes, String scope, String id, String name, String lockToken) {
+    public synchronized String updateWebAcl(WebAcl changes, String scope, String id, String name, String lockToken) {
         WebAcl existing = require(webAclStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         existing.setDescription(changes.getDescription());
@@ -141,7 +148,7 @@ public class WafV2Service {
         return rotate(existing, webAclStore);
     }
 
-    public void deleteWebAcl(String scope, String id, String name, String lockToken) {
+    public synchronized void deleteWebAcl(String scope, String id, String name, String lockToken) {
         WebAcl existing = require(webAclStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         boolean associated = associationStore.scan(k -> true).stream()
@@ -180,7 +187,7 @@ public class WafV2Service {
         ipSet.setScope(scope);
         ipSet.setRegion(region);
         ipSet.setLockToken(UUID.randomUUID().toString());
-        ipSet.setArn(buildArn(scope, "ipset", name, ipSet.getId(), region));
+        ipSet.setArn(buildArn(scope, WafV2ResourceType.IP_SET, name, ipSet.getId(), region));
         ipSetStore.put(key(scope, ipSet.getId(), region), ipSet);
         return ipSet;
     }
@@ -189,7 +196,7 @@ public class WafV2Service {
         return require(ipSetStore, scope, id, name);
     }
 
-    public String updateIpSet(String scope, String id, String description,
+    public synchronized String updateIpSet(String scope, String id, String description,
                               List<String> addresses, String name, String lockToken) {
         IpSet existing = require(ipSetStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
@@ -199,7 +206,7 @@ public class WafV2Service {
         return rotate(existing, ipSetStore);
     }
 
-    public void deleteIpSet(String scope, String id, String name, String lockToken) {
+    public synchronized void deleteIpSet(String scope, String id, String name, String lockToken) {
         IpSet existing = require(ipSetStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         ipSetStore.delete(keyOf(existing));
@@ -224,7 +231,7 @@ public class WafV2Service {
         set.setScope(scope);
         set.setRegion(region);
         set.setLockToken(UUID.randomUUID().toString());
-        set.setArn(buildArn(scope, "regexpatternset", name, set.getId(), region));
+        set.setArn(buildArn(scope, WafV2ResourceType.REGEX_PATTERN_SET, name, set.getId(), region));
         regexStore.put(key(scope, set.getId(), region), set);
         return set;
     }
@@ -233,7 +240,7 @@ public class WafV2Service {
         return require(regexStore, scope, id, name);
     }
 
-    public String updateRegexPatternSet(String scope, String id, String description,
+    public synchronized String updateRegexPatternSet(String scope, String id, String description,
                                         List<String> regexList, String name, String lockToken) {
         RegexPatternSet existing = require(regexStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
@@ -242,7 +249,7 @@ public class WafV2Service {
         return rotate(existing, regexStore);
     }
 
-    public void deleteRegexPatternSet(String scope, String id, String name, String lockToken) {
+    public synchronized void deleteRegexPatternSet(String scope, String id, String name, String lockToken) {
         RegexPatternSet existing = require(regexStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         regexStore.delete(keyOf(existing));
@@ -268,7 +275,7 @@ public class WafV2Service {
         group.setRegion(region);
         group.setLockToken(UUID.randomUUID().toString());
         group.setLabelNamespace("awswaf:" + regionResolver.getAccountId() + ":rulegroup:" + name + ":");
-        group.setArn(buildArn(scope, "rulegroup", name, group.getId(), region));
+        group.setArn(buildArn(scope, WafV2ResourceType.RULE_GROUP, name, group.getId(), region));
         ruleGroupStore.put(key(scope, group.getId(), region), group);
         return group;
     }
@@ -277,7 +284,7 @@ public class WafV2Service {
         return require(ruleGroupStore, scope, id, name);
     }
 
-    public String updateRuleGroup(RuleGroup changes, String scope, String id, String name, String lockToken) {
+    public synchronized String updateRuleGroup(RuleGroup changes, String scope, String id, String name, String lockToken) {
         RuleGroup existing = require(ruleGroupStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         existing.setDescription(changes.getDescription());
@@ -287,7 +294,7 @@ public class WafV2Service {
         return rotate(existing, ruleGroupStore);
     }
 
-    public void deleteRuleGroup(String scope, String id, String name, String lockToken) {
+    public synchronized void deleteRuleGroup(String scope, String id, String name, String lockToken) {
         RuleGroup existing = require(ruleGroupStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         ruleGroupStore.delete(keyOf(existing));
@@ -372,7 +379,7 @@ public class WafV2Service {
     /** The logging configurations of the web ACLs of {@code scope} in the request's Region. */
     public List<String> listLoggingConfigurations(String scope) {
         validateScope(scope);
-        String prefix = "CLOUDFRONT".equals(scope) ? "global/" : "regional/";
+        String prefix = "CLOUDFRONT".equals(scope) ? WafV2Scope.CLOUDFRONT.prefix() : WafV2Scope.REGIONAL.prefix();
         return new ArrayList<>(loggingStore.scan(arn -> reachableArn(arn)
                 .filter(parsed -> parsed.resource().startsWith(prefix)).isPresent()));
     }
@@ -415,22 +422,22 @@ public class WafV2Service {
         return taggable(resourceArn).getTags();
     }
 
-    public void tagResource(String resourceArn, Map<String, String> tags) {
+    public synchronized void tagResource(String resourceArn, Map<String, String> tags) {
         validateTags(tags);
         WafV2Resource resource = taggable(resourceArn);
-        Map<String, String> current = resource.getTags();
-        Map<String, String> merged = new LinkedHashMap<>(current);
-        merged.putAll(tags);
+        Map<String, String> previous = resource.getTags();
+        Map<String, String> merged = TagCommits.with(previous, tags);
         requireTagCount(merged.size());
-        current.putAll(tags);
-        persistTagged(resource);
+        resource.setTags(merged);
+        TagCommits.commit(() -> persistTagged(resource), previous, resource::setTags);
     }
 
-    public void untagResource(String resourceArn, List<String> keys) {
+    public synchronized void untagResource(String resourceArn, List<String> keys) {
         keys.forEach(key -> requireValidTagKey(key, "TAG_KEYS"));
         WafV2Resource resource = taggable(resourceArn);
-        keys.forEach(resource.getTags()::remove);
-        persistTagged(resource);
+        Map<String, String> previous = resource.getTags();
+        resource.setTags(TagCommits.without(previous, keys));
+        TagCommits.commit(() -> persistTagged(resource), previous, resource::setTags);
     }
 
     // ──────────────────────────── What IAM reads ────────────────────────────
@@ -446,22 +453,22 @@ public class WafV2Service {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] path = parsed.resource().split("/", -1);
-        if (path.length != 4 || !"regional".equals(path[0]) && !"global".equals(path[0])) {
+        if (path.length != 4 || !WafV2Scope.REGIONAL.stem().equals(path[0]) && !WafV2Scope.CLOUDFRONT.stem().equals(path[0])) {
             return Map.of();
         }
-        StorageBackend<String, ? extends WafV2Resource> store = switch (path[1]) {
-            case "webacl" -> webAclStore;
-            case "ipset" -> ipSetStore;
-            case "regexpatternset" -> regexStore;
-            case "rulegroup" -> ruleGroupStore;
-            default -> null;
+        StorageBackend<String, ? extends WafV2Resource> store = switch (ArnResourcePrefix.forStem(WafV2ResourceType.values(), path[1])) {
+            case WEB_ACL -> webAclStore;
+            case IP_SET -> ipSetStore;
+            case REGEX_PATTERN_SET -> regexStore;
+            case RULE_GROUP -> ruleGroupStore;
+            case null, default -> null;
         };
         if (store == null) {
             return Map.of();
         }
         String key;
         try {
-            key = key("global".equals(path[0]) ? "CLOUDFRONT" : "REGIONAL", path[3], parsed.region());
+            key = key(WafV2Scope.CLOUDFRONT.stem().equals(path[0]) ? "CLOUDFRONT" : "REGIONAL", path[3], parsed.region());
         } catch (AwsException e) {
             return Map.of();
         }
@@ -561,7 +568,7 @@ public class WafV2Service {
             return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String scope = parsed.resource().startsWith("global/") ? "CLOUDFRONT" : "REGIONAL";
+        String scope = parsed.resource().startsWith(WafV2Scope.CLOUDFRONT.prefix()) ? "CLOUDFRONT" : "REGIONAL";
         try {
             String home = homeRegion(scope, regionResolver.getRegion());
             return parsed.region().equals(home) && parsed.partition().equals(regionResolver.partitionForRegion(home))
@@ -774,10 +781,10 @@ public class WafV2Service {
         }
     }
 
-    private String buildArn(String scope, String type, String name, String id, String region) {
-        String prefix = "CLOUDFRONT".equals(scope) ? "global" : "regional";
+    private String buildArn(String scope, WafV2ResourceType type, String name, String id, String region) {
+        String prefix = "CLOUDFRONT".equals(scope) ? WafV2Scope.CLOUDFRONT.prefix() : WafV2Scope.REGIONAL.prefix();
         String arnRegion = "CLOUDFRONT".equals(scope) ? cloudFrontScopeRegion(region) : region;
-        return regionResolver.buildArn("wafv2", arnRegion, prefix + "/" + type + "/" + name + "/" + id);
+        return regionResolver.buildArn("wafv2", arnRegion, prefix + type.resource(name + "/" + id));
     }
 
     /** A CLOUDFRONT-scoped resource lives in the partition's implicit global region (us-east-1, cn-northwest-1). */
