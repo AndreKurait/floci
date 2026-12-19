@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -25,7 +26,6 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -48,7 +48,7 @@ public class EmrStudioService {
     // "A Studio can have a maximum of 5 subnets."
     static final int MAX_SUBNETS = 5;
     // A Studio's ARN's resource, before its id.
-    static final String STUDIO_RESOURCE = "studio/";
+    static final String STUDIO_RESOURCE = EmrResourceType.STUDIO.prefix();
     // Where a Studio's URL points; nothing answers there, as Floci serves no Studio.
     static final String URL_PATH = "/_aws/emr/studios/";
     // A page of ListStudios or ListStudioSessionMappings: no source gives AWS's size; EMR's other Marker lists give 50.
@@ -210,18 +210,16 @@ public class EmrStudioService {
      */
     public synchronized void addTags(String studioId, Map<String, String> tags) {
         EmrStudio studio = requireStudio(studioId);
-        Map<String, String> updated = new LinkedHashMap<>(studio.getTags());
-        updated.putAll(tags);
-        studio.setTags(updated);
-        store.put(studioId, studio);
+        Map<String, String> previous = studio.getTags();
+        studio.setTags(TagCommits.with(previous, tags));
+        TagCommits.put(store, studioId, studio, previous, studio::setTags);
     }
 
     public synchronized void removeTags(String studioId, List<String> keys) {
         EmrStudio studio = requireStudio(studioId);
-        Map<String, String> updated = new LinkedHashMap<>(studio.getTags());
-        keys.forEach(updated::remove);
-        studio.setTags(updated);
-        store.put(studioId, studio);
+        Map<String, String> previous = studio.getTags();
+        studio.setTags(TagCommits.without(previous, keys));
+        TagCommits.put(store, studioId, studio, previous, studio::setTags);
     }
 
     /** Whether a tag call's {@code ResourceId} names a Studio rather than a cluster. */

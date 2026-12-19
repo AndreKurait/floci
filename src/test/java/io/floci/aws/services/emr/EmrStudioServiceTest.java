@@ -18,7 +18,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -27,7 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /**
@@ -44,7 +48,7 @@ class EmrStudioServiceTest {
 
     private final MutableClock clock = new MutableClock();
     // One store under every service here, as the services of one Floci share theirs.
-    private final AccountAwareStorageBackend<EmrStudio> store = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final AccountAwareStorageBackend<EmrStudio> store = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
     private Ec2Service ec2;
     private EmrStudioService studios;
 
@@ -126,6 +130,25 @@ class EmrStudioServiceTest {
                 replacement.getSequence() + " after " + newest.getSequence());
         assertEquals(List.of(first, replacement.getStudioId()), studios.listStudios(null).items().stream()
                 .map(EmrStudio::getStudioId).toList());
+    }
+
+    /** The tags of a Studio are an authorization input: a store that refuses the write leaves the tags as they were. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfAStudio() {
+        EmrStudio created = studio("guarded");
+        created.setTags(new LinkedHashMap<>(Map.of("owner", "platform", "env", "prod")));
+        EmrStudio studio = studios.createStudio(created);
+        String arn = studio.getStudioArn();
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        assertEquals(tags, studios.storedTags(arn));
+        doThrow(new IllegalStateException("the store refused the write")).when(store).put(any(), any());
+
+        assertThrows(IllegalStateException.class,
+                () -> studios.addTags(studio.getStudioId(), Map.of("env", "dev", "extra", "x")));
+        assertEquals(tags, studios.storedTags(arn));
+        assertThrows(IllegalStateException.class,
+                () -> studios.removeTags(studio.getStudioId(), List.of("owner", "env")));
+        assertEquals(tags, studios.storedTags(arn));
     }
 
     private static EmrStudio studio(String name) {

@@ -40,7 +40,7 @@ public final class S3ObjectActions {
     /**
      * The actions {@code operation}, as {@code s3:<Operation>}, needs besides its own for what its headers set on what
      * it creates: each companion the generated table gives it that the request sets
-     * ({@link IamAuthorizedActions.Companion#setIn}), a CreateBucket's {@code x-amz-object-ownership} needing
+     * ({@link IamAuthorizedActions.Companion#setIn}), except the default private ACL, a CreateBucket's {@code x-amz-object-ownership} needing
      * s3:PutBucketOwnershipControls, and those of {@link #settingActionsNamingNoMember}. The s3:PutObjectTagging the
      * tags it sets need is the tag-on-create table's. A companion needed on a copy's source, or for what a copy
      * carries over from it ({@link IamAuthorizedActions.Companion#copied}), is not among them.
@@ -51,6 +51,7 @@ public final class S3ObjectActions {
         List<String> actions = new ArrayList<>();
         for (IamAuthorizedActions.Companion companion : IamAuthorizedActions.companions(operation)) {
             if (!companion.source() && !companion.copied() && companion.setIn(header)
+                    && !isDefaultPrivateAcl(companion, header)
                     && !actions.contains(companion.action())) {
                 actions.add(companion.action());
             }
@@ -61,6 +62,22 @@ public final class S3ObjectActions {
             }
         }
         return actions;
+    }
+
+    /** botocore's member of an S3 request's canned ACL. */
+    private static final String ACL_MEMBER = "ACL";
+    /** The grant headers of a creation, a bucket's as well as an object's. */
+    private static final List<String> GRANT_HEADERS = List.of(
+            "x-amz-grant-read", "x-amz-grant-write", "x-amz-grant-read-acp", "x-amz-grant-write-acp",
+            "x-amz-grant-full-control");
+
+    /** A creation's explicit private ACL changes no ACL unless a grant header sets one too. */
+    public static boolean isDefaultPrivateAcl(IamAuthorizedActions.Companion companion,
+                                              Function<String, String> header) {
+        return ("s3:PutObjectAcl".equals(companion.action()) || "s3:PutBucketAcl".equals(companion.action()))
+                && ACL_MEMBER.equals(companion.member()) && "x-amz-acl".equals(companion.header())
+                && "private".equals(header.apply("x-amz-acl"))
+                && GRANT_HEADERS.stream().noneMatch(name -> !isBlank(header.apply(name)));
     }
 
     /**
@@ -84,6 +101,24 @@ public final class S3ObjectActions {
         return actions;
     }
 
+    /** Additional permissions a bucket creation needs for its requested settings. */
+    public static List<String> bucketCreationActions(Function<String, String> header) {
+        List<String> actions = new ArrayList<>();
+        String cannedAcl = header.apply("x-amz-acl");
+        if ((!isBlank(cannedAcl) && !"private".equals(cannedAcl))
+                || GRANT_HEADERS.stream().anyMatch(name -> !isBlank(header.apply(name)))) {
+            actions.add("s3:PutBucketAcl");
+        }
+        if ("true".equalsIgnoreCase(header.apply("x-amz-bucket-object-lock-enabled"))) {
+            actions.add("s3:PutBucketObjectLockConfiguration");
+            actions.add("s3:PutBucketVersioning");
+        }
+        if (!isBlank(header.apply("x-amz-object-ownership"))) {
+            actions.add("s3:PutBucketOwnershipControls");
+        }
+        return actions;
+    }
+
     /**
      * The condition keys an object creation offers {@code s3:PutObject} and each of
      * {@link #settingActions} from its headers: the Object Lock keys and the encryption keys.
@@ -93,7 +128,7 @@ public final class S3ObjectActions {
      * @param now    the moment {@code s3:object-lock-remaining-retention-days} counts from
      */
     public static Map<String, List<String>> objectCreationConditions(Function<String, String> header, Instant now) {
-        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        Map<String, List<String>> conditions = new LinkedHashMap<>(cannedAclConditions(header));
         Map<String, List<String>> lock = objectLockConditions(header.apply("x-amz-object-lock-mode"),
                 header.apply("x-amz-object-lock-retain-until-date"), header.apply("x-amz-object-lock-legal-hold"),
                 now);
@@ -103,6 +138,12 @@ public final class S3ObjectActions {
         conditions.putAll(encryptionConditions(header.apply("x-amz-server-side-encryption"),
                 header.apply("x-amz-server-side-encryption-aws-kms-key-id")));
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    /** The requested canned ACL, without inventing a private ACL when the header is absent. */
+    public static Map<String, List<String>> cannedAclConditions(Function<String, String> header) {
+        String acl = header.apply("x-amz-acl");
+        return acl == null ? Map.of() : Map.of("s3:x-amz-acl", List.of(acl));
     }
 
     /**
