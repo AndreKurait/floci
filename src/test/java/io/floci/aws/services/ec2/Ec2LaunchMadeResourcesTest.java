@@ -2,7 +2,9 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.NetworkInterface;
@@ -11,7 +13,6 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
-import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
@@ -116,6 +117,39 @@ class Ec2LaunchMadeResourcesTest {
                 "eni-0none")));
     }
 
+    /**
+     * A made volume carries the IOPS IAM reads as ec2:VolumeIops only where they are provisioned, for "the IOPS
+     * provisioned for the volume" (Service Authorization Reference): io1, io2 and gp3. A gp2, standard, st1 or sc1
+     * volume, the image's gp2 root among them, carries none, though DescribeVolumes reports a gp2 volume's baseline.
+     */
+    @Test
+    void aMadeVolumeCarriesOnlyProvisionedIops() {
+        service.ensureDefaultResources(REGION);
+
+        assertEquals(0, volumes(Map.of("ImageId", IMAGE)).getFirst().getIops(), "the image's gp2 root");
+        assertEquals(0, dataVolume("gp2", null, "100").getIops());
+        assertEquals(0, dataVolume("standard", null, "100").getIops());
+        assertEquals(0, dataVolume("st1", null, "500").getIops());
+        assertEquals(4000, dataVolume("io1", "4000", "100").getIops());
+        assertEquals(5000, dataVolume("io2", "5000", "100").getIops());
+        assertEquals(3000, dataVolume("gp3", null, "100").getIops(), "gp3's provisioned default");
+
+        Volume held = service.createVolume(REGION, REGION + "a", "gp2", 8, false, 0, null, null, List.of());
+        assertEquals(100, service.describeVolumes(REGION, List.of(held.getVolumeId()), Map.of())
+                .getFirst().getIops(), "DescribeVolumes keeps the gp2 baseline");
+    }
+
+    private Volume dataVolume(String type, String iops, String size) {
+        Map<String, String> request = new HashMap<>(Map.of("ImageId", IMAGE,
+                "BlockDeviceMapping.1.DeviceName", "/dev/sdf", "BlockDeviceMapping.1.Ebs.VolumeType", type,
+                "BlockDeviceMapping.1.Ebs.VolumeSize", size));
+        if (iops != null) {
+            request.put("BlockDeviceMapping.1.Ebs.Iops", iops);
+        }
+        List<Volume> made = volumes(request);
+        return made.getLast();
+    }
+
     @Test
     void aLaunchMakesInstancesOfTheTypeAndEbsOptimizationItGives() {
         Instance plain = onlyInstance(Map.of("ImageId", IMAGE));
@@ -198,6 +232,21 @@ class Ec2LaunchMadeResourcesTest {
         List<Object> made = reader.made("ec2:RunInstances", "network-interface", request, REGION);
         assertEquals(1, made.size());
         return (NetworkInterface) made.getFirst();
+    }
+
+    /**
+     * A launch uses, beside what its request names, the root volume it makes and the network interface it makes
+     * where it is placed on none; another operation, or another type, uses none.
+     */
+    @Test
+    void aLaunchUsesTheVolumeAndTheInterfaceItMakes() {
+        List<StoredResourceArns.Used> made = List.of(StoredResourceArns.Used.made());
+        assertEquals(made, reader.used("ec2:RunInstances", "volume", Map.of("ImageId", IMAGE), REGION));
+        assertEquals(made, reader.used("ec2:RunInstances", "network-interface", Map.of("ImageId", IMAGE), REGION));
+        assertEquals(List.of(), reader.used("ec2:RunInstances", "network-interface",
+                Map.of("ImageId", IMAGE, "NetworkInterface.1.NetworkInterfaceId", "eni-1"), REGION));
+        assertEquals(List.of(), reader.used("ec2:RunInstances", "key-pair", Map.of("ImageId", IMAGE), REGION));
+        assertEquals(List.of(), reader.used("ec2:CreateFleet", "volume", Map.of("ImageId", IMAGE), REGION));
     }
 
     private static List<String> placement(NetworkInterface made) {
