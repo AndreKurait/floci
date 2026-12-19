@@ -16,6 +16,7 @@ import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.aws.testutil.RefusingListenerAddresses;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.net.NetServer;
@@ -24,6 +25,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
@@ -94,6 +97,74 @@ class ElbV2DedicatedListenerSocketTest {
     void tearDown() throws Exception {
         plane.shutdown();
         vertx.close().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP", "TCP"})
+    void aDedicatedSocketDoesNotListenOnOtherLocalAddresses(String protocol) throws Exception {
+        when(plane.elbV2Service.dedicatedListenerHost()).thenReturn("127.0.0.1");
+        Listener selected = listener("private", protocol);
+        Rule rule = "TCP".equals(protocol)
+                ? forward(selected, targetGroup("private", target("private"))) : fixedResponse(selected, "private");
+        publishRuntime(plane, selected, REGION, null, List.of(rule));
+        int port = plane.dedicatedPort(selected.getListenerArn(), candidate -> false);
+
+        if ("TCP".equals(protocol)) {
+            assertEquals("private", readGreeting(port));
+        } else {
+            assertTrue(httpGet(port, "unrelated.example").endsWith("private"));
+        }
+        assertThrows(IOException.class, () -> {
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress("127.0.0.2", port), 1000);
+            }
+        });
+    }
+
+    /**
+     * The relays' address is on the bridge side: a connection its admission refuses, as one there from no Docker
+     * network, is closed unanswered. 127.0.0.2 stands for the Docker bridge gateway.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP", "TCP"})
+    void aDedicatedSocketClosesAConnectionItsAdmissionRefuses(String protocol) throws Exception {
+        when(plane.elbV2Service.dedicatedListenerHost()).thenReturn(RefusingListenerAddresses.BRIDGE);
+        plane.listenerAddresses = new RefusingListenerAddresses();
+        Listener selected = listener("guarded", protocol);
+        Rule rule = "TCP".equals(protocol)
+                ? forward(selected, targetGroup("guarded", target("guarded"))) : fixedResponse(selected, "guarded");
+        publishRuntime(plane, selected, REGION, null, List.of(rule));
+        int port = plane.dedicatedPort(selected.getListenerArn(), candidate -> false);
+
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(RefusingListenerAddresses.BRIDGE, port), 5000);
+            socket.setSoTimeout(5000);
+            String answer;
+            try {
+                socket.getOutputStream().write(("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                        .getBytes(StandardCharsets.US_ASCII));
+                answer = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            } catch (IOException closed) {
+                answer = "";
+            }
+            assertEquals("", answer, "the refused connection is closed unanswered");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP", "TCP"})
+    void retiringTheNodePathClosesItsSocketWhileKeepingTheListenerDefinition(String protocol) throws Exception {
+        Listener selected = listener("retired", protocol);
+        Rule rule = "TCP".equals(protocol)
+                ? forward(selected, targetGroup("retired", target("ready"))) : fixedResponse(selected, "ready");
+        publishRuntime(plane, selected, REGION, null, List.of(rule));
+        int port = plane.dedicatedPort(selected.getListenerArn(), candidate -> false);
+
+        plane.closeDedicatedSocketsForLoadBalancer(selected.getLoadBalancerArn());
+
+        assertRefused(port);
+        assertTrue(plane.dedicatedPort(selected.getListenerArn(), candidate -> false) > 0,
+                "Retiring a node transport must not delete the configured listener");
     }
 
     @Test
