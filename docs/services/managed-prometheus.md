@@ -125,10 +125,14 @@ client that verifies TLS accepts the `https` endpoint it was given.
 
 ### IAM
 
-With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the Prometheus-compatible APIs are **not
-checked yet**: their IAM actions (`aps:RemoteWrite`, `aps:QueryMetrics` and the rest) are not in
-the API model Floci generates its route table from, so a request to them is allowed whatever the
-caller's policies say. The workspace check above still applies.
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the Prometheus-compatible APIs are **refused
+until their actions are checked**: their IAM actions (`aps:RemoteWrite`, `aps:QueryMetrics` and the
+rest) are not in the API model Floci generates its route table from, so no policy could be
+evaluated for them, and Floci serves nothing unchecked while enforcement is on. Every request to
+them is answered with `AccessDeniedException` (403) before the workspace is read, whoever sends it,
+the root credentials included, and Floci starts no Cortex container while enforcement is on. With
+enforcement off they are served as described above. A request reaches them only when it is signed
+for `aps`, with enforcement on or off; one naming no credential is not routed to the data plane.
 
 ## Supported Operations
 

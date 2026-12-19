@@ -5,8 +5,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.testing.ParallelLocks;
-import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -45,7 +45,7 @@ class FlociDuckClientServiceTest {
     void executeOmitsNullOutputPath() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
-        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/execute", exchange -> {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             requestBody.set(mapper.readTree(body));
@@ -149,7 +149,7 @@ class FlociDuckClientServiceTest {
         // host, so the sidecar must call Floci on the port it listens on.
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
-        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/execute", exchange -> {
             requestBody.set(mapper.readTree(exchange.getRequestBody().readAllBytes()));
             exchange.sendResponseHeaders(200, -1);
@@ -178,7 +178,7 @@ class FlociDuckClientServiceTest {
     void executeInjectsSessionTokenDdlAndPassesCredentials() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
-        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/execute", exchange -> {
             requestBody.set(mapper.readTree(exchange.getRequestBody().readAllBytes()));
             exchange.sendResponseHeaders(200, -1);
@@ -215,7 +215,7 @@ class FlociDuckClientServiceTest {
     void queryInjectsSessionTokenDdlAndPassesCredentials() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
-        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/query", exchange -> {
             requestBody.set(mapper.readTree(exchange.getRequestBody().readAllBytes()));
             String response = "{\"status\": \"success\", \"rows\": [{\"col\": 1}]}";

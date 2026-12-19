@@ -1,6 +1,8 @@
 package io.floci.aws.services.aps;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -23,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -43,28 +46,43 @@ import java.util.function.Supplier;
  * <p>The query goes to Cortex as the client sent it, read from the Vert.x request: once the route filter has
  * moved the request, RESTEasy keeps its query decoded, so a {@code %26} or {@code %2B} in a PromQL expression would
  * otherwise reach Cortex as a separator or a space.
+ *
+ * <p>With IAM enforcement on, every request is refused with {@code AccessDeniedException} (403) before the workspace
+ * is read: the IAM actions of these APIs ({@code aps:RemoteWrite}, {@code aps:QueryMetrics} and the rest) are not
+ * checked yet, and nothing is served unchecked while enforcement is on.
  */
 @Path(ApsDataPlaneRouteFilter.INTERNAL_PREFIX + "/workspaces/{workspaceId}/{route: .+}")
 public class ApsDataPlaneController {
 
     private static final String WORKSPACES = "/workspaces/";
+    private static final String REFUSED_UNDER_ENFORCEMENT = "The Prometheus-compatible APIs are not served while IAM"
+            + " enforcement is on: their IAM actions are not checked yet.";
 
     private final ApsService service;
     private final RegionResolver regionResolver;
     private final CortexSidecarClient cortex;
     private final ApsPrometheusApis apis;
     private final Supplier<String> rawQuery;
+    private final BooleanSupplier iamEnforced;
 
     @Inject
     public ApsDataPlaneController(ApsService service, RegionResolver regionResolver, CortexSidecarClient cortex,
-                                  CurrentVertxRequest currentVertxRequest) {
+                                  CurrentVertxRequest currentVertxRequest, EmulatorConfig config) {
         this(service, regionResolver, cortex, ApsPrometheusApis.table(),
-                () -> currentVertxRequest.getCurrent().request().query());
+                () -> currentVertxRequest.getCurrent().request().query(),
+                () -> config.services().iam().enforcementEnabled());
     }
 
     /** Reads the current request's query string, as the client sent it or null for none, from {@code rawQuery}. */
     ApsDataPlaneController(ApsService service, RegionResolver regionResolver, CortexSidecarClient cortex,
                            ApsPrometheusApis apis, Supplier<String> rawQuery) {
+        this(service, regionResolver, cortex, apis, rawQuery, () -> false);
+    }
+
+    /** As above, asking {@code iamEnforced} on each request whether IAM enforcement is on. */
+    ApsDataPlaneController(ApsService service, RegionResolver regionResolver, CortexSidecarClient cortex,
+                           ApsPrometheusApis apis, Supplier<String> rawQuery, BooleanSupplier iamEnforced) {
+        this.iamEnforced = iamEnforced;
         this.service = service;
         this.regionResolver = regionResolver;
         this.cortex = cortex;
@@ -111,6 +129,9 @@ public class ApsDataPlaneController {
 
     private Response serve(String method, String workspaceId, HttpHeaders headers, UriInfo uriInfo,
                            InputStream body) {
+        if (iamEnforced.getAsBoolean()) {
+            throw new AwsException("AccessDeniedException", REFUSED_UNDER_ENFORCEMENT, 403);
+        }
         // The request's own Region, from its signature or, presigned, its X-Amz-Credential.
         String region = regionResolver.getRegion();
         PrometheusWorkspace workspace = service.describeWorkspace(region, workspaceId);

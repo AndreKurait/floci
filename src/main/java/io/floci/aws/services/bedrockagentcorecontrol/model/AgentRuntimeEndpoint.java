@@ -26,7 +26,7 @@ public class AgentRuntimeEndpoint {
     private String clientToken;
     private Instant createdAt;
     private Instant lastUpdatedAt;
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
 
     public String getName() {
         return name;

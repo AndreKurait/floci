@@ -2,6 +2,7 @@ package io.floci.aws.services.bedrock;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SmithyValidationErrors.Violations;
@@ -69,11 +70,12 @@ public class BedrockInvocationLoggingService {
     private static final int ROLE_ARN_MAX = 2048;
 
     /**
-     * {@code RoleArn} from the AWS model, quoted verbatim; its partition group accepts every
-     * partition. AWS refuses a mismatch with its own message rather than a constraint violation.
+     * {@code RoleArn} from the AWS model, using the shared partition and IAM resource category.
+     * A mismatch is refused with the API's own message rather than a constraint violation.
      */
     private static final Pattern ROLE_ARN_PATTERN =
-            Pattern.compile("arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+"); // partition-literal[arn-regex]: RoleArn in the AWS model
+            Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::([0-9]{12})?:"
+                    + IamResourceType.ROLE.prefix() + ".+");
 
     /** {@code BucketName} from the AWS model: min 3, max 63. */
     private static final int BUCKET_NAME_MIN = 3;
