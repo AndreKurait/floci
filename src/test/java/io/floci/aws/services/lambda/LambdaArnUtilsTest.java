@@ -6,6 +6,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
+import java.util.regex.Pattern;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class LambdaArnUtilsTest {
@@ -335,5 +338,31 @@ class LambdaArnUtilsTest {
                 LambdaArnUtils.unqualifiedArn("arn:aws:lambda:us-east-1:000000000000:function:fn:7"));
         assertEquals("arn:aws-cn:lambda:cn-north-1:000000000000:function:fn",
                 LambdaArnUtils.unqualifiedArn("arn:aws-cn:lambda:cn-north-1:000000000000:function:fn"));
+    }
+
+    // Pins fork commits 35dd13dd and 12131377: function, partial and layer ARNs of every partition's Region form
+    // (eusc, iso, iso-b, gov) are accepted by the model patterns, and their Region and account are kept.
+    @ParameterizedTest
+    @CsvSource({"aws-eusc,eusc-de-east-1", "aws-iso,us-iso-east-1", "aws-iso-b,us-isob-east-1",
+            "aws-us-gov,us-gov-west-1", "aws-cn,cn-northwest-1"})
+    void functionAndLayerArnsOfEveryPartitionsRegionFormAreAccepted(String partition, String region) {
+        String functionArn = "arn:" + partition + ":lambda:" + region + ":123456789012:function:fn";
+        for (LambdaArnUtils.ResolvedFunctionRef ref : List.of(
+                LambdaArnUtils.resolveUnqualifiedFunctionName(functionArn),
+                LambdaArnUtils.resolveNamespacedFunctionName(functionArn),
+                LambdaArnUtils.resolveUnqualifiedFunctionName(region + ":123456789012:function:fn"))) {
+            assertEquals("fn", ref.name());
+            assertEquals(region, ref.region());
+            assertEquals("123456789012", ref.account());
+        }
+        assertTrue(Pattern.compile(LambdaArnUtils.LAYER_VERSION_ARN_PATTERN)
+                .matcher("arn:" + partition + ":lambda:" + region + ":123456789012:layer:lib:3").matches());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"us-gov-west-1a:123456789012:function:fn", "eusc-de-east:123456789012:function:fn",
+            "us-iso-east-12:123456789012:function:fn"})
+    void malformedRegionFormsStayRefused(String partial) {
+        assertThrows(AwsException.class, () -> LambdaArnUtils.resolveUnqualifiedFunctionName(partial));
     }
 }

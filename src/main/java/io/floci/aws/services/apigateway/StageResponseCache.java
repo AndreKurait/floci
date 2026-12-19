@@ -1,5 +1,8 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.BoundedMaps;
+
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -10,19 +13,28 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 final class StageResponseCache {
 
+    /** The most entries one stage's cache holds; the least recently used goes first. */
+    static final int MAX_ENTRIES_PER_STAGE = 1000;
+
     record Scope(String accountId, String region, String apiId, String stageName) { }
 
-    /** A cached integration response and when it expires, in epoch milliseconds. */
-    record CachedResponse(int status, Object entity, Map<String, String> headers, long expiresAt) { }
+    /** A cached integration response, each header with all its values, and when it expires, in epoch milliseconds. */
+    record CachedResponse(int status, Object entity, Map<String, List<String>> headers, long expiresAt) { }
 
-    private final Map<Scope, Map<String, CachedResponse>> stages = new ConcurrentHashMap<>();
+    /** A cache key parameter and the values the request gives it; null when it gives none. */
+    record KeyParameter(String name, List<String> values) { }
+
+    /** An entry's key within its stage's cache: the integration's cache namespace and its key parameters. */
+    record Key(String namespace, List<KeyParameter> parameters) { }
+
+    private final Map<Scope, Map<Key, CachedResponse>> stages = new ConcurrentHashMap<>();
 
     /**
      * The entries of the stage's current cache. A request that took them before the cache was dropped stores
      * its response in the dropped map, which nothing reads again, so it cannot refill the new cache.
      */
-    Map<String, CachedResponse> entries(Scope scope) {
-        return stages.computeIfAbsent(scope, ignored -> new ConcurrentHashMap<>());
+    Map<Key, CachedResponse> entries(Scope scope) {
+        return stages.computeIfAbsent(scope, ignored -> BoundedMaps.leastRecentlyUsed(MAX_ENTRIES_PER_STAGE));
     }
 
     void drop(Scope scope) {
