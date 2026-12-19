@@ -105,13 +105,12 @@ public class ElastiCacheAuthProxy extends AbstractRedisAuthProxy {
     }
 
     /**
-     * Whether sessions run as private backend users: once the cache has users, and for as long as the
-     * backend keeps its default user off. Readies a cluster's replication before its first such session.
+     * Sessions always run as private backend users, which carry AWS's restricted commands: a cache with no users
+     * too, whose sessions would otherwise run as the backend's unrestricted default user and could, for one, have it
+     * replicate from or migrate keys into another cache's backend. Readies a cluster's replication before its first
+     * such session, since the backend's default user goes off with it.
      */
     private boolean controlsBackendAccess() throws IOException {
-        if (!passwordValidator.hasMembers() && !backendAcl.initialized()) {
-            return false;
-        }
         if (!backendAcl.initialized() && passwordValidator.clusterMode()) {
             try {
                 passwordValidator.prepareClusterReplication();
