@@ -1901,6 +1901,43 @@ class IamServiceTest {
         assertEquals("AWSServiceRoleForEs", es.getRoleName());
     }
 
+    /**
+     * AWSServiceName goes into the role's path and its trust policy, so every caller is held to the member's
+     * pattern and length with the ValidationError the API answers: a CloudFormation stack or a service of this
+     * emulator reaches here without the query check the API runs first. Nothing is created for a refused name.
+     */
+    @Test
+    void createServiceLinkedRoleHoldsEveryCallerToTheAwsServiceNamePattern() {
+        for (String bad : new String[]{"example.internal\"},\"AWS\":\"*", "a\"b.amazonaws.com",
+                "a/b.amazonaws.com", " "}) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> iamService.createServiceLinkedRole(bad, null, null), bad);
+            assertEquals("ValidationError", refused.getErrorCode(), bad);
+            assertEquals(400, refused.getHttpStatus(), bad);
+            assertEquals("1 validation error detected: Value at 'aWSServiceName' failed to satisfy constraint: "
+                    + "Member must satisfy regular expression pattern: [\\w+=.@-]*", refused.getMessage(), bad);
+        }
+        AwsException tooLong = assertThrows(AwsException.class,
+                () -> iamService.createServiceLinkedRole("a".repeat(115) + ".amazonaws.com", null, null));
+        assertEquals("ValidationError", tooLong.getErrorCode());
+        assertTrue(tooLong.getMessage().contains("Member must have length less than or equal to 128"),
+                tooLong.getMessage());
+        assertTrue(iamService.listRoles("/").isEmpty());
+    }
+
+    /** The trust policy is the one AWS writes: one Allow statement, and the service its only principal. */
+    @Test
+    void aServiceLinkedRoleTrustsTheServiceAlone() throws Exception {
+        IamRole role = iamService.createServiceLinkedRole("guardduty.amazonaws.com", null, null);
+        JsonNode trust = JacksonConfig.jsonMapper().readTree(role.getAssumeRolePolicyDocument());
+        assertEquals(1, trust.path("Statement").size());
+        JsonNode statement = trust.path("Statement").get(0);
+        assertEquals("Allow", statement.path("Effect").asString());
+        assertEquals("sts:AssumeRole", statement.path("Action").asString());
+        assertEquals(List.of("Service"), List.copyOf(statement.path("Principal").propertyNames()));
+        assertEquals("guardduty.amazonaws.com", statement.path("Principal").path("Service").asString());
+    }
+
     @Test
     void createRoleRefusesThePathAndNamePrefixReservedForServiceLinkedRoles() {
         // The messages are the ones AWS's fidelity checks recorded it answering.

@@ -59,6 +59,8 @@ import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -1915,6 +1917,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * {@code _}, and that attribute forces replacement, so a name without one never converges.
      */
     public IamRole createServiceLinkedRole(String awsServiceName, String customSuffix, String description) {
+        // AWSServiceName is held to the length and pattern the model gives the member, with the ValidationError the
+        // API answers, whoever the caller is: a CloudFormation stack reaches here without the query check the API
+        // runs first, and the principal goes into the role's path and trust policy.
+        MultivaluedMap<String, String> request = new MultivaluedHashMap<>();
+        if (awsServiceName != null) {
+            request.putSingle("AWSServiceName", awsServiceName);
+        }
+        IamRequestShapes.check("CreateServiceLinkedRole", request);
         if (customSuffix != null && !customSuffix.isEmpty()
                 && !CUSTOM_SUFFIX_PATTERN.matcher(customSuffix).matches()) {
             throw new AwsException("InvalidInput",
@@ -1955,8 +1965,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             // A legacy spelling (es.amazonaws.com.cn) names the same role, so its path and trust
             // policy carry the universal principal the name was derived from.
             String principal = ServicePrincipals.canonical(awsServiceName);
-            String trustPolicy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                    + "\"Principal\":{\"Service\":\"" + principal + "\"},\"Action\":\"sts:AssumeRole\"}]}";
+            String trustPolicy = ServiceLinkedRoles.trustPolicy(principal);
             IamRole role = createRole(roleName, ServiceLinkedRoles.PATH + principal + "/",
                     trustPolicy, description, 0, Map.of(), null, true);
             role.setServiceLinkedRole(true);
