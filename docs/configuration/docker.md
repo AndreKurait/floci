@@ -484,6 +484,7 @@ Some services keep their data in a backing container that accepts every connecti
 | CodeArtifact (Reposilite, Verdaccio, pypiserver, BaGetter, Kellnr) | `floci-aws-backend-codeartifact` | `floci.services.codeartifact.docker-network` |
 | AppSync (the GraphQL sidecar) | `floci-aws-backend-appsync` | `floci.services.appsync.graphql-docker-network` |
 | MemoryDB | `floci-aws-backend-memorydb` | `floci.services.memorydb.docker-network` |
+| ECR (the backing `registry:2`, behind Floci's registry data plane) | `floci-aws-backend-ecr` | `floci.services.ecr.docker-network` |
 
 `floci.docker.network` no longer places these backends. A service's own `docker-network` key still does, and then Floci makes no network for it: use it only for a network your workloads are not on. No other container may join a backend network: a Lambda, ECS or other service key, or an additional Docker network, that names one fails the launch with an error naming the network. A backend container can still connect to Floci's own listeners, among them IMDS and the ECS and EKS credential endpoints, but obtains no credentials from them: IMDS answers only a registered instance's own address, and the credential endpoints require a task's unguessable credentials URI or a service account's token. Backend networks keep workloads away from the backends, but a backend container can still reach services listening on the Docker host at its network's gateway address, internal network or not: a backend that a client can make connect out must not be left able to.
 

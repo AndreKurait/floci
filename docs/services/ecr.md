@@ -247,7 +247,7 @@ controls do not promise that all queued proxy bytes are rejected after recreatio
 | `FLOCI_SERVICES_ECR_REGISTRY_MAX_PORT` | `5199` | Last private loopback port for the backing registry |
 | `FLOCI_SERVICES_ECR_DATA_PATH` | `./data/ecr` | Bind-mount root for the registry data directory |
 | `FLOCI_SERVICES_ECR_KEEP_RUNNING_ON_SHUTDOWN` | `true` | Leave the registry container running so the next Floci start adopts it |
-| `FLOCI_SERVICES_ECR_DOCKER_NETWORK` | Inherit Floci's container network | Docker network shared by Floci and the backing registry when running in Docker |
+| `FLOCI_SERVICES_ECR_DOCKER_NETWORK` | ECR's backend network | Docker network the backing registry joins instead of ECR's own backend network. The registry then sits beside every other container on that network, which can reach it past ECR's checks |
 | `FLOCI_SERVICES_ECR_LIFECYCLE_SWEEP_ENABLED` | `true` | Apply repository lifecycle policies in the background (see [Lifecycle policies](#lifecycle-policies)) |
 | `FLOCI_SERVICES_ECR_LIFECYCLE_SWEEP_INTERVAL_SECONDS` | `60` | How often the lifecycle sweep runs |
 | `FLOCI_SERVICES_ECR_URI_STYLE` | `hostname` | `hostname` = `*.dkr.ecr.<region>.localhost`; `path` = `localhost:<port>/<account>/<region>/<repo>` |
@@ -256,6 +256,16 @@ controls do not promise that all queued proxy bytes are rejected after recreatio
 | `FLOCI_SERVICES_ECR_TLS_ENABLED` | `false` | Reserved for future ACM-backed TLS |
 
 When Docker reports the chosen registry port as already in use, for example by another emulator on the same daemon, Floci tries the next free port in the range. When no port in the range is free, startup fails and the error names the ports Docker refused. Any other startup error, such as an unreachable Docker daemon or a failed image pull, fails at once.
+
+### The backing registry's network
+
+Only Floci talks to the backing registry: `docker login`, push and pull, the images Lambda, ECS and EMR Serverless pull,
+and an EKS node's registry mirror all go to Floci's own port, where ECR's repository and tag checks apply. So the
+registry joins ECR's own backend network, which only it and Floci are on, never the network Lambda functions, ECS
+tasks, EC2 instances or EKS nodes share. With Floci in a container that network is internal and the registry
+publishes no port; with Floci on the host it is a bridge of its own, and the registry's port is published on
+`127.0.0.1` for Floci alone. A registry an earlier Floci left on another network is recreated on this one, keeping its
+images.
 
 ### Docker Compose port mapping
 

@@ -58,7 +58,8 @@ class EcrRegistryExecReapingDockerIntegrationTest {
         int port = new PortAllocator(dockerClient).allocate(15900, 16099);
         EmulatorConfig config = EcrRegistryTestConfig.memoryRegistry("ecrreap", port, port);
         EcrRegistryManager manager = new EcrRegistryManager(containerBuilder, lifecycleManager, logStreamer,
-                containerDetector, networkResolver, new HostBlindPortAllocator(), config, regionResolver);
+                containerDetector, networkResolver, new HostBlindPortAllocator(), config, regionResolver,
+                EcrRegistryTestConfig.defaultBridge());
         try {
             manager.ensureStarted();
             for (int i = 0; i < 5; i++) {

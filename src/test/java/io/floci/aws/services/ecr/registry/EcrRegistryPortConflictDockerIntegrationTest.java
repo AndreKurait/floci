@@ -98,7 +98,8 @@ class EcrRegistryPortConflictDockerIntegrationTest {
 
     private EcrRegistryManager manager(EmulatorConfig config, PortAllocator allocator) {
         return new EcrRegistryManager(containerBuilder, lifecycleManager, logStreamer, containerDetector,
-                networkResolver, allocator, config, regionResolver);
+                networkResolver, allocator, config, regionResolver,
+                EcrRegistryTestConfig.defaultBridge());
     }
 
     private static EmulatorConfig config(int basePort) {

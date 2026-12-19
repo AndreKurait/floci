@@ -24,6 +24,7 @@ import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerPresence;
@@ -107,7 +108,9 @@ class EcrRegistryManagerTest {
     private DockerClient dockerClient;
     private InspectImageCmd inspectImage;
     private RegionResolver regionResolver;
+    private BackendNetworks backendNetworks;
     private EcrRegistryManager manager;
+    private static final String BACKEND_NETWORK = "floci-aws-test-backend-ecr";
 
     @BeforeEach
     void setUp() {
@@ -159,8 +162,16 @@ class EcrRegistryManagerTest {
         when(ecr.preferLocalImages()).thenReturn(true);
         when(ecr.enabled()).thenReturn(true);
 
+        // ECR's backend network, or the network the key names; its port is exposed only on it when Floci runs in a
+        // container, as BackendNetworks decides.
+        backendNetworks = Mockito.mock(BackendNetworks.class);
+        when(backendNetworks.networkName("ecr")).thenReturn(BACKEND_NETWORK);
+        when(backendNetworks.network(eq("ecr"), any())).thenAnswer(
+                inv -> inv.<Optional<String>>getArgument(1).orElse(BACKEND_NETWORK));
+        when(backendNetworks.exposesOnlyToItsNetwork()).thenAnswer(inv -> containerDetector.isRunningInContainer());
         manager = Mockito.spy(new EcrRegistryManager(containerBuilder, lifecycleManager, logStreamer,
-                containerDetector, currentContainerNetworkResolver, portAllocator, config, regionResolver));
+                containerDetector, currentContainerNetworkResolver, portAllocator, config, regionResolver,
+                backendNetworks));
         Mockito.doAnswer(invocation -> {
             RegistryHttpClient client = Mockito.spy((RegistryHttpClient) invocation.callRealMethod());
             Mockito.doReturn(true).when(client).ping(any(Duration.class));
@@ -258,7 +269,7 @@ class EcrRegistryManagerTest {
                     new ContainerPort().withPrivatePort(5000).withPublicPort(BASE_PORT)
                             .withType("tcp").withIp("127.0.0.1")});
             when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(container));
-            when(lifecycleManager.adopt(info.containerId(), List.of(5000), Optional.empty())).thenReturn(info);
+            when(lifecycleManager.adopt(info.containerId(), List.of(5000), Optional.of(BACKEND_NETWORK))).thenReturn(info);
         } else {
             when(lifecycleManager.createAndStart(any())).thenReturn(info);
         }
@@ -276,7 +287,7 @@ class EcrRegistryManagerTest {
                     new ContainerPort().withIp("127.0.0.1").withPrivatePort(5000).withPublicPort(BASE_PORT)
             });
             when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(existing));
-            when(lifecycleManager.adopt("container-id", List.of(5000), Optional.empty())).thenReturn(info);
+            when(lifecycleManager.adopt("container-id", List.of(5000), Optional.of(BACKEND_NETWORK))).thenReturn(info);
         } else {
             when(lifecycleManager.createAndStart(any())).thenReturn(info);
         }
@@ -428,7 +439,8 @@ class EcrRegistryManagerTest {
                 "io.floci", "aws",
                 "io.floci.service", "ecr",
                 "io.floci.account", "000000000000",
-                "io.floci.region", "us-east-1"));
+                "io.floci.region", "us-east-1",
+                BackendNetworks.MEMBER_LABEL, "ecr"));
     }
 
     @Test
@@ -469,6 +481,51 @@ class EcrRegistryManagerTest {
         manager.ensureStarted();
 
         verify(builder).withLoopbackPortBinding(eq(5000), anyInt());
+    }
+
+    /**
+     * Only Floci dials the registry, so it joins ECR's backend network, never the network workloads share: natively
+     * with the loopback publish Floci reaches it through.
+     */
+    @Test
+    void theRegistryJoinsEcrsBackendNetworkAsItsMember() {
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+
+        manager.ensureStarted();
+
+        verify(backendNetworks).network("ecr", Optional.empty());
+        verify(builder).withNetworkMode(BACKEND_NETWORK);
+        verify(builder, never()).withDockerNetwork(any());
+        verify(builder).withLoopbackPortBinding(eq(5000), anyInt());
+    }
+
+    /** With Floci in a container, the registry publishes no port: Floci reaches it at its address on the network. */
+    @Test
+    void insideDockerTheRegistryPublishesNoPort() {
+        when(containerDetector.isRunningInContainer()).thenReturn(true);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
+                "container-id", Map.of(5000, new ContainerLifecycleManager.EndpointInfo("172.30.0.2", 5000))));
+
+        manager.ensureStarted();
+
+        verify(builder).withNetworkMode(BACKEND_NETWORK);
+        verify(builder).withExposedPort(5000);
+        verify(builder, never()).withLoopbackPortBinding(anyInt(), anyInt());
+        assertEquals("http://172.30.0.2:5000", manager.httpClient().baseUrl());
+    }
+
+    /** {@code floci.services.ecr.docker-network} still places the registry, as an operator's override. */
+    @Test
+    void theKeyPlacesTheRegistryOnTheNetworkItNames() {
+        when(ecr.dockerNetwork()).thenReturn(Optional.of("net-b"));
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+
+        manager.ensureStarted();
+
+        verify(backendNetworks).network("ecr", Optional.of("net-b"));
+        verify(builder).withNetworkMode("net-b");
     }
 
     @Test
@@ -599,22 +656,22 @@ class EcrRegistryManagerTest {
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         manager.ensureStarted();
 
+        // Floci in a container with no configured network: the registry was created on ECR's backend network, where
+        // it publishes no port.
         Container existing = Mockito.mock(Container.class);
         when(existing.getId()).thenReturn("container-id");
-        when(existing.getPorts()).thenReturn(new ContainerPort[] {
-                new ContainerPort().withIp("127.0.0.1").withPrivatePort(5000).withPublicPort(BASE_PORT)
-        });
+        when(existing.getPorts()).thenReturn(new ContainerPort[] {new ContainerPort().withPrivatePort(5000)});
+        when(existing.getNetworkSettings()).thenReturn(
+                new ContainerNetworkSettings().withNetworks(Map.of(BACKEND_NETWORK, new ContainerNetwork())));
         when(lifecycleManager.presenceOf("container-id")).thenReturn(ContainerPresence.STOPPED);
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(existing));
-        // Floci in a container with no configured network: the registry was created on Floci's own.
         when(containerDetector.isRunningInContainer()).thenReturn(true);
-        when(currentContainerNetworkResolver.resolveNetworkName()).thenReturn(Optional.of("floci_net"));
-        when(lifecycleManager.adopt("container-id", List.of(5000), Optional.of("resolved:floci_net")))
+        when(lifecycleManager.adopt("container-id", List.of(5000), Optional.of(BACKEND_NETWORK)))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
 
         manager.ensureStarted();
 
-        verify(lifecycleManager).adopt("container-id", List.of(5000), Optional.of("resolved:floci_net"));
+        verify(lifecycleManager).adopt("container-id", List.of(5000), Optional.of(BACKEND_NETWORK));
         verify(lifecycleManager).createAndStart(any());
         assertTrue(manager.isStarted());
     }
@@ -816,7 +873,7 @@ class EcrRegistryManagerTest {
                 new ContainerPort().withIp("127.0.0.1").withPrivatePort(5000).withPublicPort(BASE_PORT + 1)
         });
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(existing));
-        when(lifecycleManager.adopt("0123456789abcdef", List.of(5000), Optional.empty()))
+        when(lifecycleManager.adopt("0123456789abcdef", List.of(5000), Optional.of(BACKEND_NETWORK)))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("0123456789abcdef",
                         Map.of(5000, new ContainerLifecycleManager.EndpointInfo("172.17.0.5", 5000)),
                         Map.of(5000, BASE_PORT + 1)));
@@ -828,24 +885,19 @@ class EcrRegistryManagerTest {
     }
 
     @Test
-    void adoptTracksPrivateBackingPortWhenRunningInsideDocker() {
-        // In container mode httpClient() uses the registry's in-network port. The adopted
-        // published binding remains the host-mode fallback for control-plane image operations.
+    void anAdoptedRegistryInsideDockerIsReachedAtItsNetworkAddressWithNoHostPort() {
+        // In container mode the registry publishes nothing; httpClient() uses its address on the network.
         when(containerDetector.isRunningInContainer()).thenReturn(true);
-        Container existing = Mockito.mock(Container.class);
-        when(existing.getId()).thenReturn("0123456789abcdef");
-        when(existing.getPorts()).thenReturn(new ContainerPort[] {
-                new ContainerPort().withIp("127.0.0.1").withPrivatePort(5000).withPublicPort(BASE_PORT + 1)
-        });
+        Container existing = survivorOn(BACKEND_NETWORK, false);
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(existing));
-        when(lifecycleManager.adopt("0123456789abcdef", List.of(5000), Optional.empty()))
+        when(lifecycleManager.adopt("0123456789abcdef", List.of(5000), Optional.of(BACKEND_NETWORK)))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("0123456789abcdef",
-                        Map.of(5000, new ContainerLifecycleManager.EndpointInfo("172.17.0.5", 5000)),
-                        Map.of(5000, BASE_PORT + 1)));
+                        Map.of(5000, new ContainerLifecycleManager.EndpointInfo("172.17.0.5", 5000))));
 
         manager.ensureStarted();
 
-        assertEquals(BASE_PORT + 1, manager.effectivePort());
+        verify(lifecycleManager, never()).stopAndRemove(anyString(), any());
+        assertEquals("http://172.17.0.5:5000", manager.httpClient().baseUrl());
         assertEquals("http://000000000000.dkr.ecr.us-east-1.localhost:4566", manager.getProxyEndpoint());
     }
 
@@ -857,7 +909,7 @@ class EcrRegistryManagerTest {
                 new ContainerPort().withIp("127.0.0.1").withPrivatePort(5000).withPublicPort(BASE_PORT)
         });
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(existing));
-        when(lifecycleManager.adopt("0123456789abcdef", List.of(5000), Optional.empty()))
+        when(lifecycleManager.adopt("0123456789abcdef", List.of(5000), Optional.of(BACKEND_NETWORK)))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("0123456789abcdef", Map.of()));
 
         manager.ensureStarted();
@@ -905,11 +957,14 @@ class EcrRegistryManagerTest {
         assertFalse(manager.isStarted());
     }
 
+    /**
+     * A registry an earlier Floci left on the network workloads share, Floci's own in a container: it is recreated on
+     * ECR's backend network, on the same volume, and publishes no port there.
+     */
     @Test
-    void survivorOnAnotherDockerNetworkIsRecreatedKeepingItsVolume() {
+    void aSurvivorOnTheSharedNetworkIsRecreatedOnEcrsBackendNetworkKeepingItsVolume() {
         when(containerDetector.isRunningInContainer()).thenReturn(true);
-        when(currentContainerNetworkResolver.resolveNetworkName()).thenReturn(Optional.of("net-b"));
-        Container survivor = loopbackSurvivorOn("net-a");
+        Container survivor = survivorOn("floci_net", false);
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
         when(lifecycleManager.createAndStart(any())).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
@@ -918,19 +973,37 @@ class EcrRegistryManagerTest {
 
         verify(lifecycleManager, never()).adopt(anyString(), any(), any());
         verify(lifecycleManager).stopAndRemove("0123456789abcdef", null);
-        verify(builder).withDockerNetwork(Optional.of("net-b"));
+        verify(builder).withNetworkMode(BACKEND_NETWORK);
+        verify(builder).withExposedPort(5000);
+        verify(builder, never()).withLoopbackPortBinding(anyInt(), anyInt());
         verify(builder).withNamedVolume(anyString(), eq("/var/lib/registry"));
         verify(lifecycleManager, never()).removeOwnedVolume(anyString());
         assertTrue(manager.isStarted());
     }
 
+    /** Natively too: a registry left on Docker's default bridge moves to ECR's backend network, keeping its publish. */
     @Test
-    void survivorOnFlocisDockerNetworkIsAdopted() {
-        when(containerDetector.isRunningInContainer()).thenReturn(true);
-        when(currentContainerNetworkResolver.resolveNetworkName()).thenReturn(Optional.of("net-b"));
-        Container survivor = loopbackSurvivorOn("resolved:net-b");
+    void aSurvivorOnTheDefaultBridgeIsRecreatedOnEcrsBackendNetworkWhenFlociRunsOnTheHost() {
+        Container survivor = loopbackSurvivorOn("bridge");
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
-        when(lifecycleManager.adopt("0123456789abcdef", List.of(5000), Optional.of("resolved:net-b")))
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+
+        manager.ensureStarted();
+
+        verify(lifecycleManager, never()).adopt(anyString(), any(), any());
+        verify(lifecycleManager).stopAndRemove("0123456789abcdef", null);
+        verify(builder).withNetworkMode(BACKEND_NETWORK);
+        verify(builder).withLoopbackPortBinding(eq(5000), anyInt());
+        assertTrue(manager.isStarted());
+    }
+
+    @Test
+    void aSurvivorOnEcrsBackendNetworkIsAdopted() {
+        when(containerDetector.isRunningInContainer()).thenReturn(true);
+        Container survivor = survivorOn(BACKEND_NETWORK, false);
+        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
+        when(lifecycleManager.adopt("0123456789abcdef", List.of(5000), Optional.of(BACKEND_NETWORK)))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("0123456789abcdef", Map.of()));
 
         manager.ensureStarted();
@@ -940,12 +1013,32 @@ class EcrRegistryManagerTest {
         assertTrue(manager.isStarted());
     }
 
+    /**
+     * A survivor still publishing its port, from Floci running natively or an earlier Floci, is recreated without the
+     * publish once Floci runs in a container, even on the backend network: a start never adopts it as it is, and the
+     * next start then adopts the recreated one rather than recreating it again.
+     */
     @Test
-    void survivorOnAnotherDockerNetworkIsAdoptedWhenFlociRunsOnTheHost() {
-        Container survivor = loopbackSurvivorOn("net-a");
+    void aSurvivorThatPublishesItsPortIsRecreatedWithoutItInsideDocker() {
+        when(containerDetector.isRunningInContainer()).thenReturn(true);
+        Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
+        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+
+        manager.ensureStarted();
+
+        verify(lifecycleManager).stopAndRemove("0123456789abcdef", null);
+        verify(builder).withExposedPort(5000);
+        verify(builder, never()).withLoopbackPortBinding(anyInt(), anyInt());
+    }
+
+    @Test
+    void aSurvivorOnTheNetworkTheKeyNamesIsAdoptedWhenFlociRunsOnTheHost() {
+        Container survivor = loopbackSurvivorOn("net-b");
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
         when(ecr.dockerNetwork()).thenReturn(Optional.of("net-b"));
-        when(lifecycleManager.adopt("0123456789abcdef", List.of(5000), Optional.of("resolved:net-b")))
+        when(lifecycleManager.adopt("0123456789abcdef", List.of(5000), Optional.of("net-b")))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("0123456789abcdef", Map.of()));
 
         manager.ensureStarted();
@@ -953,6 +1046,19 @@ class EcrRegistryManagerTest {
         verify(lifecycleManager, never()).stopAndRemove(anyString(), any());
         verify(lifecycleManager, never()).createAndStart(any());
         assertTrue(manager.isStarted());
+    }
+
+    /** A registry on {@code network}, publishing its port on the host's loopback when {@code published}. */
+    private static Container survivorOn(String network, boolean published) {
+        if (published) {
+            return loopbackSurvivorOn(network);
+        }
+        Container existing = Mockito.mock(Container.class);
+        when(existing.getId()).thenReturn("0123456789abcdef");
+        when(existing.getPorts()).thenReturn(new ContainerPort[] {new ContainerPort().withPrivatePort(5000)});
+        when(existing.getNetworkSettings()).thenReturn(
+                new ContainerNetworkSettings().withNetworks(Map.of(network, new ContainerNetwork())));
+        return existing;
     }
 
     private static Container loopbackSurvivorOn(String network) {
@@ -1621,7 +1727,7 @@ class EcrRegistryManagerTest {
         }
         // Without init this survivor would otherwise be stopped and replaced.
         // Built first: stubbing the survivor inside an unfinished when(...) is a Mockito error.
-        Container survivor = loopbackSurvivorOn("bridge");
+        Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
         registryRunsInit(false);
 
@@ -1638,7 +1744,7 @@ class EcrRegistryManagerTest {
     @Test
     void survivorIsAdoptedAsBeforeWhenNoLimitIsConfigured() {
         // Built first: stubbing the survivor inside an unfinished when(...) is a Mockito error.
-        Container survivor = loopbackSurvivorOn("bridge");
+        Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
         registryHostConfig(new HostConfig().withInit(true).withMemory(256L * 1024 * 1024));
         when(lifecycleManager.adopt(anyString(), any(), any()))
@@ -1659,7 +1765,7 @@ class EcrRegistryManagerTest {
         when(ecr.registryCpuUnits()).thenReturn(Optional.of(16384));
         when(lifecycleManager.createdNanoCpus(16_000_000_000L)).thenReturn(Optional.of(4_000_000_000L));
         // Built first: stubbing the survivor inside an unfinished when(...) is a Mockito error.
-        Container survivor = loopbackSurvivorOn("bridge");
+        Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
         // Sixteen CPUs asked for on a four-CPU daemon: the survivor was created with the clamped quota.
         registryHostConfig(new HostConfig().withInit(true).withMemory(512L * 1024 * 1024).withNanoCPUs(4_000_000_000L));
@@ -1687,7 +1793,7 @@ class EcrRegistryManagerTest {
         when(ecr.registryCpuUnits()).thenReturn(Optional.ofNullable(cpuUnits));
         when(lifecycleManager.createdNanoCpus(anyLong())).thenAnswer(call -> Optional.of(call.<Long>getArgument(0)));
         // Built first: stubbing the survivor inside an unfinished when(...) is a Mockito error.
-        Container survivor = loopbackSurvivorOn("bridge");
+        Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
         registryHostConfig(new HostConfig().withInit(true).withMemory(survivorMemory).withNanoCPUs(survivorNanoCpus));
         when(lifecycleManager.createAndStart(any())).thenReturn(
@@ -1726,7 +1832,7 @@ class EcrRegistryManagerTest {
     void anUnreadableDaemonCpuCountRecreatesOnlyAProvablyDifferentSurvivor(long survivorNanoCpus, boolean adopted) {
         when(ecr.registryCpuUnits()).thenReturn(Optional.of(16384));
         when(lifecycleManager.createdNanoCpus(16_000_000_000L)).thenReturn(Optional.empty());
-        Container survivor = loopbackSurvivorOn("bridge");
+        Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
         when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
         registryHostConfig(new HostConfig().withInit(true).withNanoCPUs(survivorNanoCpus));
         when(lifecycleManager.adopt(anyString(), any(), any()))
