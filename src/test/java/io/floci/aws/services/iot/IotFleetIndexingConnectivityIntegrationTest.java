@@ -175,9 +175,11 @@ class IotFleetIndexingConnectivityIntegrationTest {
 
     /** The broker learns of a disconnect on its event loop, a moment after the client returns. */
     private static Map<String, Object> awaitDisconnected(String thingName) {
-        return await("the fleet index to report " + thingName + " disconnected")
+        Map<String, Object> state = await("the fleet index to report " + thingName + " disconnected")
                 .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(25)).atMost(Duration.ofSeconds(5))
-                .until(() -> connectivity(null, thingName), state -> Boolean.FALSE.equals(state.get("connected")));
+                .until(() -> connectivity(null, thingName), found -> Boolean.FALSE.equals(found.get("connected")));
+        assertEquals(false, state.get("connected"));
+        return state;
     }
 
     private static MqttConnectOptions options(int keepAliveSeconds, boolean cleanSession) {
