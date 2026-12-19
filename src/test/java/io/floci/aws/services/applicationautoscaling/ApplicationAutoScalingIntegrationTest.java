@@ -16,8 +16,10 @@ import software.amazon.awssdk.services.applicationautoscaling.model.DescribeSche
 import software.amazon.awssdk.services.applicationautoscaling.model.InvalidNextTokenException;
 import software.amazon.awssdk.services.applicationautoscaling.model.ObjectNotFoundException;
 import software.amazon.awssdk.services.applicationautoscaling.model.PutScheduledActionRequest;
+import software.amazon.awssdk.services.applicationautoscaling.model.ScalableTarget;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScheduledAction;
 import software.amazon.awssdk.services.applicationautoscaling.model.ValidationException;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -74,6 +76,34 @@ class ApplicationAutoScalingIntegrationTest {
 
     private static RequestSpecification cloudwatchCall(String action) {
         return given().header("X-Amz-Target", CLOUDWATCH_TARGET + action).contentType(CLOUDWATCH_JSON_CONTENT_TYPE);
+    }
+
+    private static final class ScalingTable implements AutoCloseable {
+        private final DynamoDbClient client = AwsTestClients.create(DynamoDbClient.builder(),
+                "000000000000", Region.US_EAST_1);
+        private final String name;
+
+        private ScalingTable(String name) {
+            this.name = name;
+            try {
+                client.createTable(b -> b.tableName(name)
+                        .attributeDefinitions(a -> a.attributeName("id").attributeType("S"))
+                        .keySchema(k -> k.attributeName("id").keyType("HASH"))
+                        .provisionedThroughput(t -> t.readCapacityUnits(1L).writeCapacityUnits(1L)));
+            } catch (RuntimeException failure) {
+                client.close();
+                throw failure;
+            }
+        }
+
+        @Override
+        public void close() {
+            try {
+                client.deleteTable(b -> b.tableName(name));
+            } finally {
+                client.close();
+            }
+        }
     }
 
     @Test
@@ -654,6 +684,22 @@ class ApplicationAutoScalingIntegrationTest {
                         .scalableDimension(DIMENSION).scheduledActionName("once"));
                 assertThrows(ObjectNotFoundException.class, () -> client.deleteScheduledAction(b -> b.serviceNamespace("ecs")
                         .resourceId(resource).scalableDimension(DIMENSION).scheduledActionName("once")));
+                // Rate schedules, IANA timezones, and start/end windows are supported updates.
+                client.putScheduledAction(ScheduledActionFixtures.put(resource, "two")
+                        .schedule("rate(1 minute)").build());
+                client.putScheduledAction(ScheduledActionFixtures.put(resource, "two")
+                        .timezone("Europe/London").build());
+                client.putScheduledAction(ScheduledActionFixtures.put(resource, "two")
+                        .startTime(deadline).build());
+                client.putScheduledAction(ScheduledActionFixtures.put(resource, "two")
+                        .startTime(deadline).endTime(deadline.plusSeconds(60)).build());
+                ScheduledAction withWindow = client.describeScheduledActions(b -> b.serviceNamespace("ecs")
+                        .resourceId(resource).scheduledActionNames("two")).scheduledActions().getFirst();
+                assertEquals("rate(1 minute)", withWindow.schedule());
+                assertEquals("Europe/London", withWindow.timezone());
+                assertEquals(deadline, withWindow.startTime());
+                assertEquals(deadline.plusSeconds(60), withWindow.endTime());
+                assertEquals(omittedTimezone.scheduledActionARN(), withWindow.scheduledActionARN());
                 assertThrows(ValidationException.class, () -> client.describeScheduledActions(b -> b.serviceNamespace("ecs")
                         .resourceId(resource).maxResults(51)));
                 assertThrows(ValidationException.class, () -> client.describeScheduledActions(b -> b.serviceNamespace("ecs")
@@ -790,7 +836,8 @@ class ApplicationAutoScalingIntegrationTest {
         String write = "dynamodb:table:WriteCapacityUnits";
         Instant start = Instant.parse("2099-01-01T00:00:00Z");
         Instant end = Instant.parse("2099-02-01T00:00:00Z");
-        try (ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(),
+        try (ScalingTable table = new ScalingTable("scheduled-dynamodb");
+             ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(),
                 "000000000000", Region.US_EAST_1)) {
             client.registerScalableTarget(b -> b.serviceNamespace("dynamodb").resourceId(resource)
                     .scalableDimension(read).minCapacity(1).maxCapacity(10));
@@ -915,7 +962,8 @@ class ApplicationAutoScalingIntegrationTest {
     void scheduledActionsPageFiftyAtATime() {
         String resource = "table/scheduled-paging";
         String dimension = "dynamodb:table:ReadCapacityUnits";
-        try (ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(),
+        try (ScalingTable table = new ScalingTable("scheduled-paging");
+             ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(),
                 "000000000000", Region.US_EAST_1)) {
             client.registerScalableTarget(b -> b.serviceNamespace("dynamodb").resourceId(resource)
                     .scalableDimension(dimension).minCapacity(1).maxCapacity(10));
@@ -942,11 +990,63 @@ class ApplicationAutoScalingIntegrationTest {
         }
     }
 
+
+@Test
+void putScheduledActionNameRejectsPublishedForbiddenValuesWithoutMutation() {
+    String resource = "service/scheduled-name-validation/service";
+    try (ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(), "000000000000", Region.US_EAST_1)) {
+        ScheduledActionFixtures.register(client, resource, 0, 10);
+        try {
+            client.putScheduledAction(ScheduledActionFixtures.put(resource, "kept").schedule("at(2099-01-01T00:00:00)").scalableTargetAction(ScheduledActionFixtures.bounds(2, 5)).build());
+            List<ScheduledAction> actions = ScheduledActionFixtures.describe(client, resource).scheduledActions();
+            List<ScalableTarget> targets = client.describeScalableTargets(b -> b.serviceNamespace("ecs").resourceIds(resource).scalableDimension(DIMENSION)).scalableTargets();
+            for (String name : List.of("", " kept", "kept ", " kept ", " ", "bad:name", "bad/name", "bad|name", "bad\u0001name", "bad\tname", "bad\nname", "bad\rname", "bad\u001fname", "bad\u007fname", "bad\u0085name", "bad\u009fname", "a".repeat(257), "\ud83d\ude00".repeat(257))) {
+                ValidationException failure = assertThrows(ValidationException.class, () -> client.putScheduledAction(ScheduledActionFixtures.put(resource, name).schedule("at(2099-02-01T00:00:00)").scalableTargetAction(ScheduledActionFixtures.bounds(0, 0)).build()));
+                assertEquals(400, failure.statusCode());
+                assertEquals(actions, ScheduledActionFixtures.describe(client, resource).scheduledActions());
+                assertEquals(targets, client.describeScalableTargets(b -> b.serviceNamespace("ecs").resourceIds(resource).scalableDimension(DIMENSION)).scalableTargets());
+                assertTrue(client.describeScalingActivities(b -> b.serviceNamespace("ecs").resourceId(resource).scalableDimension(DIMENSION)).scalingActivities().isEmpty());
+            }
+        } finally {
+            ScheduledActionFixtures.deregister(client, resource);
+        }
+    }
+}
+
+@Test
+void scheduledActionNamesPreservePermittedWhitespaceAndDeleteUsesItsOwnContract() {
+    String resource = "service/scheduled-name-round-trip/service";
+    try (ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(), "000000000000", Region.US_EAST_1)) {
+        ScheduledActionFixtures.register(client, resource, 0, 10);
+        try {
+            for (String name : List.of("name with spaces", "\u2003", "\u2003name\u2003", "\u00a0", "a".repeat(256), "\ud83d\ude00".repeat(256))) {
+                client.putScheduledAction(ScheduledActionFixtures.put(resource, name).schedule("at(2099-01-01T00:00:00)").scalableTargetAction(ScheduledActionFixtures.bounds(1, 5)).build());
+                List<ScheduledAction> actions = ScheduledActionFixtures.describe(client, resource).scheduledActions();
+                assertEquals(1, actions.size());
+                assertEquals(name, actions.getFirst().scheduledActionName());
+                assertEquals(actions, client.describeScheduledActions(b -> b.serviceNamespace("ecs").resourceId(resource).scheduledActionNames(name)).scheduledActions());
+                for (String missing : List.of(" missing", "missing ", "missing:name", "missing/name", "missing|name", "missing\tname", "missing\nname", "missing\rname", "b".repeat(1600), "\ud83d\ude00".repeat(1600))) {
+                    assertThrows(ObjectNotFoundException.class, () -> client.deleteScheduledAction(b -> b.serviceNamespace("ecs").resourceId(resource).scalableDimension(DIMENSION).scheduledActionName(missing)));
+                    assertEquals(actions, ScheduledActionFixtures.describe(client, resource).scheduledActions());
+                }
+                for (String invalid : List.of("", "bad\u0001name", "bad\u001fname", "bad\uffffname", "b".repeat(1601), "\ud83d\ude00".repeat(1601))) {
+                    assertThrows(ValidationException.class, () -> client.deleteScheduledAction(b -> b.serviceNamespace("ecs").resourceId(resource).scalableDimension(DIMENSION).scheduledActionName(invalid)));
+                    assertEquals(actions, ScheduledActionFixtures.describe(client, resource).scheduledActions());
+                }
+                client.deleteScheduledAction(b -> b.serviceNamespace("ecs").resourceId(resource).scalableDimension(DIMENSION).scheduledActionName(name));
+                assertTrue(ScheduledActionFixtures.describe(client, resource).scheduledActions().isEmpty());
+            }
+        } finally {
+            ScheduledActionFixtures.deregister(client, resource);
+        }
+    }
+}
     @Test
     void aRoleTheRequestNamesIsIgnoredWhereTheNamespaceHasAServiceLinkedRole() {
         String resource = "table/supplied-role";
         String dimension = "dynamodb:table:ReadCapacityUnits";
-        try (ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(),
+        try (ScalingTable table = new ScalingTable("supplied-role");
+             ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(),
                 "000000000000", Region.US_EAST_1)) {
             client.registerScalableTarget(b -> b.serviceNamespace("dynamodb").resourceId(resource)
                     .scalableDimension(dimension).minCapacity(1).maxCapacity(10)
