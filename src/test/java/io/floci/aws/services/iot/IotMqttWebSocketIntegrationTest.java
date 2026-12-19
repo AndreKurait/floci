@@ -199,6 +199,7 @@ public class IotMqttWebSocketIntegrationTest {
             assertTrue(broker.getConnection(clientId).isPresent());
         }
         awaitSessionsClosed(List.of(clientId));
+        assertTrue(broker.getConnection(clientId).isEmpty(), "the broker session is gone once the WebSocket closes");
     }
 
     @Test
@@ -341,6 +342,16 @@ public class IotMqttWebSocketIntegrationTest {
             pool.shutdownNow();
         }
         awaitSessionsClosed(clientIds);
+        for (String clientId : clientIds) {
+            assertTrue(broker.getConnection(clientId).isEmpty(), clientId + " still has a broker session");
+        }
+    }
+
+    /** The broker ends the session on its event loop, a moment after the WebSocket closes. */
+    private void awaitSessionGone(String clientId) {
+        await("the broker session of " + clientId + " to end").atMost(Duration.ofSeconds(10))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(20))
+                .until(() -> broker.getConnection(clientId).isEmpty());
     }
 
     @Test
