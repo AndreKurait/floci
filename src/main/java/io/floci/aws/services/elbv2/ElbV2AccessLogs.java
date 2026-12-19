@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils.Arn;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.LogDeliveryBuffer;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
@@ -262,7 +263,7 @@ public class ElbV2AccessLogs implements Resettable, ShutdownHook {
         if (legacyAccount.isEmpty()) {
             return false;
         }
-        String principal = Arn.global(AwsRegions.partitionFor(log.region()), "iam", legacyAccount.get(), "root")
+        String principal = Arn.global(AwsRegions.partitionFor(log.region()), "iam", legacyAccount.get(), IamResourceType.ROOT.prefix())
                 .toString();
         return authorizer.authorizeAccount(principal, delivery.action(), objectArn, log.loadBalancerArn(),
                 log.accountId()) == Decision.ALLOW;
@@ -288,8 +289,9 @@ public class ElbV2AccessLogs implements Resettable, ShutdownHook {
 
     /** A load balancer's resource ID, such as {@code app/my-lb/50dc6c495c0c9188}, from its ARN. */
     static String loadBalancerId(String loadBalancerArn) {
-        int start = loadBalancerArn.indexOf(":loadbalancer/");
-        return start < 0 ? loadBalancerArn : loadBalancerArn.substring(start + ":loadbalancer/".length());
+        String prefix = ":" + ElbResourceType.LOAD_BALANCER.prefix();
+        int start = loadBalancerArn.indexOf(prefix);
+        return start < 0 ? loadBalancerArn : loadBalancerArn.substring(start + prefix.length());
     }
 
     private static String accountFolder(Log log) {
