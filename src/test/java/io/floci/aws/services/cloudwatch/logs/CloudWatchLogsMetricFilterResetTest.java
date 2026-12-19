@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.lifecycle.EmulatorInfoController;
+import io.floci.aws.lifecycle.InfoContributor;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageFactory;
@@ -122,6 +123,7 @@ class CloudWatchLogsMetricFilterResetTest {
             f.factory.clearAll();
             return null;
         }).when(storage).clearAll();
-        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, null, null);
+        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, null,
+                (Instance<InfoContributor>) null);
     }
 }
