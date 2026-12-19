@@ -26,11 +26,11 @@ import java.util.regex.Pattern;
 final class UniversalTargets {
 
     static final String BLOCK = "UniversalTargetParameters";
-    static final String SQS_SEND_MESSAGE_ARN = "aws-sdk:sqs:sendMessage";
+    static final String SQS_SEND_MESSAGE_ARN = EventBridgeV2ResourceType.AWS_SDK_TARGET.resource("sqs:sendMessage");
     static final int MAX_INPUT_LENGTH = 262144;
     static final String INPUT_PATH = "invokeConfiguration.universalTargetParameters.input";
 
-    private static final String PREFIX = "aws-sdk";
+    private static final String PREFIX = EventBridgeV2ResourceType.AWS_SDK_TARGET.stem();
     private static final Pattern SERVICE = Pattern.compile("[a-z0-9-]+");
     private static final Pattern ACTION = Pattern.compile("[A-Za-z][A-Za-z0-9]*");
     private static final Map<String, Map<String, List<String>>> INDEX = VendoredResources.read(
