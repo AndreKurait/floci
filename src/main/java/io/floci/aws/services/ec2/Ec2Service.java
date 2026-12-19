@@ -10806,7 +10806,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * As above; with {@code dryRun} the group and every prefix list the permissions name must exist, and the
-     * request is then answered with DryRunOperation, no rule added.
+     * request is then answered with DryRunOperation, no rule added: AWS does not read the permissions' CIDRs on a
+     * DryRun, so a malformed or repeated one still "would have succeeded" (measured in us-east-1).
      */
     public List<SecurityGroupRule> authorizeSecurityGroupIngress(String region, String groupId,
                                                                  List<IpPermission> permissions, boolean dryRun) {
@@ -10816,10 +10817,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             synchronized (lockFor(key(region, groupId))) {
                 SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
                 requireKnownPrefixLists(region, permissions);
-                requireNoDuplicateCidrRules(sg.getIpPermissions(), permissions);
                 if (dryRun) {
                     throw dryRunOperation();
                 }
+                requireNoDuplicateCidrRules(sg.getIpPermissions(), permissions);
                 canonicalizeCidrs(permissions);
                 requireSecurityGroupRuleQuota(region, sg.getIpPermissions(), permissions);
                 List<IpPermission> next = new ArrayList<>(sg.getIpPermissions());
@@ -10842,7 +10843,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * As above; with {@code dryRun} the group and every prefix list the permissions name must exist, and the
-     * request is then answered with DryRunOperation, no rule added.
+     * request is then answered with DryRunOperation, no rule added: AWS does not read the permissions' CIDRs on a
+     * DryRun, so a malformed or repeated one still "would have succeeded" (measured in us-east-1).
      */
     public List<SecurityGroupRule> authorizeSecurityGroupEgress(String region, String groupId,
                                                                 List<IpPermission> permissions, boolean dryRun) {
@@ -10852,10 +10854,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             synchronized (lockFor(key(region, groupId))) {
                 SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
                 requireKnownPrefixLists(region, permissions);
-                requireNoDuplicateCidrRules(sg.getIpPermissionsEgress(), permissions);
                 if (dryRun) {
                     throw dryRunOperation();
                 }
+                requireNoDuplicateCidrRules(sg.getIpPermissionsEgress(), permissions);
                 canonicalizeCidrs(permissions);
                 requireSecurityGroupRuleQuota(region, sg.getIpPermissionsEgress(), permissions);
                 List<IpPermission> next = new ArrayList<>(sg.getIpPermissionsEgress());
@@ -11054,8 +11056,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * canonical block, so two spellings of one block collide as they do on AWS, whichever spelling
      * a rule stored before canonicalisation was written in. A rule named twice in one request is
      * InvalidParameterValue "The same permission must not appear multiple times"; only a rule the
-     * group already has is InvalidPermission.Duplicate. Group and prefix-list sources are not
-     * checked. Leaves the request unchanged.
+     * group already has is InvalidPermission.Duplicate. A DryRun is answered before any of this, as AWS
+     * does. Group and prefix-list sources are not checked. Leaves the request unchanged.
      */
     private static void requireNoDuplicateCidrRules(List<IpPermission> existing, List<IpPermission> requested) {
         for (IpPermission perm : requested) {

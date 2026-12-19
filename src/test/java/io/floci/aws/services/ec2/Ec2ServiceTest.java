@@ -8274,6 +8274,26 @@ class Ec2ServiceTest {
         assertEquals(List.of(), ingressRuleIds(service, groupId));
     }
 
+    // AWS answers a DryRun before it reads the permissions' CIDRs: a repeated or malformed one still "would have
+    // succeeded" (measured in us-east-1).
+    @ParameterizedTest
+    @ValueSource(strings = {"10.2.0.1/16", "10.2.0.0/16", "10.6.0.0/33", "not-a-cidr"})
+    void aDryRunIsAnsweredBeforeTheCidrsAreChecked(String second) {
+        Ec2Service service = mockModeService();
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        List<IpPermission> request = List.of(ipv4Permission("10.2.0.0/16"), ipv4Permission(second));
+
+        AwsException ingress = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress("us-east-1", groupId, request, true));
+        AwsException egress = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupEgress("us-east-1", groupId, request, true));
+
+        assertEquals("DryRunOperation", ingress.getErrorCode());
+        assertEquals("DryRunOperation", egress.getErrorCode());
+        assertEquals(List.of(), ingressCidrs(service, groupId));
+        assertEquals(List.of(), ingressRuleIds(service, groupId));
+    }
+
     @Test
     void aRuleTheGroupAlreadyHasIsStillADuplicate() {
         Ec2Service service = mockModeService();
