@@ -77,7 +77,8 @@ public class EfsStoredResourceArns implements StoredResourceArns {
             return Map.of();
         }
         String[] resource = parsed.resource().split("/", 2);
-        if (resource.length != 2 || !(resource[0].equals("file-system") || resource[0].equals("access-point"))) {
+        if (resource.length != 2 || !(resource[0].equals(EfsResourceType.FILE_SYSTEM.stem())
+                || resource[0].equals(EfsResourceType.ACCESS_POINT.stem()))) {
             return Map.of();
         }
         return StoredResourceArns.withEmptyValues(efs.storedTags(parsed.region(), resource[1], arn));

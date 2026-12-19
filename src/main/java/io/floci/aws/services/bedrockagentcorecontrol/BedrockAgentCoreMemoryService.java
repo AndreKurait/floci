@@ -5,6 +5,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Memory;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -41,6 +42,14 @@ public class BedrockAgentCoreMemoryService {
     // Shared while an event is written, exclusive while a memory is deleted: an event written
     // after its memory's events were dropped would be unreachable.
     private final ReadWriteLock eventWrites = new ReentrantReadWriteLock();
+    /**
+     * The monitor of every write of a stored memory's tags or settings, and of its removal from the store. A leaf:
+     * nothing is locked while it is held but the store, so it cannot take part in a deadlock; a delete takes it after
+     * {@link #eventWrites}, and no path takes them the other way round. A tag write holds it for its whole read,
+     * change and store, so a failed store's restore never overwrites another caller's committed change, and a memory
+     * a delete has removed is not put back.
+     */
+    private final Object memoryWrites = new Object();
 
     /** Fired before a memory is deleted, so the data plane can drop the memory's events. */
     public record MemoryDeleted(String memoryId) {}
@@ -131,19 +140,21 @@ public class BedrockAgentCoreMemoryService {
         if (eventExpiryDuration != null) {
             validateExpiry(eventExpiryDuration);
         }
-        Memory memory = get(id, region);
-        if (description != null || replaceOmitted) {
-            memory.setDescription(description);
+        synchronized (memoryWrites) {
+            Memory memory = get(id, region);
+            if (description != null || replaceOmitted) {
+                memory.setDescription(description);
+            }
+            if (eventExpiryDuration != null) {
+                memory.setEventExpiryDuration(eventExpiryDuration);
+            }
+            if (memoryExecutionRoleArn != null || replaceOmitted) {
+                memory.setMemoryExecutionRoleArn(memoryExecutionRoleArn);
+            }
+            memory.setUpdatedAt(Instant.now());
+            storage.put(key(region, id), memory);
+            return memory;
         }
-        if (eventExpiryDuration != null) {
-            memory.setEventExpiryDuration(eventExpiryDuration);
-        }
-        if (memoryExecutionRoleArn != null || replaceOmitted) {
-            memory.setMemoryExecutionRoleArn(memoryExecutionRoleArn);
-        }
-        memory.setUpdatedAt(Instant.now());
-        storage.put(key(region, id), memory);
-        return memory;
     }
 
     private static void validateExpiry(int eventExpiryDuration) {
@@ -186,7 +197,9 @@ public class BedrockAgentCoreMemoryService {
         Memory memory = found.get();
         // Events go first: if dropping them fails, the memory is still there to retry the delete.
         onDelete.accept(new MemoryDeleted(id));
-        storage.delete(key(region, id));
+        synchronized (memoryWrites) {
+            storage.delete(key(region, id));
+        }
         if (clientToken != null) {
             deletedTokens.record(region + " " + clientToken);
         }
@@ -201,7 +214,7 @@ public class BedrockAgentCoreMemoryService {
     }
 
     public String arn(Memory memory, String region) {
-        return regionResolver.buildArn(ARN_SERVICE, region, "memory/" + memory.getMemoryId());
+        return regionResolver.buildArn(ARN_SERVICE, region, BedrockAgentCoreResourceType.MEMORY.prefix() + memory.getMemoryId());
     }
 
     // ── Tagging ──
@@ -211,24 +224,30 @@ public class BedrockAgentCoreMemoryService {
     }
 
     public void tagByArn(String region, String arn, Map<String, String> tags) {
-        Memory memory = getByArn(region, arn);
-        memory.getTags().putAll(tags);
-        storage.put(key(region, memory.getMemoryId()), memory);
+        synchronized (memoryWrites) {
+            Memory memory = getByArn(region, arn);
+            Map<String, String> previous = memory.getTags();
+            memory.setTags(TagCommits.with(previous, tags));
+            TagCommits.put(storage, key(region, memory.getMemoryId()), memory, previous, memory::setTags);
+        }
     }
 
     public void untagByArn(String region, String arn, List<String> keys) {
-        Memory memory = getByArn(region, arn);
-        keys.forEach(memory.getTags()::remove);
-        storage.put(key(region, memory.getMemoryId()), memory);
+        synchronized (memoryWrites) {
+            Memory memory = getByArn(region, arn);
+            Map<String, String> previous = memory.getTags();
+            memory.setTags(TagCommits.without(previous, keys));
+            TagCommits.put(storage, key(region, memory.getMemoryId()), memory, previous, memory::setTags);
+        }
     }
 
     /** The memory a memory ARN names; ValidationException for any other ARN, ResourceNotFoundException when gone. */
     public Memory getByArn(String region, String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource == null || !resource.startsWith("memory/")) {
+        if (resource == null || !resource.startsWith(BedrockAgentCoreResourceType.MEMORY.prefix())) {
             throw new AwsException("ValidationException", "Unsupported resource ARN: " + arn, 400);
         }
-        return get(resource.substring("memory/".length()), region);
+        return get(resource.substring(BedrockAgentCoreResourceType.MEMORY.prefix().length()), region);
     }
 
     private static String sanitize(String name) {

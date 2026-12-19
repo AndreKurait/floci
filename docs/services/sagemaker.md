@@ -112,6 +112,16 @@ A training job fails with an explanatory `FailureReason`, rather than running on
 
 Only the accelerator is substituted. An instance type also implies vCPU and memory, which Floci does not emulate for any service: EC2 instance types are metadata for `DescribeInstanceTypes` and do not size containers, and RDS records `DBInstanceClass` without acting on it. Resource limits are applied only where an API supplies an explicit number, as Lambda's `MemorySize` does.
 
+## Image pulls under IAM enforcement
+
+With IAM enforcement on, a training job or endpoint whose image is in a private ECR repository pulls it with its
+execution role: the training job's `RoleArn` (stored, and returned by `DescribeTrainingJob`) or the model's
+`ExecutionRoleArn` for an endpoint. The role must trust `sagemaker.amazonaws.com`, and the role's ECR permissions
+(`ecr:GetAuthorizationToken`, `ecr:BatchCheckLayerAvailability`, `ecr:GetDownloadUrlForLayer`, `ecr:BatchGetImage`)
+and the repository policy are evaluated for the pull. A job or endpoint without a usable role fails with
+`AccessDeniedException` naming what is missing, and its image is not taken from the local image cache. Images outside
+ECR are unaffected.
+
 ## Endpoint hosting
 
 `CreateEndpoint` starts the model image as a long-lived Docker container with command `serve`, port `8080`, `/ping` health checks, and `/invocations` runtime proxying. `ModelDataUrl` artifacts are downloaded from S3 and placed in `/opt/ml/model`.

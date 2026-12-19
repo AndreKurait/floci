@@ -133,7 +133,7 @@ public class FlociDuckManager implements ContainerTeardown {
                 .withEnv("FLOCI_DUCK_S3_REGION", config.defaultRegion());
         token.ifPresent(value -> builder.withEnv("FLOCI_DUCK_TOKEN", value));
         ContainerSpec spec = builder
-                .withDynamicPort(DUCK_PORT)
+                .withLoopbackPortBinding(DUCK_PORT, 0)
                 .withDockerNetwork(config.docker().network())
                 .withEmbeddedDns()
                 .withHostDockerInternalOnLinux()

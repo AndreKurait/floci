@@ -7,10 +7,12 @@ import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
@@ -52,6 +54,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -624,7 +627,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         String version = resolveAirflowVersion(request.getAirflowVersion());
         validateAirflowConfigurationOptions(request.getAirflowConfigurationOptions());
 
-        String arn = AwsArnUtils.Arn.of("airflow", region, accountId, "environment/" + name).toString();
+        String arn = AwsArnUtils.Arn.of("airflow", region, accountId, MwaaResourceType.ENVIRONMENT.prefix() + name).toString();
 
         Environment environment = new Environment();
         environment.setName(name);
@@ -761,6 +764,16 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     }
 
     public Environment updateEnvironment(String name, UpdateEnvironmentRequest request) {
+        // The environment's stored lock, which its tag writes, delete and readiness check take too, and the
+        // environment read again under it: one a delete has removed is not put back, and a tag write in flight is
+        // not overwritten by a store of the same instance.
+        synchronized (storedEnvironmentLock(regionResolver.getAccountId(),
+                environmentKey(regionResolver.getRegion(), name))) {
+            return updateEnvironmentLocked(name, request);
+        }
+    }
+
+    private Environment updateEnvironmentLocked(String name, UpdateEnvironmentRequest request) {
         Environment environment = getEnvironment(name);
 
         if (request.getAirflowVersion() != null && !request.getAirflowVersion().equals(environment.getAirflowVersion())) {
@@ -882,7 +895,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         return Map.of(
                 "WebToken", token,
                 "WebServerHostname", hostnameFromUrl(environment.getWebserverUrl()),
-                "IamIdentity", "assumed-role/floci-local/user",
+                "IamIdentity", StsResourceType.ASSUMED_ROLE.prefix() + "floci-local/user",
                 "AirflowIdentity", MwaaEnvironmentManager.AIRFLOW_ADMIN_USER);
     }
 
@@ -1002,10 +1015,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.resource().startsWith("environment/")) {
+        if (!parsed.resource().startsWith(MwaaResourceType.ENVIRONMENT.prefix())) {
             return Map.of();
         }
-        String name = parsed.resource().substring("environment/".length());
+        String name = parsed.resource().substring(MwaaResourceType.ENVIRONMENT.prefix().length());
         String account = parsed.accountId();
         String region = parsed.region();
         return AccountAwareStorageBackend.readInAccount(storage, account, environmentKey(region, name))
@@ -1024,21 +1037,32 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     @Override
     public void tagResource(String region, String resourceArn, Map<String, String> tags) {
-        Environment environment = findByArn(resourceArn);
-        if (environment.getTags() == null) {
-            environment.setTags(new HashMap<>());
-        }
-        environment.getTags().putAll(tags);
-        putEnvironment(environment);
+        retag(resourceArn, current -> TagCommits.with(current, tags));
     }
 
     @Override
     public void untagResource(String region, String resourceArn, List<String> tagKeys) {
-        Environment environment = findByArn(resourceArn);
-        if (environment.getTags() != null && tagKeys != null) {
-            tagKeys.forEach(environment.getTags()::remove);
+        retag(resourceArn, current -> TagCommits.without(current, tagKeys));
+    }
+
+    /**
+     * Gives the environment the ARN names the tags {@code change} makes of its own, under the environment's stored
+     * lock, which its other writes hold: a failed store's restore can then never overwrite another caller's
+     * committed change, and the environment is read again under the lock so one a delete has removed is not put back.
+     */
+    private void retag(String resourceArn, UnaryOperator<Map<String, String>> change) {
+        findByArn(resourceArn);
+        String accountId = regionResolver.getAccountId();
+        String region = regionResolver.getRegion();
+        String name = AwsArnUtils.parse(resourceArn).resource().substring(MwaaResourceType.ENVIRONMENT.prefix().length());
+        synchronized (storedEnvironmentLock(accountId, environmentKey(region, name))) {
+            Environment environment = getStoredEnvironment(accountId, region, name)
+                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                            "No environment found for name: " + name, 404));
+            Map<String, String> previous = environment.getTags();
+            environment.setTags(change.apply(previous));
+            TagCommits.commit(() -> putMigratedEnvironment(environment), previous, environment::setTags);
         }
-        putEnvironment(environment);
     }
 
     private Environment findByArn(String resourceArn) {
@@ -1047,8 +1071,8 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         }
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-            String name = arn.resource().startsWith("environment/")
-                    ? arn.resource().substring("environment/".length())
+            String name = arn.resource().startsWith(MwaaResourceType.ENVIRONMENT.prefix())
+                    ? arn.resource().substring(MwaaResourceType.ENVIRONMENT.prefix().length())
                     : "";
             if (name.isBlank() || arn.region().isBlank() || arn.accountId().isBlank()
                     || !"airflow".equals(arn.service())) {
@@ -1095,9 +1119,23 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         // before tearing down its containers) to have moved this environment past CREATING in the
         // meantime. Re-checking right before writing avoids resurrecting a just-deleted environment
         // into storage with a status decided from stale, pre-delete information.
-        if (environment.getStatus() != status) {
-            return;
+        // The probes above ran outside the environment's stored lock. Under it, the stored record must still be this
+        // environment, in the status the probes were decided for, before the result is stored.
+        synchronized (storedEnvironmentLocks.lockFor(restoringKey(environment))) {
+            if (!isStoredAs(environment) || environment.getStatus() != status) {
+                return;
+            }
+            storeReadiness(environment, status, ready, exited);
         }
+    }
+
+    /** Whether the stored record of the environment's name, in its account and Region, is this very instance. */
+    private boolean isStoredAs(Environment environment) {
+        return getStoredEnvironment(environmentAccount(environment), environmentRegion(environment),
+                environment.getName()).orElse(null) == environment;
+    }
+
+    private void storeReadiness(Environment environment, EnvironmentStatus status, boolean ready, boolean exited) {
         if (ready) {
             LOG.infov("MWAA environment {0} is now AVAILABLE", environment.getName());
             environment.setStatus(EnvironmentStatus.AVAILABLE);
@@ -1308,8 +1346,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     }
 
     private static String bucketNameFromArn(String sourceBucketArn) {
-        int idx = sourceBucketArn.lastIndexOf(':');
-        return idx >= 0 ? sourceBucketArn.substring(idx + 1) : sourceBucketArn;
+        return AwsArnUtils.afterLastColon(sourceBucketArn);
     }
 
     private List<Environment> allEnvironments() {
@@ -1327,6 +1364,18 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                     candidate -> accountId.equals(environmentAccount(candidate))
                             && environmentRegion(environment).equals(environmentRegion(candidate)),
                     isDefaultScope(accountId, environmentRegion(environment)));
+        }
+        putMigratedEnvironment(environment);
+    }
+
+    /**
+     * The one write of an environment whose record is already under its own key, as {@link #getStoredEnvironment}
+     * leaves a record it has read: {@link #putEnvironment} without the legacy migration ahead of it.
+     */
+    private void putMigratedEnvironment(Environment environment) {
+        String key = environmentKey(environmentRegion(environment), environment.getName());
+        String accountId = environmentAccount(environment);
+        if (accountId != null && storage instanceof AccountAwareStorageBackend<Environment> aware) {
             aware.putForAccount(accountId, key, environment);
         } else {
             storage.put(key, environment);
