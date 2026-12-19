@@ -370,16 +370,20 @@ class CloudFormationRdsAssociatedRolesIntegrationTest {
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {", \"VpcSecurityGroupIds\": [\"sg-second\"]", ""})
-    void aGroupChangeIsUndoneWhenALaterResourceFailsTheUpdate(String updatedGroups) {
-        String suffix = Long.toString(System.nanoTime(), 36);
+    /**
+     * A cluster created on {@code sg-first}, then updated to {@code updatedGroups} and {@code updatedPassword}
+     * together with a member that is refused after the cluster has been updated. A cluster whose update changed only
+     * its groups, or nothing, rolls back completely; the rollback restores the groups and the tags, so a change to
+     * any other setting, the master password here, still leaves the stack's rollback failed.
+     */
+    private void updateWithAFailingMember(String suffix, String updatedGroups, String updatedPassword,
+                                          String expectedStatus) {
         String stackName = "cfn-rds-sg-undo-" + suffix;
         String clusterId = "cfn-sg-undo-" + suffix;
         String cluster = """
                 "Cluster": {"Type": "AWS::RDS::DBCluster", "Properties": {
                   "DBClusterIdentifier": "%s", "Engine": "aurora-postgresql",
-                  "MasterUsername": "dbadmin", "MasterUserPassword": "password123"%s}}""";
+                  "MasterUsername": "dbadmin", "MasterUserPassword": "%s"%s}}""";
         // A member carrying its own roles is refused, after the cluster has been updated.
         String failingMember = """
                 , "Member": {"Type": "AWS::RDS::DBInstance", "Properties": {
@@ -388,18 +392,32 @@ class CloudFormationRdsAssociatedRolesIntegrationTest {
                   "AssociatedRoles": [{"RoleArn": "%s", "FeatureName": "s3Import"}]}}""".formatted(EXPORT_ROLE);
         try {
             stack("CreateStack", stackName, "{\"Resources\": {"
-                    + cluster.formatted(clusterId, ", \"VpcSecurityGroupIds\": [\"sg-first\"]") + "}}");
+                    + cluster.formatted(clusterId, "password123", ", \"VpcSecurityGroupIds\": [\"sg-first\"]")
+                    + "}}");
             assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
 
             stack("UpdateStack", stackName, "{\"Resources\": {"
-                    + cluster.formatted(clusterId, updatedGroups) + failingMember + "}}");
-            // The cluster's other settings have no rollback, so the stack reports the rollback failed.
-            assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stackName).status());
+                    + cluster.formatted(clusterId, updatedPassword, updatedGroups) + failingMember + "}}");
+            assertEquals(expectedStatus, CfnStackWaits.awaitTerminal(stackName).status());
             assertEquals(List.of("sg-first"), clusterGroups(clusterId));
         } finally {
             stack("DeleteStack", stackName, null);
             CfnStackWaits.awaitStackDeleted(stackName);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {", \"VpcSecurityGroupIds\": [\"sg-second\"]", "", ", \"VpcSecurityGroupIds\": [\"sg-first\"]"})
+    void aGroupChangeIsUndoneWhenALaterResourceFailsTheUpdate(String updatedGroups) {
+        // The groups changed, were dropped, or were left alone: the update changed nothing the rollback cannot undo.
+        updateWithAFailingMember(Long.toString(System.nanoTime(), 36), updatedGroups, "password123",
+                "UPDATE_ROLLBACK_COMPLETE");
+    }
+
+    @Test
+    void aClusterSettingTheRollbackCannotUndoStillFailsTheStacksRollbackButTheGroupsComeBack() {
+        updateWithAFailingMember(Long.toString(System.nanoTime(), 36),
+                ", \"VpcSecurityGroupIds\": [\"sg-second\"]", "changed-password", "UPDATE_ROLLBACK_FAILED");
     }
 
     /** The group a cluster created with none lands on, read from a throwaway cluster. */

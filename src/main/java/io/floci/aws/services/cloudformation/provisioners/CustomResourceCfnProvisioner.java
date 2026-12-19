@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.services.cloudformation.CloudFormationResourceType;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.CustomResourceResponseStore;
 import io.floci.aws.services.cloudformation.model.StackEvent;
@@ -379,7 +380,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         try {
             ObjectNode event = objectMapper.createObjectNode();
             event.put("RequestType", requestType);
-            event.put("ResponseURL", reachableEndpoint.customResourceResponseBaseUrl() + "/cfn-response/" + token);
+            event.put("ResponseURL", reachableEndpoint.customResourceResponseBaseUrl(region) + "/cfn-response/" + token);
             event.put("StackId", stackId);
             event.put("RequestId", UUID.randomUUID().toString());
             event.put("ResourceType", resourceType);
@@ -454,7 +455,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         if (AwsArnUtils.isArn(stackId)) {
             return stackId;
         }
-        return AwsArnUtils.Arn.of("cloudformation", region, accountId, "stack/"
+        return AwsArnUtils.Arn.of("cloudformation", region, accountId, CloudFormationResourceType.STACK.prefix()
                 + (stackName == null ? "" : stackName) + "/" + UUID.randomUUID()).toString();
     }
 
