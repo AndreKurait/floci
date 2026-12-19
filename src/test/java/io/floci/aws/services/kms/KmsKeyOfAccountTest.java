@@ -110,7 +110,8 @@ class KmsKeyOfAccountTest {
 
     /**
      * A key's policy is its resource policy, owned by the account in its ARN even when that account holds no such key,
-     * so another account's key is judged as cross-account; an alias or a key left open has none.
+     * so another account's key is judged as cross-account; a missing key has no policy to require a grant from; an alias
+     * or a key left open has none.
      */
     @Test
     void theProviderGivesAKeysPolicyAndOwnerAndNothingForAnAliasOrAnOpenKey() {
@@ -118,9 +119,10 @@ class KmsKeyOfAccountTest {
         List<ResourcePolicy> policies = provider.getResourcePolicies("redshift-serverless", key.getArn());
         assertEquals(1, policies.size());
         assertEquals(OWNER, policies.getFirst().ownerAccountId());
+        assertTrue(policies.getFirst().grantRequired());
         assertThat(policies.getFirst().policyDocument(), containsString("kms:*"));
         String missing = "arn:aws:kms:" + REGION + ":777788889999:key/" + key.getKeyId();
-        assertEquals(List.of(new ResourcePolicy(null, "777788889999")), provider.getResourcePolicies("kms", missing));
+        assertEquals(List.of(new ResourcePolicy(null, "777788889999", false)), provider.getResourcePolicies("kms", missing));
         assertTrue(provider.getResourcePolicies("kms", "arn:aws:kms:" + REGION + ":" + OWNER + ":alias/snapshots")
                 .isEmpty());
         assertTrue(provider.getResourcePolicies("kms", "arn:aws:kms:" + REGION + ":" + OWNER + ":key/*").isEmpty());
@@ -214,5 +216,59 @@ class KmsKeyOfAccountTest {
                 fresh.getKeyPolicy(managed, REGION).get("Policy"));
         // Another account's reserved alias is not seeded for it, so it names no key here.
         assertEquals(Optional.empty(), fresh.findKeyArnOfAccount("alias/aws/redshift", CALLER, REGION));
+    }
+
+    /**
+     * IAM judges a request on a key by the policy its material gives, and an AWS managed key's there is the one its
+     * alias gives it, whatever was stored for the key: one kept from before its policy was written this way is judged
+     * as one made now.
+     */
+    @Test
+    void anAwsManagedKeyIsJudgedByThePolicyItsAliasGivesWhateverWasStored() {
+        AccountAwareStorageBackend<KmsKey> keys = new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, OWNER);
+        AccountAwareStorageBackend<KmsAlias> aliases = new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null,
+                OWNER);
+        KmsService fresh = new KmsService(keys, aliases, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, OWNER));
+        KmsStoredResourceArns stored = new KmsStoredResourceArns(fresh, new RegionResolver(REGION, OWNER));
+        String managed = stored.find("key", List.of("arn:aws:kms:" + REGION + ":" + OWNER + ":alias/aws/redshift"),
+                REGION).orElseThrow();
+        String kept = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        String storageKey = REGION + "::" + managed.substring(managed.indexOf(":key/") + ":key/".length());
+        KmsKey held = keys.get(storageKey).orElseThrow();
+        held.setPolicy(kept);
+        keys.put(storageKey, held);
+
+        String judgedBy = fresh.findKeyPolicyMaterial(managed).orElseThrow().policy();
+
+        assertEquals(fresh.findKeyPolicy(managed).orElseThrow(), judgedBy);
+        assertEquals(fresh.awsManagedKeyPolicy("alias/aws/redshift", OWNER, REGION), judgedBy);
+        assertNotEquals(kept, judgedBy);
+    }
+
+    /**
+     * The key S3 uses for an account holds a narrower policy than the statement the guide gives an AWS managed key
+     * beside the default policy: its account may read the key and its grants and revoke them, and nothing else, and
+     * S3 is given no {@code kms:CreateGrant}. The key's own policy and the one IAM judges it by are that one.
+     */
+    @Test
+    void theS3ManagedKeyGivesItsAccountItsMetadataAloneAndS3NoGrant() {
+        KmsService fresh = new KmsService(new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, OWNER),
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, OWNER), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new RegionResolver(REGION, OWNER));
+        KmsStoredResourceArns stored = new KmsStoredResourceArns(fresh, new RegionResolver(REGION, OWNER));
+        String managed = stored.find("key", List.of("arn:aws:kms:" + REGION + ":" + OWNER + ":alias/aws/s3"), REGION)
+                .orElseThrow();
+        String narrower = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"Enable IAM User Permissions\","
+                + "\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::" + OWNER + ":root\"},"
+                + "\"Action\":[\"kms:DescribeKey\",\"kms:Get*\",\"kms:List*\",\"kms:RevokeGrant\"],\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"*\"},\"Action\":[\"kms:Encrypt\",\"kms:Decrypt\","
+                + "\"kms:ReEncrypt*\",\"kms:GenerateDataKey*\",\"kms:DescribeKey\"],\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"kms:CallerAccount\":\"" + OWNER + "\","
+                + "\"kms:ViaService\":\"s3." + REGION + ".amazonaws.com\"}}}]}";
+
+        assertEquals(narrower, fresh.awsManagedKeyPolicy("alias/aws/s3", OWNER, REGION));
+        assertEquals(narrower, fresh.findKeyPolicy(managed).orElseThrow());
+        assertEquals(narrower, fresh.findKeyPolicyMaterial(managed).orElseThrow().policy());
     }
 }
