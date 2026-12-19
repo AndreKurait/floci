@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Floci in a container keeps DSQL's trusted database, ElastiCache's and MemoryDB's Valkey backends, CodeArtifact's
-# pypiserver and AppSync's GraphQL sidecar each on an internal backend network that only Floci joins: the resource comes up, a workload on Floci's network or on Docker's default bridge
+# pypiserver, AppSync's GraphQL sidecar and ECR's backing registry each on an internal backend network that only Floci joins: the resource comes up, a workload on Floci's network or on Docker's default bridge
 # does not reach the backend, the same probe on the backend network does, and nothing on the backend network reaches
 # past it. Also prints whether a container on an internal network reaches the Docker host at the network's gateway
 # (internal-bridge-gateway=...).
@@ -21,6 +21,7 @@ cache_backend="floci-aws-$namespace-backend-elasticache"
 registry_backend="floci-aws-$namespace-backend-codeartifact"
 graphql_backend="floci-aws-$namespace-backend-appsync"
 memorydb_backend="floci-aws-$namespace-backend-memorydb"
+ecr_backend="floci-aws-$namespace-backend-ecr"
 work="$(mktemp -d)"
 cluster=""
 listener=""
@@ -65,7 +66,7 @@ cleanup() {
             result=1
         fi
     done < <(docker ps -aq --filter "label=floci_namespace=$namespace")
-    for left in "$backend" "$cache_backend" "$registry_backend" "$graphql_backend" "$memorydb_backend"; do
+    for left in "$backend" "$cache_backend" "$registry_backend" "$graphql_backend" "$memorydb_backend" "$ecr_backend"; do
         if docker network inspect "$left" >/dev/null 2>&1; then
             echo "Normal shutdown left the backend network $left" >&2
             docker network rm "$left" >/dev/null
@@ -106,6 +107,7 @@ docker network create "$network" >/dev/null
 docker run --detach --name "$parent" --network "$network" \
     --volume "$docker_socket:/var/run/docker.sock" \
     --env "FLOCI_DOCKER_RESOURCE_NAMESPACE=$namespace" \
+    --env "FLOCI_SERVICES_ECR_KEEP_RUNNING_ON_SHUTDOWN=false" \
     "$image" >/dev/null
 deadline=$((SECONDS + 90))
 until [[ "$(docker inspect --format '{{.State.Health.Status}}' "$parent")" == healthy ]]; do
@@ -300,4 +302,49 @@ fi
 probe "$valkey_image" "$network" "$memorydb_backend" "${ping[@]}" \
     || { echo "The control probe on $memorydb_backend did not reach the MemoryDB backend." >&2; exit 1; }
 
-echo "DSQL's, ElastiCache's, CodeArtifact's, AppSync's and MemoryDB's backends stayed on internal backend networks: Floci reached them, workloads did not."
+# ECR: Floci's own push and pull, through its registry data plane, still work; the backing registry they reach sits
+# alone on an internal backend network and publishes nothing; a workload on Floci's network cannot start an upload on
+# it, and the same request on the backend network can.
+aws ecr create-repository --repository-name smoke/app >/dev/null
+pushed="$(docker exec "$parent" python3 -c '
+import hashlib, json, urllib.request
+base = "http://localhost:4566/v2/000000000000/us-east-1/smoke/app"
+def send(method, url, body=None, headers=None):
+    request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+    return urllib.request.urlopen(request, timeout=60)
+config = json.dumps({"architecture": "amd64", "os": "linux"}).encode()
+config_digest = "sha256:" + hashlib.sha256(config).hexdigest()
+upload = send("POST", base + "/blobs/uploads/", b"").headers["Location"]
+if upload.startswith("/"):
+    upload = "http://localhost:4566" + upload
+send("PUT", upload + ("&" if "?" in upload else "?") + "digest=" + config_digest, config,
+     {"Content-Type": "application/octet-stream"})
+media = "application/vnd.docker.distribution.manifest.v2+json"
+manifest = json.dumps({"schemaVersion": 2, "mediaType": media, "layers": [], "config": {
+    "mediaType": "application/vnd.docker.container.image.v1+json", "size": len(config), "digest": config_digest}}).encode()
+send("PUT", base + "/manifests/latest", manifest, {"Content-Type": media})
+pulled = send("GET", base + "/manifests/latest", headers={"Accept": media})
+print("ok" if pulled.read() == manifest else "different")
+')"
+[[ "$pushed" == ok ]] || { echo "Floci's own push and pull through its registry data plane failed: $pushed" >&2; exit 1; }
+[[ "$(docker network inspect --format '{{.Internal}}' "$ecr_backend")" == true ]] \
+    || { echo "$ecr_backend is not internal." >&2; exit 1; }
+ecr_registry="$(docker ps -q --filter "label=io.floci.backend-network=ecr" --filter "name=$namespace")"
+[[ -n "$ecr_registry" && "$(wc -l <<< "$ecr_registry")" == 1 ]] \
+    || { echo "Expected one ECR registry container." >&2; exit 1; }
+[[ "$(docker inspect "$ecr_registry" | jq -r '.[0].NetworkSettings.Networks | keys | join(",")')" == "$ecr_backend" ]] \
+    || { echo "The ECR registry is not on $ecr_backend alone." >&2; exit 1; }
+[[ "$(docker inspect "$ecr_registry" | jq -r '[.[0].NetworkSettings.Ports // {} | .[] | select(. != null) | .[]] | length')" == 0 ]] \
+    || { echo "The ECR registry publishes a port." >&2; exit 1; }
+docker inspect "$parent" | jq -e --arg backend "$ecr_backend" '.[0].NetworkSettings.Networks | has($backend)' >/dev/null \
+    || { echo "Floci did not join $ecr_backend." >&2; exit 1; }
+ecr_address="$(docker inspect "$ecr_registry" | jq -r --arg backend "$ecr_backend" '.[0].NetworkSettings.Networks[$backend].IPAddress')"
+start_upload=(wget -q -T 3 -O /dev/null --post-data= "http://$ecr_address:5000/v2/000000000000/us-east-1/probe/blobs/uploads/")
+if probe "$probe_image" "$network" "" "${start_upload[@]}"; then
+    echo "A workload on Floci's network started an upload on the ECR registry at $ecr_address." >&2
+    exit 1
+fi
+probe "$probe_image" "$network" "$ecr_backend" "${start_upload[@]}" \
+    || { echo "The control probe on $ecr_backend did not reach the ECR registry." >&2; exit 1; }
+
+echo "DSQL's, ElastiCache's, CodeArtifact's, AppSync's, MemoryDB's and ECR's backends stayed on internal backend networks: Floci reached them, workloads did not."
