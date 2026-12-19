@@ -93,6 +93,27 @@ class RequestResourceMembersTest {
                 parse(templates(signer("Spec.Id"))).operations().get("ec2:CreateFleet").getFirst().when());
     }
 
+    /**
+     * A resource read through each element of a list of structures may be named when a field of that same element has
+     * a value, which holds for each element apart (SSM's Targets[].Values[] where Targets[].Key is InstanceIds); a
+     * field of another list's structures, or a through no list, is refused.
+     */
+    @Test
+    void aResourceReadThroughEachElementIsNamedWhenAFieldOfThatElementHasAValue() throws Exception {
+        String keyed = "{\"types\": [\"launch-template\"], \"through\": \"Configs[].Ids[]\", "
+                + "\"when\": {\"Configs[].Key\": [\"TemplateIds\"]}}";
+        RequestResourceMembers.Resource read = parse(templates(keyed)).operations().get("ec2:CreateFleet").getFirst();
+        assertEquals("Configs[].Ids[]", read.through().path());
+        assertEquals(Map.of("Configs[].Key", List.of("TemplateIds")), read.when());
+        for (String refused : List.of(
+                "{\"types\": [\"launch-template\"], \"through\": \"Configs[].Ids[]\", "
+                        + "\"when\": {\"Others[].Key\": [\"TemplateIds\"]}}",
+                "{\"types\": [\"launch-template\"], \"through\": \"Ids[]\", "
+                        + "\"when\": {\"Configs[].Key\": [\"TemplateIds\"]}}")) {
+            assertThrows(IllegalStateException.class, () -> parse(templates(refused)));
+        }
+    }
+
     private static String through(String when) {
         return "{\"types\": [\"launch-template\"], \"through\": \"TemplateId\", \"when\": {\"" + when + "\": [null]}}";
     }
@@ -272,6 +293,54 @@ class RequestResourceMembersTest {
             changed.set("madeResourceKeys", MAPPER.readTree(made));
             IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
             assertTrue(failure.getMessage().contains("resource keys"), failure.getMessage());
+        }
+    }
+
+    /**
+     * An operation's unlisted resource keys are keys of a type it acts on, sorted, which the Service Reference does
+     * not list on that type for its action; anything else is refused, and a file giving none has none.
+     */
+    @Test
+    void unlistedResourceKeysAreKeysOfATypeTheOperationActsOn() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"ec2": ["ec2"]},
+                  "arnFormats": {"ec2": {
+                    "volume": "arn:${Partition}:ec2:${Region}:${Account}:volume/${VolumeId}",
+                    "instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}"
+                  }},
+                  "resourceKeys": {"ec2": {"volume": {
+                    "ec2:KmsKeyId": {"member": "KmsKeyId"},
+                    "ec2:VolumeID": {"member": "VolumeId"},
+                    "ec2:VolumeType": {"member": "VolumeType"}
+                  }}},
+                  "unlistedResourceKeys": {"ec2:AttachVolume": {"volume": ["ec2:KmsKeyId"]}},
+                  "operations": {
+                    "ec2:AttachVolume": {"types": ["instance", "volume"], "resources": [
+                      {"type": "instance", "fill": {"InstanceId": "InstanceId"}},
+                      {"type": "volume", "fill": {"VolumeId": "VolumeId"}}]}
+                  }
+                }
+                """);
+        assertEquals(Map.of("ec2:AttachVolume", Map.of("volume", Set.of("ec2:KmsKeyId"))),
+                parse(document.toString()).unlistedResourceKeys());
+        ObjectNode none = document.deepCopy();
+        none.remove("unlistedResourceKeys");
+        assertEquals(Map.of(), parse(none.toString()).unlistedResourceKeys());
+        for (String unlisted : List.of(
+                "{\"ec2:AttachVolume\":{\"instance\":[\"ec2:KmsKeyId\"]}}",
+                "{\"ec2:DetachVolume\":{\"volume\":[\"ec2:KmsKeyId\"]}}",
+                "{\"ec2:AttachVolume\":{\"volume\":[\"ec2:VolumeIops\"]}}",
+                "{\"ec2:AttachVolume\":{\"volume\":[\"ec2:VolumeType\",\"ec2:KmsKeyId\"]}}",
+                "{\"ec2:AttachVolume\":{\"volume\":[]}}",
+                "{\"ec2:AttachVolume\":{}}",
+                "{\"ec2:AttachVolume\":{\"volume\":\"ec2:KmsKeyId\"}}",
+                "[]")) {
+            ObjectNode changed = document.deepCopy();
+            changed.set("unlistedResourceKeys", MAPPER.readTree(unlisted));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()),
+                    unlisted);
+            assertTrue(failure.getMessage().contains("unlisted resource keys"), failure.getMessage());
         }
     }
 
@@ -508,6 +577,23 @@ class RequestResourceMembersTest {
                 RequestResourceMembers.table().containerTagKeys(
                         "arn:aws:s3vectors:us-east-1:111122223333:bucket/embeddings/index/docs"));
         assertEquals(Map.of(), RequestResourceMembers.table().containerTagKeys("arn:aws:s3:::reports"));
+    }
+
+    @Test
+    void lowercaseNamesLeaveExplicitArnsAndOtherVariablesUnchanged() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {"namespaces":{"example":["example"]},"arnFormats":{"example":{
+                  "item":"arn:${Partition}:example:${Region}:${Account}:item/${Name}/${Id}"}},
+                  "lowercaseVariables":{"example":{"item":["Name"]}},
+                  "operations":{"example:Read":{"resources":[]}}}
+                """);
+        ArnFormat format = parse(document.toString()).formats().get("example").get("item");
+        String arn = "arn:aws-cn:example:future-1:000000000001:item/NAME/ID";
+        assertEquals(arn, format.checked(arn));
+        assertEquals(arn.replace("/NAME/", "/name/"), format.named(arn));
+        document.set("lowercaseVariables", MAPPER.readTree("{\"example\":{\"item\":[\"Account\"]}}"));
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(document.toString()));
+        assertTrue(failure.getMessage().contains("lowercaseVariables"));
     }
 
     @Test
@@ -1126,9 +1212,13 @@ class RequestResourceMembersTest {
                     if (resource.account() != null) {
                         given.put(resource.account(), account);
                     }
+                    // A field of each of a list's structures (SSM's Targets[].Key) goes in the structure the
+                    // resource's own member is read from, where the reader looks for it.
                     resource.when().forEach((member, allowed) -> {
                         if (!allowed.getFirst().isEmpty()) {
-                            given.put(new Member(member, false), allowed.getFirst());
+                            given.put(RequestResourceMembers.elementWise(member)
+                                    ? RequestResourceMembers.conditionMember(member) : new Member(member, false),
+                                    allowed.getFirst());
                         }
                     });
                     // A member the table locates in a REST request's path, query or headers goes there, where the
@@ -1155,7 +1245,8 @@ class RequestResourceMembersTest {
                     });
                     List<String> named = operation.getValue().stream()
                             .filter(other -> (other == resource || named(other) && !other.signer()
-                                    || signedFor(other, given) || sharesAMember(other, given)
+                                    || signedFor(other, given)
+                                    || sharesAMember(other, given, table.formats().get(namespace))
                                     || selectedAlone(other, given)
                                     || fillsFromTheArn(other, resource, type)
                                     || !other.find().isEmpty() && other.find().equals(resource.find())
@@ -1434,7 +1525,17 @@ class RequestResourceMembersTest {
      * values fail leaves it out (each member given is {@code x}, any other absent, which a value list holds as
      * {@code ""}).
      */
-    private static boolean sharesAMember(Resource resource, Map<Member, String> given) {
+    private static boolean sharesAMember(Resource resource, Map<Member, String> given, Map<String, ArnFormat> formats) {
+        // A complete ARN supplied as a name-or-ARN selector names that exact resource, not another with its
+        // remaining variables open. The ARN selector already contributes it to the expected set.
+        if (resource.fill().size() == 1) {
+            Member member = resource.fill().values().iterator().next();
+            String value = given.get(member);
+            if (value != null && !resource.arnOf().containsKey(member.path())
+                    && formats.get(resource.types().getFirst()).pattern().matcher(value).matches()) {
+                return false;
+            }
+        }
         // A resource its service finds by several members is found only from a request giving every one of them.
         if (!resource.find().isEmpty() && !given.keySet().containsAll(resource.find())) {
             return false;
@@ -1471,7 +1572,9 @@ class RequestResourceMembersTest {
         } else if (member.map()) {
             put(body.putObject(member.name()).putObject("table"), member.field(), value);
         } else if (member.list()) {
-            put(body.putArray(member.name()).addObject(), member.field(), value);
+            // Two fields of a list's structures (Targets[].Values[] and Targets[].Key) share its first structure.
+            put(body.get(member.name()) instanceof ArrayNode list && list.get(0) instanceof ObjectNode first
+                    ? first : body.putArray(member.name()).addObject(), member.field(), value);
         } else {
             put(body.get(member.name()) instanceof ObjectNode shared ? shared : body.putObject(member.name()),
                     member.field(), value);
