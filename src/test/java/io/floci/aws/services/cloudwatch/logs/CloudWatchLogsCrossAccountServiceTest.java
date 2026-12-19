@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
@@ -26,7 +27,8 @@ class CloudWatchLogsCrossAccountServiceTest {
 
     private final CloudWatchLogsCrossAccountService service = new CloudWatchLogsCrossAccountService(
             new InMemoryStorage<>(), new InMemoryStorage<>(),
-            new RegionResolver(REGION, "000000000000"), JacksonConfig.jsonMapper());
+            new RegionResolver(REGION, "000000000000"), JacksonConfig.jsonMapper(),
+            Mockito.mock(CloudWatchLogsDestinationTargetService.class));
 
     @Test
     void destinationTagsSurvivePersistentStorageReload(@TempDir Path tempDir) {
@@ -35,7 +37,7 @@ class CloudWatchLogsCrossAccountServiceTest {
         RegionResolver regionResolver = new RegionResolver(REGION, "000000000000");
         PersistentStorage<String, LogDestination> firstStore = new PersistentStorage<>(file, type);
         CloudWatchLogsCrossAccountService first = new CloudWatchLogsCrossAccountService(
-                firstStore, new InMemoryStorage<>(), regionResolver, JacksonConfig.jsonMapper());
+                firstStore, new InMemoryStorage<>(), regionResolver, JacksonConfig.jsonMapper(), Mockito.mock(CloudWatchLogsDestinationTargetService.class));
         LogDestination destination = first.putDestination("persisted-tags",
                 "arn:aws:kinesis:us-east-1:000000000000:stream/logs",
                 "arn:aws:iam::000000000000:role/logs", Map.of("team", "red"), REGION);
@@ -44,14 +46,14 @@ class CloudWatchLogsCrossAccountServiceTest {
         PersistentStorage<String, LogDestination> secondStore = new PersistentStorage<>(file, type);
         secondStore.load();
         CloudWatchLogsCrossAccountService second = new CloudWatchLogsCrossAccountService(
-                secondStore, new InMemoryStorage<>(), regionResolver, JacksonConfig.jsonMapper());
+                secondStore, new InMemoryStorage<>(), regionResolver, JacksonConfig.jsonMapper(), Mockito.mock(CloudWatchLogsDestinationTargetService.class));
         assertEquals(Map.of("team", "red", "env", "dev"), second.listDestinationTags(destination.getArn(), REGION));
         second.untagDestination(destination.getArn(), List.of("team"), REGION);
 
         PersistentStorage<String, LogDestination> thirdStore = new PersistentStorage<>(file, type);
         thirdStore.load();
         CloudWatchLogsCrossAccountService third = new CloudWatchLogsCrossAccountService(
-                thirdStore, new InMemoryStorage<>(), regionResolver, JacksonConfig.jsonMapper());
+                thirdStore, new InMemoryStorage<>(), regionResolver, JacksonConfig.jsonMapper(), Mockito.mock(CloudWatchLogsDestinationTargetService.class));
         assertEquals(Map.of("env", "dev"), third.listDestinationTags(destination.getArn(), REGION));
     }
 
