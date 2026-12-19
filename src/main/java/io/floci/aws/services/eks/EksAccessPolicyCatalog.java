@@ -1,7 +1,12 @@
 package io.floci.aws.services.eks;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
+import io.floci.aws.services.eks.model.AccessPolicy;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.core.JacksonException;
 
@@ -15,7 +20,7 @@ import java.util.List;
  * The names are the ones a recorded {@code ListAccessPolicies} answer in us-west-2 lists, in the code-point
  * order EKS returns them in; the list is the same in every partition, where only the ARN's partition differs.
  */
-final class EksAccessPolicyCatalog {
+public final class EksAccessPolicyCatalog {
 
     static final String RESOURCE_NAME = "eks/access-policies.json";
 
@@ -50,5 +55,18 @@ final class EksAccessPolicyCatalog {
         } catch (IOException e) {
             throw new UncheckedIOException("Cannot read " + RESOURCE_NAME, e);
         }
+    }
+
+    public static PaginatedResult<AccessPolicy> list(String partition, Integer maxResults, String nextToken) {
+        if (maxResults != null && (maxResults < 1 || maxResults > 100)) {
+            throw new AwsException("InvalidParameterException", "maxResults must be between 1 and 100", 400);
+        }
+        List<AccessPolicy> policies = names().stream()
+                .map(name -> new AccessPolicy(AwsArnUtils.Arn.global(
+                        partition, "eks", "aws", EksResourceType.CLUSTER_ACCESS_POLICY.prefix() + name).toString(), name)) // partition-literal: AWS-owned policy account.
+                .toList();
+        return Pagination.paginate(policies, AccessPolicy::name, maxResults == null ? 100 : maxResults,
+                nextToken, "eks:access-policies:v1:" + partition,
+                token -> new AwsException("InvalidParameterException", "Invalid nextToken.", 400));
     }
 }

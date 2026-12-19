@@ -27,10 +27,10 @@ public class EksStoredResourceArns implements StoredResourceArns {
     private static final String NAMESPACE = "eks";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Map<String, String> COLLECTIONS = Map.of(
-            "nodegroup", "node-groups",
-            "addon", "addons",
-            "fargateprofile", "fargate-profiles",
-            "access-entry", "access-entries");
+            EksResourceType.NODEGROUP.stem(), "node-groups",
+            EksResourceType.ADDON.stem(), "addons",
+            EksResourceType.FARGATE_PROFILE.stem(), "fargate-profiles",
+            EksResourceType.ACCESS_ENTRY.stem(), "access-entries");
 
     private final EksService eks;
     private final RegionResolver regionResolver;
