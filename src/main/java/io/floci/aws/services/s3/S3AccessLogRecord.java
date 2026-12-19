@@ -1,8 +1,12 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.AwsCanonicalUserId;
+
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -24,6 +28,75 @@ record S3AccessLogRecord(String bucketOwner, String bucket, Instant time, String
                          String errorCode, Long bytesSent, Long objectSize, Long totalMillis, String referer,
                          String userAgent, String versionId, String hostId, String signatureVersion,
                          String authenticationType, String hostHeader, String tlsVersion) {
+
+    static final int MAX_RECORD_BYTES = 16_384;
+    private static final DateTimeFormatter LEGACY_TIME =
+            DateTimeFormatter.ofPattern("dd/MMM/yyyy:HH:mm:ss Z", Locale.ENGLISH).withZone(ZoneOffset.UTC);
+
+    S3AccessLogRecord(Instant received, String remoteIp, String requester, String operation,
+                      String key, String requestLine, String referer, String userAgent,
+                      String versionId, String host, boolean headerVerified,
+                      int status, String errorCode, String requestId, String hostId,
+                      long bytesSent, Long objectSize) {
+        this(null, null, received, remoteIp, requester, requestId, operation, key, requestLine, status,
+                errorCode, bytesSent, objectSize, null, referer, userAgent, versionId, hostId,
+                headerVerified ? "SigV4" : null, headerVerified ? "AuthHeader" : null, host, null);
+    }
+
+    Instant received() {
+        return time;
+    }
+
+    String host() {
+        return hostHeader;
+    }
+
+    boolean headerVerified() {
+        return "SigV4".equals(signatureVersion) && "AuthHeader".equals(authenticationType);
+    }
+
+    S3AccessLogRecord completed(int finalStatus, String finalRequestId, String finalHostId,
+                               Long finalBytesSent, Long finalObjectSize, long elapsedMillis) {
+        return new S3AccessLogRecord(bucketOwner, bucket, time, remoteIp, requester, finalRequestId, operation, key,
+                requestLine, finalStatus, finalStatus >= 300 ? errorCode : null,
+                finalBytesSent, finalObjectSize, elapsedMillis, referer, userAgent, versionId,
+                finalHostId, signatureVersion, authenticationType, hostHeader, tlsVersion);
+    }
+
+    byte[] bytes(String account, String bucket) {
+        boolean authenticated = headerVerified();
+        String line = String.join(" ",
+                AwsCanonicalUserId.forAccount(account), legacyField(bucket),
+                "[" + LEGACY_TIME.format(time) + "]", legacyField(remoteIp),
+                legacyField(authenticated ? requester : null), legacyField(requestId), legacyField(operation), legacyField(key),
+                legacyQuoted(requestLine), Integer.toString(status), legacyField(errorCode),
+                bytesSent != null && bytesSent > 0 ? Long.toString(bytesSent) : "-",
+                objectSize == null ? "-" : Long.toString(objectSize),
+                "-", "-", legacyQuoted(referer), legacyQuoted(userAgent), legacyField(versionId), legacyField(hostId),
+                authenticated ? "SigV4" : "-", "-", authenticated ? "AuthHeader" : "-",
+                legacyField(hostHeader), "-", "-", "-", "-");
+        // AWS quotes these fields without a backslash escape convention. HTTP rejects CR/LF;
+        // refuse any remaining raw control rather than inventing a different public format.
+        if (line.chars().anyMatch(character -> character < 32 || character == 127)) {
+            return null;
+        }
+        for (String token : List.of(legacyField(bucket), legacyField(remoteIp), legacyField(requester), legacyField(operation),
+                legacyField(key), legacyField(versionId), legacyField(hostHeader), legacyField(errorCode), legacyField(requestId), legacyField(hostId))) {
+            if (token.chars().anyMatch(Character::isWhitespace)) {
+                return null;
+            }
+        }
+        byte[] result = (line + "\n").getBytes(StandardCharsets.UTF_8);
+        return result.length <= MAX_RECORD_BYTES ? result : null;
+    }
+
+    private static String legacyField(String value) {
+        return value == null || value.isEmpty() ? "-" : value;
+    }
+
+    private static String legacyQuoted(String value) {
+        return "\"" + legacyField(value) + "\"";
+    }
 
     private static final DateTimeFormatter TIME =
             DateTimeFormatter.ofPattern("'['dd/MMM/yyyy:HH:mm:ss Z']'", Locale.ENGLISH).withZone(ZoneOffset.UTC);

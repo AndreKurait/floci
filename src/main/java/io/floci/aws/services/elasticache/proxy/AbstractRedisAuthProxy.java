@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache.proxy;
 
 import io.floci.aws.core.common.ListenBacklog;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
 import org.jboss.logging.Logger;
 
 import java.io.BufferedOutputStream;
@@ -40,7 +41,7 @@ import java.util.function.LongSupplier;
  */
 public abstract class AbstractRedisAuthProxy {
     private static final int HANDSHAKE_TIMEOUT_MILLIS = 10_000;
-    private static final long RELAY_JOIN_TIMEOUT_MILLIS = 1_000;
+    static final long RELAY_JOIN_TIMEOUT_MILLIS = 1_000;
     /** How long a connection signed in with an IAM token lasts, unless it signs in again. */
     private static final long IAM_CONNECTION_LIFETIME_NANOS = TimeUnit.HOURS.toNanos(12);
 
@@ -83,7 +84,10 @@ public abstract class AbstractRedisAuthProxy {
     private final Set<Connection> connections = ConcurrentHashMap.newKeySet();
 
     private volatile boolean running;
-    private ServerSocket serverSocket;
+    /** One listening socket per address, each with its own accept loop. */
+    private List<ServerSocket> serverSockets = List.of();
+    /** Which accepted connections go on; every one unless a start says otherwise. */
+    private volatile ConnectionAdmission admission = ConnectionAdmission.ALL;
 
     protected AbstractRedisAuthProxy(Logger log, String serviceName, String threadPrefix,
                                       String resourceId, String backendHost, int backendPort) {
@@ -191,10 +195,47 @@ public abstract class AbstractRedisAuthProxy {
         }
     }
 
+    /** Starts on loopback, for a proxy started outside its manager, as in tests. */
     public void start(int proxyPort) throws IOException {
-        serverSocket = listenSocket(proxyPort, ListenBacklog.ACCEPT);
+        start(proxyPort, List.of(InetAddress.getLoopbackAddress()));
+    }
+
+    /**
+     * {@link #start(int, List)}, admitting only the connections {@code admission} admits: on the Docker bridge side,
+     * those from a Docker network or this host.
+     */
+    public void start(int proxyPort, List<InetAddress> bindAddresses, ConnectionAdmission admission)
+            throws IOException {
+        this.admission = admission;
+        start(proxyPort, bindAddresses);
+    }
+
+    /**
+     * Starts on each of the given local addresses, one socket and accept loop apiece; a null element is
+     * loopback. A bind that fails closes the sockets already bound.
+     */
+    public void start(int proxyPort, List<InetAddress> bindAddresses) throws IOException {
+        List<ServerSocket> bound = new ArrayList<>();
+        try {
+            for (InetAddress bindAddress : bindAddresses) {
+                bound.add(listenSocket(proxyPort, ListenBacklog.ACCEPT,
+                        bindAddress == null ? InetAddress.getLoopbackAddress() : bindAddress));
+            }
+        } catch (IOException | RuntimeException e) {
+            for (ServerSocket socket : bound) {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                    // discarded after a failed start; nothing else holds it
+                }
+            }
+            throw e;
+        }
+        serverSockets = List.copyOf(bound);
         running = true;
-        Thread.ofVirtual().name(threadPrefix + "-proxy-accept-" + resourceId).start(this::acceptLoop);
+        for (ServerSocket socket : serverSockets) {
+            Thread.ofVirtual().name(threadPrefix + "-proxy-accept-" + resourceId).start(() -> acceptLoop(socket));
+        }
         log.infov("{0} proxy started for {1} on port {2} → {3}:{4}",
                 serviceName, resourceId, String.valueOf(proxyPort), backendHost, String.valueOf(backendPort));
     }
@@ -203,12 +244,20 @@ public abstract class AbstractRedisAuthProxy {
      * Opens the listening socket. A seam so a test can pin the accept backlog: a bound
      * {@code ServerSocket} does not report the backlog it was created with.
      */
-    ServerSocket listenSocket(int proxyPort, int backlog) throws IOException {
-        return new ServerSocket(proxyPort, backlog);
+    ServerSocket listenSocket(int proxyPort, int backlog, InetAddress bindAddress) throws IOException {
+        return ListenBacklog.acceptSocket(proxyPort, backlog, bindAddress);
+    }
+
+    /**
+     * Waits for a relay direction to end, for at most {@code timeoutMillis}. A seam so a test can
+     * hold the wait on a controlled timeline instead of sitting it out.
+     */
+    void joinRelay(Thread relay, long timeoutMillis) throws InterruptedException {
+        relay.join(timeoutMillis);
     }
 
     int localPort() {
-        return serverSocket.getLocalPort();
+        return serverSockets.getFirst().getLocalPort();
     }
 
     public void stop() {
@@ -223,11 +272,17 @@ public abstract class AbstractRedisAuthProxy {
         synchronized (connections) {
             running = false;
             try {
-                if (serverSocket != null) {
-                    serverSocket.close();
+                IOException closeFailure = null;
+                for (ServerSocket serverSocket : serverSockets) {
+                    try {
+                        serverSocket.close();
+                    } catch (IOException e) {
+                        closeFailure = e;
+                    }
                 }
-            } catch (IOException e) {
-                throw new IllegalStateException("Could not close proxy listener for " + resourceId, e);
+                if (closeFailure != null) {
+                    throw new IllegalStateException("Could not close proxy listener for " + resourceId, closeFailure);
+                }
             } finally {
                 handshakingClients.forEach(this::closeQuietly);
                 handshakingClients.clear();
@@ -246,7 +301,7 @@ public abstract class AbstractRedisAuthProxy {
         }
     }
 
-    private void acceptLoop() {
+    private void acceptLoop(ServerSocket serverSocket) {
         while (running) {
             try {
                 Socket client = serverSocket.accept();
@@ -256,8 +311,15 @@ public abstract class AbstractRedisAuthProxy {
                     closeQuietly(client);
                     continue;
                 }
-                Thread.ofVirtual().name(threadPrefix + "-proxy-conn-" + resourceId)
-                        .start(() -> handleConnection(client));
+                Thread.ofVirtual().name(threadPrefix + "-proxy-conn-" + resourceId).start(() -> {
+                    // On this connection's thread: a read of Docker's networks must not hold up accept.
+                    if (admission.admits(client.getLocalAddress(), client.getInetAddress())) {
+                        handleConnection(client);
+                    } else {
+                        handshakingClients.remove(client);
+                        closeQuietly(client);
+                    }
+                });
             } catch (IOException e) {
                 if (running) {
                     log.warnv("Accept error for {0}: {1}", resourceId, e.getMessage());
@@ -503,8 +565,8 @@ public abstract class AbstractRedisAuthProxy {
             if (connection.awaitEnd()) {
                 closeExpired(connection);
             }
-            t1.join(RELAY_JOIN_TIMEOUT_MILLIS);
-            t2.join(RELAY_JOIN_TIMEOUT_MILLIS);
+            joinRelay(t1, RELAY_JOIN_TIMEOUT_MILLIS);
+            joinRelay(t2, RELAY_JOIN_TIMEOUT_MILLIS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {

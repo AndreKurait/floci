@@ -69,6 +69,9 @@ public class SesTemplateService implements SesTaggable {
     private static final String TEST_RENDER_UNSUBSCRIBE_URL = "http://unsubscribe.example.com";
 
     private final StorageBackend<String, EmailTemplate> templateStore;
+    // Held by every write of a stored template (create, update, delete, save and the tag writes), around store calls
+    // only, so no write stores the tags of a tag write that is still being committed.
+    private final Object mutationLock = new Object();
     private final ObjectMapper objectMapper;
     private final SecureRandom boundaryRandom;
     private final Clock clock;
@@ -96,14 +99,16 @@ public class SesTemplateService implements SesTaggable {
         dropEmptyParts(template);
         SesTags.requireNoSystemKeys(template.getTags(), "Invalid tags");
         String key = templateKey(region, template.getTemplateName());
-        if (templateStore.get(key).isPresent()) {
-            throw new AwsException("AlreadyExists",
-                    "Template " + template.getTemplateName() + " already exists for account id " + accountId, 400);
+        synchronized (mutationLock) {
+            if (templateStore.get(key).isPresent()) {
+                throw new AwsException("AlreadyExists",
+                        "Template " + template.getTemplateName() + " already exists for account id " + accountId, 400);
+            }
+            Instant now = Instant.now(clock);
+            template.setCreatedTimestamp(now);
+            template.setLastUpdatedTimestamp(now);
+            templateStore.put(key, template);
         }
-        Instant now = Instant.now(clock);
-        template.setCreatedTimestamp(now);
-        template.setLastUpdatedTimestamp(now);
-        templateStore.put(key, template);
         LOG.infov("Created SES template: {0} in region {1}", template.getTemplateName(), region);
         return template;
     }
@@ -129,15 +134,17 @@ public class SesTemplateService implements SesTaggable {
         validateTemplate(template);
         dropEmptyParts(template);
         String key = templateKey(region, template.getTemplateName());
-        EmailTemplate existing = templateStore.get(key)
-                .orElseThrow(() -> new AwsException("TemplateDoesNotExist",
-                        "Template " + template.getTemplateName() + " does not exist.", 400));
-        template.setCreatedTimestamp(existing.getCreatedTimestamp());
-        template.setLastUpdatedTimestamp(Instant.now(clock));
-        // Tags are managed exclusively via Tag/UntagResource — preserve them on update (copied,
-        // so the two objects never share a list instance).
-        template.setTags(new ArrayList<>(existing.getTags()));
-        templateStore.put(key, template);
+        synchronized (mutationLock) {
+            EmailTemplate existing = templateStore.get(key)
+                    .orElseThrow(() -> new AwsException("TemplateDoesNotExist",
+                            "Template " + template.getTemplateName() + " does not exist.", 400));
+            template.setCreatedTimestamp(existing.getCreatedTimestamp());
+            template.setLastUpdatedTimestamp(Instant.now(clock));
+            // Tags are managed exclusively via Tag/UntagResource — preserve them on update (copied,
+            // so the two objects never share a list instance).
+            template.setTags(new ArrayList<>(existing.getTags()));
+            templateStore.put(key, template);
+        }
         LOG.infov("Updated SES template: {0} in region {1}", template.getTemplateName(), region);
         return template;
     }
@@ -145,11 +152,13 @@ public class SesTemplateService implements SesTaggable {
     public void deleteTemplate(String templateName, String region) {
         validateTemplateName(templateName);
         String key = templateKey(region, templateName);
-        if (templateStore.get(key).isEmpty()) {
-            throw new AwsException("TemplateDoesNotExist",
-                    "Template " + templateName + " does not exist.", 400);
+        synchronized (mutationLock) {
+            if (templateStore.get(key).isEmpty()) {
+                throw new AwsException("TemplateDoesNotExist",
+                        "Template " + templateName + " does not exist.", 400);
+            }
+            templateStore.delete(key);
         }
-        templateStore.delete(key);
         LOG.infov("Deleted SES template: {0} in region {1}", templateName, region);
     }
 
@@ -183,7 +192,15 @@ public class SesTemplateService implements SesTaggable {
      * template can write it back without owning the key derivation.
      */
     public void save(EmailTemplate template, String region) {
-        templateStore.put(templateKey(region, template.getTemplateName()), template);
+        String key = templateKey(region, template.getTemplateName());
+        synchronized (mutationLock) {
+            // Read again under the lock: a template deleted since it was loaded must not be put back.
+            if (templateStore.get(key).isEmpty()) {
+                throw new AwsException("TemplateDoesNotExist",
+                        "Template " + template.getTemplateName() + " does not exist.", 400);
+            }
+            templateStore.put(key, template);
+        }
     }
 
     private static void requirePresent(EmailTemplate template) {
@@ -264,10 +281,10 @@ public class SesTemplateService implements SesTaggable {
         if (!region.equals(parsed.region())) {
             throw invalidTemplateArn(arn, "Template must be in region <" + region + ">");
         }
-        if (!parsed.resource().startsWith("template/")) {
+        if (!parsed.resource().startsWith(SesResourceType.TEMPLATE.prefix())) {
             throw invalidTemplateArn(arn, "Relative ID should start with <template/>");
         }
-        String name = parsed.resource().substring("template/".length());
+        String name = parsed.resource().substring(SesResourceType.TEMPLATE.prefix().length());
         if (name.isEmpty()) {
             throw new AwsException("InvalidParameterValue", "The template name must be specified.", 400);
         }
@@ -322,21 +339,29 @@ public class SesTemplateService implements SesTaggable {
 
     @Override
     public void tag(String name, String region, List<Tag> newTags) {
-        EmailTemplate template = requireForTags(name, region);
-        template.setTags(SesTags.merge(template.getTags(), newTags));
-        templateStore.put(templateKey(region, name), template);
+        String key = templateKey(region, name);
+        synchronized (mutationLock) {
+            EmailTemplate template = requireForTags(name, region);
+            List<Tag> previous = template.getTags();
+            template.setTags(SesTags.merge(previous, newTags));
+            SesTags.commit(() -> templateStore.put(key, template), previous, template::setTags);
+        }
         LOG.infov("Tagged SES template: {0} (region {1}, +{2} tags)", name, region, newTags.size());
     }
 
     @Override
     public void untag(String name, String region, List<String> tagKeys) {
-        EmailTemplate template = requireForTags(name, region);
-        Set<String> toRemove = new HashSet<>(tagKeys);
-        // Copy-on-write: the stored list may be immutable, and unlocked readers iterate it.
-        List<Tag> remaining = new ArrayList<>(template.getTags());
-        remaining.removeIf(t -> toRemove.contains(t.key()));
-        template.setTags(remaining);
-        templateStore.put(templateKey(region, name), template);
+        String key = templateKey(region, name);
+        synchronized (mutationLock) {
+            EmailTemplate template = requireForTags(name, region);
+            Set<String> toRemove = new HashSet<>(tagKeys);
+            // Copy-on-write: the stored list may be immutable, and unlocked readers iterate it.
+            List<Tag> previous = template.getTags();
+            List<Tag> remaining = new ArrayList<>(previous);
+            remaining.removeIf(t -> toRemove.contains(t.key()));
+            template.setTags(remaining);
+            SesTags.commit(() -> templateStore.put(key, template), previous, template::setTags);
+        }
         LOG.infov("Untagged SES template: {0} (region {1}, -{2} keys)", name, region, tagKeys.size());
     }
 

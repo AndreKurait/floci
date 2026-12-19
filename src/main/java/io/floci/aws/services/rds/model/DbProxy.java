@@ -44,7 +44,7 @@ public class DbProxy {
     private List<String> vpcSubnetIds = new ArrayList<>();
     private List<String> vpcSecurityGroupIds = new ArrayList<>();
     private List<DbProxyAuth> auth = new ArrayList<>();
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public DbProxy() {}
 

@@ -5,6 +5,7 @@ import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
@@ -49,7 +50,8 @@ class VerdaccioConfigRetryTest {
     @BeforeEach
     void setUp() {
         manager = new VerdaccioSidecarManager(mock(ContainerBuilder.class), lifecycle, mock(EmulatorConfig.class),
-                new CodeArtifactContainerRuns(lifecycle, mock(EmulatorConfig.class)).containers());
+                new CodeArtifactContainerRuns(lifecycle, mock(EmulatorConfig.class)).containers(),
+                mock(BackendNetworks.class));
         when(lifecycle.getDockerClient()).thenReturn(docker);
     }
 
@@ -108,14 +110,14 @@ class VerdaccioConfigRetryTest {
         ContainerBuilder builder = new ContainerBuilder(config,
                 mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class));
         manager = new VerdaccioSidecarManager(builder, lifecycle, config,
-                new CodeArtifactContainerRuns(lifecycle, config).containers());
+                new CodeArtifactContainerRuns(lifecycle, config).containers(), mock(BackendNetworks.class));
         when(lifecycle.create(any(ContainerSpec.class))).thenReturn("container");
         uploads.failures = 1;
         uploads.failure = new NotFoundException("container missing");
 
         assertThrows(RuntimeException.class, () -> manager.ensureReady("npm-repo", "http://localhost:4566"));
 
-        verify(lifecycle).stopAndRemove("container", null);
+        verify(lifecycle).stopAndRemoveStrict("container", null);
         verify(lifecycle, never()).startCreated(any(), any());
         assertEquals(1, uploads.commands.size());
     }

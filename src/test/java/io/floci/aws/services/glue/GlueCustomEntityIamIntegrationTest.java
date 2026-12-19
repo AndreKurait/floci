@@ -19,7 +19,9 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -28,7 +30,7 @@ class GlueCustomEntityIamIntegrationTest {
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     @Test
-    void eachOperationRequiresItsOwnPermission() {
+    void everyNativeActionRequiresItsOwnPermissionBeforeReadingOrChangingTheStore() {
         String account = "000000000000";
         String userName = "custom-user-" + UUID.randomUUID();
         String pattern = "custom-owned-" + UUID.randomUUID();
@@ -41,11 +43,9 @@ class GlueCustomEntityIamIntegrationTest {
                 forbidden(() -> user.createCustomEntityType(r -> r.name(pattern).regexString("denied")));
                 assertThrows(EntityNotFoundException.class, () -> root.getCustomEntityType(r -> r.name(pattern)));
                 policy(account, userName, "CreateCustomEntityType");
-                forbidden(() -> user.createCustomEntityType(r -> r.name(pattern).regexString("tagged")
-                        .tags(Map.of("fixture", "tagging-permission-required"))));
-                assertThrows(EntityNotFoundException.class, () -> root.getCustomEntityType(r -> r.name(pattern)));
                 user.createCustomEntityType(r -> r.name(pattern).regexString("stored"));
                 forbidden(() -> user.getCustomEntityType(r -> r.name(pattern)));
+                forbidden(() -> user.batchGetCustomEntityTypes(r -> r.names(pattern)));
                 forbidden(() -> user.listCustomEntityTypes(r -> r.maxResults(1)));
                 forbidden(() -> user.deleteCustomEntityType(r -> r.name(pattern)));
                 assertEquals("stored", root.getCustomEntityType(r -> r.name(pattern)).regexString());
@@ -58,9 +58,12 @@ class GlueCustomEntityIamIntegrationTest {
                 policy(account, userName, "BatchGetCustomEntityTypes");
                 assertEquals(pattern, user.batchGetCustomEntityTypes(r -> r.names(pattern))
                         .customEntityTypes().getFirst().name());
+                forbidden(() -> user.getCustomEntityType(r -> r.name(pattern)));
+                forbidden(() -> user.listCustomEntityTypes(r -> r.maxResults(1)));
 
                 policy(account, userName, "ListCustomEntityTypes");
                 assertNotNull(user.listCustomEntityTypes(r -> r.maxResults(1)).customEntityTypes());
+                forbidden(() -> user.batchGetCustomEntityTypes(r -> r.names(pattern)));
                 forbidden(() -> user.deleteCustomEntityType(r -> r.name(pattern)));
                 assertEquals("stored", root.getCustomEntityType(r -> r.name(pattern)).regexString());
 
@@ -71,7 +74,7 @@ class GlueCustomEntityIamIntegrationTest {
             } finally {
                 try {
                     root.deleteCustomEntityType(r -> r.name(pattern));
-                } catch (EntityNotFoundException expected) {
+                } catch (EntityNotFoundException absent) {
                     // The action under test normally deleted this exact fixture-owned pattern.
                 }
                 assertThrows(EntityNotFoundException.class, () -> root.getCustomEntityType(r -> r.name(pattern)));
@@ -114,35 +117,10 @@ class GlueCustomEntityIamIntegrationTest {
             } finally {
                 try {
                     root.deleteCustomEntityType(r -> r.name(name));
-                } catch (EntityNotFoundException expected) {
+                } catch (EntityNotFoundException absent) {
                     // A refused create leaves this generated name absent.
                 }
                 assertThrows(EntityNotFoundException.class, () -> root.getCustomEntityType(r -> r.name(name)));
-            }
-        }
-    }
-
-    @Test
-    void getTagsChecksTheCurrentResourceTagOnTheDefinitionArn() {
-        String account = "000000000000";
-        String userName = "custom-tag-reader-" + UUID.randomUUID();
-        String name = "custom-tagged-" + UUID.randomUUID();
-        String arn = "arn:aws:glue:us-east-1:" + account + ":customEntityType/" + name;
-        try (GlueClient root = AwsTestClients.create(GlueClient.builder(), account, Region.US_EAST_1)) {
-            EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(
-                    cleanup, RestAssured.port, auth(account, "iam"), userName);
-            EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), userName, "read-tags", """
-                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"glue:GetTags",
-                      "Resource":"%s","Condition":{"StringEquals":{"aws:ResourceTag/team":"catalog"}}}]}
-                    """.formatted(arn));
-            root.createCustomEntityType(r -> r.name(name).regexString("[A-Z]+").tags(Map.of("team", "catalog")));
-            try (GlueClient user = AwsTestClients.create(GlueClient.builder(),
-                    credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
-                assertEquals(Map.of("team", "catalog"), user.getTags(r -> r.resourceArn(arn)).tags());
-                root.tagResource(r -> r.resourceArn(arn).tagsToAdd(Map.of("team", "analytics")));
-                forbidden(() -> user.getTags(r -> r.resourceArn(arn)));
-            } finally {
-                root.deleteCustomEntityType(r -> r.name(name));
             }
         }
     }

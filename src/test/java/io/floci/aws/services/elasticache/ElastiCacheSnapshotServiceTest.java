@@ -59,7 +59,7 @@ class ElastiCacheSnapshotServiceTest {
         doAnswer(inv -> "headless".equals(inv.getArgument(0)) ? null
                 : ElastiCacheServiceFixture.containerHandle(inv.getArgument(0)))
                 .when(containerManager).tryStart(anyString(), anyString(), anyString(), any());
-        when(containerManager.snapshot("container-source")).thenReturn(RDB);
+        when(containerManager.snapshot(eq("container-source"), any())).thenReturn(RDB);
     }
 
     @Test
@@ -75,6 +75,17 @@ class ElastiCacheSnapshotServiceTest {
         assertEquals("arn:aws:elasticache:us-east-1:000000000000:snapshot:snap", snapshot.getArn());
         verify(containerManager).tryStart("restored", "valkey/valkey:8", "us-east-1", RDB);
         assertEquals("restored", service.getReplicationGroup("restored").getReplicationGroupId());
+    }
+
+    @Test
+    void theSnapshotSignsInAsTheBackendsAdministratorOnceTheProxyTurnedTheDefaultUserOff() {
+        group("source");
+        List<String> administrator = List.of("floci-admin-example", "example-password");
+        when(proxyManager.backendAdministrator("source")).thenReturn(administrator);
+
+        service.createSnapshot("snap", "source", null);
+
+        verify(containerManager).snapshot("container-source", administrator);
     }
 
     @Test
@@ -131,7 +142,7 @@ class ElastiCacheSnapshotServiceTest {
         group("source");
         AtomicReference<Thread> deleter = new AtomicReference<>();
         AtomicReference<Throwable> deleteFailure = new AtomicReference<>();
-        when(containerManager.snapshot("container-source")).thenAnswer(inv -> {
+        when(containerManager.snapshot(eq("container-source"), any())).thenAnswer(inv -> {
             Thread thread = new Thread(() -> {
                 try {
                     service.deleteReplicationGroup("source");
@@ -172,7 +183,7 @@ class ElastiCacheSnapshotServiceTest {
     @Test
     void aBackendThatCannotBeReadLeavesNoSnapshot() {
         group("source");
-        when(containerManager.snapshot("container-source")).thenThrow(new IllegalStateException("SAVE exited 1"));
+        when(containerManager.snapshot(eq("container-source"), any())).thenThrow(new IllegalStateException("SAVE exited 1"));
 
         assertEquals("InvalidReplicationGroupState", fault(() -> service.createSnapshot("snap", "source", null)));
         assertEquals("SnapshotNotFoundFault", fault(() -> service.getSnapshot("snap")));

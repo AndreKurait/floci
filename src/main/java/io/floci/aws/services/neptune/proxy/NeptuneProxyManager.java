@@ -1,11 +1,14 @@
 package io.floci.aws.services.neptune.proxy;
 
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -16,14 +19,28 @@ public class NeptuneProxyManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(NeptuneProxyManager.class);
 
+    private static final HostListenerAddresses.Listener LISTENER =
+            HostListenerAddresses.Listener.of("Neptune Gremlin proxy");
+
     private final ConcurrentHashMap<String, NeptuneGremlinProxy> proxies = new ConcurrentHashMap<>();
+    private final HostListenerAddresses listenerAddresses;
+
+    /** A manager outside CDI, as in tests, whose proxies listen on loopback. */
+    public NeptuneProxyManager() {
+        this(HostListenerAddresses.fixed(HostListenerAddresses.LOOPBACK));
+    }
+
+    @Inject
+    public NeptuneProxyManager(HostListenerAddresses listenerAddresses) {
+        this.listenerAddresses = listenerAddresses;
+    }
 
     public void startProxy(String clusterId, int proxyPort, String backendHost, int backendPort) {
         NeptuneGremlinProxy proxy = new NeptuneGremlinProxy(clusterId, backendHost, backendPort);
         try {
-            proxy.start(proxyPort);
+            proxy.start(proxyPort, listenerAddresses.resolveInet(Optional.empty(), LISTENER), listenerAddresses);
             proxies.put(clusterId, proxy);
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             throw new RuntimeException("Failed to start Gremlin proxy for cluster " + clusterId
                     + " on port " + proxyPort, e);
         }

@@ -10,8 +10,8 @@ the `/properties/` prefix stripped:
 
 Types are sorted, each list keeps the order the schema gives it, and an empty list means the schema has
 no create-only property (the class treats an empty entry as authoritative, not as a missing one). A type
-with no schema in the archive has no entry and is declared in SCHEMALESS, which is the set
-`regen_cfn_schema_surface.py` holds; any other inventory type without a schema fails the run by name.
+declared in SCHEMALESS, which is the set `regen_cfn_schema_surface.py` holds, has no entry even when the
+archive carries a schema for it; any other inventory type without a schema fails the run by name.
 
 `conditional-create-only-properties.json` keeps conditional pointers separately for provisioners
 that implement their replacement semantics. Other conditional schema pointers do not automatically
@@ -153,6 +153,9 @@ def main(argv: list[str] | None = None) -> int:
         # The gate could not run, which CI has to tell apart from having found a difference.
         print(f"error: could not read the CloudFormation resource schemas ({e})", file=sys.stderr)
         return 2
+    # A declared schemaless type is skipped even when the archive carries a schema for it, so the output does not
+    # depend on whether AWS publishes one that day (it did for AWS::CDK::Metadata on 2026-12-16 only).
+    schemas = {t: schema for t, schema in schemas.items() if t not in SCHEMALESS}
     schemaless = [t for t in resource_types if t not in schemas]
     undeclared = [t for t in schemaless if t not in SCHEMALESS]
     if undeclared:

@@ -8,11 +8,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -60,7 +62,9 @@ class AthenaJsonHandlerTest {
         execution.getStatus().setSubmissionDateTime(Instant.parse("2025-01-10T12:00:00.125Z"));
         when(athenaService.getQueryExecution("us-east-1", "query-id")).thenReturn(execution);
         JsonNode request = mapper.readTree("{\"QueryExecutionId\":\"query-id\"}");
+        execution.storeRegion("us-east-1");
         JsonNode expectedRunning = mapper.readTree(mapper.writeValueAsBytes(execution));
+        ((ObjectNode) expectedRunning).remove("_flociRegion");
 
         try (Response running = handler.handle("GetQueryExecution", request, "us-east-1")) {
             execution.getStatus().setState(QueryExecutionState.SUCCEEDED);
@@ -68,6 +72,7 @@ class AthenaJsonHandlerTest {
 
             JsonNode sent = mapper.readTree(mapper.writeValueAsBytes(running.getEntity()));
             assertEquals(expectedRunning, sent.path("QueryExecution"));
+            assertFalse(sent.path("QueryExecution").has("_flociRegion"));
         }
 
         try (Response finished = handler.handle("GetQueryExecution", request, "us-east-1")) {

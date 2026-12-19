@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * HTTP client for the stateless GraphQL sidecar (issue #2917). Every call sends the full SDL
@@ -45,6 +46,11 @@ public class GraphqlSidecarClient {
         this.manager = manager;
         this.mapper = mapper;
         this.httpClient = httpClient;
+    }
+
+    /** The host the sidecar calls Floci back on, when not the one every container reaches Floci on. */
+    public Optional<String> callbackHost() {
+        return manager.callbackHost();
     }
 
     /** One structured problem in an SDL: mirrors what {@code StartSchemaCreation}'s codeErrors need. */

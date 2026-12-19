@@ -130,13 +130,13 @@ public class AwsServiceRouter {
         String resourceSpec = parts.length > 6
                 ? String.join(":", Arrays.copyOfRange(parts, 5, parts.length))
                 : parts[5];
-        if (resourceSpec.startsWith("action/")) {
-            String action = resourceSpec.substring("action/".length());
+        if (resourceSpec.startsWith(AwsServiceIntegrationTargetType.ACTION.prefix())) {
+            String action = resourceSpec.substring(AwsServiceIntegrationTargetType.ACTION.prefix().length());
             return new IntegrationTarget(region, service, action);
         }
-        if (resourceSpec.startsWith("path/")) {
+        if (resourceSpec.startsWith(AwsServiceIntegrationTargetType.PATH.prefix())) {
             // Action is supplied by the rendered request body (query protocol).
-            return new IntegrationTarget(region, service, null, resourceSpec.substring("path/".length()));
+            return new IntegrationTarget(region, service, null, resourceSpec.substring(AwsServiceIntegrationTargetType.PATH.prefix().length()));
         }
         return null;
     }
@@ -153,6 +153,10 @@ public class AwsServiceRouter {
      *                    value it decrypts is encrypted under and the secret a reference names
      * @return the service response
      */
+    public Response invoke(String service, String action, JsonNode requestBody, String region) {
+        return invoke(service, action, requestBody, region, IntegrationCaller.NOBODY);
+    }
+
     public Response invoke(String service, String action, JsonNode requestBody, String region,
                            IntegrationCaller caller) {
         LOG.debugv("AWS integration dispatch: {0}:{1} in {2}", service, action, region);

@@ -10,7 +10,7 @@ import java.util.Map;
 public class DbClusterParameterGroup {
 
     private String dbClusterParameterGroupArn;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private String dbClusterParameterGroupName;
     private String dbParameterGroupFamily;
     private String description;

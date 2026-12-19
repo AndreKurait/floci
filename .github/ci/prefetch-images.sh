@@ -149,8 +149,11 @@ REGISTRY_IMAGE="$(test_image REGISTRY)"
 starts EcsImagePullDockerIntegrationTest && [ -n "$REGISTRY_IMAGE" ] && pull "$REGISTRY_IMAGE"
 PYTHON_ALPINE_IMAGE="$(test_image PYTHON_ALPINE)"
 starts ContainerCaBundleDockerIntegrationTest EcsCredentialsProxyDockerNightlyIntegrationTest SageMakerDockerNightlyIntegrationTest \
+       SecurityGroupFirewallDockerNightlyIntegrationTest \
     EmulatorSuffixPublicZoneDockerNightlyIntegrationTest \
     && [ -n "$PYTHON_ALPINE_IMAGE" ] && pull "$PYTHON_ALPINE_IMAGE"
+# Firewall fixtures also start lightweight network clients in this pinned Alpine image.
+starts SecurityGroupFirewallDockerNightlyIntegrationTest && pull alpine:3.21
 # DNS lifecycle guests use Python, including inherited protected/shared checks, and so does the unprivileged EC2
 # instance check. Their network helpers build from alpine:3.21 locally, so prefetch the base rather than pulling the
 # locally built helper image.
@@ -306,6 +309,8 @@ starts RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest \
 # These DSQL fixtures start the configured PostgreSQL sidecar; unit-only shards do not.
 DSQL_IMAGE="$(awk '/^    dsql:/ { in_dsql=1; next } in_dsql && /^    [a-z]/ { exit } in_dsql && /^      image:/ { gsub(/"/, "", $2); print $2; exit }' src/main/resources/application.yml)"
 starts DsqlDataPlaneIntegrationTest DsqlClusterPolicyIntegrationTest DsqlTransactionAgeIntegrationTest \
+    DsqlBackendNetworkDockerNightlyIntegrationTest DsqlBackendNetworkFlociContainerNightlyIntegrationTest \
+    AppSyncBackendNetworkDockerNightlyIntegrationTest \
     EmulatorSuffixPublicZoneDockerNightlyIntegrationTest \
     && [ -n "$DSQL_IMAGE" ] && pull "$DSQL_IMAGE"
 # AMP's Prometheus-compatible APIs run on the configured Cortex image.
@@ -318,7 +323,8 @@ starts CodeArtifactNpmDockerNightlyIntegrationTest CodeArtifactNpmExternalConnec
     && configured_image codeartifact npm-image
 starts CodeArtifactNuGetDockerNightlyIntegrationTest CodeArtifactNuGetExternalConnectionDockerIntegrationTest \
     && configured_image codeartifact nuget-image
-starts CodeArtifactPypiDockerNightlyIntegrationTest && configured_image codeartifact pypi-image
+starts CodeArtifactPypiDockerNightlyIntegrationTest CodeArtifactBackendNetworkDockerNightlyIntegrationTest \
+    && configured_image codeartifact pypi-image
 starts CodeArtifactCargoDockerNightlyIntegrationTest CodeArtifactCargoExternalConnectionDockerNightlyIntegrationTest \
     CodeArtifactCargoUpstreamRepositoryDockerNightlyIntegrationTest && configured_image codeartifact cargo-image
 # The MySQL and MariaDB images RDS starts when no engine version is asked for.
@@ -333,6 +339,15 @@ if starts RdsParameterGroupEngineDockerNightlyIntegrationTest; then
     for version in $MYSQL_VERSIONS; do
         [ -n "$MYSQL_DEFAULT" ] && pull "${MYSQL_DEFAULT%:*}:$version"
     done
+fi
+# Snapshot coverage names MySQL and MariaDB versions in its parameterized fixture.
+# Prefetch those exact images so the first API call does not also pay for a cold pull.
+if starts RdsMysqlSnapshotDockerNightlyIntegrationTest; then
+    SNAPSHOT_TEST="$(find src/test/java -name RdsMysqlSnapshotDockerNightlyIntegrationTest.java -print -quit)"
+    SNAPSHOT_IMAGES="$(awk -F'|' '/^[[:space:]]*"(mysql|mariadb)[[:space:]]*\|/ {
+        gsub(/[[:space:]"]/, "", $1); gsub(/[[:space:]]/, "", $2); print $1 ":" $2
+    }' "${SNAPSHOT_TEST:-/dev/null}")"
+    for image in $SNAPSHOT_IMAGES; do pull "$image"; done
 fi
 # RedshiftFederatedMysqlDockerNightlyIntegrationTest reads a federated schema from RDS MySQL at its default version.
 starts RedshiftFederatedMysqlDockerNightlyIntegrationTest && [ -n "$MYSQL_DEFAULT" ] && pull "$MYSQL_DEFAULT"

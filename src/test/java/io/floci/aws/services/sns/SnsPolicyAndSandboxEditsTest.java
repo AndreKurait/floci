@@ -8,6 +8,7 @@ import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -200,7 +201,7 @@ class SnsPolicyAndSandboxEditsTest {
     }
 
     private static SnsService service(InMemoryStorage<String, Topic> topics, InMemoryStorage<String, SentSms> texts,
-                                      InMemoryStorage<String, SmsSandboxPhoneNumber> sandbox, ObjectMapper mapper) {
+                                      StorageBackend<String, SmsSandboxPhoneNumber> sandbox, ObjectMapper mapper) {
         return new SnsService(topics, new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 texts, new InMemoryStorage<>(), sandbox, new RegionResolver(REGION, ACCOUNT), null, null, null,
                 BASE_URL, mapper, SnsMessageSigner.inMemory(BASE_URL));

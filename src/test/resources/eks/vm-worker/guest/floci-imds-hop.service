@@ -1,0 +1,15 @@
+[Unit]
+Description=Floci guest metadata hop (HttpPutResponseHopLimit on container traffic)
+Documentation=file:///usr/local/libexec/floci-imds-hop
+Requires=floci-imds-policy.service
+After=floci-imds-policy.service systemd-networkd.service
+Before=containerd.service kubelet.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/floci-imds-hop --serve
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
