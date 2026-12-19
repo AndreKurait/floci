@@ -18,11 +18,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -70,6 +72,16 @@ public class ImageCacheService implements ImageProvider {
 
     @Override
     public String ensureImageExists(String imageUri, String platform) {
+        return ensureImageExists(imageUri, platform, null);
+    }
+
+    /** Credentials supplied for this pull only; workload authorization belongs to the caller. */
+    @Override
+    public String ensureImageExists(String imageUri, String platform, AuthConfig credentials) {
+        validateRegistryCredentials(imageUri, credentials);
+        if (credentials != null) {
+            return resolveForLaunch(imageUri, ImagePullPolicy.ALWAYS, platform, credentials).imageId();
+        }
         if (isImageId(imageUri)) {
             return existingImageId(imageUri);
         }
@@ -94,10 +106,18 @@ public class ImageCacheService implements ImageProvider {
                 return resolvedImage;
             }
             resolvedImage = resolvedImageReference(imageUri,
-                    pull(imageKey, explicitPlatform ? requestedPlatform : null).image());
+                    pull(imageKey, explicitPlatform ? requestedPlatform : null, null).image());
             resolvedImages.put(imageKey, resolvedImage);
             return resolvedImage;
         }
+    }
+
+    /** Resolves credentials after lock admission and again before every registry pull attempt. */
+    @Override
+    public String ensureImageExistsWithCredentials(String imageUri, String platform,
+                                                   Supplier<AuthConfig> credentials) {
+        return credentials == null ? ensureImageExists(imageUri, platform)
+                : resolveForLaunchWithCredentials(imageUri, ImagePullPolicy.ALWAYS, platform, credentials).imageId();
     }
 
     /**
@@ -115,6 +135,22 @@ public class ImageCacheService implements ImageProvider {
      */
     @Override
     public LaunchImage resolveForLaunch(String imageUri, ImagePullPolicy policy, String platform) {
+        return resolveForLaunch(imageUri, policy, platform, null);
+    }
+
+    /** Credentials supplied for this launch only; workload authorization belongs to the caller. */
+    @Override
+    public LaunchImage resolveForLaunch(String imageUri, ImagePullPolicy policy, String platform,
+                                        AuthConfig credentials) {
+        validateRegistryCredentials(imageUri, credentials);
+        return resolveForLaunchWithCredentials(imageUri, policy, platform,
+                credentials == null ? null : () -> credentials);
+    }
+
+    /** The caller owns the supplied credential source and revokes its leases when this launch finishes. */
+    @Override
+    public LaunchImage resolveForLaunchWithCredentials(String imageUri, ImagePullPolicy policy, String platform,
+                                                       Supplier<AuthConfig> credentials) {
         if (isImageId(imageUri)) {
             return new LaunchImage(existingImageId(imageUri), null);
         }
@@ -123,13 +159,15 @@ public class ImageCacheService implements ImageProvider {
         String pullPlatform = explicitPlatform ? imageKey.platform() : null;
         Object lock = locks.computeIfAbsent(imageUri, k -> new Object());
         synchronized (lock) {
-            LocalImage image = switch (policy) {
-                case DEFAULT -> pullOrUseCached(imageKey, pullPlatform);
-                case ALWAYS -> pull(imageKey, pullPlatform);
+            // An internal credential must reach the registry before local layers can be reused.
+            ImagePullPolicy selectedPolicy = credentials != null ? ImagePullPolicy.ALWAYS : policy;
+            LocalImage image = switch (selectedPolicy) {
+                case DEFAULT -> pullOrUseCached(imageKey, pullPlatform, credentials);
+                case ALWAYS -> pull(imageKey, pullPlatform, credentials);
                 case ONCE -> pulledImages.contains(imageKey)
-                        ? cachedOrPull(imageKey, pullPlatform)
-                        : pull(imageKey, pullPlatform);
-                case PREFER_CACHED -> cachedOrPull(imageKey, pullPlatform);
+                        ? cachedOrPull(imageKey, pullPlatform, credentials)
+                        : pull(imageKey, pullPlatform, credentials);
+                case PREFER_CACHED -> cachedOrPull(imageKey, pullPlatform, credentials);
             };
             String imageId = resolvedImageReference(imageUri, image.image());
             resolvedImages.put(imageKey, imageId);
@@ -153,9 +191,9 @@ public class ImageCacheService implements ImageProvider {
         return resolvedImageReference(imageId, image);
     }
 
-    private LocalImage pullOrUseCached(ImageKey imageKey, String platform) {
+    private LocalImage pullOrUseCached(ImageKey imageKey, String platform, Supplier<AuthConfig> credentials) {
         try {
-            return pull(imageKey, platform);
+            return pull(imageKey, platform, credentials);
         } catch (RuntimeException e) {
             InspectImageResponse cached = Thread.currentThread().isInterrupted() ? null : cachedImage(imageKey);
             if (cached == null) {
@@ -167,9 +205,9 @@ public class ImageCacheService implements ImageProvider {
         }
     }
 
-    private LocalImage cachedOrPull(ImageKey imageKey, String platform) {
+    private LocalImage cachedOrPull(ImageKey imageKey, String platform, Supplier<AuthConfig> credentials) {
         InspectImageResponse cached = cachedImage(imageKey);
-        return cached != null ? new LocalImage(cached, null) : pull(imageKey, platform);
+        return cached != null ? new LocalImage(cached, null) : pull(imageKey, platform, credentials);
     }
 
     private InspectImageResponse cachedImage(ImageKey imageKey) {
@@ -182,14 +220,16 @@ public class ImageCacheService implements ImageProvider {
      *
      * @param platform the platform to ask the registry for, or null for the daemon's own
      */
-    private LocalImage pull(ImageKey imageKey, String platform) {
+    private LocalImage pull(ImageKey imageKey, String platform, Supplier<AuthConfig> credentials) {
         String imageUri = imageKey.imageUri();
         LOG.infov("Pulling image: {0}", imageUri);
         AtomicReference<ManifestDigestCallback> lastAttempt = new AtomicReference<>();
         try {
             runWithRetry(imageUri, MAX_PULL_ATTEMPTS, INITIAL_BACKOFF_MS, () -> {
+                AuthConfig attemptCredentials = credentials == null ? null
+                        : Objects.requireNonNull(credentials.get(), "Pull credential source returned null");
                 PullImageCmd pullImage = dockerClient.pullImageCmd(imageUri);
-                AuthConfig explicitAuth = resolveAuth(imageUri);
+                AuthConfig explicitAuth = resolveAuth(imageUri, attemptCredentials);
                 if (explicitAuth != null) {
                     pullImage.withAuthConfig(explicitAuth);
                 }
@@ -399,7 +439,17 @@ public class ImageCacheService implements ImageProvider {
      * ({@code floci.docker.docker-config-path}) and then to an anonymous pull; an empty AuthConfig
      * would override that lookup.
      */
-    private AuthConfig resolveAuth(String imageUri) {
+    private static void validateRegistryCredentials(String imageUri, AuthConfig credentials) {
+        if (credentials != null && !extractRegistryHost(imageUri).equals(credentials.getRegistryAddress())) {
+            throw new DockerClientException("Registry credentials do not match image registry");
+        }
+    }
+
+    private AuthConfig resolveAuth(String imageUri, AuthConfig credentials) {
+        validateRegistryCredentials(imageUri, credentials);
+        if (credentials != null) {
+            return credentials;
+        }
         String host = extractRegistryHost(imageUri);
         for (EmulatorConfig.DockerConfig.RegistryCredential cred : registryCredentials) {
             if (normalizeRegistryHost(cred.server()).equals(host)) {

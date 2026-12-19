@@ -2,19 +2,29 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
+import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.inject.Instance;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -23,7 +33,9 @@ import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -54,7 +66,6 @@ class RoleResourceAccessAuthorizerTest {
         when(functionPolicies.getResourcePolicies(anyString(), anyString(), anyString())).thenReturn(List.of());
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies).iterator());
-        Instance<ScpProvider> scps = mock(Instance.class);
         role = new IamRole();
         role.setArn(ROLE);
         role.setRoleId(ROLE_ID);
@@ -65,12 +76,57 @@ class RoleResourceAccessAuthorizerTest {
         when(conditionContext.withResourceContext(any(), anyString(), anyString()))
                 .thenAnswer(call -> call.getArgument(0));
         authorizer = new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
-                providers, scps, new ResourceArnBuilder(), conditionContext);
+                providers, new ResourceArnBuilder(), conditionContext);
     }
 
     @Test
     void aRoleItsOwnPoliciesAllowInvokesAFunctionOfItsAccountWithoutAResourcePolicy() {
         assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"prod,true", "dev,false"})
+    void aConditionalGrantUsesTheInvokingRolesOwnTags(String environment, boolean allowed) {
+        iamService.findRole(ACCOUNT, "exec").orElseThrow().setTags(Map.of("Environment", environment));
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:PrincipalTag/Environment":"prod"}}}]}""")));
+
+        Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
+
+        assertThat(refusal.isEmpty(), equalTo(allowed));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"prod,true", "dev,false"})
+    void aConditionalDenyUsesTheInvokingRolesOwnTags(String environment, boolean denied) {
+        iamService.findRole(ACCOUNT, "exec").orElseThrow().setTags(Map.of("Environment", environment));
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:PrincipalTag/Environment":"prod"}}}]}""")));
+
+        Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
+
+        assertThat(refusal.isPresent(), equalTo(denied));
+        if (denied) {
+            assertThat(refusal.orElseThrow(), containsString("with an explicit deny"));
+        }
+    }
+
+    @Test
+    void requestPrincipalTagsCannotOverrideTheInvokingRolesOwnTags() {
+        iamService.findRole(ACCOUNT, "exec").orElseThrow().setTags(Map.of("Environment", "dev"));
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:PrincipalTag/Environment":"prod"}}}]}""")));
+
+        Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1",
+                Map.of("AWS:PRINCIPALTAG/Environment", List.of("prod")));
+
+        assertThat(refusal.isPresent(), equalTo(true));
     }
 
     @Test
@@ -265,8 +321,7 @@ class RoleResourceAccessAuthorizerTest {
     /**
      * A request a service sends as the role is checked as the same request made directly: Invoke as the
      * lambda:InvokeFunction the generated table gives it, on the function its FunctionName names. A version or alias
-     * written into the name is part of it; a Qualifier given apart names nothing, the Service Reference giving the
-     * action the function alone.
+     * written into the name or given as a separate Qualifier is part of the function it invokes.
      */
     @Test
     void aRequestSentAsTheRoleIsCheckedAsTheSameRequestMadeDirectly() {
@@ -276,9 +331,28 @@ class RoleResourceAccessAuthorizerTest {
         ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", OWN_FUNCTION);
 
         assertThat(requestRefusal(invoke), equalTo(Optional.empty()));
-        assertThat(requestRefusal(invoke.deepCopy().put("Qualifier", "live")), equalTo(Optional.empty()));
+        assertThat(requestRefusal(invoke.deepCopy().put("Qualifier", "live")).isPresent(), equalTo(true));
         String refusal = requestRefusal(invoke.deepCopy().put("FunctionName", OWN_FUNCTION + ":live")).orElseThrow();
         assertThat(refusal, containsString("lambda:InvokeFunction"));
+        assertThat(refusal, containsString(OWN_FUNCTION + ":live"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void anExplicitDenyOnTheEffectiveAliasRefusesTheInvocation(boolean embeddedQualifier) {
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"%s:live"}]}
+                """.formatted(OWN_FUNCTION))));
+        ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode()
+                .put("FunctionName", embeddedQualifier ? OWN_FUNCTION + ":live" : OWN_FUNCTION);
+        if (!embeddedQualifier) {
+            invoke.put("Qualifier", "live");
+        }
+
+        String refusal = requestRefusal(invoke).orElseThrow();
+
+        assertThat(refusal, containsString("with an explicit deny"));
         assertThat(refusal, containsString(OWN_FUNCTION + ":live"));
     }
 
@@ -363,5 +437,282 @@ class RoleResourceAccessAuthorizerTest {
     private Optional<String> requestRefusal(ObjectNode invoke) {
         return authorizer.requestRefusal(ROLE, "lambda:Invoke", SentRequest.json(invoke), "aws", "us-east-1",
                 ACCOUNT);
+    }
+
+    // A role's Deny conditioned on a key a request part carries refuses the call a service makes as the role, a
+    // scheduled RunTask, as it refuses the same request made directly: both read the parts' condition keys.
+    @Test
+    void aRequestPartConditionedDenyRefusesTheScheduledRunTaskAsItDoesTheDirectOne() throws Exception {
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},
+                  {"Effect":"Deny","Action":"ecs:RunTask","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:RequestTag/team":"red"}}}]}""")));
+        when(conditionContext.jsonPartConditions(anyString(), eq("ecs:RunTask"), any(), anyString(), anyString()))
+                .thenReturn(Map.of("aws:RequestTag/team", List.of("red")));
+        ObjectNode runTask = (ObjectNode) JacksonConfig.jsonMapper().readTree("""
+                {"cluster":"default","taskDefinition":"nightly:1"}""");
+
+        Optional<String> direct = authorizer.requestRefusal(ROLE, "ecs:RunTask", SentRequest.json(runTask), "aws",
+                "us-east-1", ACCOUNT);
+        Optional<String> scheduled = authorizer.requestRefusal(ROLE, "ecs:RunTask", runTask, "aws", "us-east-1",
+                ACCOUNT, (PassedRoleLookups) null);
+
+        assertThat(direct.isPresent(), equalTo(true));
+        assertThat(scheduled.isPresent(), equalTo(true));
+        assertThat(scheduled.orElseThrow(), containsString("ecs:RunTask"));
+    }
+
+    @Test
+    void aDeleteItemDenyRefusesTheTransactionThatContainsIt() throws Exception {
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Statement":[{"Effect":"Allow","Action":"dynamodb:*","Resource":"*"},
+                  {"Effect":"Deny","Action":"dynamodb:DeleteItem","Resource":"*"}]}""")));
+
+        Optional<String> refusal = transactionRefusal();
+
+        assertThat(refusal.isPresent(), equalTo(true));
+        assertThat(refusal.orElseThrow(), containsString("dynamodb:DeleteItem"));
+    }
+
+    @Test
+    void aTransactionNeedsItsItemPermissionsWithoutAnInventedOuterPermission() throws Exception {
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Statement":[{"Effect":"Allow","Action":["dynamodb:PutItem","dynamodb:DeleteItem"],
+                  "Resource":"*"}]}""")));
+
+        assertThat(transactionRefusal(), equalTo(Optional.empty()));
+    }
+
+    @Test
+    void aDeleteDenyConditionOnTheEnclosingTransactionIsPreserved() throws Exception {
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Statement":[{"Effect":"Allow","Action":"dynamodb:*","Resource":"*"},
+                  {"Effect":"Deny","Action":"dynamodb:DeleteItem","Resource":"*",
+                   "Condition":{"StringEquals":{"dynamodb:EnclosingOperation":"TransactWriteItems"}}}]}""")));
+
+        assertThat(transactionRefusal().isPresent(), equalTo(true));
+    }
+
+    // Each entry of a PutEvents sent as the role is decided with its own source, as a direct PutEvents' entries are:
+    // a role allowed one source is refused a call whose second entry is of another, and makes one whose entries are
+    // all of it. The check itself carries the sources of every entry together.
+    @Test
+    void eachEntryOfAPutEventsIsDecidedWithItsOwnSource() throws Exception {
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Statement":[{"Effect":"Allow","Action":"events:PutEvents","Resource":"*",
+                  "Condition":{"StringEquals":{"events:source":"allowed.source"}}}]}""")));
+        JsonNode mixed = putEvents("allowed.source", "other.source");
+        JsonNode allowed = putEvents("allowed.source", "allowed.source");
+        when(conditionContext.requestContexts(eq("events:PutEvents"), eq(SentRequest.json(mixed)),
+                anyString(), anyString(),
+                anyString())).thenReturn(List.of(Map.of("events:source", List.of("allowed.source")),
+                        Map.of("events:source", List.of("other.source"))));
+        when(conditionContext.requestContexts(eq("events:PutEvents"), eq(SentRequest.json(allowed)),
+                anyString(), anyString(),
+                anyString())).thenReturn(List.of(Map.of("events:source", List.of("allowed.source")),
+                        Map.of("events:source", List.of("allowed.source"))));
+
+        Optional<String> refusal = authorizer.requestRefusal(ROLE, "events:PutEvents", SentRequest.json(mixed), "aws",
+                "us-east-1", ACCOUNT);
+
+        assertThat(refusal.isPresent(), equalTo(true));
+        assertThat(refusal.orElseThrow(), containsString("events:PutEvents"));
+        assertThat(authorizer.requestRefusal(ROLE, "events:PutEvents", SentRequest.json(allowed), "aws", "us-east-1",
+                ACCOUNT), equalTo(Optional.empty()));
+    }
+
+    // An entry giving no source is decided with none, whatever the other entries give.
+    @Test
+    void anEntryOfAPutEventsGivingNoSourceIsDecidedWithNone() throws Exception {
+        JsonNode request = JacksonConfig.jsonMapper().readTree("""
+                {"Entries":[{"Source":"allowed.source","DetailType":"checked","Detail":"{}"},
+                            {"DetailType":"checked","Detail":"{}"}]}""");
+        when(conditionContext.requestContexts(eq("events:PutEvents"), eq(SentRequest.json(request)),
+                anyString(), anyString(),
+                anyString())).thenReturn(List.of(Map.of("events:source", List.of("allowed.source")), Map.of()));
+        List<Map<String, List<String>>> decided = new ArrayList<>();
+
+        authorizer.requestRefusalAs("events:PutEvents", SentRequest.json(request), "aws", "us-east-1", ACCOUNT,
+                (check, context) -> {
+                    decided.add(context);
+                    return Optional.empty();
+                });
+
+        assertThat(decided.stream().map(context -> context.get("events:source")).toList(),
+                equalTo(Arrays.asList(List.of("allowed.source"), null)));
+    }
+
+    // Only a key read from a field of each entry of a list AWS authorizes entry by entry is an entry's own. Sets the
+    // request gives that differ in another key, as tags an entry carried would, leave the check its own value of it.
+    @Test
+    void aTagKeyTheRequestsSetsDifferInKeepsTheChecksOwnValue() throws Exception {
+        JsonNode request = JacksonConfig.jsonMapper().readTree("""
+                {"applicationId":"a","executionRoleArn":"arn:aws:iam::%s:role/job","tags":{"team":"data"}}"""
+                .formatted(ACCOUNT));
+        when(conditionContext.requestContexts(eq("emr-serverless:StartJobRun"), eq(SentRequest.json(request)),
+                anyString(), anyString(), anyString())).thenReturn(List.of(Map.of("aws:RequestTag/team", List.of("entry-one")),
+                        Map.of("aws:RequestTag/team", List.of("entry-two"))));
+        List<Map<String, List<String>>> decided = new ArrayList<>();
+
+        authorizer.requestRefusalAs("emr-serverless:StartJobRun", SentRequest.json(request), "aws", "us-east-1", ACCOUNT,
+                (check, context) -> {
+                    if ("emr-serverless:StartJobRun".equals(check.action())) {
+                        decided.add(context);
+                    }
+                    return Optional.empty();
+                });
+
+        assertThat(decided.stream().map(context -> context.get("aws:RequestTag/team")).toList(),
+                equalTo(List.of(List.of("data"), List.of("data"))));
+    }
+
+    // The sets of keys a check has are read once for an integration's call and a state machine's task: each set a
+    // PutEvents gives holds its entry's source alone, and an entry giving none holds none, whatever the check
+    // carries of every entry together.
+    @Test
+    void theSetsOfKeysACheckHasHoldEachEntrysOwnSource() throws Exception {
+        JsonNode request = JacksonConfig.jsonMapper().readTree("""
+                {"Entries":[{"Source":"allowed.source","DetailType":"checked","Detail":"{}"},
+                            {"DetailType":"checked","Detail":"{}"}]}""");
+        when(conditionContext.requestContexts(eq("events:PutEvents"), eq(SentRequest.json(request)), anyString(),
+                anyString(), anyString())).thenReturn(List.of(Map.of("events:source", List.of("allowed.source")),
+                        Map.of()));
+        RequestChecks.Check check = new RequestChecks.Check("events:PutEvents", "*",
+                Map.of("events:source", List.of("allowed.source"), "aws:RequestTag/team", List.of("data")));
+
+        List<Map<String, List<String>>> sets = authorizer.checkContexts("events:PutEvents", SentRequest.json(request),
+                "us-east-1", ACCOUNT, check);
+
+        assertThat(sets.stream().map(set -> set.get("events:source")).toList(),
+                equalTo(Arrays.asList(List.of("allowed.source"), null)));
+        assertThat(sets.stream().map(set -> set.get("aws:RequestTag/team")).toList(),
+                equalTo(List.of(List.of("data"), List.of("data"))));
+    }
+
+    // The keys an entry holds alone are those the request condition key table reads from its entry list's fields.
+    @Test
+    void anEntrysOwnKeysAreThoseReadFromItsEntryListsFields() {
+        assertThat(IamConditionContextResolver.entryKeys("events:PutEvents"),
+                equalTo(Set.of("events:source", "events:detail-type")));
+        assertThat(IamConditionContextResolver.entryKeys("emr-serverless:StartJobRun"), equalTo(Set.of()));
+    }
+
+    // A Query request is read for the keys its request carries by its parameters' first values, and keeps the keys
+    // its own parameters give the check.
+    @Test
+    void aQueryRequestIsReadForItsKeysByItsParametersFirstValues() {
+        String topic = "arn:aws:sns:us-east-1:" + ACCOUNT + ":orders";
+        MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
+        form.put("TopicArn", List.of(topic));
+        form.put("Protocol", List.of("email", "unread"));
+        SentRequest members = new SentRequest(null, Map.of("TopicArn", topic, "Protocol", "email"));
+        when(conditionContext.requestContexts("sns:Subscribe", members, topic, "us-east-1", ACCOUNT))
+                .thenReturn(List.of(Map.of("sns:Endpoint", List.of("found"))));
+        List<Map<String, List<String>>> decided = new ArrayList<>();
+
+        authorizer.requestRefusalAsForm("sns:Subscribe", form, "aws", "us-east-1", ACCOUNT, (check, context) -> {
+            decided.add(context);
+            return Optional.empty();
+        });
+
+        verify(conditionContext).requestContexts("sns:Subscribe", members, topic, "us-east-1", ACCOUNT);
+        assertThat(decided.size(), equalTo(1));
+        assertThat(decided.getFirst().get("sns:Endpoint"), equalTo(List.of("found")));
+        assertThat(decided.getFirst().get("sns:Protocol"), equalTo(List.of("email")));
+    }
+
+    // A Query request carried as a SentRequest is decided as the same request is by its original parameters: the same
+    // check, with the keys its parameters give it.
+    @Test
+    void aQueryRequestCarriedAsASentRequestIsDecidedAsTheSameRequestIs() {
+        String topic = "arn:aws:sns:us-east-1:" + ACCOUNT + ":orders";
+        MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
+        form.put("TopicArn", List.of(topic));
+        form.put("Protocol", List.of("email", "unread"));
+        List<Map.Entry<String, Map<String, List<String>>>> byParameters = new ArrayList<>();
+        List<Map.Entry<String, Map<String, List<String>>>> carried = new ArrayList<>();
+
+        authorizer.requestRefusalAsForm("sns:Subscribe", form, "aws", "us-east-1", ACCOUNT, (check, context) -> {
+            byParameters.add(Map.entry(check.action() + " on " + check.resource(), context));
+            return Optional.empty();
+        });
+        authorizer.requestRefusalAs("sns:Subscribe", SentRequest.form(form), "aws", "us-east-1", ACCOUNT,
+                (check, context) -> {
+                    carried.add(Map.entry(check.action() + " on " + check.resource(), context));
+                    return Optional.empty();
+                });
+
+        assertThat(carried, equalTo(byParameters));
+        assertThat(carried.size(), equalTo(1));
+        assertThat(carried.getFirst().getKey(), equalTo("sns:Subscribe on " + topic));
+        assertThat(carried.getFirst().getValue().get("sns:Protocol"), equalTo(List.of("email")));
+    }
+
+    // A transaction item's keys are read by one reader, where the checks are made and where each is decided, its
+    // table found in the account the request is made for.
+    @Test
+    void aTransactionItemsKeysAreReadInTheAccountTheRequestIsMadeFor() throws Exception {
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Statement":[{"Effect":"Allow","Action":"dynamodb:*","Resource":"*"}]}""")));
+
+        assertThat(transactionRefusal(), equalTo(Optional.empty()));
+
+        verify(conditionContext, atLeastOnce()).jsonPartConditions(eq("dynamodb:PutItem"),
+                eq("dynamodb:TransactWriteItems"), any(), eq("us-east-1"), eq(ACCOUNT));
+        verify(conditionContext, never()).requestPartConditions(anyString(), anyString(), any(), anyString());
+    }
+
+    private static JsonNode putEvents(String first, String second) throws Exception {
+        return JacksonConfig.jsonMapper().readTree("""
+                {"Entries":[{"Source":"%s","DetailType":"checked","Detail":"{}"},
+                            {"Source":"%s","DetailType":"checked","Detail":"{}"}]}""".formatted(first, second));
+    }
+
+    // A create whose tags need either of two tagging actions is made by a role allowed either one, as the same
+    // request made directly is, also when the other is denied; a role allowed neither is refused as for the first.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "\"logs:TagLogGroup\" | | true",
+        "\"logs:TagResource\" | | true",
+        "\"logs:TagResource\" | logs:TagLogGroup | true",
+        "\"logs:PutRetentionPolicy\" | | false",
+        "\"logs:TagResource\",\"logs:TagLogGroup\" | logs:Tag* | false"})
+    void aTaggedCreateNeedsEitherOfItsTaggingActions(String granted, String denied, boolean allowed) throws Exception {
+        String deny = denied == null ? "" : ",{\"Effect\":\"Deny\",\"Action\":\"" + denied + "\",\"Resource\":\"*\"}";
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(
+                "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"logs:CreateLogGroup\"," + granted
+                        + "],\"Resource\":\"*\"}" + deny + "]}")));
+
+        Optional<String> refusal = taggedLogGroupRefusal();
+
+        assertThat(refusal.isEmpty(), equalTo(allowed));
+        if (!allowed) {
+            assertThat(refusal.orElseThrow(), containsString("logs:TagResource"));
+        }
+    }
+
+    // The create's own action is needed whatever tagging action the role has.
+    @Test
+    void aTaggedCreateStillNeedsItsOwnAction() throws Exception {
+        when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Statement":[{"Effect":"Allow","Action":["logs:TagResource","logs:TagLogGroup"],"Resource":"*"}]}""")));
+
+        Optional<String> refusal = taggedLogGroupRefusal();
+
+        assertThat(refusal.isPresent(), equalTo(true));
+        assertThat(refusal.orElseThrow(), containsString("logs:CreateLogGroup"));
+    }
+
+    private Optional<String> taggedLogGroupRefusal() throws Exception {
+        return authorizer.requestRefusal(ROLE, "logs:CreateLogGroup", SentRequest.json(JacksonConfig.jsonMapper()
+                .readTree("""
+                {"logGroupName":"orders","tags":{"team":"data"}}""")), "aws", "us-east-1", ACCOUNT);
+    }
+
+    private Optional<String> transactionRefusal() throws Exception {
+        return authorizer.requestRefusal(ROLE, "dynamodb:TransactWriteItems", SentRequest.json(JacksonConfig
+                .jsonMapper().readTree("""
+                {"TransactItems":[{"Put":{"TableName":"aaa"}},{"Delete":{"TableName":"bbb"}}]}""")),
+                "aws", "us-east-1", ACCOUNT);
     }
 }

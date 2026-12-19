@@ -14,7 +14,10 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 /**
  * Central helper for child-container volume management across RDS, OpenSearch, MSK, and ECR.
@@ -200,6 +203,11 @@ public final class ContainerStorageHelper {
         return Set.copyOf(keys);
     }
 
+    /** Whether {@code labels} carries any key Floci reserves for itself, its legacy aliases included. */
+    public static boolean hasReservedLabel(Map<String, String> labels) {
+        return labels != null && labels.keySet().stream().anyMatch(RESERVED_LABEL_KEYS::contains);
+    }
+
     /**
      * Labels applied to every emulator-created container and volume:
      * {@code floci=true} (umbrella across all Floci emulators),
@@ -239,6 +247,38 @@ public final class ContainerStorageHelper {
         scope.put(ACCOUNT_LABEL, accountId);
         scope.put(REGION_LABEL, region);
         return FlociLabels.identityLabels(CLOUD, service, resourceId, scope);
+    }
+
+    /**
+     * {@link #resourceIdentityLabels} plus {@link #OWNER_LABEL} = {@link #ownerIdentity(EmulatorConfig)}, for a
+     * container whose stale copy is later removed only when its labels show this Floci created it.
+     */
+    public static Map<String, String> ownedIdentityLabels(EmulatorConfig config,
+            String service, String resourceId, String accountId, String region) {
+        Map<String, String> labels = new LinkedHashMap<>(resourceIdentityLabels(service, resourceId, accountId, region));
+        labels.put(OWNER_LABEL, ownerIdentity(config));
+        return labels;
+    }
+
+    /**
+     * Fails, before anything is removed or created, when an optional container limit is set but not positive.
+     * {@code propertyPrefix} names the keys, as {@code floci.services.<service>}.
+     */
+    public static void requirePositiveLimits(String propertyPrefix, Optional<Integer> memoryMb,
+                                             Optional<Integer> cpuUnits) {
+        if (memoryMb.isPresent() && memoryMb.get() <= 0) {
+            throw new IllegalArgumentException(propertyPrefix + ".container-memory-mb must be positive");
+        }
+        if (cpuUnits.isPresent() && cpuUnits.get() <= 0) {
+            throw new IllegalArgumentException(propertyPrefix + ".container-cpu-units must be positive");
+        }
+    }
+
+    /** Applies the optional container limits; an unset one keeps the daemon's default. */
+    public static void applyLimits(ContainerBuilder.Builder builder, Optional<Integer> memoryMb,
+                                   Optional<Integer> cpuUnits) {
+        memoryMb.ifPresent(builder::withMemoryMb);
+        cpuUnits.ifPresent(builder::withCpuUnits);
     }
 
     /** {@link LabelAliases#labelValue} for a container's labels. */
@@ -326,6 +366,189 @@ public final class ContainerStorageHelper {
         }
     }
 
+    /**
+     * Confirms both stale container names are removed before their owner starts a replacement.
+     *
+     * <p>A name is removed only from a container Floci created, by its inspected immutable ID.
+     * With a resource namespace, the container must carry that namespace. Without one, it must
+     * carry Floci's {@link #SERVICE_LABEL}; under the current name it must also carry
+     * {@link #OWNER_LABEL} equal to {@link #ownerIdentity(EmulatorConfig)}, and under the legacy
+     * name no other owner. Anything else holding either name, such as a user's container, another
+     * Floci's or an unlabelled legacy one, fails the start and is kept.
+     */
+    public static void removeStaleContainerStrict(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String containerName,
+            boolean removeAnonymousVolumes) {
+        removeStaleNameStrict(config, lifecycleManager, containerName, true, removeAnonymousVolumes);
+        String legacyName = legacyDockerName(config, containerName);
+        if (!legacyName.equals(containerName)) {
+            removeStaleNameStrict(config, lifecycleManager, legacyName, false, removeAnonymousVolumes);
+        }
+    }
+
+    /**
+     * {@link #removeStaleContainerStrict} for one exact name that has no legacy spelling, such as a capacity backup:
+     * the current-name rule applies, and nothing is removed for its name alone.
+     */
+    public static void removeStaleExactNameStrict(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name,
+            boolean removeAnonymousVolumes) {
+        removeStaleNameStrict(config, lifecycleManager, name, true, removeAnonymousVolumes);
+    }
+
+    /**
+     * {@link #removeStaleExactNameStrict} for an engine that must flush its data on a clean stop: the container
+     * Floci created under the name is stopped, waiting {@code stopTimeoutSeconds}, then removed by its ID, with its
+     * anonymous volumes when {@code removeAnonymousVolumes}.
+     */
+    public static void stopAndRemoveStaleExactNameStrict(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name,
+            int stopTimeoutSeconds,
+            boolean removeAnonymousVolumes) {
+        lifecycleManager.stopAndRemoveIfFlociCreatedExistsStrict(name, stopTimeoutSeconds, removeAnonymousVolumes,
+                createdUnderExactName(config));
+    }
+
+    /**
+     * The ID of the container this Floci created under an exact name, by the rule of
+     * {@link #removeStaleExactNameStrict}; empty when nothing holds the name. A name held by anything else fails.
+     */
+    public static Optional<String> staleExactNameContainerId(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name) {
+        return lifecycleManager.flociCreatedContainerId(name, createdUnderExactName(config));
+    }
+
+    /**
+     * The ID of a container under an exact name that this Floci may adopt: it carries Floci's {@code service}
+     * label, no other deployment's owner (one from before owner labels carries none), and this resource
+     * namespace when one is set. Empty when nothing holds the name; a name held by anything else fails, so an
+     * adopter never starts, execs into or removes a container Floci did not create.
+     */
+    public static Optional<String> adoptableContainerId(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name,
+            String service) {
+        String namespace = resourceNamespace(config);
+        String owner = ownerIdentity(config);
+        return lifecycleManager.flociCreatedContainerId(name, labels -> service.equals(labels.get(SERVICE_LABEL))
+                && (labelValue(labels, OWNER_LABEL) == null || CONTAINER_LABEL_ALIASES.matches(labels, OWNER_LABEL, owner))
+                && (namespace.isBlank() || namespace.equals(labels.get(FlociLabels.RESOURCE_NAMESPACE))));
+    }
+
+    /** With a namespace, that namespace; without one, Floci's service label and this owner. */
+    private static Predicate<Map<String, String>> createdUnderExactName(EmulatorConfig config) {
+        String namespace = resourceNamespace(config);
+        String owner = ownerIdentity(config);
+        return namespace.isBlank()
+                ? labels -> createdByThisFloci(labels, owner, true)
+                : labels -> namespace.equals(labels.get(FlociLabels.RESOURCE_NAMESPACE));
+    }
+
+    private static void removeStaleNameStrict(EmulatorConfig config, ContainerLifecycleManager lifecycleManager,
+                                             String name, boolean currentName, boolean removeAnonymousVolumes) {
+        String namespace = resourceNamespace(config);
+        if (!namespace.isBlank()) {
+            lifecycleManager.removeIfOwnedExistsStrict(name, removeAnonymousVolumes, namespace);
+            return;
+        }
+        String owner = ownerIdentity(config);
+        lifecycleManager.removeIfFlociCreatedExistsStrict(name, removeAnonymousVolumes,
+                labels -> createdByThisFloci(labels, owner, currentName));
+    }
+
+    /**
+     * Whether unscoped labels show a container this Floci created: Floci's service label, and this
+     * owner under the current name or no other owner under the legacy one. Every owner spelling
+     * present must agree.
+     */
+    private static boolean createdByThisFloci(Map<String, String> labels, String owner, boolean currentName) {
+        String service = labels.get(SERVICE_LABEL);
+        if (service == null || service.isBlank()) {
+            return false;
+        }
+        if (currentName || labelValue(labels, OWNER_LABEL) != null) {
+            return CONTAINER_LABEL_ALIASES.matches(labels, OWNER_LABEL, owner);
+        }
+        return true;
+    }
+
+    /**
+     * Whether a volume's labels show this Floci created it: every one of Floci's own default labels (the
+     * namespace among them when one is set), and no other deployment's owner. A volume from before owner labels
+     * carries none and counts as this Floci's, so its data survives an upgrade.
+     */
+    public static boolean volumeCreatedByThisFloci(EmulatorConfig config, Map<String, String> labels) {
+        if (labels == null) {
+            return false;
+        }
+        for (Map.Entry<String, String> label : FlociLabels.defaultLabels(CLOUD, resourceNamespace(config)).entrySet()) {
+            if (!label.getValue().equals(labels.get(label.getKey()))) {
+                return false;
+            }
+        }
+        return labelValue(labels, OWNER_LABEL) == null
+                || CONTAINER_LABEL_ALIASES.matches(labels, OWNER_LABEL, ownerIdentity(config));
+    }
+
+    /**
+     * LEGACY-15: the exact names an upstream Floci 1.5.14 to 1.6.0 gave data volumes it labelled {@code floci=true}
+     * alone (1.7.0 added the rest of {@link FlociLabels#defaultLabels}). One row per engine whose volumes reach the
+     * owned-volume check; RDS's is {@code floci-rds-<volumeId>} with its 6-hex id, which is what
+     * {@link #legacyResourceName} resolves an RDS record of that version to. Add an engine's row only with its name
+     * read from those releases.
+     */
+    private static final List<Pattern> LEGACY_15_VOLUME_NAMES = List.of(
+            Pattern.compile("floci-rds-[0-9a-f]{6}"),
+            // #743 (named-volume storage) named an OpenSearch or MSK volume floci-<service>-<volumeId>, or by the
+            // resource's own name for a record older than the id; #1642 named an Amazon MQ one floci-amazonmq-<volumeId>
+            // from its first version, whose id is always set; the registry has always had the one fixed name.
+            Pattern.compile("floci-opensearch-([0-9a-f]{6}|[a-z][a-z0-9-]{2,27})"),
+            Pattern.compile("floci-msk-[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"),
+            Pattern.compile("floci-amazonmq-[0-9a-f]{6}"),
+            Pattern.compile("floci-ecr-registry-data"));
+
+    /**
+     * LEGACY-15: whether a volume is a data volume an upstream Floci 1.5.14 to 1.6.0 created. Upstream mounts any
+     * volume by name, so refusing one on an upgrade would lose data upstream keeps. Only without a resource namespace,
+     * whose isolation an unnamespaced volume would cross; only under an exact name of {@link #LEGACY_15_VOLUME_NAMES};
+     * and only with no label but {@code floci=true} and the operator's own extra labels.
+     */
+    public static boolean legacy15Volume(EmulatorConfig config, String volumeName, Map<String, String> labels) {
+        if (labels == null || volumeName == null || !resourceNamespace(config).isEmpty()
+                || LEGACY_15_VOLUME_NAMES.stream().noneMatch(name -> name.matcher(volumeName).matches())
+                || !"true".equals(labels.get(FlociLabels.MANAGED))) {
+            return false;
+        }
+        Map<String, String> allowed = new LinkedHashMap<>(defaultLabels(config));
+        allowed.keySet().removeAll(FlociLabels.defaultLabels(CLOUD, "").keySet());
+        allowed.put(FlociLabels.MANAGED, "true");
+        for (Map.Entry<String, String> label : labels.entrySet()) {
+            if (!label.getValue().equals(allowed.get(label.getKey()))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** {@link #applyNamedVolume} for an engine's data volume: mounted only when this Floci created it. */
+    public static void applyOwnedNamedVolume(
+            ContainerBuilder.Builder builder,
+            ContainerLifecycleManager lifecycleManager,
+            String volumeName,
+            String internalMount) {
+        lifecycleManager.ensureOwnedVolume(volumeName, Map.of());
+        builder.withNamedVolume(volumeName, internalMount);
+    }
+
     /** Mounts a persisted, exact Docker volume name without applying namespace rules again. */
     public static void applyNamedVolume(
             ContainerBuilder.Builder builder,
@@ -390,6 +613,50 @@ public final class ContainerStorageHelper {
         boolean isMemory = "memory".equals(storageMode);
         if (isMemory || config.storage().pruneVolumesOnDelete()) {
             lifecycleManager.removeVolume(volumeName);
+        } else {
+            LOG.infov("Retained Docker volume {0}. Remove manually: docker volume rm {0}", volumeName);
+        }
+    }
+
+    /**
+     * {@link #removeNamedVolume(EmulatorConfig, ContainerLifecycleManager, String, String)} for an engine's data
+     * volume: when the policy removes it, it goes only when this Floci created it
+     * ({@link ContainerLifecycleManager#removeOwnedVolume}), and anything else under the name is kept.
+     */
+    public static void removeOwnedNamedVolume(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String volumeName,
+            String storageMode) {
+        if ("memory".equals(storageMode) || config.storage().pruneVolumesOnDelete()) {
+            lifecycleManager.removeOwnedVolume(volumeName);
+        } else {
+            LOG.infov("Retained Docker volume {0}. Remove manually: docker volume rm {0}", volumeName);
+        }
+    }
+
+    /**
+     * {@link #removeOwnedNamedVolume(EmulatorConfig, ContainerLifecycleManager, String, String)} under the global
+     * storage mode.
+     */
+    public static void removeOwnedNamedVolume(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String volumeName) {
+        removeOwnedNamedVolume(config, lifecycleManager, volumeName, config.storage().mode());
+    }
+
+    /**
+     * {@link #removeNamedVolumeStrict} for an engine's data volume: when the policy removes it, it goes only when
+     * this Floci created it ({@link ContainerLifecycleManager#removeOwnedVolumeStrict}); anything else under the
+     * name fails the removal and is kept.
+     */
+    public static void removeOwnedNamedVolumeStrict(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String volumeName) {
+        if ("memory".equals(config.storage().mode()) || config.storage().pruneVolumesOnDelete()) {
+            lifecycleManager.removeOwnedVolumeStrict(volumeName);
         } else {
             LOG.infov("Retained Docker volume {0}. Remove manually: docker volume rm {0}", volumeName);
         }
