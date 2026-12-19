@@ -118,6 +118,23 @@ class CodeBuildServiceTest {
         assertEquals("aws/codebuild/standard:7.0", started.getValue().getEnvironment().getImage());
     }
 
+    /** The runner pulls and provisions with the build's service role, which an UpdateProject must not reach. */
+    @Test
+    void aProjectUpdateAfterStartBuildLeavesTheBuildsServiceRole() {
+        CodeBuildRunner runner = mock(CodeBuildRunner.class);
+        CodeBuildService service = new CodeBuildService(runner, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), null);
+        ProjectEnvironment environment = new ProjectEnvironment();
+        environment.setImage("aws/codebuild/standard:7.0");
+        createProject(service, "role-project", environment);
+        Build started = service.startBuild(REGION, ACCOUNT, "role-project", null, null, null, null, null, null, null);
+
+        Project updated = service.updateProject(REGION, "role-project", null, null, null, null, null, null, null,
+                "arn:aws:iam::000000000000:role/other", null, null, null, null, null, null, null);
+
+        assertEquals("arn:aws:iam::000000000000:role/other", updated.getServiceRole());
+        assertEquals("arn:aws:iam::000000000000:role/codebuild", started.getServiceRole());
+    }
+
     /** privilegedModeOverride replaces the project's setting for one build, as on AWS. */
     @Test
     void aPrivilegedProjectBuildRunsUnprivilegedWithAFalseOverride() {
