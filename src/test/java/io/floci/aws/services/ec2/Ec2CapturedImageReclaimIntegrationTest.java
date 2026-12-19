@@ -5,6 +5,10 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.ec2.model.Image;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
+import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.model.Reservation;
+import io.floci.aws.services.ec2.model.Volume;
+import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.testing.ContainerBackedEc2Profile;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusMock;
@@ -13,11 +17,14 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.stubbing.Answer;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -29,6 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -73,6 +81,9 @@ class Ec2CapturedImageReclaimIntegrationTest {
      */
     Ec2ContainerManager containerManager;
 
+    @InjectMock
+    Ec2VolumeBlockDeviceManager volumeDevices;
+
     /**
      * Mocked so the reference a launch resolves is observable, and so a launch can be suspended
      * inside the section that reads the AMI. The real resolver only maps an AMI id to a base
@@ -104,6 +115,12 @@ class Ec2CapturedImageReclaimIntegrationTest {
         doAnswer(invocation -> termination.get().answer(invocation))
                 .when(containerManager).terminate(any(Instance.class), any());
         QuarkusMock.installMockForType(containerManager, Ec2ContainerManager.class);
+    }
+
+    /** Terminates {@code instance} with {@code answer}, and any other instance as before. */
+    private void terminationOf(Instance instance, Answer<Void> answer) {
+        Answer<Void> others = termination.get();
+        termination.set(call -> instance.equals(call.getArgument(0)) ? answer.answer(call) : others.answer(call));
     }
 
     /** Answers {@code removeCommittedImage(tag)} with each of {@code answers} in turn, then the last again. */
@@ -153,7 +170,8 @@ class Ec2CapturedImageReclaimIntegrationTest {
     /** The image reference the container manager was asked to launch for the given instance. */
     private ResolvedAmiImage launchedImageOf(Instance instance) {
         ArgumentCaptor<ResolvedAmiImage> resolved = ArgumentCaptor.forClass(ResolvedAmiImage.class);
-        verify(containerManager).launch(eq(instance), resolved.capture(), any(), anyString(), any(), any(), any(), any());
+        verify(containerManager).launch(eq(instance), resolved.capture(), any(), anyString(),
+                any(), any(), any(), any(), any(), any());
         return resolved.getValue();
     }
 
@@ -164,6 +182,152 @@ class Ec2CapturedImageReclaimIntegrationTest {
         Image image = service.createImage(REGION, source.getInstanceId(), name, "captured", true);
         service.terminateInstances(REGION, List.of(source.getInstanceId()));
         return image;
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void terminationWaitsForContainerRemovalBeforeEndingManagedAttachments(boolean deleteOnTermination) {
+        String owner = deleteOnTermination ? "915000000001" : "915000000003";
+        String foreign = deleteOnTermination ? "915000000002" : "915000000004";
+        LaunchTemplateData.BlockDeviceMapping data = new LaunchTemplateData.BlockDeviceMapping();
+        data.setDeviceName("/dev/xvdf");
+        LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
+        ebs.setVolumeSize(8);
+        ebs.setVolumeType("gp3");
+        ebs.setDeleteOnTermination(deleteOnTermination);
+        data.setEbs(ebs);
+        Instance instance = RequestScopes.callAs(owner, () -> service.runInstances(REGION, BASE_AMI,
+                "t3.micro", 1, 1, null, List.of(), null, null, List.of(), null, null,
+                null, null, 0, null, null, null, null, false, null, null, List.of(data))
+                .getInstances().getFirst());
+        Volume ownData = RequestScopes.callAs(owner, () -> service.describeVolumes(REGION, List.of(), Map.of())
+                .stream().filter(volume -> !volume.getVolumeId().equals(instance.getRootVolumeId()))
+                .findFirst().orElseThrow());
+        ownData.setManagedFilesystem("ext4");
+        RequestScopes.runAs(owner, () -> service.putVolumeForTest(ownData));
+        Volume otherData = new Volume();
+        otherData.setVolumeId(ownData.getVolumeId());
+        otherData.setRegion(REGION);
+        otherData.setState("available");
+        RequestScopes.runAs(foreign, () -> service.putVolumeForTest(otherData));
+        terminationOf(instance, call -> {
+            instance.setState(InstanceState.shuttingDown());
+            return null;
+        });
+
+        RequestScopes.runAs(owner, () -> service.terminateInstances(REGION, List.of(instance.getInstanceId())));
+
+        verify(volumeDevices, never()).detachVolume(any(), any(), anyString());
+        verify(volumeDevices, never()).deleteManagedVolume(any(), anyString());
+        assertEquals("in-use", ownData.getState());
+        assertEquals(1, ownData.getAttachments().size());
+        ArgumentCaptor<Runnable> completed = ArgumentCaptor.forClass(Runnable.class);
+        verify(containerManager).terminate(eq(instance), completed.capture());
+        instance.setState(InstanceState.terminated());
+        RequestScopes.runAs(foreign, completed.getValue());
+        verify(volumeDevices).detachVolume(ownData, instance, "/dev/xvdf");
+        if (deleteOnTermination) {
+            verify(volumeDevices).deleteManagedVolume(ownData, owner);
+            assertTrue(RequestScopes.callAs(owner,
+                    () -> service.describeVolumes(REGION, List.of(), Map.of())).isEmpty());
+        } else {
+            verify(volumeDevices, never()).deleteManagedVolume(any(), anyString());
+            assertEquals("available", ownData.getState());
+            assertTrue(ownData.getAttachments().isEmpty());
+        }
+        assertEquals(List.of(otherData), RequestScopes.callAs(foreign,
+                () -> service.describeVolumes(REGION, List.of(ownData.getVolumeId()), Map.of())));
+    }
+
+    @Test
+    void rollbackRemovesRetainedLaunchVolumesAfterAsynchronousTeardown() {
+        String owner = "916000000001";
+        String foreign = "916000000002";
+        LaunchTemplateData.BlockDeviceMapping data = new LaunchTemplateData.BlockDeviceMapping();
+        data.setDeviceName("/dev/xvdf");
+        LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
+        ebs.setVolumeSize(8);
+        ebs.setVolumeType("gp3");
+        ebs.setDeleteOnTermination(false);
+        data.setEbs(ebs);
+        Reservation launch = RequestScopes.callAs(owner, () -> service.runInstances(REGION, BASE_AMI,
+                "t3.micro", 1, 1, null, List.of(), null, null, List.of(), null, null,
+                null, null, 0, null, null, null, null, false, null, null, List.of(data)));
+        Instance instance = launch.getInstances().getFirst();
+        Volume ownData = RequestScopes.callAs(owner, () -> service.describeVolumes(REGION, List.of(), Map.of())
+                .stream().filter(volume -> !volume.getVolumeId().equals(instance.getRootVolumeId()))
+                .findFirst().orElseThrow());
+        assertTrue(launch.getLaunchVolumeIds().contains(ownData.getVolumeId()));
+        ownData.setManagedFilesystem("ext4");
+        RequestScopes.runAs(owner, () -> service.putVolumeForTest(ownData));
+        Volume otherData = new Volume();
+        otherData.setVolumeId(ownData.getVolumeId());
+        otherData.setRegion(REGION);
+        otherData.setState("available");
+        RequestScopes.runAs(foreign, () -> service.putVolumeForTest(otherData));
+        terminationOf(instance, call -> {
+            instance.setState(InstanceState.shuttingDown());
+            return null;
+        });
+
+        RequestScopes.runAs(owner, () -> service.rollBackLaunch(REGION, launch));
+
+        verify(volumeDevices, never()).detachVolume(any(), any(), anyString());
+        verify(volumeDevices, never()).deleteManagedVolume(any(), anyString());
+        assertEquals("in-use", ownData.getState());
+        assertFalse(ownData.getAttachments().getFirst().isDeleteOnTermination());
+        ArgumentCaptor<Runnable> completed = ArgumentCaptor.forClass(Runnable.class);
+        verify(containerManager).terminate(eq(instance), completed.capture());
+        instance.setState(InstanceState.terminated());
+        RequestScopes.runAs(foreign, completed.getValue());
+
+        assertTrue(RequestScopes.callAs(owner,
+                () -> service.describeVolumes(REGION, List.of(), Map.of())).isEmpty(),
+                "A refused launch must not retain its newly created data volume");
+        verify(volumeDevices).deleteManagedVolume(ownData, owner);
+        assertEquals(List.of(otherData), RequestScopes.callAs(foreign,
+                () -> service.describeVolumes(REGION, List.of(ownData.getVolumeId()), Map.of())));
+    }
+
+    @Test
+    void initialLaunchAttachesOnlyTheOwnersDataVolumesEvenFromAnotherAccountThread() {
+        String owner = "914000000001";
+        String foreign = "914000000002";
+        LaunchTemplateData.BlockDeviceMapping data = new LaunchTemplateData.BlockDeviceMapping();
+        data.setDeviceName("/dev/xvdf");
+        LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
+        ebs.setVolumeSize(8);
+        ebs.setVolumeType("gp3");
+        data.setEbs(ebs);
+        Instance instance = RequestScopes.callAs(owner, () -> service.runInstances(REGION, BASE_AMI,
+                "t3.micro", 1, 1, null, List.of(), null, null, List.of(), null, null,
+                null, null, 0, null, null, null, null, false, null, null, List.of(data))
+                .getInstances().getFirst());
+        Volume ownData = RequestScopes.callAs(owner, () -> service.describeVolumes(REGION, List.of(), Map.of())
+                .stream().filter(volume -> !volume.getVolumeId().equals(instance.getRootVolumeId()))
+                .findFirst().orElseThrow());
+        Volume otherData = new Volume();
+        otherData.setVolumeId(ownData.getVolumeId());
+        otherData.setRegion(REGION);
+        VolumeAttachment otherAttachment = new VolumeAttachment();
+        otherAttachment.setInstanceId(instance.getInstanceId());
+        otherAttachment.setDevice("/dev/xvdg");
+        otherData.getAttachments().add(otherAttachment);
+        RequestScopes.runAs(foreign, () -> service.putVolumeForTest(otherData));
+        ArgumentCaptor<Runnable> postLaunch = ArgumentCaptor.forClass(Runnable.class);
+        verify(containerManager).launch(eq(instance), any(), any(), eq(REGION), any(), any(), any(), any(), any(),
+                postLaunch.capture());
+
+        assertEquals("pending", instance.getState().getName());
+        RequestScopes.runAs(foreign, postLaunch.getValue());
+        verify(volumeDevices, never()).attachVolume(any(), any(), any());
+
+        instance.setState(InstanceState.running());
+        RequestScopes.runAs(foreign, postLaunch.getValue());
+
+        verify(volumeDevices).attachVolume(ownData, instance, "/dev/xvdf");
+        verify(volumeDevices, never()).attachVolume(eq(otherData), any(), any());
+        verify(volumeDevices, never()).attachVolume(any(), any(), eq(instance.getRootDeviceName()));
     }
 
     @Test

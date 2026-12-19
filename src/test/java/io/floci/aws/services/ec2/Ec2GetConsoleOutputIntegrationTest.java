@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -63,12 +64,17 @@ class Ec2GetConsoleOutputIntegrationTest {
      * Stubbed in full before it is installed, never after: it shares its application with classes whose restores and
      * terminations queue route programs, which call the container manager on the instance routes' own thread, and
      * Mockito keeps a stub being made on the mock until the next call on it from any thread. Tests set what
-     * {@code readSshHostKeys} answers for a container through {@link #hostKeys} instead.
+     * {@code readSshHostKeys} and {@code readGuestConsole} answer for a container, and which containers are guest
+     * VMs, through the fields below instead.
      */
     Ec2ContainerManager containerManager;
 
     /** What {@code readSshHostKeys} answers for each container; null, as an unstubbed mock does, for any other. */
     private final Map<String, Answer<String>> hostKeys = new ConcurrentHashMap<>();
+    /** What {@code readGuestConsole} answers for each container; null, as an unstubbed mock does, for any other. */
+    private final Map<String, Answer<String>> guestConsoles = new ConcurrentHashMap<>();
+    /** The containers {@code isGuestVmContainer} answers true for. */
+    private final Set<String> guestVms = ConcurrentHashMap.newKeySet();
 
     @BeforeEach
     void installContainerManager() {
@@ -77,6 +83,12 @@ class Ec2GetConsoleOutputIntegrationTest {
             Answer<String> answer = hostKeys.get(invocation.<String>getArgument(0));
             return answer == null ? null : answer.answer(invocation);
         });
+        when(containerManager.readGuestConsole(anyString())).thenAnswer(invocation -> {
+            Answer<String> answer = guestConsoles.get(invocation.<String>getArgument(0));
+            return answer == null ? null : answer.answer(invocation);
+        });
+        when(containerManager.isGuestVmContainer(anyString()))
+                .thenAnswer(invocation -> guestVms.contains(invocation.<String>getArgument(0)));
         QuarkusMock.installMockForType(containerManager, Ec2ContainerManager.class);
     }
 
@@ -110,6 +122,39 @@ class Ec2GetConsoleOutputIntegrationTest {
             assertEquals(instance.getInstanceId(), response.instanceId());
             assertNotNull(response.timestamp());
             assertTrue(decode(response.output()).contains(HOST_KEY_BLOCK), response.output());
+        } finally {
+            service.terminateInstances(REGION, List.of(instance.getInstanceId()));
+        }
+    }
+
+    @Test
+    void aGuestVmsConsoleOutputIsWhatItsOwnSerialConsolePrinted() {
+        String containerId = "console-vm-" + UUID.randomUUID();
+        Instance instance = storedInstance(containerId, InstanceState.running());
+        String console = "[    0.000000] Linux version 6.12.113-138.209.amzn2023.x86_64\n"
+                + "ci-info: no authorized SSH keys fingerprints found for user ec2-user.\n" + HOST_KEY_BLOCK;
+        guestVms.add(containerId);
+        guestConsoles.put(containerId, invocation -> console);
+        try {
+            assertEquals(console, decode(consoleOutput(instance)));
+            // The emulator's container holds none of the guest's host keys; nothing is read from it as if it did.
+            verify(containerManager, never()).readSshHostKeys(anyString());
+        } finally {
+            service.terminateInstances(REGION, List.of(instance.getInstanceId()));
+        }
+    }
+
+    @Test
+    void aGuestVmWhoseConsoleCannotBeReadHasAnEmptyConsoleOutput() {
+        String containerId = "console-vm-" + UUID.randomUUID();
+        Instance instance = storedInstance(containerId, InstanceState.running());
+        guestVms.add(containerId);
+        guestConsoles.put(containerId, invocation -> {
+            throw new IllegalStateException("no such container");
+        });
+        try {
+            assertEquals("", consoleOutput(instance));
+            verify(containerManager, never()).readSshHostKeys(anyString());
         } finally {
             service.terminateInstances(REGION, List.of(instance.getInstanceId()));
         }
