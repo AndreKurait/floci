@@ -19,7 +19,7 @@ public class Topic {
     private String topicArn;
 
     @JsonProperty("Attributes")
-    private Map<String, String> attributes = new HashMap<>();
+    private volatile Map<String, String> attributes = new HashMap<>();
 
     @JsonProperty("Tags")
     private volatile Map<String, String> tags = new HashMap<>();
