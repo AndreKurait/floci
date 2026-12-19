@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+# Floci in a container keeps DSQL's trusted database, ElastiCache's Valkey backend, CodeArtifact's pypiserver and
+# AppSync's GraphQL sidecar each on an internal backend network that only Floci joins: the resource comes up, a workload on Floci's network or on Docker's default bridge
+# does not reach the backend, the same probe on the backend network does, and nothing on the backend network reaches
+# past it. Also prints whether a container on an internal network reaches the Docker host at the network's gateway
+# (internal-bridge-gateway=...).
+set -euo pipefail
+
+image="${1:?Floci image is required}"
+probe_image="${2:-postgres:16-alpine}"
+valkey_image="${3:-valkey/valkey:8}"
+pypi_image="${4:-pypiserver/pypiserver:v2.4.2}"
+docker_socket="${DOCKER_HOST:-unix:///var/run/docker.sock}"
+[[ "$docker_socket" == unix://* ]] || { echo "This smoke test requires a local Docker socket." >&2; exit 1; }
+docker_socket="${docker_socket#unix://}"
+namespace="floci-backend-smoke-$$"
+parent="$namespace-server"
+network="$namespace-network"
+backend="floci-aws-$namespace-backend-dsql"
+cache_backend="floci-aws-$namespace-backend-elasticache"
+registry_backend="floci-aws-$namespace-backend-codeartifact"
+graphql_backend="floci-aws-$namespace-backend-appsync"
+work="$(mktemp -d)"
+cluster=""
+listener=""
+
+footprint() {
+    docker ps -aq --no-trunc | sort | sed 's/^/container /'
+    docker network ls --no-trunc --format '{{.ID}}' | sort | sed 's/^/network /'
+}
+before="$(footprint)"
+
+aws() {
+    docker exec "$parent" aws "$@"
+}
+
+cleanup() {
+    result=$?
+    trap - EXIT
+    set +e
+    if (( result != 0 )); then
+        docker logs "$parent" 2>&1 | tail -n 200
+    fi
+    if [[ -n "$listener" ]]; then
+        kill "$listener" 2>/dev/null
+        wait "$listener" 2>/dev/null
+    fi
+    if [[ -n "$cluster" ]]; then
+        aws dsql delete-cluster --identifier "$cluster" >/dev/null
+        deadline=$((SECONDS + 60))
+        until [[ -z "$(docker ps -aq --filter "label=io.floci.resource-id=$cluster")" ]]; do
+            (( SECONDS < deadline )) || break
+            sleep 1
+        done
+    fi
+    if docker inspect "$parent" >/dev/null 2>&1; then
+        docker stop --time 70 "$parent" >/dev/null
+        docker rm -v "$parent" >/dev/null
+    fi
+    while read -r container; do
+        if [[ -n "$container" ]]; then
+            echo "Normal shutdown left a managed container: $container" >&2
+            docker rm -fv "$container" >/dev/null
+            result=1
+        fi
+    done < <(docker ps -aq --filter "label=floci_namespace=$namespace")
+    for left in "$backend" "$cache_backend" "$registry_backend" "$graphql_backend"; do
+        if docker network inspect "$left" >/dev/null 2>&1; then
+            echo "Normal shutdown left the backend network $left" >&2
+            docker network rm "$left" >/dev/null
+            result=1
+        fi
+    done
+    docker volume ls -q --filter "label=floci_namespace=$namespace" | xargs -r docker volume rm >/dev/null
+    docker network rm "$network" >/dev/null 2>&1
+    rm -rf "$work"
+    if [[ "$(footprint)" != "$before" ]]; then
+        echo "Docker resources did not return to their original state." >&2
+        footprint >&2
+        result=1
+    fi
+    exit "$result"
+}
+trap cleanup EXIT
+
+# The exit status of a probe container of image $1 on network $2 (and $3 too, when set) running the rest of the
+# arguments, with $PROBE_ENTRYPOINT as its entrypoint when that is set.
+probe() {
+    local image="$1" on="$2" also="$3" id status
+    shift 3
+    id="$(docker create --network "$on" ${PROBE_ENTRYPOINT:+--entrypoint "$PROBE_ENTRYPOINT"} "$image" "$@")"
+    if [[ -n "$also" ]]; then
+        docker network connect "$also" "$id"
+    fi
+    docker start "$id" >/dev/null
+    status="$(docker wait "$id")"
+    docker rm -f "$id" >/dev/null
+    return "$status"
+}
+
+docker pull -q "$probe_image" >/dev/null
+docker pull -q "$valkey_image" >/dev/null
+docker pull -q "$pypi_image" >/dev/null
+docker network create "$network" >/dev/null
+docker run --detach --name "$parent" --network "$network" \
+    --volume "$docker_socket:/var/run/docker.sock" \
+    --env "FLOCI_DOCKER_RESOURCE_NAMESPACE=$namespace" \
+    "$image" >/dev/null
+deadline=$((SECONDS + 90))
+until [[ "$(docker inspect --format '{{.State.Health.Status}}' "$parent")" == healthy ]]; do
+    (( SECONDS < deadline )) || { echo "Floci did not become healthy." >&2; exit 1; }
+    sleep 1
+done
+
+cluster="$(aws dsql create-cluster --no-deletion-protection-enabled --query identifier --output text)"
+deadline=$((SECONDS + 180))
+# ACTIVE only once Floci has reached the database over the backend network and set it up.
+until [[ "$(aws dsql get-cluster --identifier "$cluster" --query status --output text)" == ACTIVE ]]; do
+    (( SECONDS < deadline )) || { echo "The DSQL cluster did not become ACTIVE." >&2; exit 1; }
+    sleep 2
+done
+
+[[ "$(docker network inspect --format '{{.Internal}}' "$backend")" == true ]] \
+    || { echo "$backend is not internal." >&2; exit 1; }
+database="$(docker ps -q --filter "label=io.floci.resource-id=$cluster")"
+[[ -n "$database" ]] || { echo "No database container for $cluster." >&2; exit 1; }
+[[ "$(docker inspect "$database" | jq -r '.[0].NetworkSettings.Networks | keys | join(",")')" == "$backend" ]] \
+    || { echo "The database is not on $backend alone." >&2; exit 1; }
+[[ "$(docker inspect "$database" | jq -r '[.[0].NetworkSettings.Ports // {} | .[] | select(. != null) | .[]] | length')" == 0 ]] \
+    || { echo "The database publishes a port." >&2; exit 1; }
+docker inspect "$parent" | jq -e --arg backend "$backend" '.[0].NetworkSettings.Networks | has($backend)' >/dev/null \
+    || { echo "Floci did not join $backend." >&2; exit 1; }
+
+address="$(docker inspect "$database" | jq -r --arg backend "$backend" '.[0].NetworkSettings.Networks[$backend].IPAddress')"
+floci_address="$(docker inspect "$parent" | jq -r --arg network "$network" '.[0].NetworkSettings.Networks[$network].IPAddress')"
+ready=(pg_isready -h "$address" -p 5432 -t 5)
+if probe "$probe_image" "$network" "" "${ready[@]}"; then
+    echo "A workload on Floci's network reached the database at $address." >&2
+    exit 1
+fi
+if probe "$probe_image" bridge "" "${ready[@]}"; then
+    echo "A workload on Docker's default bridge reached the database at $address." >&2
+    exit 1
+fi
+probe "$probe_image" "$network" "$backend" "${ready[@]}" || { echo "The control probe on $backend did not reach the database." >&2; exit 1; }
+if probe "$probe_image" "$backend" "" wget -q -T 3 -O /dev/null "http://$floci_address:4566/_floci/health"; then
+    echo "A container on $backend reached Floci's own network at $floci_address." >&2
+    exit 1
+fi
+if probe "$probe_image" "$backend" "" wget -q -T 3 -O /dev/null "http://1.1.1.1/"; then
+    echo "A container on $backend reached past the Docker host." >&2
+    exit 1
+fi
+
+gateway="$(docker network inspect --format '{{(index .IPAM.Config 0).Gateway}}' "$backend")"
+# A listener of the host's own on the gateway address alone, on a port the kernel picks: it prints the port, then
+# whether a connection came. It prints no-host-address when the host has no address on the bridge.
+python3 - "$gateway" > "$work/listener.out" 2>&1 <<'PY' &
+import errno
+import socket
+import sys
+
+server = socket.socket()
+try:
+    server.bind((sys.argv[1], 0))
+except OSError as e:
+    print("no-host-address" if e.errno == errno.EADDRNOTAVAIL else "bind-failed-" + str(e.errno), flush=True)
+    sys.exit(0)
+server.listen(1)
+print(server.getsockname()[1], flush=True)
+server.settimeout(20)
+try:
+    connection, _ = server.accept()
+    connection.close()
+    print("reachable", flush=True)
+except socket.timeout:
+    print("unreachable", flush=True)
+PY
+listener=$!
+deadline=$((SECONDS + 10))
+until [[ -s "$work/listener.out" ]]; do
+    (( SECONDS < deadline )) || { echo "The gateway listener did not start." >&2; exit 1; }
+    sleep 0.2
+done
+port="$(head -n 1 "$work/listener.out")"
+if [[ "$port" =~ ^[0-9]+$ ]]; then
+    probe "$probe_image" "$backend" "" wget -q -T 3 -O /dev/null "http://$gateway:$port/" || true
+fi
+wait "$listener" || true
+listener=""
+reach="$(tail -n 1 "$work/listener.out")"
+echo "internal-bridge-gateway=$reach"
+
+group=smoke-backend-network
+# Created only once Floci's own probe of the backend answered PONG: over the backend network.
+[[ "$(aws elasticache create-replication-group --replication-group-id "$group" \
+    --replication-group-description "Backend network smoke" --engine valkey --cache-node-type cache.t4g.micro \
+    --num-cache-clusters 1 --query ReplicationGroup.Status --output text)" == available ]] \
+    || { echo "The ElastiCache replication group did not become available." >&2; exit 1; }
+[[ "$(docker network inspect --format '{{.Internal}}' "$cache_backend")" == true ]] \
+    || { echo "$cache_backend is not internal." >&2; exit 1; }
+cache="$(docker ps -q --filter "label=io.floci.service=elasticache" --filter "label=io.floci.resource-id=$group")"
+[[ -n "$cache" ]] || { echo "No backend container for $group." >&2; exit 1; }
+[[ "$(docker inspect "$cache" | jq -r '.[0].NetworkSettings.Networks | keys | join(",")')" == "$cache_backend" ]] \
+    || { echo "The cache backend is not on $cache_backend alone." >&2; exit 1; }
+[[ "$(docker inspect "$cache" | jq -r '[.[0].NetworkSettings.Ports // {} | .[] | select(. != null) | .[]] | length')" == 0 ]] \
+    || { echo "The cache backend publishes a port." >&2; exit 1; }
+cache_address="$(docker inspect "$cache" | jq -r --arg backend "$cache_backend" '.[0].NetworkSettings.Networks[$backend].IPAddress')"
+ping=(sh -c 'timeout 5 valkey-cli -h "$0" -p 6379 PING | grep -qx PONG' "$cache_address")
+if probe "$valkey_image" "$network" "" "${ping[@]}"; then
+    echo "A workload on Floci's network reached the cache backend at $cache_address." >&2
+    exit 1
+fi
+probe "$valkey_image" "$network" "$cache_backend" "${ping[@]}" \
+    || { echo "The control probe on $cache_backend did not reach the cache backend." >&2; exit 1; }
+
+
+aws codeartifact create-domain --domain smoke-domain >/dev/null
+aws codeartifact create-repository --domain smoke-domain --repository smoke-repo >/dev/null
+token="$(aws codeartifact get-authorization-token --domain smoke-domain --query authorizationToken --output text)"
+# pypiserver's own 404 for a package it does not hold, answered once Floci started the sidecar and reached it over
+# the backend network; one it could not reach would be a 5xx.
+status="$(docker exec --env "TOKEN=$token" "$parent" python3 -c '
+import os, urllib.error, urllib.request
+request = urllib.request.Request("http://localhost:4566/codeartifact/pypi/smoke-domain/smoke-repo/simple/absent/",
+                                 headers={"Authorization": "Bearer " + os.environ["TOKEN"]})
+try:
+    print(urllib.request.urlopen(request, timeout=60).status)
+except urllib.error.HTTPError as e:
+    print(e.code)
+')"
+[[ "$status" == 404 ]] || { echo "CodeArtifact's pypi read answered $status, not pypiserver's 404." >&2; exit 1; }
+[[ "$(docker network inspect --format '{{.Internal}}' "$registry_backend")" == true ]] \
+    || { echo "$registry_backend is not internal." >&2; exit 1; }
+registry="$(docker ps -q --filter "label=io.floci.backend-network=codeartifact" --filter "name=$namespace")"
+[[ -n "$registry" && "$(wc -l <<< "$registry")" == 1 ]] || { echo "Expected one registry container." >&2; exit 1; }
+[[ "$(docker inspect "$registry" | jq -r '.[0].NetworkSettings.Networks | keys | join(",")')" == "$registry_backend" ]] \
+    || { echo "The registry is not on $registry_backend alone." >&2; exit 1; }
+[[ "$(docker inspect "$registry" | jq -r '[.[0].NetworkSettings.Ports // {} | .[] | select(. != null) | .[]] | length')" == 0 ]] \
+    || { echo "The registry publishes a port." >&2; exit 1; }
+registry_address="$(docker inspect "$registry" | jq -r --arg backend "$registry_backend" '.[0].NetworkSettings.Networks[$backend].IPAddress')"
+fetch=(-c 'import sys, urllib.request; urllib.request.urlopen("http://%s:8080/" % sys.argv[1], timeout=5)' "$registry_address")
+if PROBE_ENTRYPOINT=python probe "$pypi_image" "$network" "" "${fetch[@]}"; then
+    echo "A workload on Floci's network reached the registry at $registry_address." >&2
+    exit 1
+fi
+PROBE_ENTRYPOINT=python probe "$pypi_image" "$network" "$registry_backend" "${fetch[@]}" \
+    || { echo "The control probe on $registry_backend did not reach the registry." >&2; exit 1; }
+
+
+api="$(aws appsync create-graphql-api --name smoke-api --authentication-type API_KEY --query graphqlApi.apiId --output text)"
+# The image's AWS CLI v1 takes a blob argument as its text.
+aws appsync start-schema-creation --api-id "$api" --definition 'type Query { hello: String }' >/dev/null
+deadline=$((SECONDS + 120))
+# SUCCESS only once Floci started the GraphQL sidecar and had it parse the schema: over the backend network.
+until [[ "$(aws appsync get-schema-creation-status --api-id "$api" --query status --output text)" == SUCCESS ]]; do
+    (( SECONDS < deadline )) || { echo "AppSync's schema creation did not succeed." >&2; exit 1; }
+    sleep 2
+done
+[[ "$(docker network inspect --format '{{.Internal}}' "$graphql_backend")" == true ]] \
+    || { echo "$graphql_backend is not internal." >&2; exit 1; }
+graphql="$(docker ps -q --filter "label=io.floci.backend-network=appsync" --filter "name=$namespace")"
+[[ -n "$graphql" && "$(wc -l <<< "$graphql")" == 1 ]] || { echo "Expected one GraphQL sidecar." >&2; exit 1; }
+[[ "$(docker inspect "$graphql" | jq -r '.[0].NetworkSettings.Networks | keys | join(",")')" == "$graphql_backend" ]] \
+    || { echo "The GraphQL sidecar is not on $graphql_backend alone." >&2; exit 1; }
+[[ "$(docker inspect "$graphql" | jq -r '[.[0].NetworkSettings.Ports // {} | .[] | select(. != null) | .[]] | length')" == 0 ]] \
+    || { echo "The GraphQL sidecar publishes a port." >&2; exit 1; }
+graphql_address="$(docker inspect "$graphql" | jq -r --arg backend "$graphql_backend" '.[0].NetworkSettings.Networks[$backend].IPAddress')"
+if probe "$probe_image" "$network" "" wget -q -T 3 -O /dev/null "http://$graphql_address:8181/health"; then
+    echo "A workload on Floci's network reached the GraphQL sidecar at $graphql_address." >&2
+    exit 1
+fi
+probe "$probe_image" "$network" "$graphql_backend" wget -q -T 3 -O /dev/null "http://$graphql_address:8181/health" \
+    || { echo "The control probe on $graphql_backend did not reach the GraphQL sidecar." >&2; exit 1; }
+# The sidecar's resolver callbacks go to Floci's own address on the backend network.
+floci_graphql_address="$(docker inspect "$parent" | jq -r --arg backend "$graphql_backend" '.[0].NetworkSettings.Networks[$backend].IPAddress')"
+probe "$probe_image" "$graphql_backend" "" wget -q -T 3 -O /dev/null "http://$floci_graphql_address:4566/_floci/health" \
+    || { echo "A container on $graphql_backend did not reach Floci's API at $floci_graphql_address." >&2; exit 1; }
+
+echo "DSQL's, ElastiCache's, CodeArtifact's and AppSync's backends stayed on internal backend networks: Floci reached them, workloads did not."
