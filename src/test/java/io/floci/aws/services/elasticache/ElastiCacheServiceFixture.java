@@ -18,6 +18,7 @@ import jakarta.enterprise.event.Event;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.UnaryOperator;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -39,6 +40,11 @@ final class ElastiCacheServiceFixture {
     final ElastiCacheService service;
 
     ElastiCacheServiceFixture() {
+        this(backend -> backend);
+    }
+
+    /** As above, with each storage file's in-memory backend passed through {@code wrap} before the service sees it. */
+    ElastiCacheServiceFixture(UnaryOperator<AccountAwareStorageBackend<?>> wrap) {
         StorageFactory storageFactory = mock(StorageFactory.class);
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
@@ -51,7 +57,7 @@ final class ElastiCacheServiceFixture {
         when(config.hostname()).thenReturn(Optional.of("localhost"));
         when(storageFactory.create(anyString(), anyString(), any())).thenAnswer(inv ->
                 backendsByFile.computeIfAbsent(inv.getArgument(1),
-                        file -> AccountAwareStorageBackend.inMemory("000000000000")));
+                        file -> wrap.apply(AccountAwareStorageBackend.inMemory("000000000000"))));
         when(containerManager.tryStart(anyString(), anyString(), any()))
                 .thenAnswer(inv -> containerHandle(inv.getArgument(0)));
         doNothing().when(proxyManager).startProxy(anyString(), any(), anyInt(), anyString(), anyInt(), any());

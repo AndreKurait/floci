@@ -79,7 +79,7 @@ public class DbInstance {
     private String masterUserSecretArn;
     private String masterUserSecretStatus;
     private String masterUserSecretKmsKeyId;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private List<DbRoleAssociation> associatedRoles = new ArrayList<>();
     private Instant createdAt;
     private int proxyPort;

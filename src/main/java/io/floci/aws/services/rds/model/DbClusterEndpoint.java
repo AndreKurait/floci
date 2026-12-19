@@ -33,7 +33,7 @@ public class DbClusterEndpoint {
      */
     private boolean exclusionList;
     private String dbClusterEndpointArn;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public DbClusterEndpoint() {}
 

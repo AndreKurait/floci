@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -117,24 +118,30 @@ public class ElastiCacheMemcachedContainerManager implements ShutdownHook {
         LOG.infov("Starting Memcached container for cluster: {0}", clusterId);
 
         String containerName = ContainerStorageHelper.resourceName(config, "memcached", null, clusterId);
-        lifecycleManager.removeIfExists(containerName);
+        Optional<Integer> memoryMb = config.services().elasticache().containerMemoryMb();
+        Optional<Integer> cpuUnits = config.services().elasticache().containerCpuUnits();
+        ContainerStorageHelper.requirePositiveLimits("floci.services.elasticache", memoryMb, cpuUnits);
+        // A stale container under the name goes only when this Floci created it, by its ID.
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, containerName, true);
 
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withDockerNetwork(config.services().elasticache().dockerNetwork())
                 .withLogRotation()
                 .withPushedLogs()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "elasticache", clusterId, regionResolver.getAccountId(), effectiveRegion));
+                .withLabels(ContainerStorageHelper.ownedIdentityLabels(
+                        config, "elasticache", clusterId, regionResolver.getAccountId(), effectiveRegion));
+        ContainerStorageHelper.applyLimits(specBuilder, memoryMb, cpuUnits);
 
-        if (!containerDetector.isRunningInContainer()) {
+        if (!exposesOnlyToItsNetwork()) {
             specBuilder.withDynamicPort(BACKEND_PORT);
         } else {
             specBuilder.withExposedPort(BACKEND_PORT);
         }
 
         ContainerSpec spec = specBuilder.build();
-        ContainerInfo info = lifecycleManager.createAndStart(spec);
+        // A start that fails removes the container with its anonymous volumes, as stop does.
+        ContainerInfo info = lifecycleManager.createAndStartEphemeral(spec);
         EndpointInfo endpoint = info.getEndpoint(BACKEND_PORT);
 
         LOG.infov("Memcached backend for cluster {0}: {1}", clusterId, endpoint);
@@ -156,6 +163,14 @@ public class ElastiCacheMemcachedContainerManager implements ShutdownHook {
         waitForBackendReady(clusterId, endpoint.host(), endpoint.port());
 
         return handle;
+    }
+
+    /**
+     * Whether the cache port is only exposed on the cache network and never published on Floci's host, which is
+     * so when Floci itself runs in a container. Clients then reach the cache at its own address, not at Floci's.
+     */
+    public boolean exposesOnlyToItsNetwork() {
+        return containerDetector.isRunningInContainer();
     }
 
     private static void waitForBackendReady(String clusterId, String host, int port) {
@@ -213,7 +228,7 @@ public class ElastiCacheMemcachedContainerManager implements ShutdownHook {
         ElastiCacheContainerHandle existing = activeContainers.remove(handle.getGroupId());
         Closeable logStream = handle.getLogStream() != null ? handle.getLogStream()
                 : (existing != null ? existing.getLogStream() : null);
-        lifecycleManager.stopAndRemove(handle.getContainerId(), logStream);
+        lifecycleManager.stopAndConfirmRemoved(handle.getContainerId(), logStream, 5, true);
     }
 
     @Override
