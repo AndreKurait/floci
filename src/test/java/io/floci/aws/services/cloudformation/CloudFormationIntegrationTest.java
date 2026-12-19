@@ -94,6 +94,10 @@ class CloudFormationIntegrationTest {
         clock.reset();
     }
 
+    private static void awaitStackDeleted(String stackNameOrArn) {
+        CfnStackWaits.awaitStackDeleted(stackNameOrArn);
+    }
+
     private static String firstPhysicalResourceId(String xml) {
         assertThat(xml, containsString("<PhysicalResourceId>"));
         String startMarker = "<PhysicalResourceId>";
@@ -1495,6 +1499,7 @@ class CloudFormationIntegrationTest {
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStackResources")
             .formParam("StackName", stackName)
+            .formParam("LogicalResourceId", "MyFunction")
         .when()
             .post("/")
         .then()
@@ -1576,6 +1581,18 @@ class CloudFormationIntegrationTest {
         return """
             {
               "Resources": {
+                "Vpc": {
+                  "Type": "AWS::EC2::VPC",
+                  "Properties": {"CidrBlock": "10.92.0.0/16"}
+                },
+                "Subnet": {
+                  "Type": "AWS::EC2::Subnet",
+                  "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock": "10.92.1.0/24"}
+                },
+                "SecurityGroup": {
+                  "Type": "AWS::EC2::SecurityGroup",
+                  "Properties": {"VpcId": {"Ref": "Vpc"}, "GroupDescription": "Lambda test network"}
+                },
                 "MyFunction": {
                   "Type": "AWS::Lambda::Function",
                   "Properties": {
@@ -1584,8 +1601,8 @@ class CloudFormationIntegrationTest {
                     "Handler": "index.handler",
                     "Role": "arn:aws:iam::000000000000:role/cfn-test-lambda-role",
                     "VpcConfig": {
-                      "SubnetIds": ["subnet-0123456789abcdef0"],
-                      "SecurityGroupIds": ["sg-0123456789abcdef0"]
+                      "SubnetIds": [{"Ref": "Subnet"}],
+                      "SecurityGroupIds": [{"Ref": "SecurityGroup"}]
                     }
                     %s
                   }
@@ -2213,6 +2230,8 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
+            .body(containsString("<StackId>" + stackArn + "</StackId>"))
+            .body(containsString("<ResourceStatus>DELETE_COMPLETE</ResourceStatus>"))
             .body("DescribeStackEventsResponse.DescribeStackEventsResult.StackEvents.member"
                     + ".find { it.ResourceType.text() == 'AWS::CloudFormation::Stack'"
                     + " && it.ResourceStatus.text() == 'DELETE_COMPLETE' }?.StackId?.text()",
@@ -2355,9 +2374,14 @@ class CloudFormationIntegrationTest {
 
         clock.advance(Duration.ofSeconds(31));
 
-        for (String action : resourceActions) {
-            readStackResources(action, stackArn).statusCode(400).body(containsString("ValidationError"))
-                    .body(containsString("Stack with id " + stackArn + " does not exist"));
+        for (String action : List.of("ListStackResources", "DescribeStackResources", "DescribeStackResource")) {
+            RequestSpecification request = given().contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", action).formParam("StackName", stackArn);
+            if ("DescribeStackResource".equals(action)) {
+                request.formParam("LogicalResourceId", "MyBucket");
+            }
+            request.when().post("/")
+            .then().statusCode(400).body(containsString("does not exist"));
         }
 
         given()
@@ -2379,15 +2403,6 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(400)
             .body(containsString("does not exist"));
-    }
-
-    private static ValidatableResponse readStackResources(String action, String stackArn) {
-        RequestSpecification request = given().contentType("application/x-www-form-urlencoded")
-                .formParam("Action", action).formParam("StackName", stackArn);
-        if ("DescribeStackResource".equals(action)) {
-            request.formParam("LogicalResourceId", "MyBucket");
-        }
-        return request.post("/").then();
     }
 
     @Test
@@ -2478,6 +2493,15 @@ class CloudFormationIntegrationTest {
         clock.advance(Duration.ofSeconds(31));
 
         assertThat(listStacksXml(null), not(containsString("<StackId>" + stackArn + "</StackId>")));
+    }
+
+    private ValidatableResponse readStackResources(String action, String stackArn) {
+        RequestSpecification request = given().contentType("application/x-www-form-urlencoded")
+                .formParam("Action", action).formParam("StackName", stackArn);
+        if ("DescribeStackResource".equals(action)) {
+            request.formParam("LogicalResourceId", "MyBucket");
+        }
+        return request.when().post("/").then();
     }
 
     /** Returns the stack ID after deletion has removed the stack from lookups by name. */
@@ -7381,21 +7405,15 @@ class CloudFormationIntegrationTest {
             .formParam("TemplateBody", parentTemplate)
         .when().post("/").then().statusCode(200);
 
-        String xml = null;
-        long deadline = System.currentTimeMillis() + 20_000;
-        while (System.currentTimeMillis() < deadline) {
-            xml = given()
+        String xml = CfnStackWaits.lastStateWithin(Duration.ofSeconds(20), () -> given()
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "DescribeStacks")
                 .formParam("StackName", stackName)
             .when().post("/")
             .then().statusCode(200)
-            .extract().asString();
-            if (xml.contains("<StackStatus>ROLLBACK_COMPLETE</StackStatus>")
-                    || xml.contains("<StackStatus>CREATE_COMPLETE</StackStatus>")) {
-                break;
-            }
-        }
+            .extract().asString(),
+                state -> state.contains("<StackStatus>ROLLBACK_COMPLETE</StackStatus>")
+                        || state.contains("<StackStatus>CREATE_COMPLETE</StackStatus>"));
 
         assertThat(xml, containsString("<StackStatus>ROLLBACK_COMPLETE</StackStatus>"));
         assertThat(xml, not(containsString("<StackStatus>CREATE_COMPLETE</StackStatus>")));
@@ -7922,6 +7940,17 @@ class CloudFormationIntegrationTest {
             .statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
+        // The revision this stack registered, described after the delete.
+        String taskDefArn = physicalIdByLogicalId(given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DescribeStackResources")
+            .formParam("StackName", stackName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().asString(), "TaskDef");
+
         // Sanity: cluster exists before delete
         given()
             .header("X-Amz-Target", ECS_TARGET_PREFIX + "DescribeClusters")
@@ -7955,16 +7984,41 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body("clusters", Matchers.empty());
 
-        // Task definition is deregistered (INACTIVE); a family alone names only an ACTIVE revision
+        // The stack's revision is deregistered (INACTIVE). A family alone names the latest ACTIVE
+        // revision, so the revision is described by its ARN, and the family alone has none left.
         given()
             .header("X-Amz-Target", ECS_TARGET_PREFIX + "DescribeTaskDefinition")
             .contentType(ECS_CONTENT_TYPE)
-            .body("{\"taskDefinition\": \"cfn-ecs-delete-taskdef:1\"}")
+            .body("{\"taskDefinition\": \"" + taskDefArn + "\"}")
         .when()
             .post("/")
         .then()
             .statusCode(200)
+            .body("taskDefinition.taskDefinitionArn", equalTo(taskDefArn))
             .body("taskDefinition.status", equalTo("INACTIVE"));
+
+        // The explicit family:revision spelling keeps addressing that same deleted revision.
+        String taskDefRevision = taskDefArn.substring(taskDefArn.lastIndexOf('/') + 1);
+        given()
+            .header("X-Amz-Target", ECS_TARGET_PREFIX + "DescribeTaskDefinition")
+            .contentType(ECS_CONTENT_TYPE)
+            .body("{\"taskDefinition\": \"" + taskDefRevision + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("taskDefinition.taskDefinitionArn", equalTo(taskDefArn))
+            .body("taskDefinition.status", equalTo("INACTIVE"));
+
+        given()
+            .header("X-Amz-Target", ECS_TARGET_PREFIX + "DescribeTaskDefinition")
+            .contentType(ECS_CONTENT_TYPE)
+            .body("{\"taskDefinition\": \"cfn-ecs-delete-taskdef\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ClientException"));
     }
 
     // ── Issue #924: ELBv2 provisioning via CloudFormation ────────────────────

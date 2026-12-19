@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -23,6 +25,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -88,6 +91,69 @@ class S3CfnProvisionerTest {
         StackResource r = resource("Bucket", "AWS::S3::Bucket");
         provisioner.provision(r, props(json), ctx);
         return r;
+    }
+
+    @Test
+    void loggingDefaultsToTheSourceBucketAndEscapesThePrefix() {
+        provisionBucket("""
+                {"BucketName":"source","LoggingConfiguration":{"LogFilePrefix":"logs/&<",
+                  "TargetObjectKeyFormat":{"PartitionedPrefix":{}}}}
+                """);
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketLogging(eq("source"), xml.capture());
+        assertEquals("source", XmlParser.extractFirst(xml.getValue(), "TargetBucket", null));
+        assertEquals("logs/&<", XmlParser.extractFirst(xml.getValue(), "TargetPrefix", null));
+        assertEquals("EventTime", XmlParser.extractFirst(xml.getValue(), "PartitionDateSource", null));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"TargetObjectKeyFormat":{"SimplePrefix":{},"PartitionedPrefix":{}}} | Only one
+            {"TargetObjectKeyFormat":{"PartitionedPrefix":{"PartitionDateSource":"Other"}}} | PartitionDateSource
+            {"TargetObjectKeyFormat":{"SimplePrefix":{"unexpected":true}}} | extraneous key
+            {"DestinationBucketName":[]} | expected type: String
+            """)
+    void malformedLoggingDoesNotCreateOrChangeABucket(String logging, String reason) {
+        AwsException failure = assertThrows(AwsException.class, () -> provisionBucket(
+                "{\"BucketName\":\"source\",\"LoggingConfiguration\":" + logging + "}"));
+        assertTrue(failure.getMessage().contains(reason), failure.getMessage());
+        verify(s3, never()).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketLogging(anyString(), anyString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"BucketOwnerEnforced", "BucketOwnerPreferred", "ObjectWriter"})
+    void ownershipControlsUseTheSameBucketConfigurationAsTheS3Api(String ownership) {
+        provisionBucket("""
+                {"BucketName":"my-bucket","OwnershipControls":{"Rules":[
+                  {"ObjectOwnership":"%s"}]}}
+                """.formatted(ownership));
+
+        verify(s3).putBucketOwnershipControls("my-bucket",
+                "<OwnershipControls xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+                        + "<Rule><ObjectOwnership>" + ownership + "</ObjectOwnership></Rule></OwnershipControls>");
+    }
+
+    @Test
+    void removingPreviouslyDeclaredOwnershipClearsTheExistingBucket() {
+        updateBucket("""
+                {"BucketName": "b",
+                 "OwnershipControls": {"Rules": [{"ObjectOwnership": "ObjectWriter"}]}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3).deleteBucketOwnershipControls("b");
+        verify(s3, never()).putBucketOwnershipControls(anyString(), anyString());
+    }
+
+    @Test
+    void omittedOwnershipDoesNotChangeANewOrUnmanagedBucket() {
+        provisionBucket("{\"BucketName\":\"my-bucket\"}");
+        updateBucket("{\"BucketName\": \"b\"}", "{\"BucketName\": \"b\"}");
+
+        verify(s3, never()).deleteBucketOwnershipControls(anyString());
+        verify(s3, never()).putBucketOwnershipControls(anyString(), anyString());
     }
 
     @ParameterizedTest
@@ -822,6 +888,33 @@ class S3CfnProvisionerTest {
         verify(s3, never()).deleteBucket(anyString());
         verify(s3, never()).putBucketNotificationConfiguration(anyString(), any(), eq(true));
         assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    /**
+     * A provision that replaced the configuration of a bucket it did not create, and then failed, puts the bucket's
+     * stored configuration back as stored, never as a new, re-checked request.
+     */
+    @Test
+    void aFailedProvisionRestoresTheStoredNotificationConfiguration() {
+        when(s3.ownsBucket("b")).thenReturn(true);
+        when(s3.snapshotBucketConfiguration("b")).thenReturn(null);
+        S3Service.NotificationRestorePoint stored = inlineMock(S3Service.NotificationRestorePoint.class);
+        when(s3.notificationRestorePoint("b")).thenReturn(stored);
+        doThrow(new AwsException("MalformedXML", "bad", 400)).when(s3).putBucketCors(eq("b"), anyString());
+
+        assertThrows(AwsException.class, () -> provisionBucket("""
+                {"BucketName": "b",
+                 "NotificationConfiguration": {"QueueConfigurations": [
+                   {"Event": "s3:ObjectCreated:*", "Queue": "arn:aws:sqs:us-east-1:000000000000:q"}]},
+                 "CorsConfiguration": {"CorsRules": [{"AllowedMethods": ["GET"], "AllowedOrigins": ["*"]}]}}
+                """));
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).notificationRestorePoint("b");
+        order.verify(s3).putBucketNotificationConfiguration(eq("b"), any());
+        order.verify(s3).restoreBucketNotificationConfiguration(stored);
+        verify(s3, never()).putBucketNotificationConfiguration(anyString(), any(), eq(true));
+        verify(s3, never()).deleteBucket(anyString());
     }
 
     /** A replacing update creates a new bucket; rejected, that one is deleted and the original stays. */

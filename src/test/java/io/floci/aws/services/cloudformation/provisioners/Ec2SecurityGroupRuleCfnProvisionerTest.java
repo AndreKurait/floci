@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.IpPermission;
+import io.floci.aws.services.ec2.model.ReferencedSecurityGroup;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.SecurityGroupRule;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
@@ -20,6 +21,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -40,7 +42,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * The standalone security-group rule provisioner in isolation: property mapping, the
- * revoke-before-authorize that keeps UpdateStack from duplicating rules, and the delete that keeps a
+ * authorize-before-revoke replacement, and the delete that keeps a
  * rule from outliving its stack on a group that survives it (issue #1992).
  */
 class Ec2SecurityGroupRuleCfnProvisionerTest {
@@ -53,12 +55,16 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
+        return ctx(null);
+    }
+
+    private ProvisionContext ctx(String priorPhysicalId) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             return node == null ? null : JsonNodes.asText(node);
         });
-        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
+        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
     }
 
     private StackResource resource(String type, String logicalId) {
@@ -339,12 +345,83 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
                 .put("ToPort", 443)
                 .put("CidrIp", "10.0.0.0/16");
 
-        provisioner.provision(r, props, ctx());
+        provisioner.provision(r, props, ctx("sgr-old"));
 
         InOrder order = inOrder(ec2);
         order.verify(ec2).authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList());
         order.verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-old");
         assertEquals("sgr-new", r.getPhysicalId());
+    }
+
+    /**
+     * An update naming its peer by SourceSecurityGroupName keeps the rule authorize recorded when the Region's default
+     * VPC holds that name, the only VPC authorize resolved it in.
+     */
+    @Test
+    void anUnchangedRuleNamingItsPeerKeepsTheRuleTheDefaultVpcPeerResolvedTo() {
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of("sgr-old")))
+                .thenReturn(List.of(peerRule("sgr-old", "sg-peer")));
+        when(ec2.defaultVpcGroupIdByName("us-east-1", "peer")).thenReturn(Optional.of("sg-peer"));
+        StackResource r = resource(INGRESS, "WebIngress");
+        r.setPhysicalId("sgr-old");
+
+        provisioner.provision(r, peerByName(), ctx("sgr-old"));
+
+        verify(ec2, never()).authorizeSecurityGroupIngress(anyString(), anyString(), anyList());
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+        assertEquals("sgr-old", r.getPhysicalId());
+    }
+
+    /**
+     * A same-named group in the rule's own nondefault VPC is not the peer authorize would resolve, so the recorded rule
+     * that references it is not taken for the declared one: the update goes to authorize, which refuses the name.
+     */
+    @Test
+    void aPeerNameIsNotMatchedInTheGroupsOwnVpc() {
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of("sgr-old")))
+                .thenReturn(List.of(peerRule("sgr-old", "sg-peer")));
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId("sg-123");
+        group.setVpcId("vpc-1");
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-123"), List.of(), Map.of()))
+                .thenReturn(List.of(group));
+        SecurityGroup sameNamed = new SecurityGroup();
+        sameNamed.setGroupId("sg-peer");
+        sameNamed.setGroupName("peer");
+        sameNamed.setVpcId("vpc-1");
+        // The lookups the provisioner used to make: the group's VPC, then the same-named peer in it.
+        when(ec2.describeSecurityGroups(eq("us-east-1"), eq(List.of()), eq(List.of("peer")), any()))
+                .thenReturn(List.of(sameNamed));
+        when(ec2.defaultVpcGroupIdByName("us-east-1", "peer")).thenReturn(Optional.empty());
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenThrow(new AwsException("InvalidGroup.NotFound", "no peer in the default VPC", 400));
+        StackResource r = resource(INGRESS, "WebIngress");
+        r.setPhysicalId("sgr-old");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, peerByName(), ctx("sgr-old")));
+
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+    }
+
+    private ObjectNode peerByName() {
+        return mapper.createObjectNode()
+                .put("GroupId", "sg-123")
+                .put("IpProtocol", "tcp")
+                .put("FromPort", 80)
+                .put("ToPort", 80)
+                .put("SourceSecurityGroupName", "peer");
+    }
+
+    private SecurityGroupRule peerRule(String id, String peerGroupId) {
+        SecurityGroupRule rule = rule(id);
+        rule.setGroupId("sg-123");
+        rule.setIpProtocol("tcp");
+        rule.setFromPort(80);
+        rule.setToPort(80);
+        ReferencedSecurityGroup referenced = new ReferencedSecurityGroup();
+        referenced.setGroupId(peerGroupId);
+        rule.setReferencedGroupInfo(referenced);
+        return rule;
     }
 
     @Test
@@ -357,7 +434,7 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         r.setPhysicalId("sgr-old");
         ObjectNode props = mapper.createObjectNode().put("GroupId", "sg-123").put("CidrIp", "10.0.0.0/16");
 
-        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx("sgr-old")));
 
         verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
         assertEquals("sgr-old", r.getPhysicalId());
