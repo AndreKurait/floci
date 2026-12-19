@@ -1,7 +1,11 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -57,7 +61,7 @@ class BuildV2ProxyEventBodyEncodingTest {
                 null, null, null, null,
                 regionResolver, objectMapper, null,
                 null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null
-        , null, null, null, new HttpProxyInvoker());
+        , null, null, mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), null);
     }
 
     @ParameterizedTest(name = "{0}")
@@ -80,7 +84,7 @@ class BuildV2ProxyEventBodyEncodingTest {
         } else {
             assertEquals(expectedBody, event.path("body").asString());
         }
-        assertEquals(expectedBase64Encoded, event.path("isBase64Encoded").asBoolean());
+        assertEquals(expectedBase64Encoded, JsonNodes.asBoolean(event.path("isBase64Encoded"), false));
     }
 
     private static Stream<Arguments> bodyEncodingCases() {

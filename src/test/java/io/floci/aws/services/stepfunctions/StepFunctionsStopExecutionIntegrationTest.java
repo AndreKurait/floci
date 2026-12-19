@@ -24,6 +24,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
  * Guards that {@code StopExecution} stops the execution instead of relabelling it: the status,
  * error and cause it writes are what {@code DescribeExecution} returns, and the worker thread that
  * is still inside the {@code Wait} does not overwrite them when it gets there.
+ *
+ * <p>These are the stops over HTTP against the shipped executor, each landing on a worker that is
+ * inside its {@code Wait}. What that worker does when the Wait is over is asserted, without waiting
+ * it out, by {@link StepFunctionsStopExecutionTest}.
  */
 @QuarkusTest
 class StepFunctionsStopExecutionIntegrationTest {
@@ -31,7 +35,7 @@ class StepFunctionsStopExecutionIntegrationTest {
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
 
-    /** Long enough that the stop lands mid-flight, short enough that the re-read is cheap. */
+    /** Long enough that the stop lands mid-flight. */
     private static final int WAIT_SECONDS = 3;
 
     private static final String WAITING_MACHINE = """
@@ -55,8 +59,7 @@ class StepFunctionsStopExecutionIntegrationTest {
      */
     @Test
     void executionWithNoHistoryInMemoryIsStillStoppable() throws Exception {
-        String executionArn = startExecution("stop-without-history", WAITING_MACHINE);
-        Thread.sleep(300);
+        String executionArn = startWaitingExecution("stop-without-history");
 
         stepFunctionsService.clear();
 
@@ -130,8 +133,7 @@ class StepFunctionsStopExecutionIntegrationTest {
      */
     @Test
     void abortWithNoReasonOmitsErrorAndCause() throws Exception {
-        String executionArn = startExecution("stop-without-reason", WAITING_MACHINE);
-        Thread.sleep(300);
+        String executionArn = startWaitingExecution("stop-without-reason");
 
         given()
                 .header("X-Amz-Target", "AWSStepFunctions.StopExecution")
@@ -170,6 +172,17 @@ class StepFunctionsStopExecutionIntegrationTest {
                 .extract().path("activityArn");
     }
 
+    private String startWaitingExecution(String namePrefix) {
+        String executionArn = startExecution(namePrefix, WAITING_MACHINE);
+        // The stop is to land mid-flight: on a worker that has entered the Wait.
+        await("the worker of " + executionArn + " to enter its Wait")
+                .atMost(Duration.ofSeconds(WAIT_SECONDS))
+                .pollInterval(Duration.ofMillis(10))
+                .until(() -> getExecutionHistory(executionArn).jsonPath().getList("events.type"),
+                        hasItem("WaitStateEntered"));
+        return executionArn;
+    }
+
     private String startExecution(String namePrefix, String definition) {
         String name = namePrefix + "-" + UUID.randomUUID();
         String stateMachineArn = createStateMachine(name, definition);
@@ -182,7 +195,8 @@ class StepFunctionsStopExecutionIntegrationTest {
                 .when()
                 .post("/");
         response.then().statusCode(200);
-        return response.jsonPath().getString("executionArn");
+        String executionArn = response.jsonPath().getString("executionArn");
+        return executionArn;
     }
 
     private String createStateMachine(String name, String definition) {

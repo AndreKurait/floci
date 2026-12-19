@@ -235,7 +235,12 @@ public class AppSyncExecutionController {
         try (ResolverCallbackSessions.Session session =
                      callbackSessions.open(apiId, authContext.identity(), authContext.authType(),
                              authContext.accountId(), authContext.region())) {
-            ResolveSpec resolve = new ResolveSpec(reachableEndpoint.baseUrl() + "/_floci/appsync/resolve",
+            // With Floci in a container the sidecar is on AppSync's backend network, where Floci has an address of
+            // its own; natively it reaches Floci as every container does.
+            String callbackBase = sidecarClient.callbackHost()
+                    .map(host -> "http://" + host + ":" + reachableEndpoint.port())
+                    .orElseGet(reachableEndpoint::baseUrl);
+            ResolveSpec resolve = new ResolveSpec(callbackBase + "/_floci/appsync/resolve",
                     session.token(), callbacks.fields(), callbacks.maxBatch());
             Map<String, Object> result = sidecarClient.execute(preparedSdl, scalars, parsed.query(),
                     parsed.variables(), parsed.operationName(), denyFields, resolve);
