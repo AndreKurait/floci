@@ -3,6 +3,7 @@ package io.floci.aws.services.ssm;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ExecCreateCmd;
+import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.core.common.docker.StreamingDocker;
@@ -93,9 +94,11 @@ public class SsmDirectCommandExecutor {
     }
 
     /**
-     * Whether {@code instanceId} is a Floci EC2 instance whose Docker container is running.
+     * Whether {@code instanceId} is a Floci EC2 instance whose Docker container is running and is the instance itself.
      * Only such instances get direct command execution and an IMDS registration; any other
-     * managed instance is served through the SSM agent polling flow.
+     * managed instance is served through the SSM agent polling flow. A guest VM's container is its emulator, not its
+     * operating system, so a guest VM is served by the agent in the guest, as an EC2 instance is, and never answered
+     * from its container.
      */
     public boolean isContainerBacked(String instanceId) {
         return isContainerBacked(null, instanceId);
@@ -108,9 +111,10 @@ public class SsmDirectCommandExecutor {
         if (instance == null || instance.getDockerContainerId() == null || instance.getDockerContainerId().isBlank()) {
             return false;
         }
-        return accountId != null
+        boolean running = accountId != null
                 ? ec2Service.isInstanceContainerRunning(accountId, instanceId)
                 : ec2Service.isInstanceContainerRunning(instanceId);
+        return running && !ec2Service.isGuestVmInstance(instance);
     }
 
     private ExecutionResult executeInContainer(String containerId, String script, String workingDirectory, int timeoutSeconds)
@@ -158,28 +162,32 @@ public class SsmDirectCommandExecutor {
             }
         });
 
-        boolean completed = latch.await(hostTimeoutSeconds(timeoutSeconds), TimeUnit.SECONDS);
-        if (!completed) {
-            closeQuietly(callback);
-            return ExecutionResult.timedOut(
-                    stdout.content(),
-                    "Timed out after " + timeoutSeconds + "s",
-                    start);
-        }
+        try {
+            boolean completed = latch.await(hostTimeoutSeconds(timeoutSeconds), TimeUnit.SECONDS);
+            InspectExecResponse execution = dockerClient.inspectExecCmd(execId).exec();
+            Long exitCode = execution.getExitCodeLong();
+            if (!completed && (!Boolean.FALSE.equals(execution.isRunning()) || exitCode == null)) {
+                return ExecutionResult.timedOut(
+                        stdout.content(),
+                        "Timed out after " + timeoutSeconds + "s",
+                        start);
+            }
 
-        Long exitCode = dockerClient.inspectExecCmd(execId).exec().getExitCodeLong();
-        int responseCode = exitCode != null ? exitCode.intValue() : 1;
-        String standardOutput = stdout.content();
-        String standardError = timeout.standardError();
-        if (timeout.timedOut()) {
+            int responseCode = exitCode != null ? exitCode.intValue() : 1;
+            String standardOutput = stdout.content();
+            String standardError = timeout.standardError();
+            if (timeout.timedOut()) {
+                logFailureDiagnostics(containerId);
+                return ExecutionResult.timedOut(standardOutput, standardError, start);
+            }
+            if (responseCode == 0) {
+                return ExecutionResult.success(standardOutput, standardError, responseCode, start);
+            }
             logFailureDiagnostics(containerId);
-            return ExecutionResult.timedOut(standardOutput, standardError, start);
+            return ExecutionResult.failed(standardOutput, standardError, responseCode, start);
+        } finally {
+            closeQuietly(callback);
         }
-        if (responseCode == 0) {
-            return ExecutionResult.success(standardOutput, standardError, responseCode, start);
-        }
-        logFailureDiagnostics(containerId);
-        return ExecutionResult.failed(standardOutput, standardError, responseCode, start);
     }
 
     static String timeoutWrappedScript(String script, int timeoutSeconds) {
@@ -274,6 +282,7 @@ public class SsmDirectCommandExecutor {
             closeable.close();
         }
         catch (IOException ignored) {
+            // An already-ended attach stream does not change the captured command result.
         }
     }
 
