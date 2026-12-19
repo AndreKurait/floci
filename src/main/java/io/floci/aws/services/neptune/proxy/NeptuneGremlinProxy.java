@@ -1,13 +1,17 @@
 package io.floci.aws.services.neptune.proxy;
 
 import io.floci.aws.core.common.ListenBacklog;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 
 /**
@@ -20,7 +24,7 @@ import java.util.concurrent.CountDownLatch;
  * <p>Uses Java virtual threads for non-blocking I/O.
  */
 public class NeptuneGremlinProxy {
-    private static final long RELAY_JOIN_TIMEOUT_MILLIS = 1_000;
+    static final long RELAY_JOIN_TIMEOUT_MILLIS = 1_000;
 
     private static final Logger LOG = Logger.getLogger(NeptuneGremlinProxy.class);
 
@@ -29,7 +33,10 @@ public class NeptuneGremlinProxy {
     private final int backendPort;
 
     private volatile boolean running;
-    private ServerSocket serverSocket;
+    /** One listening socket per address, each with its own accept loop. */
+    private List<ServerSocket> serverSockets = List.of();
+    /** Which accepted connections go on; every one unless a start says otherwise. */
+    private volatile ConnectionAdmission admission = ConnectionAdmission.ALL;
 
     public NeptuneGremlinProxy(String clusterId, String backendHost, int backendPort) {
         this.clusterId = clusterId;
@@ -37,10 +44,47 @@ public class NeptuneGremlinProxy {
         this.backendPort = backendPort;
     }
 
+    /** Starts on loopback, for a proxy started outside its manager, as in tests. */
     public void start(int proxyPort) throws IOException {
-        serverSocket = listenSocket(proxyPort, ListenBacklog.ACCEPT);
+        start(proxyPort, List.of(InetAddress.getLoopbackAddress()));
+    }
+
+    /**
+     * {@link #start(int, List)}, admitting only the connections {@code admission} admits: on the Docker bridge side,
+     * those from a Docker network or this host.
+     */
+    public void start(int proxyPort, List<InetAddress> bindAddresses, ConnectionAdmission admission)
+            throws IOException {
+        this.admission = admission;
+        start(proxyPort, bindAddresses);
+    }
+
+    /**
+     * Starts on each of the given local addresses, one socket and accept loop apiece; a null element is
+     * loopback. A bind that fails closes the sockets already bound.
+     */
+    public void start(int proxyPort, List<InetAddress> bindAddresses) throws IOException {
+        List<ServerSocket> bound = new ArrayList<>();
+        try {
+            for (InetAddress bindAddress : bindAddresses) {
+                bound.add(listenSocket(proxyPort, ListenBacklog.ACCEPT,
+                        bindAddress == null ? InetAddress.getLoopbackAddress() : bindAddress));
+            }
+        } catch (IOException | RuntimeException e) {
+            for (ServerSocket socket : bound) {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                    // discarded after a failed start; nothing else holds it
+                }
+            }
+            throw e;
+        }
+        serverSockets = List.copyOf(bound);
         running = true;
-        Thread.ofVirtual().name("neptune-proxy-accept-" + clusterId).start(this::acceptLoop);
+        for (ServerSocket socket : serverSockets) {
+            Thread.ofVirtual().name("neptune-proxy-accept-" + clusterId).start(() -> acceptLoop(socket));
+        }
         LOG.infov("Neptune Gremlin proxy started for cluster {0} on port {1} → {2}:{3}",
                 clusterId, String.valueOf(proxyPort), backendHost, String.valueOf(backendPort));
     }
@@ -49,26 +93,41 @@ public class NeptuneGremlinProxy {
      * Opens the listening socket. A seam so a test can pin the accept backlog: a bound
      * {@code ServerSocket} does not report the backlog it was created with.
      */
-    ServerSocket listenSocket(int proxyPort, int backlog) throws IOException {
-        return new ServerSocket(proxyPort, backlog);
+    ServerSocket listenSocket(int proxyPort, int backlog, InetAddress bindAddress) throws IOException {
+        return ListenBacklog.acceptSocket(proxyPort, backlog, bindAddress);
+    }
+
+    /**
+     * Waits for a relay direction to end, for at most {@code timeoutMillis}. A seam so a test can
+     * hold the wait on a controlled timeline instead of sitting it out.
+     */
+    void joinRelay(Thread relay, long timeoutMillis) throws InterruptedException {
+        relay.join(timeoutMillis);
     }
 
     public void stop() {
         running = false;
-        try {
-            if (serverSocket != null) {
+        for (ServerSocket serverSocket : serverSockets) {
+            try {
                 serverSocket.close();
+            } catch (IOException e) {
+                LOG.warnv("Error closing proxy server socket for cluster {0}: {1}", clusterId, e.getMessage());
             }
-        } catch (IOException e) {
-            LOG.warnv("Error closing proxy server socket for cluster {0}: {1}", clusterId, e.getMessage());
         }
     }
 
-    private void acceptLoop() {
+    private void acceptLoop(ServerSocket serverSocket) {
         while (running) {
             try {
                 Socket client = serverSocket.accept();
-                Thread.ofVirtual().name("neptune-proxy-conn-" + clusterId).start(() -> relay(client));
+                Thread.ofVirtual().name("neptune-proxy-conn-" + clusterId).start(() -> {
+                    // On this connection's thread: a read of Docker's networks must not hold up accept.
+                    if (admission.admits(client.getLocalAddress(), client.getInetAddress())) {
+                        relay(client);
+                    } else {
+                        closeQuietly(client);
+                    }
+                });
             } catch (IOException e) {
                 if (running) {
                     LOG.warnv("Accept error for cluster {0}: {1}", clusterId, e.getMessage());
@@ -114,8 +173,8 @@ public class NeptuneGremlinProxy {
                 });
         try {
             firstRelayDone.await();
-            t1.join(RELAY_JOIN_TIMEOUT_MILLIS);
-            t2.join(RELAY_JOIN_TIMEOUT_MILLIS);
+            joinRelay(t1, RELAY_JOIN_TIMEOUT_MILLIS);
+            joinRelay(t2, RELAY_JOIN_TIMEOUT_MILLIS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {

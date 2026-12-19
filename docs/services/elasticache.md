@@ -262,7 +262,7 @@ hostname as their preferred endpoint (`cluster-announce-hostname` with
 `cluster-preferred-endpoint-type hostname`, plus `cluster-announce-client-ipv4`/
 `cluster-announce-port`), so `CLUSTER SLOTS`, `CLUSTER SHARDS` and `MOVED`/`ASK` redirects hand
 clients the same name the `ConfigurationEndpoint` reports, while the cluster bus keeps using the
-container network. Any cluster-aware Redis/Valkey client works against the reported
+backend network. Any cluster-aware Redis/Valkey client works against the reported
 `ConfigurationEndpoint`.
 
 Because clients must resolve the announced name to follow redirects, a `FLOCI_HOSTNAME` that only
@@ -575,6 +575,15 @@ do not restore a snapshot taken from one engine into another.
 | `FLOCI_SERVICES_ELASTICACHE_SHELL_LESS_BACKEND` | `false` | Start and snapshot the backend for an image with no shell or CLI: [see above](#images-with-no-shell-or-cli) |
 | `FLOCI_SERVICES_ELASTICACHE_SHELL_LESS_BACKEND_DBFILENAME` | `dump.rdb` | Snapshot file name the server loads at startup; a restore places the snapshot under it on either path |
 | `FLOCI_SERVICES_ELASTICACHE_OTEL_METRICS_ENABLED` | `false` | Emit Valkey replication groups' OpenTelemetry metrics to CloudWatch: [see above](#opentelemetry-metrics) |
+
+### Docker networks
+
+A Valkey or Redis backend runs with protected mode off and answers every connection that reaches it, since
+clients reach it only through Floci's auth proxy. It joins `floci-aws-backend-elasticache`, a network only these
+backends and Floci are on, never the network Lambda functions, ECS tasks or EC2 instances share; see
+[Backend networks](../configuration/docker.md#backend-networks). Clients connect to the proxy's endpoint, which
+`DescribeReplicationGroups` reports. A Memcached cluster, which clients reach directly, stays on Floci's network.
+`FLOCI_SERVICES_ELASTICACHE_DOCKER_NETWORK` places both on a network of your choice instead.
 
 ### Docker Compose
 

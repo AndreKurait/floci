@@ -3,10 +3,12 @@ package io.floci.aws.services.dsql.dataplane;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.auth.IamAuthTokenAuthorizer;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.services.dsql.DsqlPrincipals;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import io.floci.aws.services.iam.AccessDeniedMessages;
@@ -21,6 +23,7 @@ import org.jboss.logging.Logger;
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -36,6 +39,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -65,6 +69,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class DsqlEndpoint {
 
     private static final Logger LOG = Logger.getLogger(DsqlEndpoint.class);
+    private static final HostListenerAddresses.Listener LISTENER = HostListenerAddresses.Listener.of("DSQL endpoint");
     private static final DateTimeFormatter AMZ_DATE =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
     static final Duration EXPIRY_GRACE = Duration.ofSeconds(5);
@@ -81,7 +86,9 @@ public class DsqlEndpoint {
     private final Map<String, Route> routes = new ConcurrentHashMap<>();
     private final Map<Long, DsqlDatabases.Backend> cancelKeys = new ConcurrentHashMap<>();
     private final Map<String, Set<Socket>> connections = new ConcurrentHashMap<>();
-    private volatile ServerSocket server;
+    /** The listening sockets, one per address, all on one port; empty until the first cluster. */
+    private volatile List<ServerSocket> servers = List.of();
+    private final HostListenerAddresses listenerAddresses;
     private final Clock clock;
     // The sessions' age checks, timed by the clock on one thread for the whole endpoint. Each runs on a
     // thread of its own: ending a session waits for its client to take what it is sent, and for its
@@ -114,9 +121,18 @@ public class DsqlEndpoint {
         }
     }
 
-    @Inject
+    /** An endpoint outside CDI, as in tests, listening on loopback. */
     public DsqlEndpoint(DsqlTlsCertificates certificates, IamService iamService, IamAuthTokenAuthorizer authorizer,
                         DsqlPrincipals principals, EmulatorConfig config, Clock clock) {
+        this(certificates, iamService, authorizer, principals, config, clock,
+                HostListenerAddresses.fixed(HostListenerAddresses.LOOPBACK));
+    }
+
+    @Inject
+    public DsqlEndpoint(DsqlTlsCertificates certificates, IamService iamService, IamAuthTokenAuthorizer authorizer,
+                        DsqlPrincipals principals, EmulatorConfig config, Clock clock,
+                        HostListenerAddresses listenerAddresses) {
+        this.listenerAddresses = listenerAddresses;
         this.clock = clock;
         this.certificates = certificates;
         this.iamService = iamService;
@@ -145,8 +161,8 @@ public class DsqlEndpoint {
 
     /** The port the endpoint listens on, once it does: the configured one, or the one picked for 0. */
     public int port() {
-        ServerSocket listening = server;
-        return listening == null ? configuredPort : listening.getLocalPort();
+        List<ServerSocket> listening = servers;
+        return listening.isEmpty() ? configuredPort : listening.getFirst().getLocalPort();
     }
 
     @PreDestroy
@@ -154,26 +170,41 @@ public class DsqlEndpoint {
         ageChecks.shutdownNow();
         ageCheckRuns.shutdownNow();
         pendingChecks.clear();
-        ServerSocket listening = server;
-        server = null;
-        if (listening != null) {
-            closeQuietly(listening);
-        }
+        List<ServerSocket> listening = servers;
+        servers = List.of();
+        listening.forEach(DsqlEndpoint::closeQuietly);
         connections.values().forEach(open -> open.forEach(DsqlEndpoint::closeQuietly));
         connections.clear();
         routes.clear();
     }
 
+    /**
+     * Opens one socket on each address {@link HostListenerAddresses} gives, all on the configured port, or on the one
+     * the first picks for 0. A bind that fails closes the sockets already bound.
+     */
     private synchronized void listen() throws IOException {
-        if (server != null) {
+        if (!servers.isEmpty()) {
             return;
         }
-        ServerSocket listening = new ServerSocket();
-        listening.setReuseAddress(true);
-        listening.bind(new InetSocketAddress(configuredPort));
-        server = listening;
-        Thread.ofVirtual().name("dsql-endpoint-accept").start(() -> accept(listening));
-        LOG.infov("DSQL endpoint listening on port {0}", String.valueOf(listening.getLocalPort()));
+        List<ServerSocket> bound = new ArrayList<>();
+        try {
+            int port = configuredPort;
+            for (InetAddress address : listenerAddresses.resolveInet(Optional.empty(), LISTENER)) {
+                ServerSocket listening = new ServerSocket();
+                bound.add(listening);
+                listening.setReuseAddress(true);
+                listening.bind(new InetSocketAddress(address, port));
+                port = listening.getLocalPort();
+            }
+        } catch (IOException | RuntimeException e) {
+            bound.forEach(DsqlEndpoint::closeQuietly);
+            throw e;
+        }
+        servers = List.copyOf(bound);
+        for (ServerSocket listening : servers) {
+            Thread.ofVirtual().name("dsql-endpoint-accept").start(() -> accept(listening));
+        }
+        LOG.infov("DSQL endpoint listening on port {0}", String.valueOf(port()));
     }
 
     private void accept(ServerSocket listening) {
@@ -182,6 +213,10 @@ public class DsqlEndpoint {
                 Socket client = listening.accept();
                 Thread.ofVirtual().name("dsql-endpoint-connection").start(() -> {
                     try {
+                        // On this connection's thread: a read of Docker's networks must not hold up accept.
+                        if (!listenerAddresses.admits(client.getLocalAddress(), client.getInetAddress())) {
+                            return;
+                        }
                         new DsqlSession(client, this).serve();
                     } catch (IOException | RuntimeException e) {
                         LOG.debugv("DSQL connection ended: {0}", e.getMessage());
@@ -348,7 +383,7 @@ public class DsqlEndpoint {
                 ? Admission.refused(refusalHint(refusal.get(), accessKeyId, granted, route))
                 : new Admission(true, null, null, route,
                         iamService.resolvePrincipalArn(accessKeyId).orElseGet(() -> AwsArnUtils.Arn.global(
-                                AwsRegions.partitionFor(route.region()), "iam", route.accountId(), "root").toString())));
+                                AwsRegions.partitionFor(route.region()), "iam", route.accountId(), IamResourceType.ROOT.prefix()).toString())));
         if (!identified.allowed()) {
             return identified;
         }
