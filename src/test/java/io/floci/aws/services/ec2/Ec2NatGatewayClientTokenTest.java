@@ -25,7 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 class Ec2NatGatewayClientTokenTest {
 
     private static final String MISMATCH_CODE = "IdempotentParameterMismatch";
-    private static final String MISMATCH = "Parameters differ from the previous request with this ClientToken.";
+    private static final String MISMATCH = "Arguments on this idempotent request are inconsistent "
+            + "with arguments used in previous request(s).";
     private static final String TOKEN = "a3c0f6d2-58b4-4e0f-9b0e-2c4d7e1f9a63";
 
     private final Ec2QueryHandler handler = queryHandler(mockModeService());
@@ -88,17 +89,26 @@ class Ec2NatGatewayClientTokenTest {
     }
 
     @Test
-    void theSameTokenWithAnotherSubnetConnectivityOrTagsIsAMismatch() {
-        String first = natGatewayId(ok(handler, "CreateNatGateway", privateGateway(TOKEN, subnetId, "web")));
-        String otherSubnet = subnetIds(handler).get(1);
+    void theSameTokenWithDifferentParametersInTheSameZoneIsAMismatch() {
+        String zone = XmlParser.extractFirst(ok(handler, "DescribeSubnets", "SubnetId.1", subnetId),
+                "availabilityZone", null);
+        String vpc = XmlParser.extractFirst(ok(handler, "CreateVpc", "CidrBlock", "10.219.0.0/16"),
+                "vpcId", null);
+        String scopedSubnet = XmlParser.extractFirst(ok(handler, "CreateSubnet", "VpcId", vpc,
+                "CidrBlock", "10.219.1.0/24", "AvailabilityZone", zone), "subnetId", null);
+        String otherSubnetBody = ok(handler, "CreateSubnet", "VpcId", vpc,
+                "CidrBlock", "10.219.2.0/24", "AvailabilityZone", zone);
+        String otherSubnet = XmlParser.extractFirst(otherSubnetBody, "subnetId", null);
+        assertEquals(zone, XmlParser.extractFirst(otherSubnetBody, "availabilityZone", null));
+        String first = natGatewayId(ok(handler, "CreateNatGateway", privateGateway(TOKEN, scopedSubnet, "web")));
 
         assertError(send(handler, "CreateNatGateway", privateGateway(TOKEN, otherSubnet, "web")),
                 MISMATCH_CODE, MISMATCH);
-        assertError(send(handler, "CreateNatGateway", privateGateway(TOKEN, subnetId, "api")),
+        assertError(send(handler, "CreateNatGateway", privateGateway(TOKEN, scopedSubnet, "api")),
                 MISMATCH_CODE, MISMATCH);
-        assertError(send(handler, "CreateNatGateway", "SubnetId", subnetId, "ConnectivityType", "private",
+        assertError(send(handler, "CreateNatGateway", "SubnetId", scopedSubnet, "ConnectivityType", "private",
                 "ClientToken", TOKEN), MISMATCH_CODE, MISMATCH);
-        assertError(send(handler, "CreateNatGateway", "SubnetId", subnetId, "ConnectivityType", "private",
+        assertError(send(handler, "CreateNatGateway", "SubnetId", scopedSubnet, "ConnectivityType", "private",
                 "SecondaryPrivateIpAddressCount", "2", "ClientToken", TOKEN,
                 "TagSpecification.1.ResourceType", "natgateway",
                 "TagSpecification.1.Tag.1.Key", "Name", "TagSpecification.1.Tag.1.Value", "web"),
