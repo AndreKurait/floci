@@ -3,6 +3,7 @@ package io.floci.aws.services.ecr.registry;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
@@ -10,7 +11,6 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.HostBlindPortAllocator;
 import io.floci.aws.core.common.docker.PortAllocator;
-import io.floci.aws.core.common.docker.SidecarHealthHelper;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.core.docker.ContainerDetector;
 import io.quarkus.test.junit.QuarkusTest;
@@ -18,6 +18,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -34,6 +36,10 @@ class EcrRegistryPortConflictDockerIntegrationTest {
 
     @Inject
     DockerClient dockerClient;
+
+    /** The real one: the registry runs on ECR's backend network, as in production. */
+    @Inject
+    BackendNetworks backendNetworks;
 
     @Inject
     ContainerBuilder containerBuilder;
@@ -76,9 +82,8 @@ class EcrRegistryPortConflictDockerIntegrationTest {
 
             assertEquals(port, a.effectivePort());
             assertEquals(port + 1, b.effectivePort());
-            assertTrue(SidecarHealthHelper.probeHealth(a.httpClient().baseUrl(), "/v2/")
-                    && SidecarHealthHelper.probeHealth(b.httpClient().baseUrl(), "/v2/"),
-                    "both registries must answer on their own port");
+            // Each answers its own manager's credential, and only that, on its own port.
+            assertTrue(a.httpClient().ping() && b.httpClient().ping(), "both registries must answer on their own port");
             assertEquals(port, allocatorB.allocate(port, port + 1), "the refused port must be released");
 
             RuntimeException ex = assertThrows(RuntimeException.class, c::ensureStarted);
@@ -94,11 +99,16 @@ class EcrRegistryPortConflictDockerIntegrationTest {
             b.shutdown();
             c.shutdown();
         }
+        for (EmulatorConfig config : List.of(configA, configB, configC)) {
+            assertTrue(lifecycleManager.findByName(ContainerStorageHelper.dockerName(config, "ecr-registry")).isEmpty(),
+                    "the test leaves no registry behind");
+        }
     }
 
     private EcrRegistryManager manager(EmulatorConfig config, PortAllocator allocator) {
         return new EcrRegistryManager(containerBuilder, lifecycleManager, logStreamer, containerDetector,
-                networkResolver, allocator, config, regionResolver);
+                networkResolver, allocator, config, regionResolver,
+                backendNetworks);
     }
 
     private static EmulatorConfig config(int basePort) {
