@@ -23,7 +23,7 @@ public class PlatformApplication {
     private String platform;
 
     @JsonProperty("Attributes")
-    private Map<String, String> attributes = new HashMap<>();
+    private volatile Map<String, String> attributes = new HashMap<>();
 
     @JsonProperty("CreatedAt")
     private Instant createdAt;
