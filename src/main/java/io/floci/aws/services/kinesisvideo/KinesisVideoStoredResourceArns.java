@@ -18,7 +18,7 @@ import java.util.Optional;
 public class KinesisVideoStoredResourceArns implements StoredResourceArns {
 
     private static final String NAMESPACE = "kinesisvideo";
-    private static final String STREAM = "stream";
+    private static final String STREAM = KinesisVideoResourceType.STREAM.stem();
 
     private final KinesisVideoService kinesisVideo;
     private final RegionResolver regionResolver;

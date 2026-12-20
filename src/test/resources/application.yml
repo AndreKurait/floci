@@ -13,11 +13,25 @@ quarkus:
 floci:
   base-url: "http://localhost:4566"
   network:
+    vpc-routing:
+      enabled: false
+      public-aws-api: false
+      public-aws-api-upstream-http-port: 80
+      public-aws-api-upstream-https-port: 443
+      public-aws-api-native-https: false
     security-group-enforcement:
       enabled: true
       helper-image: floci/network-helper:local
+      policy-write-concurrency: 4
   default-region: us-east-1
   default-account-id: "000000000000"
+  dns:
+    # Host DNS remains opt-in; listener tests use their own addresses and ephemeral ports.
+    # listen-address: 127.0.0.1                    # FLOCI_DNS_LISTEN_ADDRESS
+    # authoritative-suffixes:                     # FLOCI_DNS_AUTHORITATIVE_SUFFIXES
+    container-fallback-enabled: true
+    # Test runners must not change container DNS by opening the bridge listener.
+    bridge-listener-enabled: false
   partitions:
     strict: false
     allow-unknown-regions: false
@@ -38,6 +52,7 @@ floci:
       sns:
         flush-interval-ms: 60000
       lambda:
+        # Includes per-version runtime-management settings.
         flush-interval-ms: 60000
       cloudwatchlogs:
         # Includes saved Logs Insights query definitions.
@@ -47,6 +62,8 @@ floci:
       paymentcryptography:
         flush-interval-ms: 60000
       secretsmanager:
+        flush-interval-ms: 60000
+      acm-pca:
         flush-interval-ms: 60000
       acm:
         flush-interval-ms: 60000
@@ -121,19 +138,22 @@ floci:
     shutdown-grace-period-seconds: 2
 
   tls:
+    # extra-ca-certs: ""               # FLOCI_TLS_EXTRA_CA_CERTS (optional public PEM trust anchors)
     enabled: false
     self-signed: true
+    aws-https-fallback-port: 0
+    # aws-https-fallback-host: 127.0.0.1
+    aws-https-fallback-proxy-protocol: false
+    aws-https-fallback-hosts:
 
   protocols:
     strict-claiming: false
     reject-unknown-service-scope: true
 
-  dns:
-    # Tests run natively; with the bridge listener on, a runner allowed to bind port 53 would change
-    # how every container a test launches resolves names.
-    bridge-listener-enabled: false
-
   docker:
+    log-poll-interval-millis: 1000
+    log-driver-mode: false
+    log-driver-port: 12201
     log-max-size: "10m"
     log-max-file: "3"
     resource-namespace: ""
@@ -142,7 +162,9 @@ floci:
   services:
     ssm:
       enabled: true
+      direct-command-execution-enabled: false
       max-parameter-history: 5
+      resource-data-sync-interval-ms: 100
     sqs:
       enabled: true
       default-visibility-timeout: 30
@@ -174,9 +196,13 @@ floci:
       enabled: true
     lambda:
       enabled: true
+      runtime-api-bind-host: 0.0.0.0
       reconcile-containers-on-startup: true
       container-drain-timeout-seconds: 15
       docker-flags: ""
+      # additional-docker-networks: []
+      container-readiness-command: ""
+      container-readiness-timeout-seconds: 60
       scale-cpu-with-memory: false
       honour-architectures: false
       zip-max-entries: 100000
@@ -199,8 +225,12 @@ floci:
     iam:
       enabled: true
       enforcement-enabled: false
+      issued-session-verification-enabled: false
+      lambda-identity-verification-enabled: false
       seed-deployer-principal: false
       seed-deployer-access-key-id: floci
+      # bootstrap-principals-file: /run/secrets/floci-bootstrap.json  # explicit owner-only local IAM administrators
+      # service-principal-memberships-path: unset; tests explicitly select their local fixture.
     msk:
       enabled: true
       mock: true
@@ -217,6 +247,8 @@ floci:
       enabled: true
       mock: true
     elasticache:
+      # container-memory-mb: 512  # Optional positive memory limit per new Valkey/Memcached backend container.
+      # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       enabled: true
       proxy-base-port: 6379
       proxy-max-port: 6399
@@ -225,6 +257,8 @@ floci:
       shell-less-backend: false
       shell-less-backend-dbfilename: dump.rdb
     memorydb:
+      # container-memory-mb: 512  # Optional positive memory limit per new MemoryDB backend container.
+      # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       enabled: true
       mock: false
       proxy-base-port: 6400
@@ -241,9 +275,12 @@ floci:
       scheduled-action-sweep-interval-seconds: 60
       default-port: 5439
       image-version: postgres:15-alpine
+      # container-memory-mb: 512  # Optional positive memory limit per new PostgreSQL backend.
+      # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       poll-interval-ms: 1000
       proxy-base-port: 7100
       proxy-max-port: 7199
+      # proxy-bind-address: 127.0.0.1  # One local TCP listener address; unset follows the API (here 0.0.0.0, with consent).
       default-credential-duration-seconds: 900
       proxy-handshake-timeout-millis: 10000
       proxy-backend-connect-timeout-millis: 5000
@@ -251,11 +288,14 @@ floci:
       spectrum-max-rows: 1000000
       spectrum-lake-formation-enforcement: false
     rds:
+      # container-memory-mb: 512  # Optional positive memory limit per new RDS database container.
+      # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       enabled: true
       mock: false
       postgres-telemetry-interval-seconds: 1
       proxy-base-port: 7001
       proxy-max-port: 7099
+      # proxy-bind-address: 127.0.0.1  # One local TCP address; unset follows the API (here 0.0.0.0, with consent).
       default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
       proxy-handshake-timeout-millis: 10000
       proxy-backend-connect-timeout-millis: 5000
@@ -267,6 +307,8 @@ floci:
       transaction-ttl-seconds: 180
       database-resuming-exception-enabled: false
     dsql:
+      # container-memory-mb: 512  # Optional positive memory limit per new DSQL database container.
+      # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       enabled: true
       mock: true
       port: 0
@@ -286,7 +328,10 @@ floci:
       scheduled-actions-enabled: false
       scheduled-action-sweep-interval-seconds: 60
     neptune:
+      # container-memory-mb: 512  # Optional positive memory limit per new Neptune backend container.
+      # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       enabled: true
+      mock: false
       proxy-base-port: 8182
       proxy-max-port: 8282
       default-image: "tinkerpop/gremlin-server:3.7.3"
@@ -308,6 +353,7 @@ floci:
       max-events-per-query: 10000
     cloudwatchmetrics:
       enabled: true
+      pack-weighted-values: false
     paymentcryptography:
       enabled: true
     secretsmanager:
@@ -336,12 +382,15 @@ floci:
       allow-plaintext-http: true
       mock-config-file: ${SFN_MOCK_CONFIG:src/test/resources/fixtures/sfn-mock-config.json}
       max-wait-seconds: 30
+      max-wait-millis: 0
     swf:
       enabled: true
       timeout-sweep-enabled: true
       timeout-sweep-interval-seconds: 1
+      timeout-sweep-interval-millis: 0
     cloudformation:
       enabled: true
+      wait-condition-handle-transport: s3
       # Pinned to the shipped default: the retention tests advance the test clock past this
       # window by name, so the value they assume is spelled out rather than inherited.
       deleted-stack-retention-seconds: 30
@@ -351,6 +400,8 @@ floci:
       # Pinned to the shipped default so a test sees what a user sees; the strict-mode test
       # overrides it with its own profile.
       allow-stub-unsupported-resource-types: true
+    acm-pca:
+      enabled: true
     acm:
       enabled: true
       validation-wait-seconds: 0
@@ -367,6 +418,9 @@ floci:
       proxy-base-port: 9400
       proxy-max-port: 9499
     ec2:
+      # service-principals-file: unset; PrivateLink uses IAM service-principal-memberships-path by default.
+      guest-ipv6: false
+      native-peer-dependencies: '${FLOCI_EC2_NATIVE_PEER_DEPENDENCIES:[]}'
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false
       # Run instance containers privileged (when security groups are not enforced) and allow systemd and kubelet
@@ -374,12 +428,26 @@ floci:
       allow-privileged-instances: false
       enforce-security-group-rule-quota: true
       # Optional complete catalog override for locally built guest images.
+      native-init-apparmor-profile: ${FLOCI_SERVICES_EC2_NATIVE_INIT_APPARMOR_PROFILE:}
       image-catalog-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH:}
       # Optional catalog merged over the one in effect, by image id.
       image-catalog-overlay-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_OVERLAY_PATH:}
       managed-prefix-list-catalog-path: ${FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH:}
+      # Guest options do not change helper container settings.
+      extra-env: ${FLOCI_SERVICES_EC2_EXTRA_ENV:}
+      ulimits: ${FLOCI_SERVICES_EC2_ULIMITS:}
+      privileged: true
+      cap-drop: ${FLOCI_SERVICES_EC2_CAP_DROP:}
+      # read-only-binds:
+      #   - source: /srv/guest-inputs/ca.pem
+      #     target: /etc/guest-ca.pem
+      cap-add: ${FLOCI_SERVICES_EC2_CAP_ADD:}
       enabled: true
       imds-port: 9169
+      metadata-helper-image: floci/network-helper:local
+      ssh-host-bind-address: 127.0.0.1
+      disable-ssh-host-publishing: false
+      guest-vm-kvm: false
       ssh-port-range-start: 2200
       ssh-port-range-end: 2299
       publish-security-group-ports: true
@@ -388,9 +456,10 @@ floci:
       max-published-ports-per-instance: 20
       socat-image: "alpine/socat:1.8.1.3"
       volume-block-devices: false
-      volume-helper-image: alpine:3.21
+      volume-helper-image: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
       mock: true
       mock-public-addresses: none
+      mock-public-address-pool:
       instance-resource-limits: true
       gpu:
         # Off by default: an existing deployment keeps launching CPU-only
@@ -407,11 +476,16 @@ floci:
         # devices:
         #   - nvidia.com/gpu=GPU-<uuid>
       aws-faithful-private-ip: false
+      hot-attach-network-interfaces: ${FLOCI_SERVICES_EC2_HOT_ATTACH_NETWORK_INTERFACES:false}
       # container-ips-routable: true  # see src/main/resources/application.yml
       # Off explicitly, not merely by implication of mock: true above. Tests must not create or
       # reconcile Docker networks on whatever daemon CI happens to have.
       vpc-networks:
         enabled: false
+        isolate-address-spaces: false
+        internal: false
+        hot-attach-enabled: false                  # FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ENABLED
+        hot-attach-across-address-spaces: false     # FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ACROSS_ADDRESS_SPACES
     ecs:
       enabled: true
       mock: true
@@ -422,12 +496,18 @@ floci:
       image-pull-behavior: prefer-cached
     appconfig:
       enabled: true
+      deployment-time-scale: 1.0
     appconfigdata:
       enabled: true
+    # Immutable lifecycle preview snapshots share the ECR repository metadata store.
+    # Their durability follows the configured storage mode, including asynchronous hybrid flushes.
     ecr:
       enabled: true
+      # registry-memory-mb: 512  # Optional positive memory limit for the registry container.
+      # registry-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       tls-uri: false
       lifecycle-sweep-enabled: false   # tests run the sweep themselves, so no repository's policy applies behind another test's back
+      native-uri: false
     ui:
       enabled: true
     bedrock:
@@ -444,6 +524,7 @@ floci:
       imds: false
       irsa-signing-key: true
       embedded-dns: true
+      agentless-control-plane: false
     mwaa:
       enabled: true
       mock: true
@@ -452,13 +533,15 @@ floci:
     elb:
       enabled: true
       mock: true
+      vpc-frontends: false
+      proxy-image: haproxy:3.2-alpine@sha256:5893840576071e6217cd52ebdcc14f454c6f7a631056fa6f4e0f40d3cac4215b
     elbv2:
-      max-health-check-interval-millis: 0
       enabled: true
       mock: true
       backend-keep-alive: true
       backend-keep-alive-timeout-seconds: 60
-
+      max-health-check-interval-millis: 0
+      dns-name-strategy: floci
       alb-zone-rule: aws
     codebuild:
       enabled: true
@@ -490,6 +573,9 @@ floci:
       worker-poll-interval-ms: 1
     autoscaling:
       enabled: true
+      cloudwatch-metrics-enabled: true
+      multiple-capacity-reservation-scopes: ""
+      max-capacity-reservation-ids: 1
     applicationautoscaling:
       enabled: true
       scheduled-action-interval-seconds: ${FLOCI_SERVICES_APPLICATIONAUTOSCALING_SCHEDULED_ACTION_INTERVAL_SECONDS:1}
@@ -612,6 +698,8 @@ floci:
       enabled: true
     inspector2:
       enabled: true
+    inspector-scan:
+      enabled: true
     securityhub:
       enabled: true
     detective:
@@ -651,6 +739,8 @@ floci:
     transcribe:
       enabled: true
     docdb:
+      # container-memory-mb: 512  # Optional positive memory limit per new DocumentDB backend container.
+      # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       enabled: true
       mock: false
       default-image: "mongo:7.0"
@@ -670,6 +760,10 @@ floci:
       enabled: true
     codeartifact:
       enabled: true
+      # npm-container-memory-mb: 512  # Optional positive memory limit per new Verdaccio container.
+      # npm-container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
+      # pypi-container-memory-mb: 512  # Optional positive memory limit per new pypiserver container.
+      # pypi-container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
     quicksight:
       enabled: true
       embed-base-url: ${floci.base-url}

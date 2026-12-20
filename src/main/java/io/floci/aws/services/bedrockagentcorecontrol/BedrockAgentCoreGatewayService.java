@@ -6,6 +6,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Gateway;
 import io.floci.aws.services.bedrockagentcorecontrol.model.GatewayTarget;
 import io.floci.core.storage.StorageBackend;
@@ -22,6 +23,11 @@ import java.util.Map;
 /** CRUD for AgentCore gateways and their targets. Metadata registry only. */
 @ApplicationScoped
 public class BedrockAgentCoreGatewayService {
+
+    // The service's own monitor is the one lock of a stored gateway's writes (tags, update, targets, delete). It is a
+    // leaf: no other lock is taken while it is held, only the store, so it cannot take part in a deadlock. A tag
+    // write holds it for its whole read, change and store, so a failed store's restore never overwrites another
+    // caller's committed change, and a gateway a delete has removed is not put back.
 
     private static final String ARN_SERVICE = "bedrock-agentcore";
     private static final String STATUS_READY = "READY";
@@ -67,7 +73,7 @@ public class BedrockAgentCoreGatewayService {
         gateway.setDescription(description);
         gateway.setGatewayUrl("https://" + id + ".gateway." + AwsEndpoints.host("bedrock-agentcore", region));
         gateway.setWorkloadIdentityArn(regionResolver.buildArn(ARN_SERVICE, region,
-                "workload-identity-directory/default/workload-identity/" + id));
+                BedrockAgentCoreResourceType.WORKLOAD_IDENTITY.resource(id)));
         gateway.setCreatedAt(now);
         gateway.setUpdatedAt(now);
         gateway.setAccountId(regionResolver.getAccountId());
@@ -85,23 +91,29 @@ public class BedrockAgentCoreGatewayService {
     }
 
     public void tagByArn(String region, String arn, Map<String, String> tags) {
-        Gateway gateway = findByArn(region, arn);
-        gateway.getTags().putAll(tags);
-        storage.put(key(region, gateway.getGatewayId()), gateway);
+        synchronized (this) {
+            Gateway gateway = findByArn(region, arn);
+            Map<String, String> previous = gateway.getTags();
+            gateway.setTags(TagCommits.with(previous, tags));
+            TagCommits.put(storage, key(region, gateway.getGatewayId()), gateway, previous, gateway::setTags);
+        }
     }
 
     public void untagByArn(String region, String arn, List<String> keys) {
-        Gateway gateway = findByArn(region, arn);
-        keys.forEach(gateway.getTags()::remove);
-        storage.put(key(region, gateway.getGatewayId()), gateway);
+        synchronized (this) {
+            Gateway gateway = findByArn(region, arn);
+            Map<String, String> previous = gateway.getTags();
+            gateway.setTags(TagCommits.without(previous, keys));
+            TagCommits.put(storage, key(region, gateway.getGatewayId()), gateway, previous, gateway::setTags);
+        }
     }
 
     private Gateway findByArn(String region, String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource == null || !resource.startsWith("gateway/")) {
+        if (resource == null || !resource.startsWith(BedrockAgentCoreResourceType.GATEWAY.prefix())) {
             throw new AwsException("ValidationException", "Unsupported resource ARN: " + arn, 400);
         }
-        return get(resource.substring("gateway/".length()), region);
+        return get(resource.substring(BedrockAgentCoreResourceType.GATEWAY.prefix().length()), region);
     }
 
     public Gateway get(String id, String region) {
@@ -110,7 +122,7 @@ public class BedrockAgentCoreGatewayService {
                         "Gateway not found: " + id, 404));
     }
 
-    public Gateway update(String id, String name, String authorizerType, String roleArn,
+    public synchronized Gateway update(String id, String name, String authorizerType, String roleArn,
                           String description, String region) {
         Gateway gateway = get(id, region);
         if (name != null) {
@@ -130,7 +142,7 @@ public class BedrockAgentCoreGatewayService {
         return gateway;
     }
 
-    public Gateway delete(String id, String region) {
+    public synchronized Gateway delete(String id, String region) {
         Gateway gateway = get(id, region);
         storage.delete(key(region, id));
         gateway.setStatus(STATUS_DELETING);
@@ -151,12 +163,12 @@ public class BedrockAgentCoreGatewayService {
     }
 
     public String gatewayArn(Gateway gateway, String region) {
-        return regionResolver.buildArn(ARN_SERVICE, region, "gateway/" + gateway.getGatewayId());
+        return regionResolver.buildArn(ARN_SERVICE, region, BedrockAgentCoreResourceType.GATEWAY.prefix() + gateway.getGatewayId());
     }
 
     // ── Targets ──
 
-    public GatewayTarget createTarget(String gatewayId, String name, JsonNode targetConfiguration,
+    public synchronized GatewayTarget createTarget(String gatewayId, String name, JsonNode targetConfiguration,
                                       String description, String region) {
         if (targetConfiguration == null || targetConfiguration.isNull()) {
             throw new AwsException("ValidationException", "targetConfiguration is required", 400);
@@ -180,7 +192,7 @@ public class BedrockAgentCoreGatewayService {
         return findTarget(get(gatewayId, region), targetId);
     }
 
-    public GatewayTarget updateTarget(String gatewayId, String targetId, JsonNode targetConfiguration,
+    public synchronized GatewayTarget updateTarget(String gatewayId, String targetId, JsonNode targetConfiguration,
                                       String description, String region) {
         Gateway gateway = get(gatewayId, region);
         GatewayTarget target = findTarget(gateway, targetId);
@@ -195,7 +207,7 @@ public class BedrockAgentCoreGatewayService {
         return target;
     }
 
-    public GatewayTarget deleteTarget(String gatewayId, String targetId, String region) {
+    public synchronized GatewayTarget deleteTarget(String gatewayId, String targetId, String region) {
         Gateway gateway = get(gatewayId, region);
         GatewayTarget target = findTarget(gateway, targetId);
         gateway.getTargets().removeIf(t -> targetId.equals(t.getTargetId()));
