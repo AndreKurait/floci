@@ -60,6 +60,7 @@ final class Ec2LaunchTemplateInputs {
         if (templateInterface) {
             LaunchTemplateData.NetworkInterface placed = new LaunchTemplateData.NetworkInterface();
             placed.setDeviceIndex(0);
+            placed.setDeleteOnTermination(primary.getDeleteOnTermination());
             placed.setSubnetId(existingInterface ? null : primary.getSubnetId());
             placed.setPrivateIpAddress(primary.getPrivateIpAddress());
             placed.setAssociatePublicIpAddress(primary.getAssociatePublicIpAddress());
@@ -199,8 +200,7 @@ final class Ec2LaunchTemplateInputs {
         // a request entry spelling a template device differently ("xvdf") then merges into it.
         Ec2Service.requireValidLaunchDevices(template.getBlockDeviceMappings());
         Ec2Service.requireValidLaunchDevices(own);
-        return LaunchTemplateData.BlockDeviceMapping.merge(template.getBlockDeviceMappings(),
-                Ec2Service.spelledAs(template.getBlockDeviceMappings(), own));
+        return Ec2BlockDevices.merge(template.getBlockDeviceMappings(), own);
     }
 
     /**
