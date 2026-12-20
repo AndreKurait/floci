@@ -516,19 +516,18 @@ state.
   changes that way under IAM enforcement (see [IAM enforcement](#iam-enforcement)), but not an npm
   unpublish of a whole package or a tarball, and with enforcement off a token is scoped only to the domain named in the request,
   so anyone who obtains one keeps the same domain-scoped access for its full lifetime.
-- **The Maven, npm, pypi, and nuget sidecar containers have no authentication of their own, and
-  anything else sharing their Docker network can reach them directly on their container port.**
-  Real CodeArtifact's token check happens once, at Floci's own proxy layer
-  (`CodeArtifactMavenController`/the npm data plane/`CodeArtifactPypiController`/
-  `CodeArtifactNuGetController`), before a request ever reaches Reposilite, Verdaccio, pypiserver,
-  or BaGetter; those containers' own auth is deliberately disabled since the proxy is meant to be the
-  only path in. Binding the published host port to loopback only keeps an outside host off that
-  port; it does not stop another container already on the same configured Docker network (for
-  example a Lambda, Batch, or ECS workload container) from reaching the sidecar on its
-  container-internal address, bypassing the proxy's token check entirely. Closing this for real
-  would mean isolating each sidecar on its own Docker network reachable only from Floci's own
-  process, a change that would need to apply uniformly across all five sidecar-backed formats, not
-  a one-off fix to any single proxy. Kellnr (cargo's own sidecar) is the one partial exception:
+- **The Maven, npm, pypi, and nuget sidecar containers have no authentication of their own, so
+  they run on a Docker network only Floci reaches.** Real CodeArtifact's token check happens once,
+  at Floci's own proxy layer (`CodeArtifactMavenController`/the npm data plane/
+  `CodeArtifactPypiController`/`CodeArtifactNuGetController`), before a request ever reaches
+  Reposilite, Verdaccio, pypiserver, or BaGetter; those containers' own auth is deliberately
+  disabled since the proxy is meant to be the only path in. All five sidecars join
+  `floci-aws-backend-codeartifact`, which only they and Floci are on (see
+  [Backend networks](../configuration/docker.md#backend-networks)): a Lambda, Batch, or ECS workload
+  container cannot reach them there, and Floci running natively publishes each one on the host's
+  loopback address alone. `FLOCI_SERVICES_CODEARTIFACT_DOCKER_NETWORK` places them on another
+  network instead, and a workload on that network can reach them past the proxy's token check, so
+  name one no workload is on. Kellnr (cargo's own sidecar) is the one partial exception:
   confirmed live, it always demands a valid token for its own publish endpoint regardless of its
   `KELLNR_REGISTRY__AUTH_REQUIRED` setting, so reaching it directly on the Docker network still
   doesn't permit a publish without also obtaining the internal token Floci mints and caches for it;
@@ -735,10 +734,19 @@ See the [CodeArtifact API Reference](https://docs.aws.amazon.com/codeartifact/la
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_CODEARTIFACT_ENABLED` | `true` | Enable or disable CodeArtifact |
+| `FLOCI_SERVICES_CODEARTIFACT_DOCKER_NETWORK` | `floci-aws-backend-codeartifact`, made for them | Docker network for the Reposilite, Verdaccio, pypiserver, BaGetter and Kellnr containers; see [Backend networks](../configuration/docker.md#backend-networks) |
 | `FLOCI_SERVICES_CODEARTIFACT_MAVEN_IMAGE` | `dzikoysk/reposilite:3.6.3` | Reposilite image used to serve the `maven` format |
 | `FLOCI_SERVICES_CODEARTIFACT_MAVEN_URL` | unset | When set, use this URL and skip Reposilite container management |
 | `FLOCI_SERVICES_CODEARTIFACT_MAVEN_TOKEN` | unset | `name:secret` access token for a pre-configured `MAVEN_URL` |
+| `FLOCI_SERVICES_CODEARTIFACT_MAVEN_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for the managed Reposilite container; unset preserves the Docker daemon default |
+| `FLOCI_SERVICES_CODEARTIFACT_MAVEN_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for the managed Reposilite container; 1024 is one CPU; unset preserves the Docker daemon default |
 | `FLOCI_SERVICES_CODEARTIFACT_NPM_IMAGE` | `verdaccio/verdaccio:6.10.4` | Verdaccio image used to serve the `npm` format |
+| `FLOCI_SERVICES_CODEARTIFACT_NPM_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for each newly created Verdaccio container; unset preserves the Docker daemon default |
+| `FLOCI_SERVICES_CODEARTIFACT_NPM_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for each newly created Verdaccio container; 1024 is one CPU; unset preserves the Docker daemon default. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
 | `FLOCI_SERVICES_CODEARTIFACT_PYPI_IMAGE` | `pypiserver/pypiserver:v2.4.2` | pypiserver image used to serve the `pypi` format |
+| `FLOCI_SERVICES_CODEARTIFACT_PYPI_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for each newly created pypiserver container; unset preserves the Docker daemon default |
+| `FLOCI_SERVICES_CODEARTIFACT_PYPI_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for each newly created pypiserver container; 1024 is one CPU; unset preserves the Docker daemon default. These limits apply to the `npm`, `pypi` and `nuget` containers; the managed Reposilite (`maven`) container has its own pair. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
 | `FLOCI_SERVICES_CODEARTIFACT_NUGET_IMAGE` | `bagetter/bagetter:1.6.5` | BaGetter image used to serve the `nuget` format |
+| `FLOCI_SERVICES_CODEARTIFACT_NUGET_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for each newly created BaGetter container; unset preserves the Docker daemon default |
+| `FLOCI_SERVICES_CODEARTIFACT_NUGET_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for each newly created BaGetter container; 1024 is one CPU; unset preserves the Docker daemon default |
 | `FLOCI_SERVICES_CODEARTIFACT_CARGO_IMAGE` | `ghcr.io/kellnr/kellnr:5.14.1` | Kellnr image used to serve the `cargo` format |
