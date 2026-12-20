@@ -86,7 +86,7 @@ class VerifiedPermissionsServiceTest {
         when(manager.ensureReady()).thenReturn("http://127.0.0.1:" + fakeCedar.getAddress().getPort());
         CedarSidecarClient cedarClient = new CedarSidecarClient(manager, objectMapper);
         service = new VerifiedPermissionsService(policyStores, aliases, policies, templates, idempotency,
-                identitySources, new RegionResolver(REGION, ACCOUNT), objectMapper, mock(KmsService.class), cedarClient);
+                identitySources, new RegionResolver(REGION, ACCOUNT), objectMapper, mock(KmsService.class), cedarClient, null);
     }
 
     @Test
