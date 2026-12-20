@@ -2,6 +2,7 @@ package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.PolicyDocument;
 import tools.jackson.core.JacksonException;
@@ -41,7 +42,8 @@ final class KmsPolicyPrincipals {
                 }
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
                 if ("iam".equals(arn.service())
-                        && (arn.resource().startsWith("role/") || arn.resource().startsWith("user/"))
+                        && (arn.resource().startsWith(IamResourceType.ROLE.prefix())
+                            || arn.resource().startsWith(IamResourceType.USER.prefix()))
                         && !exists.test(value)) {
                     throw invalid();
                 }
