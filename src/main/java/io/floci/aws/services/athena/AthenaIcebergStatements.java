@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.services.floci.duck.DuckLocations;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.GlueTableResolver;
@@ -638,7 +639,8 @@ public class AthenaIcebergStatements {
             if (!sql.isEmpty()) {
                 sql.append("\nUNION\n");
             }
-            sql.append("SELECT manifest_path, file_path FROM iceberg_metadata(").append(literal(metadataLocation))
+            sql.append("SELECT manifest_path, file_path FROM iceberg_metadata(")
+                    .append(DuckLocations.literal(metadataLocation, "", "The Iceberg table's metadata_location"))
                     .append(", snapshot_from_id => ").append(id).append(")");
         }
         for (Map<String, Object> row : duck.query(sql.toString(), "INSTALL iceberg; LOAD iceberg;\n",
@@ -696,7 +698,7 @@ public class AthenaIcebergStatements {
     }
 
     private static String literal(String value) {
-        return "'" + value.replace("'", "''") + "'";
+        return FlociDuckClient.literal(value);
     }
 
     private static AwsException invalid(String message) {

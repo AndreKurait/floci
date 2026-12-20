@@ -3,6 +3,7 @@ package io.floci.aws.services.emrserverless;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -61,7 +62,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -98,7 +101,7 @@ class EmrServerlessJobRunServiceTest {
                 new RegionResolver(REGION, ACCOUNT_ID), clock);
         iamService = mock(IamService.class);
         when(iamService.resolveCallerArn(any())).thenReturn(Optional.empty());
-        store = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
+        store = spy(AccountAwareStorageBackend.inMemory(ACCOUNT_ID));
 
         applicationId = application("jobs", "emr-7.5.0", null);
     }
@@ -191,6 +194,85 @@ class EmrServerlessJobRunServiceTest {
         assertEquals(run.getCreatedAt(), run.getEndedAt());
         assertEquals(run.getCreatedAt(), run.getUpdatedAt());
         assertEquals(0, run.getTotalExecutionDurationSeconds());
+    }
+
+    /** The tags of a job run are an authorization input: a store that refuses the write leaves the tags. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfAJobRun() {
+        EmrServerlessJobRunService service = service(0);
+        StartJobRunRequest started = request(null, null);
+        started.setTags(Map.of("owner", "platform", "env", "prod"));
+        JobRun run = service.startJobRun(applicationId, started);
+        EmrServerlessService.ResourceArn resource = applications.resourceArn(run.getArn());
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        assertEquals(tags, service.listTags(resource));
+        doThrow(new IllegalStateException("the store refused the write")).when(store).put(any(), any());
+
+        assertThrows(IllegalStateException.class,
+                () -> service.tagResource(resource, Map.of("env", "dev", "extra", "x")));
+        assertEquals(tags, service.listTags(resource));
+        assertThrows(IllegalStateException.class, () -> service.untagResource(resource, List.of("owner", "env")));
+        assertEquals(tags, service.listTags(resource));
+    }
+
+    private EmrServerlessJobRunService refusingService() {
+        return new EmrServerlessJobRunService(store, applications, iamService, new RegionResolver(REGION, ACCOUNT_ID),
+                null, objectMapper, 0, clock, null, Runnable::run, null, null, null, true);
+    }
+
+    @Test
+    void refuseModeAdmitsARunAndEndsItFailedWithoutStartingIt() {
+        EmrServerlessJobRunService service = refusingService();
+        JobRun run = service.startJobRun(applicationId, request(null, null));
+
+        assertEquals("FAILED", run.getState());
+        assertEquals(EmrServerlessJobRunService.EXECUTION_REFUSED, run.getStateDetails());
+        assertNull(run.getStartedAt());
+        assertEquals(run.getCreatedAt(), run.getEndedAt());
+        assertEquals(0, run.getTotalExecutionDurationSeconds());
+        clock.advance(Duration.ofHours(13));
+        JobRun read = service.getJobRun(applicationId, run.getJobRunId(), null);
+        assertEquals("FAILED", read.getState());
+        assertEquals(EmrServerlessJobRunService.EXECUTION_REFUSED, read.getStateDetails());
+        assertEquals(1, service.listJobRunAttempts(applicationId, run.getJobRunId(), null, null).items().size());
+        AwsException notCancellable = assertThrows(AwsException.class,
+                () -> service.cancelJobRun(applicationId, run.getJobRunId()));
+        assertEquals("ValidationException", notCancellable.getErrorCode());
+    }
+
+    @Test
+    void refuseModeFailsStreamingRunsAndRetriedRequestsTooAndStillAutoStartsTheApplication() {
+        EmrServerlessJobRunService service = refusingService();
+        StartJobRunRequest streaming = request("STREAMING", null);
+        JobRun run = service.startJobRun(applicationId, streaming);
+
+        assertEquals("FAILED", run.getState());
+        assertEquals(run.getJobRunId(), service.startJobRun(applicationId, streaming).getJobRunId());
+        assertEquals("FAILED", service.getJobRun(applicationId, run.getJobRunId(), null).getState());
+        assertTrue(Set.of("STARTING", "STARTED").contains(applications.getApplication(applicationId).getState()));
+        assertEquals(List.of("FAILED"), service.listJobRuns(applicationId, null, null, null, null, null, null)
+                .items().stream().map(summary -> summary.getState()).toList());
+    }
+
+    @Test
+    void refuseRunnerModeIsReadFromTheConfiguration() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().emrserverless().runnerMode()).thenReturn("refuse");
+        when(config.services().emrserverless().imageTemplate()).thenReturn(Optional.empty());
+        when(config.services().emrserverless().hiveImageTemplate()).thenReturn(Optional.empty());
+        when(config.services().emrserverless().dockerNetwork()).thenReturn(Optional.empty());
+        EmrServerlessSparkRunner sparkRunner = mock(EmrServerlessSparkRunner.class);
+        EmrServerlessJobRunService service = new EmrServerlessJobRunService(new InMemoryStorageFactory(ACCOUNT_ID),
+                applications, iamService, new RegionResolver(REGION, ACCOUNT_ID), null, objectMapper, config, clock,
+                sparkRunner, null);
+        try {
+            JobRun run = service.startJobRun(applicationId, request(null, null));
+            assertEquals("FAILED", run.getState());
+            assertEquals(EmrServerlessJobRunService.EXECUTION_REFUSED, run.getStateDetails());
+            verify(sparkRunner, times(0)).removeLeftoverDrivers(any());
+        } finally {
+            service.shutdown();
+        }
     }
 
     @Test
@@ -382,6 +464,7 @@ class EmrServerlessJobRunServiceTest {
         assertEquals(batch, job.runId());
         assertEquals(ACCOUNT_ID, job.accountId());
         assertEquals(REGION, job.region());
+        assertEquals(applications.getApplication(applicationId).getArn(), job.imagePullSourceArn());
         assertEquals("emr-7.5.0", job.releaseLabel());
         assertNull(job.imageTemplate());
         assertNull(job.customImage());
@@ -1071,6 +1154,7 @@ class EmrServerlessJobRunServiceTest {
         assertTrue(runner.stopped.isEmpty());
         assertTrue(tasks.isEmpty());
         assertTrue(runner.jobs.get(0).interruptible(), "its driver gets the SIGTERM through an init process");
+        assertEquals(applications.getApplication(graceful).getArn(), runner.jobs.get(0).imagePullSourceArn());
         assertEquals("CANCELLED", service.getJobRun(graceful, ended, null).getState());
 
         String outlasted = service.startJobRun(graceful, request(null, null)).getJobRunId();
@@ -1346,6 +1430,30 @@ class EmrServerlessJobRunServiceTest {
     }
 
     @Test
+    void replayPublishesEachQueuedTransitionBeforeItsTerminalState() {
+        EmrServerlessJobRunService service = publishingService(600, null, false);
+        String app = queuingApplication("emr-7.5.0", Map.of("maxConcurrentRuns", 1));
+        String first = start(service, app, null);
+        String second = start(service, app, null);
+        Instant admitted = service.getJobRun(app, first, null).getCreatedAt();
+        assertEquals("QUEUED", service.getJobRun(app, second, null).getState());
+        published.clear();
+
+        clock.advance(Duration.ofHours(1));
+        service.getJobRun(app, first, null);
+
+        assertEquals(List.of("SUCCESS<-RUNNING", "RUNNING<-QUEUED", "SUCCESS<-RUNNING"), transitions());
+        assertEquals(List.of(first, second, second),
+                published.stream().map(event -> JsonNodes.asText(event.at("/detail/jobRunId"))).toList());
+        assertEquals(List.of(MICROSECONDS.format(admitted.plusSeconds(600)),
+                        MICROSECONDS.format(admitted.plusSeconds(600)), MICROSECONDS.format(admitted.plusSeconds(1200))),
+                published.stream().map(event -> JsonNodes.asText(event.at("/detail/updatedAt"))).toList());
+        published.clear();
+        service.getJobRun(app, second, null);
+        assertTrue(published.isEmpty());
+    }
+
+    @Test
     void aRunBeyondMaxConcurrentRunsIsQueuedAndStartsTheMomentARunEnds() {
         EmrServerlessJobRunService service = service(600);
         String app = queuingApplication("emr-7.5.0", Map.of("maxConcurrentRuns", 1));
@@ -1374,10 +1482,11 @@ class EmrServerlessJobRunServiceTest {
 
     @Test
     void aRunStillQueuedAtTheQueueTimeoutIsCancelled() {
-        EmrServerlessJobRunService service = service(0);
+        EmrServerlessJobRunService service = publishingService(0, null, false);
         String app = queuingApplication("emr-7.5.0", Map.of("maxConcurrentRuns", 1, "queueTimeoutMinutes", 15));
         start(service, app, "STREAMING");
         String queued = start(service, app, null);
+        published.clear();
 
         clock.advance(Duration.ofMinutes(15));
         JobRun run = service.getJobRun(app, queued, null);
@@ -1387,6 +1496,8 @@ class EmrServerlessJobRunServiceTest {
         assertNull(run.getStartedAt());
         assertEquals(0, run.getTotalExecutionDurationSeconds());
         assertTrue(run.getStateDetails().contains("15 minutes"), run.getStateDetails());
+        assertEquals(List.of("CANCELLED<-QUEUED"), transitions());
+        assertEquals(queued, JsonNodes.asText(published.getFirst().at("/detail/jobRunId")));
     }
 
     @Test
@@ -1952,10 +2063,218 @@ class EmrServerlessJobRunServiceTest {
             EmrServerlessSparkRunner sparkRunner = mock(EmrServerlessSparkRunner.class);
 
             new EmrServerlessJobRunService(mock(StorageFactory.class), applications, iamService,
-                    new RegionResolver(REGION, ACCOUNT_ID), null, objectMapper, config, clock, sparkRunner, null).shutdown();
+                    new RegionResolver(REGION, ACCOUNT_ID), null, objectMapper, config, clock, sparkRunner, null)
+                    .shutdown();
 
             verify(sparkRunner, times(reconcile ? 1 : 0)).removeLeftoverDrivers("emr-serverless");
         }
+    }
+
+    @Test
+    void refusedStoragePublishesNoAdmissionEvents() {
+        store = spy(AccountAwareStorageBackend.inMemory(ACCOUNT_ID));
+        doThrow(new IllegalStateException("storage refused")).when(store).put(anyString(), any());
+        EmrServerlessJobRunService service = publishingService(0, null, false);
+
+        assertThrows(IllegalStateException.class, () -> service.startJobRun(applicationId, request(null, null)));
+
+        assertTrue(published.isEmpty());
+    }
+
+    @Test
+    void anImmediateRunPublishesEachStateItEntersAsTheGuidesExampleShapesIt() {
+        StartJobRunRequest named = request(null, null);
+        named.setName("nightly");
+        EmrServerlessJobRunService service = publishingService(0, null, false);
+        JobRun run = service.startJobRun(applicationId, named);
+
+        assertEquals(List.of("SUBMITTED<-", "RUNNING<-SUBMITTED", "SUCCESS<-RUNNING"), transitions());
+        for (JsonNode event : published) {
+            assertEquals("aws.emr-serverless", JsonNodes.asText(event.path("source")));
+            assertEquals("EMR Serverless Job Run State Change", JsonNodes.asText(event.path("detail-type")));
+            assertEquals(REGION, JsonNodes.asText(event.path("region")));
+            JsonNode detail = event.path("detail");
+            List<String> fields = new ArrayList<>();
+            detail.propertyNames().iterator().forEachRemaining(fields::add);
+            assertEquals(detail.has("previousState")
+                    ? List.of("jobRunId", "applicationId", "arn", "releaseLabel", "state", "previousState", "createdBy",
+                            "updatedAt", "createdAt")
+                    : List.of("jobRunId", "applicationId", "arn", "releaseLabel", "state", "createdBy", "updatedAt",
+                            "createdAt"), fields);
+            assertEquals(run.getJobRunId(), JsonNodes.asText(detail.path("jobRunId")));
+            assertEquals(applicationId, JsonNodes.asText(detail.path("applicationId")));
+            assertEquals(run.getArn(), JsonNodes.asText(detail.path("arn")));
+            assertEquals("emr-7.5.0", JsonNodes.asText(detail.path("releaseLabel")));
+            assertEquals(run.getCreatedBy(), JsonNodes.asText(detail.path("createdBy")));
+            assertEquals(MICROSECONDS.format(run.getCreatedAt()), JsonNodes.asText(detail.path("createdAt")));
+        }
+        assertEquals(MICROSECONDS.format(run.getUpdatedAt()), JsonNodes.asText(published.get(2).at("/detail/updatedAt")));
+        assertTrue(JsonNodes.asText(published.get(2).at("/detail/updatedAt")).matches(
+                "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z"));
+
+        service.getJobRun(applicationId, run.getJobRunId(), null);
+        assertEquals(3, published.size());
+    }
+
+    @Test
+    void aRunThatSettlesWhenReadPublishesItsEndOnceAtItsOwnTime() {
+        EmrServerlessJobRunService service = publishingService(30, null, false);
+        JobRun started = service.startJobRun(applicationId, request(null, null));
+        String listed = service.startJobRun(applicationId, request(null, null)).getJobRunId();
+        // On an application of its own, so that listing the first application's runs leaves it unread.
+        String timingApplication = application("timing", "emr-7.5.0", null);
+        EmrServerlessJobRunService timing = publishingService(600, null, false);
+        String pastItsTimeout = timing.startJobRun(timingApplication, request(null, 5L)).getJobRunId();
+        published.clear();
+
+        clock.advance(Duration.ofSeconds(29));
+        service.getJobRun(applicationId, started.getJobRunId(), null);
+        assertEquals(List.of(), transitions());
+        clock.advance(Duration.ofSeconds(1));
+        service.getJobRun(applicationId, started.getJobRunId(), null);
+        clock.advance(Duration.ofSeconds(1));
+        service.listJobRuns(applicationId, null, null, null, null, null, null);
+        service.getJobRun(applicationId, listed, null);
+        clock.advance(Duration.ofMinutes(5));
+        timing.getJobRun(timingApplication, pastItsTimeout, null);
+
+        assertEquals(List.of("SUCCESS<-RUNNING", "SUCCESS<-RUNNING", "CANCELLED<-RUNNING"), transitions());
+        assertEquals(List.of(started.getJobRunId(), listed, pastItsTimeout),
+                published.stream().map(event -> JsonNodes.asText(event.at("/detail/jobRunId"))).toList());
+        assertEquals(MICROSECONDS.format(started.getCreatedAt().plusSeconds(30)),
+                JsonNodes.asText(published.get(0).at("/detail/updatedAt")));
+    }
+
+    @Test
+    void cancellingAnImmediateRunPublishesItsCancellationAndARefusedCancelNothing() {
+        EmrServerlessJobRunService service = publishingService(60, null, false);
+        String jobRunId = service.startJobRun(applicationId, request(null, null)).getJobRunId();
+        String streaming = service.startJobRun(applicationId, request("STREAMING", null)).getJobRunId();
+        published.clear();
+
+        service.cancelJobRun(applicationId, jobRunId);
+        service.cancelJobRun(applicationId, streaming);
+        assertThrows(AwsException.class, () -> service.cancelJobRun(applicationId, jobRunId));
+
+        assertEquals(List.of("CANCELLED<-RUNNING", "CANCELLED<-RUNNING"), transitions());
+    }
+
+    @Test
+    void aRefusedRunPublishesItsSubmissionAndItsFailureOnce() {
+        EmrServerlessJobRunService service = publishingService(0, null, true);
+        StartJobRunRequest request = request(null, null);
+        JobRun run = service.startJobRun(applicationId, request);
+        service.startJobRun(applicationId, request);
+        service.getJobRun(applicationId, run.getJobRunId(), null);
+
+        assertEquals(List.of("SUBMITTED<-", "FAILED<-SUBMITTED"), transitions());
+        assertEquals("FAILED", run.getState());
+    }
+
+    @Test
+    void aContainerRunPublishesItsScheduleItsStartAndItsEnd() {
+        FakeRunner runner = new FakeRunner();
+        EmrServerlessJobRunService service = publishingService(0, runner, false);
+        service.startJobRun(applicationId, request(null, null));
+        assertEquals(List.of("SUBMITTED<-", "SCHEDULED<-SUBMITTED"), transitions());
+
+        runNext();
+
+        assertEquals(List.of("SUBMITTED<-", "SCHEDULED<-SUBMITTED", "RUNNING<-SCHEDULED", "SUCCESS<-RUNNING"),
+                transitions());
+    }
+
+    @Test
+    void cancellingAContainerRunPublishesCancellingThenCancelledWhetherOrNotItsDriverRan() {
+        FakeRunner runner = new FakeRunner();
+        EmrServerlessJobRunService service = publishingService(0, runner, false);
+        String running = service.startJobRun(applicationId, request(null, null)).getJobRunId();
+        runner.whileRunning = () -> {
+            service.cancelJobRun(applicationId, running);
+            runNext();
+        };
+        runNext();
+        assertEquals(List.of("SUBMITTED<-", "SCHEDULED<-SUBMITTED", "RUNNING<-SCHEDULED", "CANCELLING<-RUNNING",
+                "CANCELLED<-CANCELLING"), transitions());
+
+        published.clear();
+        runner.whileRunning = () -> { };
+        String unstarted = service.startJobRun(applicationId, request(null, null)).getJobRunId();
+        service.cancelJobRun(applicationId, unstarted);
+        tasks.remove(1).run();
+        runNext();
+        assertEquals(List.of("SUBMITTED<-", "SCHEDULED<-SUBMITTED", "CANCELLING<-SCHEDULED", "CANCELLED<-CANCELLING"),
+                transitions());
+    }
+
+    @Test
+    void aRetriedContainerRunPublishesItsNextAttemptAsScheduledAgain() {
+        FakeRunner runner = new FakeRunner();
+        EmrServerlessJobRunService service = publishingService(0, runner, false);
+        StartJobRunRequest resilient = request(null, null);
+        resilient.setRetryPolicy(Map.of("maxAttempts", 3));
+        service.startJobRun(applicationId, resilient);
+
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(1);
+        runNext();
+        runner.outcome = SparkJobRunner.Outcome.couldNotStart("no such image");
+        runner.starts = false;
+        runNext();
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(1);
+        runner.starts = true;
+        runNext();
+
+        // The second attempt never ran, so the run was SCHEDULED when it was tried again and is not reported again.
+        assertEquals(List.of("SUBMITTED<-", "SCHEDULED<-SUBMITTED", "RUNNING<-SCHEDULED", "SCHEDULED<-RUNNING",
+                "RUNNING<-SCHEDULED", "FAILED<-RUNNING"), transitions());
+    }
+
+    @Test
+    void refusedRunsReportZeroUsageAndRunningRunsHaveNoFinalUsage() {
+        EmrServerlessJobRunService immediate = service(60);
+        String running = immediate.startJobRun(applicationId, request(null, null)).getJobRunId();
+        JobRun stillRunning = immediate.getJobRun(applicationId, running, null);
+        assertNull(stillRunning.getBilledResourceUtilization());
+        assertNull(stillRunning.getTotalResourceUtilization());
+
+        immediate.cancelJobRun(applicationId, running);
+        JobRun cancelled = immediate.getJobRun(applicationId, running, null);
+        assertEquals(Set.of("vCPUHour", "memoryGBHour", "storageGBHour"),
+                cancelled.getTotalResourceUtilization().keySet());
+        assertTrue(cancelled.getBilledResourceUtilization().get("vCPUHour")
+                >= cancelled.getTotalResourceUtilization().get("vCPUHour"));
+        assertTrue(cancelled.getBilledResourceUtilization().get("vCPUHour") > 0,
+                "An admitted worker is billed for the minimum minute even when cancelled immediately");
+
+        JobRun refused = refusingService().startJobRun(applicationId, request(null, null));
+        Map<String, Double> none = Map.of("vCPUHour", 0.0, "memoryGBHour", 0.0, "storageGBHour", 0.0);
+        assertEquals(none, refused.getBilledResourceUtilization());
+        assertEquals(none, refused.getTotalResourceUtilization());
+        Map<?, ?> wire = objectMapper.convertValue(refused, Map.class);
+        assertEquals(none, wire.get("billedResourceUtilization"));
+        assertEquals(none, wire.get("totalResourceUtilization"));
+
+    }
+
+    // The service, publishing its events to EventBridge on the test's thread, each one added to published.
+    private EmrServerlessJobRunService publishingService(int runDurationSeconds, SparkJobRunner runner,
+                                                         boolean refuse) {
+        EventBridgeService eventBridge = mock(EventBridgeService.class);
+        doAnswer(invocation -> published.add(objectMapper.createObjectNode()
+                .put("source", invocation.<String>getArgument(0))
+                .put("detail-type", invocation.<String>getArgument(1))
+                .put("region", invocation.<String>getArgument(4))
+                .set("detail", objectMapper.readTree(invocation.<String>getArgument(2)))))
+                .when(eventBridge).publishServiceEvent(anyString(), anyString(), anyString(), isNull(), anyString());
+        return new EmrServerlessJobRunService(store, applications, iamService, new RegionResolver(REGION, ACCOUNT_ID),
+                null, objectMapper, runDurationSeconds, clock, runner, tasks::add, null, null, null, refuse,
+                new EmrServerlessEventPublisher(eventBridge, objectMapper, Runnable::run));
+    }
+
+    // Each event published, as the state it reports and the state before it: "SUBMITTED<-" for a run just submitted.
+    private List<String> transitions() {
+        return published.stream().map(event -> JsonNodes.asText(event.at("/detail/state")) + "<-"
+                + JsonNodes.asText(event.at("/detail/previousState"))).toList();
     }
 
     @Test
@@ -1964,26 +2283,29 @@ class EmrServerlessJobRunServiceTest {
         JobRun started = service.startJobRun(applicationId, request(null, null));
         // A read that changes nothing sends nothing.
         service.getJobRun(applicationId, started.getJobRunId(), null);
-        assertEquals(List.of("RUNNING"), publishedStates());
+        assertEquals(List.of("SUBMITTED", "SUBMITTED>RUNNING"), publishedStates());
 
         clock.advance(Duration.ofSeconds(30));
         service.getJobRun(applicationId, started.getJobRunId(), null);
 
-        assertEquals(List.of("RUNNING", "RUNNING>SUCCESS"), publishedStates());
-        JsonNode running = published.get(0);
+        assertEquals(List.of("SUBMITTED", "SUBMITTED>RUNNING", "RUNNING>SUCCESS"), publishedStates());
+        JsonNode submitted = published.get(0);
+        JsonNode running = published.get(1);
         assertEquals(started.getJobRunId(), running.path("jobRunId").asString());
         assertEquals(applicationId, running.path("applicationId").asString());
         assertEquals(started.getArn(), running.path("arn").asString());
         assertEquals("emr-7.5.0", running.path("releaseLabel").asString());
         assertEquals(started.getCreatedBy(), running.path("createdBy").asString());
-        assertFalse(running.has("previousState"));
+        assertFalse(submitted.has("previousState"));
+        assertEquals("SUBMITTED", submitted.path("state").asString());
+        assertEquals("SUBMITTED", running.path("previousState").asString());
         assertFalse(running.has("flexEnabled"));
         // The user guide's example writes its times to the microsecond.
         String createdAt = MICROSECONDS.format(started.getCreatedAt());
         assertEquals(createdAt, running.path("createdAt").asString());
         assertEquals(createdAt, running.path("updatedAt").asString());
         assertEquals(MICROSECONDS.format(started.getCreatedAt().plusSeconds(30)),
-                published.get(1).path("updatedAt").asString());
+                published.get(2).path("updatedAt").asString());
     }
 
     @Test
@@ -1997,9 +2319,10 @@ class EmrServerlessJobRunServiceTest {
         clock.advance(Duration.ofHours(1));
         JobRun ended = service.getJobRun(app, first, null);
 
-        assertEquals(List.of(first + " RUNNING", second + " QUEUED", first + " RUNNING>SUCCESS",
+        assertEquals(List.of(first + " SUBMITTED", first + " SUBMITTED>RUNNING",
+                second + " SUBMITTED", second + " SUBMITTED>QUEUED", first + " RUNNING>SUCCESS",
                 second + " QUEUED>RUNNING", second + " RUNNING>SUCCESS"), publishedRunStates());
-        assertEquals(MICROSECONDS.format(ended.getEndedAt()), published.get(3).path("updatedAt").asString());
+        assertEquals(MICROSECONDS.format(ended.getEndedAt()), published.get(5).path("updatedAt").asString());
     }
 
     @Test
@@ -2015,7 +2338,7 @@ class EmrServerlessJobRunServiceTest {
         runner.outcome = SparkJobRunner.Outcome.exitedWith(0);
         runNext();
 
-        assertEquals(List.of("SCHEDULED", "SCHEDULED>RUNNING", "RUNNING>SCHEDULED", "SCHEDULED>RUNNING",
+        assertEquals(List.of("SUBMITTED", "SUBMITTED>SCHEDULED", "SCHEDULED>RUNNING", "RUNNING>SCHEDULED", "SCHEDULED>RUNNING",
                 "RUNNING>SUCCESS"), publishedStates());
     }
 
@@ -2031,7 +2354,7 @@ class EmrServerlessJobRunServiceTest {
 
         runNext();
 
-        assertEquals(List.of("SCHEDULED", "SCHEDULED>RUNNING", "RUNNING>CANCELLING", "CANCELLING>CANCELLED"),
+        assertEquals(List.of("SUBMITTED", "SUBMITTED>SCHEDULED", "SCHEDULED>RUNNING", "RUNNING>CANCELLING", "CANCELLING>CANCELLED"),
                 publishedStates());
     }
 
@@ -2046,7 +2369,7 @@ class EmrServerlessJobRunServiceTest {
         service.startJobRun(applicationId, flex);
         service.startJobRun(applicationId, notFlex);
 
-        assertEquals(List.of(true, true, false, false),
+        assertEquals(List.of(true, true, true, false, false, false),
                 published.stream().map(detail -> detail.path("flexEnabled").asBoolean(false)).toList());
     }
 
@@ -2058,10 +2381,10 @@ class EmrServerlessJobRunServiceTest {
 
         // The run ends as StopApplication settles it; the session service calls it holding its own lock.
         service.stopApplication(applicationId);
-        assertEquals(List.of("RUNNING"), publishedStates());
+        assertEquals(List.of("SUBMITTED", "SUBMITTED>RUNNING"), publishedStates());
 
         service.publishQueuedEvents();
-        assertEquals(List.of("RUNNING", "RUNNING>SUCCESS"), publishedStates());
+        assertEquals(List.of("SUBMITTED", "SUBMITTED>RUNNING", "RUNNING>SUCCESS"), publishedStates());
     }
 
     @Test
@@ -2074,7 +2397,7 @@ class EmrServerlessJobRunServiceTest {
         service.beforeReset();
         service.publishQueuedEvents();
 
-        assertEquals(List.of("RUNNING"), publishedStates());
+        assertEquals(List.of("SUBMITTED", "SUBMITTED>RUNNING"), publishedStates());
     }
 
     // A service that sends its runs' state changes to EventBridge, the docker runner mode's when runner is given.
@@ -2090,7 +2413,7 @@ class EmrServerlessJobRunServiceTest {
                 anyString(), isNull(), eq(REGION));
         service[0] = new EmrServerlessJobRunService(store, applications, iamService,
                 new RegionResolver(REGION, ACCOUNT_ID), null, objectMapper, runDurationSeconds, clock, runner,
-                tasks::add, null, null, null, 0, false, new EmrServerlessEventPublisher(eventBridge, objectMapper));
+                tasks::add, null, null, null, 0, false, new EmrServerlessEventPublisher(eventBridge, objectMapper, Runnable::run));
         return service[0];
     }
 
@@ -2134,6 +2457,8 @@ class EmrServerlessJobRunServiceTest {
         final Map<String, String> digests = new HashMap<>();
         final Map<String, String> executorDigests = new HashMap<>();
         Runnable whileResolving = () -> { };
+        // False for a driver that cannot start, which ends with outcome without ever running.
+        boolean starts = true;
 
         @Override
         public Outcome run(Job job, Progress progress) {
@@ -2141,6 +2466,9 @@ class EmrServerlessJobRunServiceTest {
             // As the Docker runner, a stop counts only for a run in progress, so a cancel before then is read here.
             if (progress.cancelled()) {
                 return Outcome.halted();
+            }
+            if (!starts) {
+                return outcome;
             }
             // The driver's first, so an executors' digest written over it shows.
             resolved(progress, WorkerType.DRIVER, job.customImage(), digests);

@@ -173,8 +173,13 @@ public class EmrServerlessHistories {
         if (teardowns.get() != teardown || !kept(runId)) {
             return;
         }
+        // A volume under the name that the runner did not label is not a history, and is not Floci's to mount, or to
+        // remove below: it is left as it is.
+        if (!labelled(volume(runId))) {
+            return;
+        }
         String name = serverName(runId);
-        lifecycleManager.removeIfExistsStrict(name);
+        removeServer(name);
         // Known before it starts, so a shutdown while it starts removes it.
         servers.add(name);
         lifecycleManager.createAndStart(containerBuilder.newContainer(image)
@@ -187,10 +192,12 @@ public class EmrServerlessHistories {
                 .withLabels(labels(config, runId, accountId, region, SERVER_COMPONENT))
                 .build());
         // A teardown or a sweep while it started may have missed it, and a history removed meanwhile is a volume
-        // Docker made again, empty and unlabelled, for it.
+        // Docker made again, empty and unlabelled, for it. The volume was labelled just before the container was
+        // created, so one that is not now is that one, made by Docker for this mount, and the only unlabelled volume
+        // this removes: it cannot be labelled first, since the history being there is what keeps it.
         boolean recreated = !labelled(volume(runId));
         if (teardowns.get() != teardown || recreated) {
-            lifecycleManager.removeIfExistsStrict(name);
+            removeServer(name);
             servers.remove(name);
             if (recreated) {
                 lifecycleManager.removeVolume(volume(runId));
@@ -206,10 +213,18 @@ public class EmrServerlessHistories {
         return labels != null && VOLUME_COMPONENT.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL));
     }
 
+    /**
+     * Removes the container under a server's name, only when this Floci created it: one of a user's, or of another Floci,
+     * under the name fails the call and is kept.
+     */
+    private void removeServer(String name) {
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, name, false);
+    }
+
     /** Stops the container serving a run's or session's kept history; the history stays. */
     void stop(String runId) {
         try {
-            lifecycleManager.removeIfExistsStrict(serverName(runId));
+            removeServer(serverName(runId));
             servers.remove(serverName(runId));
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not stop the history of EMR Serverless run {0}: {1}", runId, e.getMessage());
@@ -236,7 +251,7 @@ public class EmrServerlessHistories {
                     ? response.getVolumes() : List.of();
             for (InspectVolumeResponse volume : volumes) {
                 if (!kept.test(runIdOf(volume.getLabels()))) {
-                    lifecycleManager.removeVolume(volume.getName());
+                    lifecycleManager.removeOwnedVolume(volume.getName());
                 }
             }
         } catch (RuntimeException e) {
@@ -279,7 +294,7 @@ public class EmrServerlessHistories {
         teardowns.incrementAndGet();
         for (String name : Set.copyOf(servers)) {
             try {
-                lifecycleManager.removeIfExistsStrict(name);
+                removeServer(name);
                 servers.remove(name);
             } catch (RuntimeException e) {
                 LOG.warnv(e, "Could not stop the container {0} of an EMR Serverless kept history: {1}", name,
