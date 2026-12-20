@@ -80,8 +80,10 @@ class StsCloudTrailIntegrationTest {
         EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "assume", allowAll());
         String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "ct-sts-role-" + suffix,
                 trusting("arn:aws:iam::" + ACCOUNT + ":user/" + user), allowAll());
+        String otherUser = "ct-sts-other-" + suffix;
+        EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), otherUser);
         String closedRoleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
-                "ct-sts-closed-" + suffix, trusting("arn:aws:iam::" + ACCOUNT + ":user/nobody"), allowAll());
+                "ct-sts-closed-" + suffix, trusting("arn:aws:iam::" + ACCOUNT + ":user/" + otherUser), allowAll());
 
         XmlPath assumed = sts(caller.accessKeyId(), "AssumeRole", "RoleArn", roleArn,
                 "RoleSessionName", "night-" + suffix, "DurationSeconds", "900",
@@ -272,8 +274,11 @@ class StsCloudTrailIntegrationTest {
         EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(OTHER_ACCOUNT, "iam"), user, "assume", allowAll());
         String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "ct-sts-x-" + suffix,
                 trusting("arn:aws:iam::" + OTHER_ACCOUNT + ":user/" + user), allowAll());
+        String otherUser = "ct-sts-other-x-" + suffix;
+        EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(OTHER_ACCOUNT, "iam"), otherUser);
         String closedRoleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
-                "ct-sts-x-closed-" + suffix, trusting("arn:aws:iam::" + OTHER_ACCOUNT + ":user/nobody"), allowAll());
+                "ct-sts-x-closed-" + suffix,
+                trusting("arn:aws:iam::" + OTHER_ACCOUNT + ":user/" + otherUser), allowAll());
 
         String requestId = sts(caller.accessKeyId(), "AssumeRole", "RoleArn", roleArn,
                 "RoleSessionName", "cross-" + suffix).statusCode(200).extract().xmlPath()

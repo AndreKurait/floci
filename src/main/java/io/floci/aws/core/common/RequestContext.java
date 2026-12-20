@@ -2,8 +2,9 @@ package io.floci.aws.core.common;
 
 import jakarta.enterprise.context.RequestScoped;
 
-import java.util.function.Supplier;
 
+import java.util.Objects;
+import java.util.function.Supplier;
 /**
  * Holds per-request derived values, account ID, region and partition, extracted from the
  * incoming AWS credential and Authorization header. Populated by
@@ -16,7 +17,23 @@ public class RequestContext {
     private String region;
     private String partition;
     private String accessKeyId;
+    private String signatureVerifiedAccessKeyId;
     private String sessionToken;
+    /** Set only after the native SigV4 header verifier authenticates this request. */
+    private VerifiedRequestCredential verifiedSession;
+    private String verifiedSecret;
+    private String verifiedToken;
+    /** The account of the registered credential an identity lookup was signed with; only the signature filter sets it. */
+    private String verifiedAccountId;
+
+    public String getVerifiedAccountId() {
+        return verifiedAccountId;
+    }
+
+    void setVerifiedAccountId(String accountId) {
+        verifiedAccountId = accountId;
+    }
+
     private Boolean iamGovernanceBypass;
     private String s3VirtualHostBucket;
     /**
@@ -25,6 +42,29 @@ public class RequestContext {
      * authenticates, so the two have to read one answer rather than each take their own.
      */
     private RequestMfaClaim mfaClaim;
+    /** Dispatch must keep the service snapshot that passed this request's permission checks. */
+    private AuthorizedRequestSnapshot authorizedSnapshot;
+
+    /** Authentication provenance, distinct from an account-scoped internal request. */
+    public boolean isSignatureVerifiedFor(String accessKey) {
+        return accessKey != null && accessKey.equals(signatureVerifiedAccessKeyId);
+    }
+
+    /** Only the signature filter in this package records a successful verification. */
+    void recordVerifiedSignature(String accessKey) {
+        signatureVerifiedAccessKeyId = accessKey;
+    }
+
+    public VerifiedRequestCredential getVerifiedSession() {
+        return verifiedSession != null && Objects.equals(verifiedSecret, verifiedSession.getSecretAccessKey())
+                && Objects.equals(verifiedToken, verifiedSession.getSessionToken()) ? verifiedSession : null;
+    }
+
+    public void setVerifiedSession(VerifiedRequestCredential session, String secret, String token) {
+        verifiedSession = session;
+        verifiedSecret = secret;
+        verifiedToken = token;
+    }
     private boolean apiRequest;
 
     public String getAccountId() {
@@ -132,6 +172,14 @@ public class RequestContext {
 
     public void setIamGovernanceBypass(Boolean iamGovernanceBypass) {
         this.iamGovernanceBypass = iamGovernanceBypass;
+    }
+
+    public AuthorizedRequestSnapshot getAuthorizedSnapshot() {
+        return authorizedSnapshot;
+    }
+
+    public void setAuthorizedSnapshot(AuthorizedRequestSnapshot snapshot) {
+        authorizedSnapshot = snapshot;
     }
 
     /**

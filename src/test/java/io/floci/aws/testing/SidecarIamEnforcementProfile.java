@@ -5,7 +5,7 @@ import java.util.Map;
 
 /**
  * IAM enforcement and signature validation on, over the sidecar containers' namespace and port, for
- * the classes that check what a role may do when AppSync or EventBridge acts as it. Quarkus builds
+ * the classes that check what a role may do when AppSync, EventBridge or Redshift Spectrum acts as it. Quarkus builds
  * the application once per distinct profile class, and keeps every one it built for the rest of the
  * test JVM, so they share this one rather than each declaring their own.
  *
@@ -16,12 +16,15 @@ import java.util.Map;
  *   {@code AppSyncHttpDataSourceSidecarIntegrationTest} and
  *   {@code EventBridgeAppSyncSidecarIntegrationTest} run the GraphQL sidecar and rely on it.</li>
  *   <li>{@code floci.services.iam.enforcement-enabled=true} evaluates every request against the
- *   caller's policies. All three classes check a decision it makes: the role an HTTP data source
- *   signs as, and the role an EventBridge target and a DynamoDB data source act as.</li>
+ *   caller's policies. Every class checks a decision it makes: the role an HTTP data source
+ *   signs as, the role an EventBridge target and a DynamoDB data source act as, and, in
+ *   {@code RedshiftSpectrumIamEnforcementDockerNightlyIntegrationTest}, the cluster role floci-duck reads an
+ *   external table as while S3's own {@code enforce-auth} stays off.</li>
  *   <li>{@code floci.auth.validate-signatures=true} rejects a request whose SigV4 signature does not
  *   match its credentials. {@code AppSyncHttpDataSourceSidecarIntegrationTest} and
  *   {@code AwsIamHttpDataSourceIntegrationTest} check the signature an AWS_IAM HTTP data source
- *   sends with it.</li>
+ *   sends with it. The Spectrum class's floci-duck requests sign with the role session's credentials,
+ *   and its own with the SDK.</li>
  * </ul>
  *
  * <p>The namespace never reaches {@code AwsIamHttpDataSourceIntegrationTest}, which starts no
