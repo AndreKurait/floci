@@ -14,7 +14,7 @@ Use these names for new configuration. Defaults below include bundled `applicati
 | `floci.storage.wal.compaction-interval-ms` | `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS` | `30000` | WAL compaction interval in milliseconds. |
 | `floci.storage.hybrid.flush-interval` | `FLOCI_STORAGE_HYBRID_FLUSH_INTERVAL` | `PT5S` | Core fallback interval. AWS stores use per-service intervals instead; see below. |
 | `floci.docker.host-override` | `FLOCI_DOCKER_HOST_OVERRIDE` | `(unset)` | Address sidecar containers use to reach the emulator. |
-| `floci.docker.network` | `FLOCI_DOCKER_NETWORK` | `(unset)` | Docker network used by sidecar containers. |
+| `floci.docker.network` | `FLOCI_DOCKER_NETWORK` | `(unset)` | Docker network used by sidecar containers, and by the backing containers of services that have none of their own (ECR, DSQL, ElastiCache, MemoryDB, Neptune, AppSync, AMP, CodeArtifact): set, Floci makes no per-service backend network and joins none. |
 | `floci.docker.api-timeout` | `FLOCI_DOCKER_API_TIMEOUT` | `300s` | Docker API timeout, as a duration. |
 | `floci.tls.enabled` | `FLOCI_TLS_ENABLED` | `false` | Enable TLS. |
 | `floci.tls.https-port` | `FLOCI_TLS_HTTPS_PORT` | `443` | Additional HTTPS port; 0 disables it. |
