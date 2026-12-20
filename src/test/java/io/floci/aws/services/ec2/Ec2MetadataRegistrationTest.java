@@ -121,6 +121,17 @@ class Ec2MetadataRegistrationTest {
         assertEquals(404, fixture.putToken("60").statusCode());
     }
 
+    /** An ECS task container registered before it starts is matched by its address on its first request. */
+    @Test
+    void aPendingEcsContainerIsServedFromItsAddress() throws Exception {
+        fixture.startUnregistered(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
+        Instance host = Ec2MetadataTestFixture.instance("i-0bbbbbbbbbbbbbbb2");
+        fixture.server().registerPendingContainer("container-1", "arn:aws:ecs:task/1",
+                () -> Ec2MetadataTestFixture.CALLER_IP, host);
+
+        assertServedOverV2("i-0bbbbbbbbbbbbbbb2");
+    }
+
     /** A trusted relay (EMR's) names its caller, and the caller, not the relay, must be registered. */
     @Test
     void aTrustedRelayIsServedOnlyForARegisteredCaller() throws Exception {
@@ -292,16 +303,13 @@ class Ec2MetadataRegistrationTest {
         }
     }
 
-    /**
-     * A registered source keeps every answer it had: the TTL check, the router's 404 for the versioned token path and
-     * an unknown category, and a body limit.
-     */
+    /** A registered source keeps every answer it had: the TTL check, the versioned token path, and a body limit. */
     @Test
     void aRegisteredSourceKeepsTheRoutesOwnAnswers() throws Exception {
         fixture.start();
 
         assertEquals(400, fixture.putToken("0").statusCode());
-        assertEquals(404, fixture.send("PUT", "/2021-03-23/api/token", null).statusCode());
+        assertEquals(403, fixture.send("PUT", "/2021-03-23/api/token", null).statusCode());
         assertEquals(404, fixture.get("/latest/meta-data/no-such-category", null).statusCode());
         assertEquals(413, withBody("PUT", "/latest/api/token", 64 * 1024).statusCode());
         assertEquals(200, fixture.putToken("60").statusCode());
