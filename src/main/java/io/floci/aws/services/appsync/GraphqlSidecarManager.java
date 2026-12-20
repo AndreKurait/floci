@@ -167,7 +167,7 @@ public class GraphqlSidecarManager implements ContainerTeardown {
                 .filter(name -> !name.isBlank());
         // Floci joins the backend network only from a container that can join networks; natively and on host
         // networking it reaches the sidecar, and the sidecar reaches Floci, through the host's routes.
-        boolean flociJoins = configuredNetwork.isEmpty() && backendNetworks.flociJoinsItsNetworks();
+        boolean flociJoins = backendNetworks.joinsBackendNetwork(configuredNetwork);
         String host = apiHost.get();
         if (flociJoins && !NetworkExposureGuard.isWildcard(host)) {
             throw new IllegalStateException("Floci runs in a container with its API on " + host + " only, so the"
