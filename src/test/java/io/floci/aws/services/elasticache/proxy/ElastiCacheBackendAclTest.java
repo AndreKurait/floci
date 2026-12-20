@@ -23,7 +23,6 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -46,6 +45,30 @@ class ElastiCacheBackendAclTest {
     @AfterEach
     void stopBackend() throws IOException {
         server.close();
+    }
+
+    @Test
+    void anEngineWithoutAclsFailsTheSessionNamingTheVersionItNeeds() throws Exception {
+        try (FakeRespServer redisFive = new FakeRespServer(command -> "ACL".equals(command.get(0))
+                ? "-ERR unknown command `ACL`, with args beginning with: `SETUSER`, \r\n" : "+OK\r\n");
+                Socket backend = new Socket("localhost", redisFive.port())) {
+            IOException failure = assertThrows(IOException.class,
+                    () -> acl.authenticate(backend, "default", "on ~* &* +@all"));
+
+            assertEquals(ElastiCacheBackendAcl.NO_ACL_SUPPORT, failure.getMessage());
+            assertTrue(failure.getMessage().contains("Redis 6 or later"), failure.getMessage());
+        }
+    }
+
+    @Test
+    void anyOtherRefusalKeepsTheServersReplyOutOfTheError() throws Exception {
+        refuseNextCommands = true;
+        try (Socket backend = new Socket("localhost", server.port())) {
+            IOException failure = assertThrows(IOException.class,
+                    () -> acl.authenticate(backend, "default", "on ~* &* +@all"));
+
+            assertEquals("Could not establish the backend cache user's permissions", failure.getMessage());
+        }
     }
 
     @Test
@@ -133,15 +156,20 @@ class ElastiCacheBackendAclTest {
     }
 
     @Test
-    void aCacheWithoutUsersSwitchesASessionToTheBackendsOwnDefaultUser() throws Exception {
+    void aCacheWithoutUsersSwitchesASessionToARestrictedBackendUser() throws Exception {
         ElastiCacheAuthProxy.PasswordValidator validator = mock(ElastiCacheAuthProxy.PasswordValidator.class);
         ElastiCacheAuthProxy proxy = new ElastiCacheAuthProxy("grp-0001", AuthMode.PASSWORD, "localhost",
                 server.port(), validator, mock(SigV4Validator.class));
 
         List<String> credentials = proxy.backendCredentials(null);
 
-        assertEquals("default", credentials.get(0), "an auth-token cache's backend has no users of its own");
-        assertEquals(List.of(), commands);
+        assertTrue(credentials.get(0).startsWith("floci-default-"), "never the backend's own unrestricted default user");
+        List<String> rules = setUserOf(credentials.get(0));
+        assertEquals(List.of("reset", "on", "~*", "&*", "+@all"), rules.subList(3, 8));
+        // AWS's restricted commands: none may have the backend replicate from, or move keys into, another cache.
+        assertTrue(rules.containsAll(List.of("-replicaof", "-slaveof", "-migrate", "-config", "-module", "-sync",
+                "-psync", "-acl", "-debug")), rules.toString());
+        assertEquals(passwordOf(credentials.get(0)), credentials.get(1));
     }
 
     @Test
@@ -296,14 +324,18 @@ class ElastiCacheBackendAclTest {
     }
 
     @Test
-    void aClusterModeCacheWithoutUsersNeverGetsAReplicationPassword() throws Exception {
+    void aClusterModeCacheWithoutUsersReadiesItsReplicationBeforeItsFirstRestrictedSession() throws Exception {
         ElastiCacheAuthProxy.PasswordValidator validator = clusterValidator(false);
         ElastiCacheAuthProxy proxy = clusterNodeProxy(validator);
 
         initialize(proxy, null);
+        initialize(proxy, null);
 
-        verify(validator, never()).prepareClusterReplication();
-        assertEquals(List.of(), commands);
+        // The node's default user goes off with the first session, so its replication signs in first.
+        verify(validator, times(1)).prepareClusterReplication();
+        assertTrue(setUserOf(commands.stream().filter(command -> command.size() > 2
+                && command.get(2).startsWith("floci-default-")).findFirst().orElseThrow().get(2))
+                .contains("-cluster|failover"), "a cluster node's sessions also lose the cluster-management subcommands");
     }
 
     private static ElastiCacheAuthProxy.PasswordValidator clusterValidator(boolean members) {

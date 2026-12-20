@@ -26,10 +26,20 @@ public final class ElastiCacheBackendAcl {
      * The {@code CLUSTER} subcommands ElastiCache lists among its restricted commands: they change the
      * cluster's topology, slots or failover state, which only Floci manages.
      */
+    /** Why no session can start on an engine without ACLs: none could be kept from the restricted commands. */
+    static final String NO_ACL_SUPPORT = "The backend's engine has no ACL support (Redis 6 or later, or Valkey, is"
+            + " needed), so its sessions could not be kept from the commands AWS restricts; set the image to one"
+            + " that has it";
+
     private static final List<String> RESTRICTED_CLUSTER_SUBCOMMANDS = List.of("addslots", "addslotsrange",
             "bumpepoch", "delslots", "delslotsrange", "failover", "flushslots", "forget", "links", "meet",
             "replicate", "reset", "saveconfig", "set-config-epoch", "setslot");
 
+    /**
+     * The backend's administrator, known to this process alone. No backend outlives it: ElastiCache and MemoryDB
+     * replace any container left under a backend's name at every start, rather than adopt it, so every backend this
+     * signs in to was set up by this process, with its default user still on.
+     */
     private final String administrator = "floci-admin-" + UUID.randomUUID();
     private final String administratorPassword = UUID.randomUUID().toString();
     private final Map<String, String> passwords = new LinkedHashMap<>();
@@ -182,6 +192,9 @@ public final class ElastiCacheBackendAcl {
             response.append((char) value);
         }
         if (value != '\r' || in.read() != '\n' || !"+OK".contentEquals(response)) {
+            if ("ACL".equals(arguments.get(0)) && response.toString().startsWith("-ERR unknown command")) {
+                throw new IOException(NO_ACL_SUPPORT);
+            }
             // Never include server responses, access strings or credentials in this error.
             throw new IOException("Could not establish the backend cache user's permissions");
         }
