@@ -20,7 +20,11 @@ import java.util.Optional;
  */
 public interface ResourcePolicyProvider {
 
-    record ResourcePolicy(String policyDocument, String ownerAccountId) {}
+    record ResourcePolicy(String policyDocument, String ownerAccountId, boolean grantRequired) {
+        public ResourcePolicy(String policyDocument, String ownerAccountId) {
+            this(policyDocument, ownerAccountId, false);
+        }
+    }
 
     /**
      * Parses a regional, account-owned ARN for the service. Resource-name constraints remain
@@ -91,6 +95,16 @@ public interface ResourcePolicyProvider {
      */
     default List<ResourcePolicy> getResourcePolicies(String credentialScope, String action, String resourceArn) {
         return getResourcePolicies(credentialScope, resourceArn);
+    }
+
+    /**
+     * Policies applying to a permission checked as part of {@code operationAction}. The permission's own
+     * {@code action} still decides policy statements; the operation identifies whether an existing resource's
+     * policy participates at all, as for settings carried by a CreateBucket request naming another account's bucket.
+     */
+    default List<ResourcePolicy> getResourcePolicies(String credentialScope, String action,
+                                                    String operationAction, String resourceArn) {
+        return getResourcePolicies(credentialScope, action, resourceArn);
     }
 
     /**

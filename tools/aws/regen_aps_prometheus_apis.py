@@ -19,6 +19,11 @@ requests.") is copied with those methods; any other wording about methods next t
 whose title is not the API the index links it as, so a reworded page fails rather than widening or dropping a route.
 Nothing in the output is written by hand.
 
+The requests are signed for the service the guide's page on querying these APIs signs each of its awscurl examples
+for, `--service aps`, which is copied as the file's signingName; a page signing them for none, or for two, is refused:
+
+    https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-compatible-APIs.html
+
 Every API the index lists is read, so a new one is picked up by the next run. The pages are live rather than a pinned
 dependency, so `--check` is offline and reads the vendored file's shape, and `--verify` reads the pages again.
 
@@ -42,6 +47,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/aps-prometheus-apis.json"
 GUIDE = "https://docs.aws.amazon.com/prometheus/latest/userguide/"
 INDEX_PAGE = GUIDE + "AMP-APIReference-Prometheus-Compatible-Apis.html"
+SIGNING_PAGE = GUIDE + "AMP-compatible-APIs.html"
 FETCH_TIMEOUT_SECONDS = 60
 
 API_NAME_RE = re.compile(r"^[A-Z][A-Za-z0-9]+$")
@@ -53,6 +59,9 @@ VERBS_TERM_RE = re.compile(r"^Valid HTTP verbs?:$")
 URIS_TERM_RE = re.compile(r"^Valid URIs?:$")
 # A method as the pages write one, an uppercase token.
 METHOD_RE = re.compile(r"^[A-Z]+$")
+# The service an awscurl example signs its request for, and a signing name as the file gives it.
+SERVICE_RE = re.compile(r"--service (?P<service>\S+)")
+SIGNING_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 ONE_METHOD_RE = re.compile(r'^<code class="code">(?P<method>[A-Z]+)</code>$')
 REPLACEABLE_RE = re.compile(r'<code class="replaceable">(?P<name>[^<]+)</code>')
 # A URI paragraph: the URI, one code span holding replaceable spans, then what the page says of it.
@@ -148,6 +157,15 @@ def read_uri(paragraph: str, methods: list[str], url: str) -> tuple[str, list[st
     return path, list(methods)
 
 
+def read_signing(page: str) -> str:
+    """The one service the page's awscurl examples sign their requests for."""
+    found = {match.group("service") for match in SERVICE_RE.finditer(text(body(page, SIGNING_PAGE)))}
+    if len(found) != 1 or not SIGNING_NAME_RE.match(next(iter(found))):
+        raise ValueError(f"{SIGNING_PAGE} signs its examples for {sorted(found)}, not one service: its layout "
+                         f"changed")
+    return found.pop()
+
+
 def read_api(name: str, url: str, page: str) -> dict:
     """An API's routes, a method and path to a route, from its page."""
     markup = body(page, url)
@@ -168,6 +186,7 @@ def read_api(name: str, url: str, page: str) -> dict:
 
 
 def build(index: str, pages: dict[str, str]) -> dict:
+    signing = read_signing(pages[SIGNING_PAGE])
     apis = [read_api(name, url, pages[url]) for name, url in read_index(index)]
     problems = duplicate_routes(apis)
     if problems:
@@ -179,8 +198,11 @@ def build(index: str, pages: dict[str, str]) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each Prometheus-compatible API the index page lists, in its order, with the page it is "
                     "documented on and its routes: each URI the page gives, its placeholders as {name}, with each "
-                    "method the page serves it on, copied as the pages give them.",
+                    "method the page serves it on, copied as the pages give them; and the service the page on "
+                    "querying them signs its examples for.",
+            "signingPage": SIGNING_PAGE,
         },
+        "signingName": signing,
         "apis": apis,
     }
 
@@ -205,6 +227,9 @@ def check(vendored: dict) -> list[str]:
     if not isinstance(apis, list) or not apis:
         return ["the file lists no API"]
     problems = []
+    signing = vendored.get("signingName")
+    if not isinstance(signing, str) or not SIGNING_NAME_RE.match(signing):
+        problems.append("the file gives no service its requests are signed for")
     for api in apis:
         if not isinstance(api, dict) or set(api) != {"name", "page", "routes"} \
                 or not isinstance(api["name"], str) or not API_NAME_RE.match(api["name"]) \
@@ -231,7 +256,8 @@ def stale(vendored: dict, index: str, pages: dict[str, str]) -> bool:
 def render(document: dict) -> str:
     """The file as JSON, an API to a line so a page change reads as the API it changed."""
     source = json.dumps(document["_source"], indent=2).replace("\n", "\n  ")
-    lines = ["{", f'  "_source": {source},', '  "apis": [']
+    lines = ["{", f'  "_source": {source},', f'  "signingName": {json.dumps(document["signingName"])},',
+             '  "apis": [']
     apis = document["apis"]
     lines.extend(f"    {json.dumps(api)}{',' if a + 1 < len(apis) else ''}" for a, api in enumerate(apis))
     lines.extend(["  ]", "}"])
@@ -245,9 +271,9 @@ def fetch_url(url: str) -> str:
 
 
 def fetch_all(fetch) -> tuple[str, dict[str, str]]:
-    """The index page and the page of each API it lists."""
+    """The index page, the page on signing requests to the APIs, and the page of each API the index lists."""
     index = fetch(INDEX_PAGE)
-    return index, {url: fetch(url) for _, url in read_index(index)}
+    return index, {SIGNING_PAGE: fetch(SIGNING_PAGE), **{url: fetch(url) for _, url in read_index(index)}}
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:

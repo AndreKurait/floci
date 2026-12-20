@@ -7,6 +7,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.io.ByteArrayInputStream;
@@ -20,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -326,6 +328,21 @@ class IamAuthorizedActionsTest {
         assertFalse(IamAuthorizedActions.needsNoPermission("sts:GetFederationToken"));
         assertFalse(IamAuthorizedActions.needsNoPermission("sts:AssumeRole"));
         assertFalse(IamAuthorizedActions.needsNoPermission(null));
+    }
+
+    /**
+     * No policy decides an action the file names as needing no permission, an explicit deny included, so the file
+     * names these two alone: one a regeneration adds is refused here until it is read and this set changed with it.
+     */
+    @Test
+    void theFileNamesNoOtherActionAsNeedingNoPermission() throws IOException {
+        Set<String> named = new TreeSet<>();
+        try (InputStream in = IamAuthorizedActions.class.getClassLoader()
+                .getResourceAsStream(IamAuthorizedActions.RESOURCE_NAME)) {
+            new ObjectMapper().readTree(in).path("withoutPermissions").properties()
+                    .forEach(action -> named.add(action.getKey()));
+        }
+        assertEquals(Set.of("sts:GetCallerIdentity", "sts:GetSessionToken"), named);
     }
 
     /**
