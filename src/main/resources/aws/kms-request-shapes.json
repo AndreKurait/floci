@@ -2178,6 +2178,20 @@
       ],
       "Resource": "*"
     },
+    "accountStatement": {
+      "Sid": "Allow direct access to key metadata to the account",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "${AccountRoot}"
+      },
+      "Action": [
+        "kms:Describe*",
+        "kms:Get*",
+        "kms:List*",
+        "kms:RevokeGrant"
+      ],
+      "Resource": "*"
+    },
     "aliasPrefix": "aws/",
     "viaServices": {
       "aiops": "aiops",

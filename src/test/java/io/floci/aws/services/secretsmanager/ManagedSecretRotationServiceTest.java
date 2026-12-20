@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.storage.InMemoryStorage;
+import org.awaitility.Awaitility;
 import org.awaitility.core.ConditionFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -20,6 +21,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import static org.awaitility.Awaitility.await;
@@ -43,6 +45,7 @@ class ManagedSecretRotationServiceTest {
             String token = UUID.randomUUID().toString();
             service.rotateSecret(original.getArn(), token, null, rules(), true, REGION);
             awaitPublishedRotation(service, original.getArn(), token);
+            assertEquals(token, service.describeSecret(original.getArn(), REGION).getCurrentVersionId());
             assertEquals("new-password", service.getSecretValue(original.getArn(), null, null, REGION).getSecretString());
             assertEquals(previous, service.getSecretValue(original.getArn(), null, "AWSPREVIOUS", REGION).getVersionId());
             service.rotateSecret(original.getArn(), token, null, null, true, REGION);
@@ -341,6 +344,7 @@ class ManagedSecretRotationServiceTest {
             assertEquals(1, rollbacks.get());
             service.rotateSecret(original.getArn(), token, null, null, true, REGION);
             awaitPublishedRotation(service, original.getArn(), token);
+            assertEquals(token, service.describeSecret(original.getArn(), REGION).getCurrentVersionId());
         } finally {
             service.shutdown();
         }
@@ -410,6 +414,11 @@ class ManagedSecretRotationServiceTest {
         }
     }
 
+    private static void await(BooleanSupplier condition) {
+        Awaitility.await("rotation finished").atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO)
+                .pollInterval(Duration.ofMillis(10)).until(condition::getAsBoolean);
+    }
+
     private static void awaitPublishedRotation(SecretsManagerService service, String arn, String token) {
         awaitRotation("managed rotation to publish " + token).untilAsserted(() -> {
             Secret secret = service.describeSecret(arn, REGION);
@@ -419,7 +428,7 @@ class ManagedSecretRotationServiceTest {
     }
 
     private static ConditionFactory awaitRotation(String condition) {
-        return await(condition).atMost(Duration.ofSeconds(5))
+        return Awaitility.await(condition).atMost(Duration.ofSeconds(5))
                 .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10));
     }
 }
