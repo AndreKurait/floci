@@ -37,12 +37,12 @@ class AppConfigResourceFieldsIntegrationTest {
                 .contentType(ContentType.JSON)
                 .body("{\"Name\":\"monitored\",\"Monitors\":["
                         + "{\"AlarmArn\":\"" + ALARM_ARN + "\",\"AlarmRoleArn\":\"" + ALARM_ROLE_ARN + "\"},"
-                        + "{\"AlarmArn\":\"" + SECOND_ALARM_ARN + "\"}]}")
+                        + "{\"AlarmArn\":\"" + SECOND_ALARM_ARN + "\",\"AlarmRoleArn\":\"" + ALARM_ROLE_ARN + "\"}]}")
                 .when().post("/applications/" + applicationId + "/environments")
                 .then().statusCode(201)
                 .body("Monitors.AlarmArn", contains(ALARM_ARN, SECOND_ALARM_ARN))
                 .body("Monitors[0].AlarmRoleArn", equalTo(ALARM_ROLE_ARN))
-                .body("Monitors[1]", not(hasKey("AlarmRoleArn")))
+                .body("Monitors[1].AlarmRoleArn", equalTo(ALARM_ROLE_ARN))
                 .extract().path("Id");
 
         given()
@@ -50,7 +50,7 @@ class AppConfigResourceFieldsIntegrationTest {
                 .then().statusCode(200)
                 .body("Monitors", equalTo(List.of(
                         Map.of("AlarmArn", ALARM_ARN, "AlarmRoleArn", ALARM_ROLE_ARN),
-                        Map.of("AlarmArn", SECOND_ALARM_ARN))));
+                        Map.of("AlarmArn", SECOND_ALARM_ARN, "AlarmRoleArn", ALARM_ROLE_ARN))));
 
         given()
                 .when().get("/applications/" + applicationId + "/environments")
@@ -274,6 +274,10 @@ class AppConfigResourceFieldsIntegrationTest {
         return "/applications/" + applicationId + "/environments/" + environmentId + "/deployments";
     }
 
+    private static String createProfile(String applicationId, String name) {
+        return createHostedVersion(applicationId, name);
+    }
+
     private static String createHostedVersion(String applicationId, String name) {
         String profile = given()
                 .contentType(ContentType.JSON)
@@ -283,7 +287,7 @@ class AppConfigResourceFieldsIntegrationTest {
                 .extract().path("Id");
         given().contentType("text/plain").body("settings")
                 .post("/applications/" + applicationId + "/configurationprofiles/" + profile + "/hostedconfigurationversions")
-                .then().statusCode(201);
+                .then().statusCode(201).header("Version-Number", equalTo("1"));
         return profile;
     }
 

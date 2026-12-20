@@ -52,6 +52,38 @@ class OTelEnrichmentTableTest {
     }
 
     @Test
+    void connectPacketLossKeepsItsEarlierDimensionSpellingAlongsideTheCurrentGuide() {
+        OTelEnrichmentTable.Row expected = new OTelEnrichmentTable.Row("cloudwatch.aws/connect",
+                "ToInstancePacketLossRate", true, true, true);
+        for (String instance : Set.of("InstanceId", "Instance ID")) {
+            assertEquals(expected, OTelEnrichmentTable.row("AWS/Connect", "ToInstancePacketLossRate",
+                    "AWS::Connect::Instance", Set.of(instance, "Participant", "Stream Type", "Type of Connection")));
+        }
+    }
+
+    @Test
+    void connectDimensionCompatibilityDoesNotBroadenMetricEligibility() {
+        Set<String> dimensions = Set.of("InstanceId", "Participant", "Stream Type", "Type of Connection");
+        assertNull(OTelEnrichmentTable.row("AWS/Connect", "ToInstancePacketLossRate", "AWS::Connect::Instance",
+                Set.of("InstanceId", "Participant", "Stream Type")));
+        assertNull(OTelEnrichmentTable.row("AWS/Connect", "ToInstancePacketLossRate", "AWS::Connect::Instance",
+                Set.of("InstanceId", "Participant", "Stream Type", "Type of Connection", "Extra")));
+        assertNull(OTelEnrichmentTable.row("MyApp", "ToInstancePacketLossRate", "AWS::Connect::Instance", dimensions));
+        assertNull(OTelEnrichmentTable.row("AWS/Connect", "OtherMetric", "AWS::Connect::Instance", dimensions));
+        assertNull(OTelEnrichmentTable.row("AWS/Connect", "ToInstancePacketLossRate", "AWS::SQS::Queue", dimensions));
+    }
+
+    @Test
+    void newKnowledgeBaseMetricsUseTheirDocumentedNameAndDimensions() {
+        assertEquals(new OTelEnrichmentTable.Row("cloudwatch.aws/bedrock", "InvocationsForKnowledgeBase",
+                        false, true, true),
+                OTelEnrichmentTable.row("AWS/Bedrock/KnowledgeBases", "Invocations", "AWS::Bedrock::KnowledgeBase",
+                        Set.of("KnowledgeBaseId", "Operation")));
+        assertNull(OTelEnrichmentTable.row("AWS/Bedrock/KnowledgeBases", "Invocations", "AWS::Bedrock::KnowledgeBase",
+                Set.of("KnowledgeBaseId")));
+    }
+
+    @Test
     void aTableWithoutMetricsIsABuildDefect() {
         assertThrows(IllegalStateException.class, () -> OTelEnrichmentTable.parse(stream("{}")));
         assertThrows(IllegalStateException.class, () -> OTelEnrichmentTable.parse(stream("""

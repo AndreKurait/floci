@@ -11,6 +11,8 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
@@ -46,6 +48,28 @@ class CloudTrailServiceTest {
         service.clear();
 
         assertEquals(0, service.lookupEvents(REGION, null, null, null).size());
+    }
+
+    /**
+     * A trail's ARN carries the partition of its home Region, and GetTrail answers that ARN from any Region of the
+     * account while a name answers only in the trail's own.
+     */
+    @ParameterizedTest
+    @CsvSource({"us-east-1,us-west-2,aws", "us-gov-west-1,us-gov-east-1,aws-us-gov"})
+    void getTrailDetailsReadsByNameInTheHomeRegionAndByArnFromAnyRegionOfTheAccount(
+            String home, String away, String partition) {
+        Trail created = service.createTrail(home, "partitioned", "trail-bucket", "first", TOPIC, true, true, true,
+                false);
+        String arn = "arn:" + partition + ":cloudtrail:" + home + ":" + ACCOUNT + ":trail/partitioned";
+
+        assertEquals(arn, created.trailArn());
+        assertEquals(created, service.getTrailDetails(home, "partitioned"));
+        assertEquals(created, service.getTrailDetails(home, arn));
+        assertEquals(created, service.getTrailDetails(away, arn));
+        assertEquals("TrailNotFoundException",
+                assertThrows(AwsException.class, () -> service.getTrailDetails(away, "partitioned")).getErrorCode());
+        assertEquals("TrailNotFoundException", assertThrows(AwsException.class,
+                () -> service.getTrailDetails(away, arn.replace(ACCOUNT, "111122223333"))).getErrorCode());
     }
 
     @Test
