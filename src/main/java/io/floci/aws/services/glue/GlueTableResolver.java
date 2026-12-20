@@ -1,5 +1,7 @@
 package io.floci.aws.services.glue;
 
+import io.floci.aws.services.floci.duck.DuckLocations;
+import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
@@ -95,8 +97,7 @@ public final class GlueTableResolver {
             throw new IllegalArgumentException("An exact-object read plan requires at least one object");
         }
         List<Column> columns = declaredColumns(table);
-        String fileList = "[" + objectUris.stream().map(GlueTableResolver::sqlLiteral)
-                .collect(Collectors.joining(", ")) + "]";
+        String fileList = objectList(objectUris);
         String readFunction = inferReadFunction(table);
         String fromClause;
         if ("read_csv_auto".equals(readFunction) && hasCsvOptions(table)) {
@@ -109,6 +110,13 @@ public final class GlueTableResolver {
         return new ReadPlan(fromClause, false, columns);
     }
 
+    /** The objects as a DuckDB list literal, each one a location floci-duck may read ({@link DuckLocations}). */
+    private static String objectList(List<String> objectUris) {
+        return "[" + objectUris.stream()
+                .map(uri -> DuckLocations.exactLiteral(uri, "A table object's location"))
+                .collect(Collectors.joining(", ")) + "]";
+    }
+
     /** Whether {@link #readPlan(Table, List)} reads this table's objects with {@code read_parquet}. */
     public static boolean readsParquet(Table table) {
         return !isIcebergTable(table) && "read_parquet".equals(inferReadFunction(table));
@@ -119,8 +127,7 @@ public final class GlueTableResolver {
      * fields and the schema root included. The object is named as it was passed in.
      */
     public static String parquetSchemaSql(List<String> objectUris) {
-        String fileList = "[" + objectUris.stream().map(GlueTableResolver::sqlLiteral)
-                .collect(Collectors.joining(", ")) + "]";
+        String fileList = objectList(objectUris);
         return "SELECT file_name, name FROM parquet_schema(" + fileList + ")";
     }
 
@@ -136,7 +143,7 @@ public final class GlueTableResolver {
     }
 
     static String csvReadExpression(Table table, String readPath) {
-        return csvReadExpressionForInput(table, "'" + escape(readPath) + "/**'");
+        return csvReadExpressionForInput(table, DuckLocations.literal(readPath, "/**", TABLE_LOCATION));
     }
 
     private static String csvReadExpressionForInput(Table table, String inputExpression) {
@@ -229,13 +236,14 @@ public final class GlueTableResolver {
         return merged;
     }
 
-    private static String escape(String value) {
-        return value.replace("'", "''");
-    }
+    /** How a table's location is named when floci-duck may not read it ({@link DuckLocations#require}). */
+    private static final String TABLE_LOCATION = "The table's location";
 
-    private static String sqlLiteral(String value) {
-        String globLiteral = value.replace("[", "[[]").replace("*", "[*]").replace("?", "[?]");
-        return "'" + globLiteral.replace("'", "''") + "'";
+    /** How a partition's location is named when floci-duck may not read it ({@link DuckLocations#require}). */
+    private static final String PARTITION_LOCATION = "A partition's location";
+
+    private static String escape(String value) {
+        return FlociDuckClient.escapeLiteral(value);
     }
 
     /**
@@ -367,9 +375,9 @@ public final class GlueTableResolver {
         List<String> rows = new ArrayList<>();
         List<String> globs = new ArrayList<>();
         for (RegisteredPartition partition : partitions) {
-            globs.add("'" + escape(partition.location()) + "/**'");
+            globs.add(DuckLocations.literal(partition.location(), "/**", PARTITION_LOCATION));
             List<String> row = new ArrayList<>();
-            row.add("'" + escape(partition.location()) + "/'");
+            row.add(DuckLocations.literal(partition.location(), "/", PARTITION_LOCATION));
             for (int i = 0; i < keys.size(); i++) {
                 row.add(partitionValue(keys.get(i), partition.values().get(i)));
             }
@@ -889,16 +897,16 @@ public final class GlueTableResolver {
                 : partitioned ? ", hive_types_autocast = false" : "";
         if ("read_csv_auto".equals(readFn) && hasCsvOptions(table)) {
             // Hive partition values stay text too, so they take their declared type like the data columns.
-            return csvReadExpressionForInput(table, "'" + escape(normalizedLocation) + "/**'",
+            return csvReadExpressionForInput(table, DuckLocations.literal(normalizedLocation, "/**", TABLE_LOCATION),
                     templated ? options : ", hive_types_autocast = false");
         }
         return readExpression(readFn, normalizedLocation, options);
     }
 
     private static String readExpression(String readFn, String normalizedLocation, String options) {
-        String glob = escape(normalizedLocation) + "/**";
         String unionByName = "read_parquet".equals(readFn) ? ", union_by_name = true" : "";
-        return readFn + "('" + glob + "'" + unionByName + options + ")";
+        return readFn + "(" + DuckLocations.literal(normalizedLocation, "/**", TABLE_LOCATION) + unionByName + options
+                + ")";
     }
 
     /**
@@ -929,7 +937,8 @@ public final class GlueTableResolver {
     }
 
     public static String icebergReadExpression(String metadataLocation) {
-        return "iceberg_scan('" + metadataLocation.replace("'", "''") + "')";
+        return "iceberg_scan(" + DuckLocations.literal(metadataLocation, "", "The Iceberg table's metadata_location")
+                + ")";
     }
 
     private static boolean containsIgnoreCase(String str, String sub) {
