@@ -204,8 +204,8 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
     /** Removes the persisted data volume and its {@code -config} sibling according to storage policy. */
     public void removeStorage(String dataVolumeName) {
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-            ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, dataVolumeName);
-            ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, dataVolumeName + "-config");
+            ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, dataVolumeName);
+            ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, dataVolumeName + "-config");
         }
     }
 
@@ -315,8 +315,8 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
 
     private void applyVolumes(ContainerBuilder.Builder builder, String resourceId, String dataVolumeName) {
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-            ContainerStorageHelper.applyNamedVolume(builder, lifecycleManager, dataVolumeName, DATA_PATH);
-            ContainerStorageHelper.applyNamedVolume(builder, lifecycleManager, dataVolumeName + "-config", CONFIG_PATH);
+            ContainerStorageHelper.applyOwnedNamedVolume(builder, lifecycleManager, dataVolumeName, DATA_PATH);
+            ContainerStorageHelper.applyOwnedNamedVolume(builder, lifecycleManager, dataVolumeName + "-config", CONFIG_PATH);
             return;
         }
         Path base = ContainerStorageHelper.hostResourcePath(config, SERVICE, resourceId);

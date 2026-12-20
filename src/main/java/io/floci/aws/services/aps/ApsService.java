@@ -9,7 +9,6 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.TagHandler;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
@@ -36,6 +35,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -61,9 +61,12 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private static final int MAX_NAMESPACE_NAME_LENGTH = 128;
     private static final Pattern NAMESPACE_NAME = Pattern.compile(".*[0-9A-Za-z][-.0-9A-Z_a-z]*.*");
     private static final Pattern CLIENT_TOKEN = Pattern.compile("[!-~]{1,64}");
-    private static final String WORKSPACE_PREFIX = "workspace/";
-    private static final String NAMESPACE_PREFIX = "rulegroupsnamespace/";
+    private static final String WORKSPACE_PREFIX = ApsResourceType.WORKSPACE.prefix();
+    private static final String NAMESPACE_PREFIX = ApsResourceType.RULE_GROUPS_NAMESPACE.prefix();
     private static final String ACTIVE = "ACTIVE";
+    private static final String NOTIFYING_UNDER_ENFORCEMENT = "While IAM enforcement is on, an alert manager definition"
+            + " is accepted only where no receiver of it notifies: its alerts would be published to Amazon SNS without"
+            + " the topic's access policy allowing Amazon Managed Service for Prometheus.";
     /** The label names a label set may use (the model's pattern for a LabelSet key). */
     private static final Pattern LABEL_NAME = Pattern.compile("[a-zA-Z_][a-zA-Z0-9_]*");
     /** The metric names a {@code __name__} label set may give (the model's documentation of LabelSet). */
@@ -78,6 +81,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
     private final StorageBackend<String, WorkspaceConfiguration> configurationStorage;
     private final CortexAdminClient cortex;
     private final Supplier<String> flociEndpoint;
+    private final BooleanSupplier iamEnforced;
     /** The generation of the Cortex last handed everything stored; -1 when the current one is still to be. */
     private volatile long synced = -1;
     /**
@@ -95,17 +99,26 @@ public class ApsService implements TagHandler, StoredResourceArns {
     @Inject
     public ApsService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config,
                       TlsCertificateManager certificates, CortexAdminClient cortex,
-                      ContainerReachableEndpoint flociEndpoint) {
+                      CortexSidecarManager cortexManager) {
         this(storageFactory, regionResolver, ApsEndpointFormatter.from(config), certificates, cortex,
-                flociEndpoint::baseUrl);
+                cortexManager::flociEndpoint, () -> config.services().iam().enforcementEnabled());
     }
 
     /**
      * Reads Floci's endpoint as Cortex reaches it, where alert manager definitions publish to SNS, from
-     * {@code flociEndpoint}.
+     * {@code flociEndpoint}: the managed Cortex's, on AMP's backend network when Floci runs in a container
+     * ({@link CortexSidecarManager#flociEndpoint}).
      */
     ApsService(StorageFactory storageFactory, RegionResolver regionResolver, ApsEndpointFormatter endpoints,
                TlsCertificateManager certificates, CortexAdminClient cortex, Supplier<String> flociEndpoint) {
+        this(storageFactory, regionResolver, endpoints, certificates, cortex, flociEndpoint, () -> false);
+    }
+
+    /** As above, asking {@code iamEnforced} each time a definition is read whether IAM enforcement is on. */
+    ApsService(StorageFactory storageFactory, RegionResolver regionResolver, ApsEndpointFormatter endpoints,
+               TlsCertificateManager certificates, CortexAdminClient cortex, Supplier<String> flociEndpoint,
+               BooleanSupplier iamEnforced) {
+        this.iamEnforced = iamEnforced;
         this.storage = storageFactory.create("aps", "aps-workspaces.json",
                 new TypeReference<Map<String, PrometheusWorkspace>>() {});
         this.namespaceStorage = storageFactory.create("aps", "aps-rule-groups-namespaces.json",
@@ -165,7 +178,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
             }
         }
         String workspaceId = "ws-" + UUID.randomUUID();
-        String arn = regionResolver.buildArn("aps", region, "workspace/" + workspaceId);
+        String arn = regionResolver.buildArn("aps", region, ApsResourceType.WORKSPACE.prefix() + workspaceId);
 
         PrometheusWorkspace workspace = new PrometheusWorkspace();
         workspace.setWorkspaceId(workspaceId);
@@ -289,7 +302,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
         namespace.setName(name);
         namespace.setWorkspaceId(workspaceId);
         namespace.setArn(regionResolver.buildArn("aps", region,
-                "rulegroupsnamespace/" + workspaceId + "/" + name));
+                ApsResourceType.RULE_GROUPS_NAMESPACE.prefix() + workspaceId + "/" + name));
         namespace.setStatus(ACTIVE);
         namespace.setEncodedData(encodedData);
         Instant now = Instant.now();
@@ -366,12 +379,13 @@ public class ApsService implements TagHandler, StoredResourceArns {
     public synchronized AlertManagerDefinition createAlertManagerDefinition(String region, String workspaceId,
                                                                             String encodedData) {
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
-        String forCortex = definitionForCortex(workspace, encodedData);
+        // Refused here when it is to be, Cortex started or not; handed to Cortex below.
+        definitionForCortex(workspace, encodedData);
         if (definitionStorage.get(key(region, workspaceId)).isPresent()) {
             throw new AwsException("ConflictException",
                     "An alert manager definition already exists in workspace " + workspaceId, 409);
         }
-        connected().ifPresent(url -> requireAccepted(putDefinition(url, tenant(workspace), forCortex)));
+        handToCortex(workspace, encodedData);
         AlertManagerDefinition definition = new AlertManagerDefinition();
         definition.setWorkspaceId(workspaceId);
         definition.setStatus(ACTIVE);
@@ -395,8 +409,9 @@ public class ApsService implements TagHandler, StoredResourceArns {
                                                                          String encodedData) {
         AlertManagerDefinition definition = describeAlertManagerDefinition(region, workspaceId);
         PrometheusWorkspace workspace = describeWorkspace(region, workspaceId);
-        String forCortex = definitionForCortex(workspace, encodedData);
-        connected().ifPresent(url -> requireAccepted(putDefinition(url, tenant(workspace), forCortex)));
+        // Refused here when it is to be, Cortex started or not; handed to Cortex below.
+        definitionForCortex(workspace, encodedData);
+        handToCortex(workspace, encodedData);
         definition.setEncodedData(encodedData);
         definition.setStatus(ACTIVE);
         definition.setStatusReason(null);
@@ -650,8 +665,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
             String refusal;
             try {
                 refusal = cortex.putAlertManagerDefinition(url, tenant,
-                        ApsAlertManagerDefinitionFile.forCortex(decode(definition.getEncodedData()),
-                                flociEndpoint.get(), entry.accountId()));
+                        forCortex(decode(definition.getEncodedData()), entry.accountId()));
             } catch (AwsException e) {
                 if (!"ValidationException".equals(e.getErrorCode())) {
                     throw e;
@@ -797,12 +811,37 @@ public class ApsService implements TagHandler, StoredResourceArns {
         }
     }
 
+    /**
+     * Hands the definition, checked already, to a ready Cortex, starting it if need be. It is written for Cortex only
+     * once Cortex is ready, since the endpoint its receivers publish to is the one the started Cortex reaches Floci
+     * at ({@link CortexSidecarManager#flociEndpoint}).
+     */
+    private void handToCortex(PrometheusWorkspace workspace, String encodedData) {
+        connected().ifPresent(url -> requireAccepted(putDefinition(url, tenant(workspace),
+                definitionForCortex(workspace, encodedData))));
+    }
+
     private String definitionForCortex(PrometheusWorkspace workspace, String encodedData) {
         if (encodedData == null || encodedData.isEmpty()) {
             throw invalid("data must not be empty.");
         }
-        return ApsAlertManagerDefinitionFile.forCortex(decode(encodedData), flociEndpoint.get(),
-                AwsArnUtils.parse(workspace.getArn()).accountId());
+        return forCortex(decode(encodedData), AwsArnUtils.parse(workspace.getArn()).accountId());
+    }
+
+    /**
+     * The definition as Cortex is to have it ({@link ApsAlertManagerDefinitionFile#forCortex}), a stored one as a new
+     * one. Whatever IAM enforcement is, it must be a file Cortex reads as it is read here, whose receivers can only
+     * publish to Amazon SNS as rewritten ({@link ApsAlertManagerDefinitionRules#require}). While IAM enforcement is
+     * on, one that notifies at all is refused: Cortex's Alertmanager would publish its alerts signed as the
+     * workspace's account, where AMP publishes as its service principal, which the topic's access policy must allow,
+     * and nothing checks that policy for the publish yet.
+     */
+    private String forCortex(byte[] file, String accountId) {
+        ApsAlertManagerDefinitionRules.require(file);
+        if (iamEnforced.getAsBoolean() && !ApsAlertManagerDefinitionRules.notifiesNothing(file)) {
+            throw invalid(NOTIFYING_UNDER_ENFORCEMENT);
+        }
+        return ApsAlertManagerDefinitionFile.forCortex(file, flociEndpoint.get(), accountId);
     }
 
     /** The namespace's rules file, checked as AMP checks it before Cortex reads it. */
