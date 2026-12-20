@@ -35,7 +35,10 @@ public final class SignedRestRequests {
         RequestSpecification request = given().urlEncodingEnabled(false).headers(headers)
                 .headers(signer.headersFor(method, uri, headers, bytes));
         if (body != null) {
-            request = request.contentType(contentType).body(bytes);
+            // A form-urlencoded body must reach the client as a String: it refuses bytes under that content type.
+            request = contentType != null && contentType.startsWith("application/x-www-form-urlencoded")
+                    ? request.contentType(contentType).body(body)
+                    : request.contentType(contentType).body(bytes);
         }
         return request.request(method, uri);
     }
