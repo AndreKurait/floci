@@ -203,7 +203,7 @@ class GraphqlSidecarManagerTest {
     void inAContainerTheSidecarIsReachedOnItsNetworkAndCallsFlociBackThere() {
         when(appsync.graphqlDockerNetwork()).thenReturn(Optional.empty());
         when(networks.exposesOnlyToItsNetwork()).thenReturn(true);
-        when(networks.flociJoinsItsNetworks()).thenReturn(true);
+        when(networks.joinsBackendNetwork(any())).thenReturn(true);
         when(networks.network("appsync", Optional.empty())).thenReturn("floci-aws-backend-appsync");
         when(networks.flociAddressOn("floci-aws-backend-appsync")).thenReturn(Optional.of("172.30.0.2"));
         ContainerBuilder.Builder builder = managedStart();
@@ -223,7 +223,7 @@ class GraphqlSidecarManagerTest {
         apiHost = "172.19.0.5";
         when(appsync.graphqlDockerNetwork()).thenReturn(Optional.empty());
         when(networks.exposesOnlyToItsNetwork()).thenReturn(true);
-        when(networks.flociJoinsItsNetworks()).thenReturn(true);
+        when(networks.joinsBackendNetwork(any())).thenReturn(true);
         GraphqlSidecarManager manager = manager();
 
         IllegalStateException failure = assertThrows(IllegalStateException.class, manager::ensureReady);
@@ -256,7 +256,7 @@ class GraphqlSidecarManagerTest {
         when(appsync.graphqlDockerNetwork()).thenReturn(Optional.empty());
         // In a container, so only exposed; but on host networking, so Floci does not join the network.
         when(networks.exposesOnlyToItsNetwork()).thenReturn(true);
-        when(networks.flociJoinsItsNetworks()).thenReturn(false);
+        when(networks.joinsBackendNetwork(any())).thenReturn(false);
         when(networks.network("appsync", Optional.empty())).thenReturn("floci-aws-backend-appsync");
         ContainerBuilder.Builder builder = managedStart();
         GraphqlSidecarManager manager = manager();
