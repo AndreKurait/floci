@@ -9,6 +9,8 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
 import io.floci.aws.services.appsync.graphql.SchemaCreationWorker;
 import io.floci.aws.services.appsync.graphql.SchemaRegistry;
 import io.floci.aws.services.appsync.graphql.auth.LambdaAuthorizerCache;
@@ -281,6 +283,7 @@ public class AppSyncService {
         deleteApiKeysForApi(apiId);
         deleteChannelNamespacesForApi(apiId);
         deleteDomainAssociationsForApi(apiId);
+        deleteSourceApiAssociationsForApi(apiId);
         lambdaAuthorizerCache.evictApi(apiId);
         LOG.infov("Deleted GraphQL API {0}", apiId);
     }
@@ -382,7 +385,7 @@ public class AppSyncService {
         ds.setRelationalDatabaseConfig(castMap(request.get("relationalDatabaseConfig")));
         ds.setOpenSearchServiceConfig(castMap(request.get("openSearchServiceConfig")));
         ds.setAmazonBedrockRuntimeConfig(castMap(request.get("amazonBedrockRuntimeConfig")));
-        ds.setDataSourceArn(regionResolver.buildArn("appsync", region, "apis/" + apiId + "/datasources/" + name));
+        ds.setDataSourceArn(regionResolver.buildArn("appsync", region, AppSyncResourceType.DATA_SOURCE.resource(apiId, name)));
 
         String dsKey = apiKey(apiId, ds.getName());
         if (dataSourceStore.get(dsKey).isPresent()) {
@@ -490,7 +493,7 @@ public class AppSyncService {
         resolver.setPipelineConfig(castMap(request.get("pipelineConfig")));
         resolver.setSyncConfig(castMap(request.get("syncConfig")));
         resolver.setResolverArn(regionResolver.buildArn("appsync", region,
-            "apis/" + apiId + "/types/" + typeName + "/resolvers/" + fieldName));
+            AppSyncResourceType.RESOLVER.resource(apiId, typeName, fieldName)));
 
         resolver.setRuntime(parseRuntime(request.get("runtime")));
 
@@ -769,14 +772,16 @@ public class AppSyncService {
 
     public synchronized void tagResource(String resourceArn, Map<String, String> tags) {
         GraphqlApi api = taggedApi(resourceArn);
-        api.getTags().putAll(tags);
-        apiStore.put(api.getApiId(), api);
+        Map<String, String> previous = api.getTags();
+        api.setTags(TagCommits.with(previous, tags));
+        TagCommits.put(apiStore, api.getApiId(), api, previous, api::setTags);
     }
 
     public synchronized void untagResource(String resourceArn, List<String> tagKeys) {
         GraphqlApi api = taggedApi(resourceArn);
-        tagKeys.forEach(api.getTags()::remove);
-        apiStore.put(api.getApiId(), api);
+        Map<String, String> previous = api.getTags();
+        api.setTags(TagCommits.without(previous, tagKeys));
+        TagCommits.put(apiStore, api.getApiId(), api, previous, api::setTags);
     }
 
     /**
@@ -785,7 +790,7 @@ public class AppSyncService {
      */
     synchronized Map<String, String> storedTags(String resourceArn) {
         try {
-            Map<String, String> tags = resourceArn.contains(":domainnames/")
+            Map<String, String> tags = resourceArn.contains((":" + AppSyncResourceType.DOMAIN_NAME.segment()))
                     ? taggedDomainName(resourceArn).getTags() : taggedApi(resourceArn).getTags();
             return tags == null ? Map.of() : Map.copyOf(tags);
         } catch (AwsException expected) {
@@ -796,8 +801,8 @@ public class AppSyncService {
 
     /** The domain name {@code resourceArn} names: the request's Region's one whose ARN it is. */
     private DomainName taggedDomainName(String resourceArn) {
-        DomainName domainName = getDomainName(resourceArn.substring(resourceArn.indexOf(":domainnames/")
-                + ":domainnames/".length()));
+        DomainName domainName = getDomainName(resourceArn.substring(resourceArn.indexOf((":" + AppSyncResourceType.DOMAIN_NAME.segment()))
+                + (1 + AppSyncResourceType.DOMAIN_NAME.segment().length())));
         if (!resourceArn.equals(domainName.getDomainNameArn())) {
             throw new AwsException("NotFoundException", "Domain name not found: " + resourceArn, 404);
         }
@@ -846,7 +851,7 @@ public class AppSyncService {
         dn.setCertificateArn((String) request.get("certificateArn"));
         applyCloudFrontFront(dn, regionResolver.getRegion());
         dn.setDomainNameArn(regionResolver.buildArn("appsync", regionResolver.getRegion(),
-            "domainnames/" + domainName));
+            AppSyncResourceType.DOMAIN_NAME.resource(domainName)));
 
         Object tagsObj = request.get("tags");
         if (tagsObj instanceof Map<?, ?> tagMap) {
@@ -898,6 +903,21 @@ public class AppSyncService {
         associationStore.get(domainName).ifPresent(apiId -> assertSchemaNotBusy(apiId));
         associationStore.delete(domainName);
         domainStore.delete(domainName);
+    }
+
+    /**
+     * The certificates the custom domains use, each with the domain's ARN, for ACM's {@code InUseBy}. It reads
+     * the store without this service's lock, as ACM calls it while holding its own.
+     */
+    public List<CertificateReference> acmCertificateReferences() {
+        List<CertificateReference> references = new ArrayList<>();
+        for (DomainName domain : domainStore.scan(k -> true)) {
+            String certificateArn = domain.getCertificateArn();
+            if (certificateArn != null && !certificateArn.isBlank() && domain.getDomainNameArn() != null) {
+                references.add(new CertificateReference(certificateArn, domain.getDomainNameArn()));
+            }
+        }
+        return references;
     }
 
     public synchronized ApiAssociation associateApi(String domainName, String apiId) {
@@ -953,7 +973,7 @@ public class AppSyncService {
         ns.setApiId(apiId);
         ns.setDescription((String) request.get("description"));
         ns.setChannelNamespaceArn(regionResolver.buildArn("appsync", regionResolver.regionOf(api.getArn()),
-            "apis/" + apiId + "/channelNamespace/" + name));
+            AppSyncResourceType.CHANNEL_NAMESPACE.resource(apiId, name)));
         ns.setCodeHandlers((String) request.get("codeHandlers"));
         long createdSeconds = clock.instant().getEpochSecond();
         ns.setCreated(createdSeconds);
@@ -1006,9 +1026,9 @@ public class AppSyncService {
         assoc.setAssociationId(associationId);
         assoc.setAssociationArn(associationArn(region, mergedApiIdentifier, associationId));
         assoc.setMergedApiId(mergedApiIdentifier);
-        assoc.setMergedApiArn(regionResolver.buildArn("appsync", region, "apis/" + mergedApiIdentifier));
+        assoc.setMergedApiArn(regionResolver.buildArn("appsync", region, AppSyncResourceType.API.resource(mergedApiIdentifier)));
         assoc.setSourceApiId(sourceApiIdentifier);
-        assoc.setSourceApiArn(regionResolver.buildArn("appsync", region, "apis/" + sourceApiIdentifier));
+        assoc.setSourceApiArn(regionResolver.buildArn("appsync", region, AppSyncResourceType.API.resource(sourceApiIdentifier)));
         assoc.setDescription((String) request.get("description"));
         assoc.setSourceApiAssociationStatus("MERGED");
         SourceApiAssociationConfig config = new SourceApiAssociationConfig();
@@ -1034,9 +1054,9 @@ public class AppSyncService {
         assoc.setAssociationId(associationId);
         assoc.setAssociationArn(associationArn(region, mergedApiIdentifier, associationId));
         assoc.setMergedApiId(mergedApiIdentifier);
-        assoc.setMergedApiArn(regionResolver.buildArn("appsync", region, "apis/" + mergedApiIdentifier));
+        assoc.setMergedApiArn(regionResolver.buildArn("appsync", region, AppSyncResourceType.API.resource(mergedApiIdentifier)));
         assoc.setSourceApiId(sourceApiId);
-        assoc.setSourceApiArn(regionResolver.buildArn("appsync", region, "apis/" + sourceApiId));
+        assoc.setSourceApiArn(regionResolver.buildArn("appsync", region, AppSyncResourceType.API.resource(sourceApiId)));
         assoc.setDescription((String) request.get("description"));
         assoc.setSourceApiAssociationStatus("MERGED");
         SourceApiAssociationConfig config = new SourceApiAssociationConfig();
@@ -1053,7 +1073,7 @@ public class AppSyncService {
      */
     private String associationArn(String region, String mergedApiId, String associationId) {
         return regionResolver.buildArn("appsync", region,
-            "apis/" + mergedApiId + "/sourceApiAssociations/" + associationId);
+            AppSyncResourceType.SOURCE_API_ASSOCIATION.resource(mergedApiId, associationId));
     }
 
     /**
@@ -1108,6 +1128,14 @@ public class AppSyncService {
         assertSchemaNotBusy(mergedApiIdentifier);
         getSourceApiAssociation(mergedApiIdentifier, associationId);
         mergedApiAssociationStore.delete(associationId);
+    }
+
+    private void deleteSourceApiAssociationsForApi(String apiId) {
+        List<String> associationIds = mergedApiAssociationStore.scan(k -> true).stream()
+                .filter(a -> apiId.equals(a.getMergedApiId()) || apiId.equals(a.getSourceApiId()))
+                .map(SourceApiAssociation::getAssociationId)
+                .toList();
+        associationIds.forEach(mergedApiAssociationStore::delete);
     }
 
     private void checkDuplicateSourceApiAssociation(String sourceApiId, String mergedApiId) {
@@ -1326,11 +1354,11 @@ public class AppSyncService {
     }
 
     private String buildApiArn(String apiId, String region) {
-        return regionResolver.buildArn("appsync", region, "apis/" + apiId);
+        return regionResolver.buildArn("appsync", region, AppSyncResourceType.API.resource(apiId));
     }
 
     private String buildFunctionArn(String apiId, String functionId, String region) {
-        return regionResolver.buildArn("appsync", region, "apis/" + apiId + "/functions/" + functionId);
+        return regionResolver.buildArn("appsync", region, AppSyncResourceType.FUNCTION.resource(apiId, functionId));
     }
 
     /**
@@ -1344,7 +1372,8 @@ public class AppSyncService {
      */
     private static final Pattern RESOURCE_ARN = Pattern.compile(
             "^arn:" + AwsArnUtils.PARTITION_REGEX
-                    + ":appsync:[A-Za-z0-9_/.-]{0,63}:\\d{12}:apis/([0-9A-Za-z_-]{26})$");
+                    + ":appsync:[A-Za-z0-9_/.-]{0,63}:\\d{12}:" + Pattern.quote(AppSyncResourceType.API.segment())
+                    + "([0-9A-Za-z_-]{26})$");
 
     /**
      * API id out of a tagging ResourceArn.
@@ -1565,4 +1594,5 @@ public class AppSyncService {
         }
         return null;
     }
+
 }

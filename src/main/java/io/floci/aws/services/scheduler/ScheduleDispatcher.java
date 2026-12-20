@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
@@ -79,6 +80,7 @@ public class ScheduleDispatcher implements Resettable {
     private final RegionResolver regionResolver;
     private final long tickIntervalSeconds;
     private final SweepWorker worker;
+    private final Clock clock;
     private final ConcurrentHashMap<Occurrence, Delivery> pendingRetries = new ConcurrentHashMap<>();
 
     @Inject
@@ -102,6 +104,7 @@ public class ScheduleDispatcher implements Resettable {
         this.sqsService = sqsService;
         this.baseUrl = config.baseUrl();
         this.regionResolver = regionResolver;
+        this.clock = clock;
         EmulatorConfig.SchedulerServiceConfig scheduler = config.services().scheduler();
         boolean enabled = scheduler.enabled() && scheduler.invocationEnabled();
         this.tickIntervalSeconds = scheduler.tickIntervalSeconds();
@@ -111,6 +114,16 @@ public class ScheduleDispatcher implements Resettable {
             this.worker = new SweepWorker("scheduler-dispatcher", tickIntervalSeconds, false, this::dispatchDueSchedules,
                     enabled ? executor : null, clock);
         }
+    }
+
+    ScheduleDispatcher(SchedulerService schedulerService, ScheduleInvoker invoker, SqsService sqsService,
+                       EmulatorConfig config, ScheduledExecutorService executor, Clock clock) {
+        this(schedulerService, invoker, sqsService, config, new RegionResolver(config.defaultRegion(), config.defaultAccountId()), executor, clock);
+    }
+
+    public ScheduleDispatcher(SchedulerService schedulerService, ScheduleInvoker invoker, SqsService sqsService,
+                              EmulatorConfig config) {
+        this(schedulerService, invoker, sqsService, config, new RegionResolver(config.defaultRegion(), config.defaultAccountId()));
     }
 
     void onStart(@Observes StartupEvent ignored) {
@@ -139,6 +152,14 @@ public class ScheduleDispatcher implements Resettable {
     @Override
     public void afterReset() {
         worker.resume();
+    }
+
+    void tickSafely() {
+        try {
+            tick(clock.instant());
+        } catch (Throwable t) {
+            LOG.warnv("Scheduler dispatcher tick failed: {0}", t.getMessage());
+        }
     }
 
     void tick(Instant now) {
@@ -344,9 +365,18 @@ public class ScheduleDispatcher implements Resettable {
         attributes.put("TARGET_ARN", stringAttribute(target.getArn()));
 
         String body = invalidPayload ? "{}" : requestBody;
+        // A dead letter that cannot be sent is logged, never thrown: the occurrence is resolved all the same.
         try {
-            sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), body, null, null, null,
-                    attributes, AwsArnUtils.regionOrDefault(queueArn, regionOf(schedule)));
+            String queueUrl = AwsArnUtils.arnToQueueUrl(queueArn, baseUrl);
+            String queueRegion = AwsArnUtils.regionOrDefault(queueArn, regionOf(schedule));
+            // Sent as the execution role, as AWS sends it: a role that may not send to the queue leaves nothing there.
+            Optional<String> refused = invoker.deadLetterRefusal(schedule, queueUrl, body, queueRegion);
+            if (refused.isPresent()) {
+                LOG.warnv("Schedule {0} sent nothing to its dead-letter queue {1}: {2}", schedule.getArn(), queueArn,
+                        refused.get());
+                return;
+            }
+            sqsService.sendMessage(queueUrl, body, null, null, null, attributes, queueRegion);
         } catch (Exception e) {
             LOG.warnv("Dead-letter delivery failed for schedule {0}: {1}", schedule.getArn(), e.getMessage());
         }
