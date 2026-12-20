@@ -317,7 +317,60 @@ public class ContainerLifecycleManager implements ContainerTeardown {
 
     @Override
     public void stopManagedContainers() {
+        removeNeverStartedContainers();
         internalDns.removeUnusedVolumes();
+    }
+
+    /**
+     * Removes the containers this Floci created and never started. Runs after every service's own teardown (this
+     * manager's order is the last but one), so no launch is still creating one: a container in the {@code created}
+     * state can never run again, and a launch interrupted between Docker creating it and the caller learning its id
+     * leaves one that no service holds a handle for. Only a container Docker reports as {@code created}, carrying
+     * Floci's label and this deployment's owner, goes; any other state belongs to the service that keeps it.
+     */
+    void removeNeverStartedContainers() {
+        String owner = ContainerStorageHelper.ownerIdentity(config);
+        List<Container> created;
+        try {
+            created = dockerClient.listContainersCmd().withShowAll(true).withStatusFilter(List.of("created")).exec();
+        } catch (Exception e) {
+            LOG.warnv("Could not list the containers never started: {0}", e.getMessage());
+            return;
+        }
+        for (Container container : created) {
+            Map<String, String> labels = container.getLabels();
+            if (labels == null || !"true".equals(labels.get("floci"))
+                    || !ContainerStorageHelper.CONTAINER_LABEL_ALIASES.matches(labels,
+                            ContainerStorageHelper.OWNER_LABEL, owner)) {
+                continue;
+            }
+            try {
+                uninterrupted(() -> dockerClient.removeContainerCmd(container.getId()).withForce(true)
+                        .withRemoveVolumes(true).exec());
+                LOG.infov("Removed container {0}, which was created and never started", container.getId());
+            } catch (NotFoundException gone) {
+                // Removed meanwhile.
+            } catch (Exception e) {
+                LOG.warnv("Could not remove container {0}, created and never started: {1}", container.getId(),
+                        e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Runs a Docker call with the thread's interrupt flag cleared and restored after. A launch cancelled at shutdown
+     * is interrupted, and an interrupted thread's next Docker call fails at once with {@code ClosedByInterruptException},
+     * so the cleanup of the container it had just created would otherwise fail the same way and leave it behind.
+     */
+    static void uninterrupted(Runnable call) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            call.run();
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     /**
@@ -426,15 +479,18 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     }
 
     private void removeFailedContainer(String containerId, RuntimeException failure, boolean removeAnonymousVolumes) {
-        if (!removeAnonymousVolumes) {
-            removeIfExists(containerId);
-            return;
-        }
-        try {
-            removeIfExistsStrict(containerId, true);
-        } catch (RuntimeException cleanupFailure) {
-            failure.addSuppressed(cleanupFailure);
-        }
+        // The failure may be this thread's own interruption, which would fail the cleanup the same way.
+        uninterrupted(() -> {
+            if (!removeAnonymousVolumes) {
+                removeIfExists(containerId);
+                return;
+            }
+            try {
+                removeIfExistsStrict(containerId, true);
+            } catch (RuntimeException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+        });
     }
 
     /**
