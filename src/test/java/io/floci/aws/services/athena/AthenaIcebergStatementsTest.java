@@ -382,6 +382,29 @@ class AthenaIcebergStatementsTest {
                 "events/metadata/m1.avro", "events/data/expired.parquet"), Set.copyOf(deleted.getAllValues()));
     }
 
+    /**
+     * VACUUM has floci-duck read the table's metadata to learn which files it keeps. A metadata location floci-duck
+     * may not read fails the VACUUM before floci-duck is asked and before anything is deleted.
+     */
+    @Test
+    void vacuumOfATableWhoseMetadataLocationIsNotS3ReadsAndDeletesNothing() throws Exception {
+        glueTable("lake", "events", true);
+        String elsewhere = "https://example.com/events/metadata/00001-b.metadata.json";
+        ObjectNode metadata = (ObjectNode) mapper.readTree("{\"table-uuid\":\"u\",\"location\":\"s3://lake/events\","
+                + "\"properties\":{},\"snapshots\":[" + snapshot(1, null, NOW) + "],"
+                + "\"refs\":{\"main\":{\"snapshot-id\":1,\"type\":\"branch\"}},\"metadata-log\":[]}");
+        when(catalog.loadTable(":", "lake", "events", null)).thenReturn(loaded(elsewhere, metadata));
+        when(catalog.commitTable(eq(":"), eq("lake"), eq("events"), any())).thenReturn(loaded(elsewhere, metadata));
+        when(s3.getBucketOwnerAccountId("lake")).thenReturn("111122223333");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> statements.vacuum(new AthenaHiveDdl.TableRef("lake", "events"), "default"));
+
+        assertEquals("InvalidRequestException", refused.getErrorCode());
+        verify(duck, never()).query(anyString(), anyString(), anyString());
+        verify(s3, never()).deleteObject(anyString(), anyString());
+    }
+
     @Test
     void aDroppedIcebergTablesFilesAreDeletedOnlyFromTheCallingAccountsBucket() {
         when(s3.getBucketOwnerAccountId("ours")).thenReturn("111122223333");

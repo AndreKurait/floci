@@ -19,6 +19,9 @@ import java.util.Map;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class S3Object {
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private S3KmsEnvelope kmsEnvelope;
+
     private String bucketName;
     private String key;
     @JsonIgnore
@@ -56,7 +59,7 @@ public class S3Object {
     private boolean deleteMarker;
     private boolean isLatest = true;
 
-    private Map<String, String> tags;
+    private volatile Map<String, String> tags;
     private String objectLockMode;       // "GOVERNANCE" | "COMPLIANCE" | null
     private Instant retainUntilDate;     // null if no retention
     private String legalHoldStatus;      // "ON" | "OFF" | null
@@ -127,6 +130,7 @@ public class S3Object {
         this.websiteRedirectLocation = source.websiteRedirectLocation;
         this.serverSideEncryption = source.serverSideEncryption;
         this.sseKmsKeyId = source.sseKmsKeyId;
+        this.kmsEnvelope = source.kmsEnvelope;
         this.bucketKeyEnabled = source.bucketKeyEnabled;
         this.sseKmsEncryptionContext = source.sseKmsEncryptionContext == null ? null
                 : new LinkedHashMap<>(source.sseKmsEncryptionContext);
@@ -272,4 +276,7 @@ public class S3Object {
     public static String computeETag(byte[] data) {
         return "\"" + Digests.md5Hex(data) + "\"";
     }
+    public S3KmsEnvelope getKmsEnvelope() { return kmsEnvelope; }
+    public void setKmsEnvelope(S3KmsEnvelope envelope) { this.kmsEnvelope = envelope; }
+
 }
