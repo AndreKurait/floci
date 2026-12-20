@@ -3,19 +3,25 @@ package io.floci.aws.services.appsync;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.mockito.InOrder;
 
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -25,8 +31,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -39,6 +50,8 @@ class GraphqlSidecarManagerTest {
     private final ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
     private final EmulatorConfig.AppSyncServiceConfig appsync = mock(EmulatorConfig.AppSyncServiceConfig.class);
     private final EmulatorConfig config = config(appsync);
+    private final BackendNetworks networks = mock(BackendNetworks.class);
+    private String apiHost = "0.0.0.0";
     private HttpServer fakeSidecar;
 
     @AfterEach
@@ -165,8 +178,113 @@ class GraphqlSidecarManagerTest {
         verifyNoInteractions(containerBuilder, lifecycleManager);
     }
 
+    @Test
+    void nativelyTheSidecarJoinsAppSyncsBackendNetworkOnLoopbackAndCallsBackAsEveryContainerDoes() {
+        when(appsync.graphqlDockerNetwork()).thenReturn(Optional.empty());
+        when(networks.network("appsync", Optional.empty())).thenReturn("floci-aws-backend-appsync");
+        ContainerBuilder.Builder builder = managedStart();
+        GraphqlSidecarManager manager = manager();
+
+        manager.ensureReady();
+
+        verify(builder).withNetworkMode("floci-aws-backend-appsync");
+        verify(builder).withLabels(BackendNetworks.memberLabels("appsync"));
+        verify(builder).withLoopbackPortBinding(8181, 0);
+        verify(builder, never()).withExposedPort(anyInt());
+        verify(builder, never()).withDockerNetwork(any());
+        assertTrue(manager.callbackHost().isEmpty(), "natively it reaches Floci as every container does");
+        // The network is made, or its mode changed, only once a stale sidecar under the name is gone.
+        InOrder order = inOrder(lifecycleManager, networks);
+        order.verify(lifecycleManager).removeIfExists("floci-aws-graphql");
+        order.verify(networks).network("appsync", Optional.empty());
+    }
+
+    @Test
+    void inAContainerTheSidecarIsReachedOnItsNetworkAndCallsFlociBackThere() {
+        when(appsync.graphqlDockerNetwork()).thenReturn(Optional.empty());
+        when(networks.exposesOnlyToItsNetwork()).thenReturn(true);
+        when(networks.flociJoinsItsNetworks()).thenReturn(true);
+        when(networks.network("appsync", Optional.empty())).thenReturn("floci-aws-backend-appsync");
+        when(networks.flociAddressOn("floci-aws-backend-appsync")).thenReturn(Optional.of("172.30.0.2"));
+        ContainerBuilder.Builder builder = managedStart();
+        GraphqlSidecarManager manager = manager();
+
+        manager.ensureReady();
+
+        verify(builder).withExposedPort(8181);
+        verify(builder, never()).withLoopbackPortBinding(anyInt(), anyInt());
+        assertEquals(Optional.of("172.30.0.2"), manager.callbackHost());
+        manager.stopManagedContainers();
+        assertTrue(manager.callbackHost().isEmpty(), "a stopped sidecar has no callback host");
+    }
+
+    @Test
+    void inAContainerWithItsApiOnOneAddressTheStartFailsClosedNamingTheWaysOut() {
+        apiHost = "172.19.0.5";
+        when(appsync.graphqlDockerNetwork()).thenReturn(Optional.empty());
+        when(networks.exposesOnlyToItsNetwork()).thenReturn(true);
+        when(networks.flociJoinsItsNetworks()).thenReturn(true);
+        GraphqlSidecarManager manager = manager();
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, manager::ensureReady);
+
+        assertTrue(failure.getMessage().contains("graphql-docker-network")
+                && failure.getMessage().contains("graphql-url"), failure.getMessage());
+        verify(networks, never()).network(any(), any());
+        verifyNoInteractions(containerBuilder, lifecycleManager);
+    }
+
+    @Test
+    void theGraphqlDockerNetworkKeyPlacesItElsewhereAndKeepsTheUsualCallback() {
+        apiHost = "172.19.0.5";
+        when(appsync.graphqlDockerNetwork()).thenReturn(Optional.of("compose_default"));
+        when(networks.exposesOnlyToItsNetwork()).thenReturn(true);
+        when(networks.network("appsync", Optional.of("compose_default"))).thenReturn("compose_default");
+        ContainerBuilder.Builder builder = managedStart();
+        GraphqlSidecarManager manager = manager();
+
+        manager.ensureReady();
+
+        verify(builder).withNetworkMode("compose_default");
+        assertTrue(manager.callbackHost().isEmpty());
+        verify(networks, never()).flociAddressOn(any());
+    }
+
+    @Test
+    void inAContainerOnHostNetworkingTheSidecarCallsBackAsNativelyWhateverTheApiHost() {
+        apiHost = "127.0.0.1";
+        when(appsync.graphqlDockerNetwork()).thenReturn(Optional.empty());
+        // In a container, so only exposed; but on host networking, so Floci does not join the network.
+        when(networks.exposesOnlyToItsNetwork()).thenReturn(true);
+        when(networks.flociJoinsItsNetworks()).thenReturn(false);
+        when(networks.network("appsync", Optional.empty())).thenReturn("floci-aws-backend-appsync");
+        ContainerBuilder.Builder builder = managedStart();
+        GraphqlSidecarManager manager = manager();
+
+        manager.ensureReady();
+
+        verify(builder).withNetworkMode("floci-aws-backend-appsync");
+        verify(builder).withExposedPort(8181);
+        // The host's routes carry the sidecar's callbacks, as natively.
+        assertTrue(manager.callbackHost().isEmpty());
+        verify(networks, never()).flociAddressOn(any());
+    }
+
+    /** A managed start against a fake sidecar that answers its health check. */
+    private ContainerBuilder.Builder managedStart() {
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(any())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("floci/floci-sidecar-graphql:0.2.1"));
+        String url = startFakeSidecar(200, "{\"status\":\"ok\",\"name\":\"graphql\",\"version\":\"0.2.1\",\"contract\":\"1\"}");
+        int port = Integer.parseInt(url.substring(url.lastIndexOf(':') + 1));
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("graphql-id", Map.of(8181, new EndpointInfo("127.0.0.1", port))));
+        return builder;
+    }
+
     private GraphqlSidecarManager manager() {
-        return new GraphqlSidecarManager(containerBuilder, lifecycleManager, config, JacksonConfig.jsonMapper());
+        return new GraphqlSidecarManager(containerBuilder, lifecycleManager, config, JacksonConfig.jsonMapper(),
+                networks, () -> apiHost);
     }
 
     private static EmulatorConfig config(EmulatorConfig.AppSyncServiceConfig appsync) {
