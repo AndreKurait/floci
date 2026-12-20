@@ -389,13 +389,15 @@ class GlueViewDdlBuilderTest {
                 .contains("read_csv('s3://gone/events/**'"));
     }
 
-    /** A location holding a glob character the check does not model keeps the read, which the engine globs. */
+    /**
+     * A location holding a glob character the check does not model keeps the read, which the engine globs. A
+     * {@code ?} is not one: httpfs reads what follows it as S3 settings, so that location gets no view.
+     */
     @Test
     void aLocationHoldingAnUnmodeledGlobIsReadAsBefore() {
         holds("lake", "events?/");
         holds("lake", "[ab]/");
-        assertTrue(ddlFor(unpartitioned(headerlessTsvTable("events", "s3://lake/events?/")))
-                .contains("read_csv('s3://lake/events?/**'"));
+        assertFalse(ddlFor(unpartitioned(headerlessTsvTable("events", "s3://lake/events?/"))).contains("read_csv"));
         assertTrue(ddlFor(unpartitioned(headerlessTsvTable("events", "s3://lake/[ab]/")))
                 .contains("read_csv('s3://lake/[ab]/**'"));
     }
@@ -717,6 +719,37 @@ class GlueViewDdlBuilderTest {
         String ddl = builder.build(null);
         assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"db\".\"user_events\" AS SELECT * FROM read_csv_auto('s3://bucket/it''s-a-dir/data/**');\n"));
         assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"db\".\"parquet_events\" AS SELECT * FROM read_parquet('s3://bucket/user''s-store/parquet/**', union_by_name = true);\n"));
+    }
+
+    /**
+     * A location that would end the SQL string it is written into is read as data: its quote is doubled, so the view
+     * reads that one location and the SQL after the quote stays inside the literal.
+     */
+    @Test
+    void aQuoteInALocationCannotEndItsLiteral() {
+        String ddl = ddlFor(createTable("user_events", "s3://bucket/x'); SELECT 1; --", null, null));
+
+        assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"audit\".\"user_events\" AS SELECT * FROM "
+                + "read_csv_auto('s3://bucket/x''); SELECT 1; --/**');\n"), ddl);
+        assertFalse(ddl.contains("x'); SELECT"), ddl);
+    }
+
+    /**
+     * floci-duck creates the batch's views before it locks the request down, and DuckDB reads a location as it binds
+     * a view, so a table or Iceberg location that is not S3 gets no view and is never read.
+     */
+    @Test
+    void aTableOrIcebergLocationThatIsNotS3GetsNoView() {
+        for (String location : Arrays.asList("http://example.com/events", "https://example.com/events",
+                "file:///data", "/data", "data", "hf://datasets/x/y", "gcs://bucket/events", "az://container/events",
+                "s3://bucket/events?s3_region=us-west-2", "s3://bucket/events#x", "s3://bucket/ev\nents")) {
+            String plain = ddlFor(createTable("events", location, null, null));
+            assertFalse(plain.contains("VIEW"), location + ": " + plain);
+
+            String iceberg = ddlFor(icebergTable("orders", "s3://bucket/orders", location + "/v1.metadata.json"));
+            assertFalse(iceberg.contains("iceberg_scan"), location + ": " + iceberg);
+            assertFalse(iceberg.contains("VIEW"), location + ": " + iceberg);
+        }
     }
 
     @Test
