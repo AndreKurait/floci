@@ -42,7 +42,7 @@ Anyone who can reach Floci's port can call its APIs. The Docker images listen on
 docker run --rm -p 127.0.0.1:4566:4566 floci/floci:latest
 ```
 
-Running Floci directly on a Linux host (not in a container) with services that start containers, such as Lambda functions or ECS tasks, needs a non-loopback address. Those containers reach Floci through `host.docker.internal`, which resolves to the Docker bridge gateway (`172.17.0.1` by default) rather than to the host's loopback. Set `QUARKUS_HTTP_HOST=0.0.0.0` and `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE=true`, and keep port 4566 closed to other networks with a firewall. See also [Lambda on native Linux Docker](../getting-started/quick-start.md#lambda-on-native-linux-docker-ufw).
+Running Floci directly on a Linux host (not in a container) keeps the default loopback address, including with services that start containers, such as Lambda functions or ECS tasks. Those containers reach Floci through `host.docker.internal` (ECS task containers through the address it stands for), which resolves to the Docker bridge gateway (`172.17.0.1` by default) rather than to the host's loopback. Floci relays its own port there, admitting only connections from Docker networks. The listeners it opens for those containers (load balancers, database proxies, the Lambda Runtime API, IoT MQTT and the others listed under [Floci running natively](#floci-running-natively)), the sockets the relays of load balancers served in their VPC connect to, and the embedded DNS server listen on that bridge address too, and there they serve only Docker networks and the host itself, so a machine that routes the bridge address through this host is turned away. A listener's own address setting, `QUARKUS_HTTP_HOST` or `FLOCI_DOCKER_HOST_OVERRIDE` can still put a listener on another address, with `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE`. Setting `QUARKUS_HTTP_HOST=0.0.0.0` with `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE=true` is only needed when other machines must reach Floci, and it widens every one of those listeners to all of the host's addresses too. See also [Lambda on native Linux Docker](../getting-started/quick-start.md#lambda-on-native-linux-docker-ufw).
 
 ## Browser CORS
 
@@ -69,6 +69,7 @@ exposed headers. The disable-CORS switch above also disables this behavior.
 | `FLOCI_TLS_CERT_PATH` | _(none)_ | Path to a PEM certificate file. When set, disables auto-generation |
 | `FLOCI_TLS_KEY_PATH` | _(none)_ | Path to a PEM private key file. Required when `FLOCI_TLS_CERT_PATH` is set |
 | `FLOCI_TLS_EXTRA_CA_PATH` | _(none)_ | Path to a PEM file of extra CA certificates that Floci's own outbound HTTPS clients (EventBridge API destinations, SNS HTTPS subscriptions, API Gateway HTTP and HTTP_PROXY integrations, JWT issuer fetch) trust on top of the JVM's roots. Works with TLS on or off; containers Floci launches do not receive them |
+| `FLOCI_TLS_EXTRA_CA_CERTS` | _(none)_ | With TLS enabled, adds the PEM certificates from this file to workload CA bundles and Java trust stores. Public roots and Floci's CA are retained; private keys are excluded. Invalid explicit trust prevents startup |
 | `FLOCI_TLS_SELF_SIGNED` | `true` | Auto-generate and persist a server certificate signed by Floci's local CA when no cert/key paths are provided |
 
 See [TLS / HTTPS](./tls.md) for SDK configuration examples and WebSocket (`wss://`) support.
@@ -195,6 +196,8 @@ Floci's embedded DNS server always resolves the following wildcard suffixes to F
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_DNS_EXTRA_SUFFIXES` | _(none)_ | Comma-separated list of additional hostname suffixes to resolve to Floci's container IP. Use this for custom domains beyond the built-in ones above (e.g. a private internal suffix). |
+| `FLOCI_DNS_AUTHORITATIVE_SUFFIXES` | _(none)_ | Comma-separated DNS suffixes served from live resource records or matching VPC forwarding rules. Unknown names and children return NXDOMAIN, including beneath a spoofed suffix. These scopes never fall back to recursive upstream DNS. |
+| `FLOCI_DNS_FORWARD_ENABLED` | `true` | Whether the resolver Floci gives the containers it launches forwards names Floci does not own to the upstream resolvers (the container's `/etc/resolv.conf`, then `FLOCI_DNS_CONTAINER_FALLBACK_SERVERS`), as a VPC's Amazon-provided resolver resolves public names. With `false` it answers Floci's own names (its suffixes, resource records, EKS private endpoints, EC2 private DNS names) and refuses every other name, as the host listener does; a Route 53 Resolver forwarding rule still sends the names it matches to its targets. For networks that must show no external resolution; combine with `FLOCI_DNS_CONTAINER_FALLBACK_ENABLED=false`, so containers are not also given the public resolvers. |
 | `FLOCI_DNS_SPOOF_AWS_ENDPOINTS` | `false` | Resolve every AWS partition's DNS and dual-stack suffix (`amazonaws.com`, `api.aws`, `amazonaws.eu`, and more) and every subdomain to Floci's container IP inside spawned containers (transparent endpoint injection). See below. |
 | `FLOCI_DNS_HOST_PORT` | _(none)_ | When Floci runs natively, the UDP port of a resolver on `127.0.0.1` that answers the same names, for the host's own resolver. See [Floci running natively](#floci-running-natively). |
 | `FLOCI_DNS_BRIDGE_LISTENER_ENABLED` | `true` | When Floci runs natively on a host with a `docker0` bridge, listen on that bridge's address, port 53, and give it to the containers Floci launches as their resolver. The EC2 metadata server (IMDS) listens on that address only while this is on, unless `QUARKUS_HTTP_HOST` is a wildcard or `FLOCI_SERVICES_EC2_IMDS_HOST` is set. See [Floci running natively](#floci-running-natively). |
@@ -222,12 +225,23 @@ With TLS, set `FLOCI_DNS_SPOOF_AWS_ENDPOINTS` as an environment variable (or `-D
 
 ### Floci running natively
 
-The embedded DNS server answers the names above, Cloud Map `<service>.<namespace>` names, Route 53 private zone records, with `FLOCI_SERVICES_RDS_ENDPOINTS_IN_VPC=true` the endpoint names of RDS instances, clusters and DB proxies served in their VPC, and, with `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC=true`, the DNS names of load balancers served in their VPC. When Floci runs in Docker it listens on its own container address, and publishing the container's port 53/udp (for example `-p 127.0.0.1:53:53/udp`) lets the host reach it as well.
+The embedded DNS server answers the names above, Cloud Map `<service>.<namespace>` names, Route 53 private zone records with `FLOCI_SERVICES_RDS_ENDPOINTS_IN_VPC=true`, the endpoint names of RDS instances, clusters and DB proxies served in their VPC and, with `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC=true`, the DNS names of load balancers served in their VPC. When Floci runs in Docker it listens on its own container address, and publishing the container's ports 53/udp and 53/tcp (for example `-p 127.0.0.1:53:53/udp -p 127.0.0.1:53:53/tcp`) lets the host reach it as well.
 
-When Floci runs natively, it starts up to two listeners:
+When Floci runs natively, it starts up to two listener pairs, each serving UDP and TCP:
 
-- **For the containers it launches**, on the address of the host's `docker0` bridge, port 53, the address Docker's `host-gateway` points at. Those containers get it as their resolver, as they do when Floci runs in Docker. Binding port 53 needs root or `CAP_NET_BIND_SERVICE` (or `net.ipv4.ip_unprivileged_port_start=53`); without either, Floci logs how to grant it and the containers resolve through Docker as before. There is no such bridge on Docker Desktop or with rootless Docker, so there the containers keep resolving through Docker. `FLOCI_DNS_BRIDGE_LISTENER_ENABLED=false` turns this listener off.
+- **For the containers it launches**, on the address of the host's `docker0` bridge, port 53, the address Docker's `host-gateway` points at. Those containers get it as their resolver, as they do when Floci runs in Docker. Binding port 53 needs root or `CAP_NET_BIND_SERVICE` (or `net.ipv4.ip_unprivileged_port_start=53`); without either, Floci logs how to grant it and the containers resolve through Docker as before. There is no such bridge on Docker Desktop or with rootless Docker, so there the containers keep resolving through Docker. `FLOCI_DNS_BRIDGE_LISTENER_ENABLED=false` turns this listener off. It answers only the Docker networks and the host itself, so a machine that routes the bridge address through the host gets no resolver. A query from a container on a network Floci did not create may go unanswered once while Floci reads Docker's networks; the resolver's retry is answered.
 - **For the host**, on `127.0.0.1` at `FLOCI_DNS_HOST_PORT`, when it is set. Floci's own names resolve to `127.0.0.1` there. It answers only the names Floci holds and refuses every other one rather than forwarding it, so it cannot send a lookup back to the host's resolver.
+
+The data-plane listeners Floci opens in its own process follow its API the same way: the load
+balancer listener ports, the RDS, Redshift, ElastiCache, MemoryDB and Neptune proxies, the DSQL
+endpoint, the Lambda Runtime API and metadata servers, the IoT MQTT listeners, the MWAA web proxy
+and the OpenSearch SigV4 front. With `QUARKUS_HTTP_HOST` on loopback, each listens on `127.0.0.1`
+and the `docker0` bridge address, where the containers Floci starts reach it, and not on the
+host's other addresses (in a container, also on Floci's own Docker network addresses); with a wildcard API, as in the Docker images, on every address. On the `docker0` address and Floci's own Docker network addresses they serve only connections from a Docker network or from this host, as the relay of Floci's own port there does, so a LAN neighbour that routes the bridge address through this host is turned away. Where a
+listener has its own address setting (`FLOCI_SERVICES_ELBV2_LISTENER_BIND_ADDRESS`,
+`FLOCI_SERVICES_RDS_PROXY_BIND_ADDRESS`, `FLOCI_SERVICES_REDSHIFT_PROXY_BIND_ADDRESS`,
+`FLOCI_SERVICES_LAMBDA_RUNTIME_API_BIND_HOST`, `FLOCI_SERVICES_IOT_MQTT_HOST`), that names the one
+address instead, and one outside loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE`.
 
 Point the host's resolver at the host listener for the domains you use and nothing else. For a Cloud Map namespace `demo.local` on port 5354:
 
@@ -348,7 +362,10 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 | `FLOCI_SERVICES_LAMBDA_REACTIVE_S3_SYNC_ENABLED` | `true` | Re-deploy a function when the S3 object it was deployed from is overwritten. See [Reactive S3 Sync](../services/lambda.md#reactive-s3-sync-configuration) |
 | `FLOCI_SERVICES_LAMBDA_REACTIVE_S3_SYNC_ASYNC` | `false` | Run that re-deploy in the background so the upload returns at once; the function reports `LastUpdateStatus` `InProgress` until it finishes |
 | `FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK` | _(none)_ | Docker network for Lambda containers (overrides `FLOCI_DOCKER_NETWORK`) |
+| `FLOCI_SERVICES_LAMBDA_ADDITIONAL_DOCKER_NETWORKS` | _(none)_ | Comma-separated existing Docker network names or IDs joined before a function starts. Name/ID aliases attach once. Additional endpoints use a lower gateway priority where Docker supports it, preserving the primary route. A failed attachment aborts and cleans up the launch; duplicate or invalid names are rejected |
 | `FLOCI_SERVICES_LAMBDA_DOCKER_FLAGS` | _(none)_ | Additional Docker flags applied to Lambda containers, such as `--env`, `--volume`, `--tmpfs`, `--storage-opt`, `--publish`, `--add-host`, `--dns`, `--label`, `--network`, `--user`, `--privileged`, and `--platform`. See [Ephemeral storage](../services/lambda.md#ephemeral-storage-tmp) for size limits. Explicit `--dns` entries replace automatic embedded DNS and public fallback resolvers. Published ports support `host:container` and `127.0.0.1:host:container` forms |
+| `FLOCI_SERVICES_LAMBDA_CONTAINER_READINESS_COMMAND` | _(none)_ | Docker exec command required to succeed before first invocation in each new Lambda container; no implicit shell |
+| `FLOCI_SERVICES_LAMBDA_CONTAINER_READINESS_TIMEOUT_SECONDS` | `60` | Overall readiness budget in seconds (1–900); failed admission cleans up the new container |
 | `FLOCI_SERVICES_LAMBDA_SCALE_CPU_WITH_MEMORY` | `false` | Set the Lambda Docker CPU quota at one vCPU per 1,769 MB of function memory, capped by the Docker host's CPU count. Floci skips the quota if the daemon info request fails or reports quotas are unsupported. Rootless Linux needs a delegated CPU controller |
 | `FLOCI_SERVICES_LAMBDA_CONTAINER_NAME_PREFIX` | `floci` | Base name prefix for Lambda-spawned containers and code volumes (must match `[A-Za-z0-9][A-Za-z0-9_.-]*`) |
 | `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` | _(none)_ | Deprecated: use `FLOCI_DOCKER_HOST_OVERRIDE`, which wins when both are set. Still honoured when that one is unset, with a deprecation warning at startup |
@@ -375,9 +392,14 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_IAM_ENABLED` | `true` | Enable the IAM service |
+| `FLOCI_SERVICES_IAM_ISSUED_SESSION_VERIFICATION_ENABLED` | `false` | Enable bounded local metadata lookup and SigV4 proof verification for current normal AssumeRole sessions; does not grant permissions |
+| `FLOCI_SERVICES_IAM_LAMBDA_IDENTITY_VERIFICATION_ENABLED` | `false` | Enable local observation and proof verification of current Lambda execution-role identities; does not grant permissions |
 | `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` | `false` | When `true`, enforce IAM policies on API calls. Leave `false` for most local development scenarios |
 | `FLOCI_SERVICES_IAM_SEED_DEPLOYER_PRINCIPAL` | `false` | Create a local `floci-deployer` IAM user with `AdministratorAccess` and static `floci`/`floci` credentials |
 | `FLOCI_SERVICES_IAM_SEED_DEPLOYER_ACCESS_KEY_ID` | `floci` | Access key ID of the seeded deployer's key: `floci`, or 16 to 128 word characters (for example `AKIA` plus 16 uppercase letters and digits) to be able to deactivate or delete it. Floci refuses to start with any other value |
+
+| `FLOCI_SERVICES_IAM_BOOTSTRAP_PRINCIPALS_FILE` | unset | Owner-only local JSON file declaring explicit per-account IAM bootstrap administrators; requires SigV4 and IAM enforcement, with the public deployer seed disabled. See [IAM bootstrap](../services/iam.md#explicit-local-account-bootstrap). |
+| `FLOCI_SERVICES_IAM_SERVICE_LINKED_ROLES_FILE` | unset | Local tab-separated file adding service-linked role rows (principal, role name, suffix support, source, policies; the format of `iam/service-linked-roles.tsv`) for service principals the built-in table does not cover. A built-in row cannot be overridden, by principal or by role name (compared ignoring case). The principal must be a lowercase DNS name, the role name `AWSServiceRoleFor` and IAM role name characters, and each policy one the managed policy catalog holds; a malformed or conflicting row fails the start |
 
 ### KMS
 
@@ -476,6 +498,8 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 |---|---|---|
 | `FLOCI_SERVICES_ACM_ENABLED` | `true` | Enable the ACM service |
 | `FLOCI_SERVICES_ACM_VALIDATION_WAIT_SECONDS` | `0` | Simulated delay before a requested certificate transitions to `ISSUED` (0 = immediately, `-1` = stays `PENDING_VALIDATION` as on AWS) |
+| `FLOCI_SERVICES_ACM_EXPIRY_SWEEP_ENABLED` | `false` | Opt in to renewing private certificates 60 days before they expire and sending the `ACM Certificate Approaching Expiration` and `ACM Certificate Expired` events |
+| `FLOCI_SERVICES_ACM_EXPIRY_SWEEP_SECONDS` | `3600` | Seconds between ACM expiry sweeps (a notice is still sent at most once a day per certificate) |
 
 ### SES (Simple Email Service)
 
@@ -503,7 +527,7 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 | `FLOCI_SERVICES_IOT_RULE_SQL_STRICT` | `false` | Reject topic rules whose SQL falls outside the evaluated subset, as AWS does |
 | `FLOCI_SERVICES_IOT_MQTT_ENABLED` | `true` | Run the embedded MQTT broker |
 | `FLOCI_SERVICES_IOT_MQTT_AUTO_START` | `false` | Start the broker at boot instead of on the first IoT API call |
-| `FLOCI_SERVICES_IOT_MQTT_HOST` | `0.0.0.0` | Address the broker listens on |
+| `FLOCI_SERVICES_IOT_MQTT_HOST` | (unset) | The one address the broker listens on. Unset, it follows `QUARKUS_HTTP_HOST`: every address when that is a wildcard, as in the Docker images, and otherwise `127.0.0.1`, that host and the `docker0` bridge address. An address outside loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE` |
 | `FLOCI_SERVICES_IOT_MQTT_PORT` | `1883` | Plaintext MQTT port |
 | `FLOCI_SERVICES_IOT_MQTT_TLS_PORT` | `8883` | MQTT over TLS port, opened while `FLOCI_TLS_ENABLED` is `true`; `0` disables it |
 
@@ -524,7 +548,7 @@ These services spawn Docker containers. They require access to the Docker socket
 | `FLOCI_SERVICES_ELASTICACHE_SHELL_LESS_BACKEND` | `false` | Pass server flags as container arguments and take snapshots without a shell or CLI in the image (`SAVE` over RESP, the Docker archive API). Never inferred from the image; see [ElastiCache](../services/elasticache.md#images-with-no-shell-or-cli) |
 | `FLOCI_SERVICES_ELASTICACHE_SHELL_LESS_BACKEND_DBFILENAME` | `dump.rdb` | Snapshot file name the server loads at startup; a restore places the snapshot under it, with or without `FLOCI_SERVICES_ELASTICACHE_SHELL_LESS_BACKEND` |
 | `FLOCI_SERVICES_ELASTICACHE_OTEL_METRICS_ENABLED` | `false` | Emit node-based Valkey replication groups' OpenTelemetry metrics to CloudWatch, off by default since each node adds about 8 KB a minute to the OTLP store; see [ElastiCache](../services/elasticache.md#opentelemetry-metrics) |
-| `FLOCI_SERVICES_ELASTICACHE_DOCKER_NETWORK` | _(none)_ | Docker network for ElastiCache containers (overrides `FLOCI_DOCKER_NETWORK`) |
+| `FLOCI_SERVICES_ELASTICACHE_DOCKER_NETWORK` | _(none)_ | Docker network for ElastiCache containers. Unset, Valkey and Redis backends join `floci-aws-backend-elasticache` (see [Backend networks](docker.md#backend-networks)) and Memcached clusters join `FLOCI_DOCKER_NETWORK` |
 | `FLOCI_SERVICES_ELASTICACHE_CLUSTER_ANNOUNCE_HOSTNAME` | _(none)_ | Hostname cluster-mode nodes announce in `MOVED`/`ASK` redirects and topology responses, and report as the `ConfigurationEndpoint`. Set to a name every client resolves (e.g. `localhost.floci.io`) when `FLOCI_HOSTNAME` only resolves inside Floci's Docker network. Defaults to `FLOCI_HOSTNAME` |
 
 ### RDS
@@ -539,6 +563,7 @@ These services spawn Docker containers. They require access to the Docker socket
 | `FLOCI_SERVICES_RDS_ADVERTISE_REQUESTED_PORT` | `false` | Report the requested `Port` instead of the proxy port in `Describe*` |
 | `FLOCI_SERVICES_RDS_ENDPOINTS_IN_VPC` | `false` | Serve a DB instance in a VPC at its own address, on its `Port`, under its RDS endpoint name, resolve a DB cluster's endpoint names to its instances, and serve a DB proxy's endpoints at their own addresses |
 | `FLOCI_SERVICES_RDS_ENDPOINT_HOST` | _(auto-detected)_ | Hostname advertised in RDS endpoints; when set in Docker, Floci advertises each proxy's published host port |
+| `FLOCI_SERVICES_RDS_PROXY_BIND_ADDRESS` | (unset) | The one local address for the database TCP listeners, for example `127.0.0.1`; independent of the advertised endpoint host. Unset, follows `QUARKUS_HTTP_HOST`: every address when that is a wildcard, as in the Docker images, otherwise `127.0.0.1`, that host and the `docker0` bridge address the containers Floci starts reach it at. An address outside loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE` |
 | `FLOCI_SERVICES_RDS_IAM_TOKEN_ENDPOINT_BINDING` | `true` | Refuse a PostgreSQL IAM auth token generated for another hostname, port or region than the endpoint publishes, as RDS does; set `false` to accept such tokens. MySQL and MariaDB always refuse them |
 | `FLOCI_SERVICES_RDS_DEFAULT_POSTGRES_IMAGE` | `postgres:16-alpine` | Default PostgreSQL Docker image |
 | `FLOCI_SERVICES_RDS_EXPORT_STAGING_BUCKET` | `floci-rds-export-staging` | S3 bucket used to stage table rows and Parquet before a snapshot export writes the Parquet to its bucket |
@@ -599,6 +624,8 @@ These services spawn Docker containers. They require access to the Docker socket
 |---|---|---|
 | `FLOCI_SERVICES_ECR_ENABLED` | `true` | Enable the ECR service |
 | `FLOCI_SERVICES_ECR_REGISTRY_IMAGE` | `registry:2` | Docker image for the ECR registry sidecar |
+| `FLOCI_SERVICES_ECR_REGISTRY_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for the registry container; unset preserves the Docker daemon default |
+| `FLOCI_SERVICES_ECR_REGISTRY_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for the registry container (1024 is one CPU); unset preserves the Docker daemon default. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
 | `FLOCI_SERVICES_ECR_REGISTRY_CONTAINER_NAME` | `floci-ecr-registry` | Name of the ECR registry sidecar container. The naming helper normalises it to `floci-aws-ecr-registry` |
 | `FLOCI_SERVICES_ECR_REGISTRY_BASE_PORT` | `5100` | First private loopback port for the backing registry |
 | `FLOCI_SERVICES_ECR_REGISTRY_MAX_PORT` | `5199` | Last private loopback port for the backing registry |
@@ -623,6 +650,7 @@ These services spawn Docker containers. They require access to the Docker socket
 | `FLOCI_SERVICES_EKS_API_SERVER_MAX_PORT` | `6599` | Last port in the Kubernetes API server range |
 | `FLOCI_SERVICES_EKS_KEEP_RUNNING_ON_SHUTDOWN` | `false` | Keep EKS containers running when Floci stops |
 | `FLOCI_SERVICES_EKS_CONTROL_PLANE_RUNS_PODS_WITHOUT_NODES` | `true` | Run user pods on the k3s node of a cluster with no managed node group and no Auto Mode compute; `false` taints the node so they stay `Pending`, as on EKS |
+| `FLOCI_SERVICES_EKS_AGENTLESS_CONTROL_PLANE` | `false` | Run the k3s container as an unprivileged control plane only (`--disable-agent`), joined only by nodes whose own kubelet registers them; see [EKS](../services/eks.md) |
 | `FLOCI_SERVICES_EKS_DOCKER_NETWORK` | _(none)_ | Docker network for EKS containers |
 
 ### ECS (Elastic Container Service)
@@ -646,6 +674,7 @@ These services spawn Docker containers. They require access to the Docker socket
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PORT` | `51679` | Port on the Floci host serving the credentials endpoint. Not the address task containers use, which is always `169.254.170.2:80` |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST` | (unset) | The one address the credentials server listens on. Unset, it listens only where the per-network proxies forward: on every address when Floci runs in a container whose `QUARKUS_HTTP_HOST` is a wildcard, as the Docker image's is, since the port is published nowhere; otherwise on `127.0.0.1`, the `docker0` bridge address, Floci's own Docker network addresses in a container, opened as it joins those networks, and `FLOCI_DOCKER_HOST_OVERRIDE` when that is an address of this host. Never on every address natively. The server has no authentication of its own, so an address outside loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE` |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PROXY_IMAGE` | `floci/network-helper:local` | Image for the per-network proxy that holds `169.254.170.2` and forwards to the port above |
+| `FLOCI_SERVICES_ECS_EXTRA_HOSTS` | _(none)_ | Comma-separated `hostname:ip` entries (ip may be `host-gateway`) added to every task container after its definition's `extraHosts`. Unset by default: like the ECS agent, Floci adds no hosts entry of its own. `host.docker.internal:host-gateway` restores the entry Floci used to add on Linux |
 
 ### EC2
 
@@ -655,15 +684,23 @@ These services spawn Docker containers. They require access to the Docker socket
 | `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` | `false` | Run instance containers privileged when security groups are not enforced, and launch images that boot systemd or register a kubelet. Privileged guest code controls the Docker host |
 | `FLOCI_SERVICES_EC2_ENABLED` | `true` | Enable the EC2 service |
 | `FLOCI_SERVICES_EC2_MOCK` | `false` | When `true`, instances are registered in state but no containers are spawned |
-| `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` | `none` | Automatic public IPv4 address of a mock instance: `none`, `documentation` (from `203.0.113.0/24`) or `fixed` (`FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS`) |
+| `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` | `none` | Automatic public IPv4 address of a mock instance: `none`, `documentation` (from `203.0.113.0/24`), `fixed` (`FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS`) or `pool` (`FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS_POOL`) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS` | `127.0.0.1` | Address given to every mock instance due one when `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` is `fixed`, and shown by an Elastic IP on its primary private address |
+| `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS_POOL` | (unset) | Network-aligned `/24` to `/32` IPv4 CIDR required in `pool` mode. Addresses are unique across accounts and regions and released on stop or termination |
 | `FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH` | (unset) | Path to a complete YAML image catalog replacing the bundled EC2 catalog; mount the file at this path when running in Docker |
+| `FLOCI_SERVICES_EC2_EXTRA_ENV` | (unset) | Explicit guest `KEY=VALUE` entries, comma-separated (escape a literal comma as `\,`). Duplicate keys and reserved identity, credential, region, endpoint and IMDS settings are rejected |
+| `FLOCI_SERVICES_EC2_ULIMITS` | (unset) | Guest process limits as comma-separated `name=soft[:hard]`, for example `memlock=-1,nofile=1024000`. Omitted hard equals soft; `-1` means unlimited |
+
 | `FLOCI_SERVICES_EC2_IMAGE_CATALOG_OVERLAY_PATH` | (unset) | Path to a YAML image catalog merged over the catalog in effect: an entry whose `imageId` it shares replaces that entry whole, a new `imageId` is added, and `defaultDockerImage` overrides the default only when the overlay states one |
 | `FLOCI_SERVICES_EC2_IMDS_PORT` | `9169` | Port for the EC2 Instance Metadata Service (IMDS) endpoint |
 | `FLOCI_SERVICES_EC2_IMDS_HOST` | (unset) | The one address the IMDS server listens on. Unset, it follows `QUARKUS_HTTP_HOST`: every address when that is a wildcard, otherwise that host plus the `docker0` bridge address natively (unless `FLOCI_DNS_BRIDGE_LISTENER_ENABLED=false`) or Floci's address on each Docker network it is on in a container. An address outside loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE` |
 | `FLOCI_SERVICES_EC2_VPC_ROUTE_PROGRAMMING` | `true` | Program the routes of an instance's subnet route table that target an instance or a network interface into the instance's network namespace, and those of a load balancer node's or an RDS endpoint's subnet into its relay's |
 | `FLOCI_SERVICES_EC2_SSH_PORT_RANGE_START` | `2200` | First port in the SSH port range for EC2 instances |
 | `FLOCI_SERVICES_EC2_SSH_PORT_RANGE_END` | `2299` | Last port in the SSH port range |
+| `FLOCI_SERVICES_EC2_GUEST_VM_KVM` | `false` | Give guest VM images (catalog `guestVmMemoryOverheadMib`) the Docker host's `/dev/kvm` and boot them with KVM; without it they are emulated (TCG) with no device |
+| `FLOCI_SERVICES_EC2_GUEST_VM_KVM_GROUP` | _(unset)_ | Numeric group id of the Docker host's `/dev/kvm`, added to guest VM containers with `GUEST_VM_KVM` so their non-root user opens it whatever its mode; unset uses the device's group as Floci sees it, if any |
+| `FLOCI_SERVICES_EC2_GUEST_VM_STOP_SECONDS` | `120` | Seconds a guest VM container is given to power its guest down on StopInstances, RebootInstances and root volume replacement before Docker kills it; Floci's own shutdown keeps its short stop |
+| `FLOCI_SERVICES_EC2_DISABLE_SSH_HOST_PUBLISHING` | `false` | Publish no host port for instance SSH: guests are reached at their private address, and EC2 Instance Connect tunnels connect there |
 
 ### Athena
 
@@ -673,7 +710,7 @@ These services spawn Docker containers. They require access to the Docker socket
 | `FLOCI_SERVICES_ATHENA_MOCK` | `false` | When `true`, queries are accepted but not executed |
 | `FLOCI_SERVICES_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:1.2.0` | Docker image for the DuckDB query engine |
 | `FLOCI_SERVICES_DUCK_URL` | _(none)_ | URL of an existing DuckDB service. When set, Floci skips managing the container |
-| `FLOCI_SERVICES_DUCK_TOKEN` | _(none)_ | Bearer token floci-duck requires on its SQL endpoints. The managed container is started with it; a service at `FLOCI_SERVICES_DUCK_URL` must be started with the same `FLOCI_DUCK_TOKEN`. Printable ASCII with no whitespace; a blank or other value stops floci-duck from being used. The token travels over plain HTTP, so a floci-duck at a remote URL should sit behind TLS or on a trusted network |
+| `FLOCI_SERVICES_DUCK_TOKEN` | _(none)_ | Bearer token floci-duck requires on its SQL endpoints. The managed container is started with it; unset, Floci mints one for the process, so the container it starts always requires a token. A service at `FLOCI_SERVICES_DUCK_URL` must be started with the same `FLOCI_DUCK_TOKEN`; with none set, Floci sends none and logs a warning. Printable ASCII with no whitespace; a blank or other value stops floci-duck from being used. The token travels over plain HTTP, so a floci-duck at a remote URL should sit behind TLS or on a trusted network |
 
 ### Managed Service for Prometheus (AMP)
 
@@ -737,13 +774,25 @@ See [Web Console](../ui/index.md) for running the console and swapping in a thir
 | `FLOCI_SERVICES_ELBV2_MAX_HEALTH_CHECK_INTERVAL_MILLIS` | `0` | Optional local health probe interval ceiling in milliseconds. Zero preserves target group intervals; positive values accelerate probes without changing their timeouts or success thresholds. Negative values reject startup |
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend HTTP/1.x connections for ordinary HTTP forwarding. Set to `false` for fresh connections per request; WebSocket and TCP transports are unaffected. See [backend connection reuse](../services/elb.md#backend-connection-reuse) |
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | Default idle-pool timeout for backend HTTP/1.x connections, in non-negative seconds; `0` disables expiry. A target's advertised `Keep-Alive` timeout overrides it. Does not time out active responses or WebSockets |
+| `FLOCI_SERVICES_ELBV2_MAX_HEALTH_CHECK_INTERVAL_MILLIS` | `0` | Optional local health probe interval ceiling in milliseconds. Zero preserves target group intervals; positive values accelerate probes without changing their timeouts or success thresholds |
+| `FLOCI_SERVICES_ELBV2_DNS_NAME_STRATEGY` | `floci` | Form of a new load balancer's `DNSName`. `floci` gives `<name>-<id>.elb.<FLOCI_HOSTNAME>`. `aws` gives the AWS form: `[internal-]<name>-<digits>.<region>.elb.<dns-suffix>` for an Application Load Balancer and `<name>-<id>.elb.<region>.<dns-suffix>` for a Network or Gateway Load Balancer. Floci's DNS answers an `aws`-form name, and its `dualstack.` form, with Floci's own address |
 | `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC` | `false` | Give each Application and Network Load Balancer an address in each of its subnets, serving every listener, and resolve its DNS name to them. See [addresses in a VPC](../services/elb.md#addresses-in-a-vpc) |
+| `FLOCI_SERVICES_ELBV2_LISTENER_BIND_ADDRESS` | (unset) | The one address the listener ports load balancers share listen on. Unset, they follow `QUARKUS_HTTP_HOST`: every address when that is a wildcard, as in the Docker images, and otherwise `127.0.0.1`, that host and the `docker0` bridge address the containers Floci starts reach them at. An address outside loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE` |
 | `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED` | `true` | Deliver the access logs of Application Load Balancers whose `access_logs.s3.*` attributes enable them |
 | `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` | `60` | How often waiting access log entries are delivered to their buckets |
 | `FLOCI_SERVICES_AUTOSCALING_ENABLED` | `true` | Enable the Auto Scaling service |
 | `FLOCI_SERVICES_CODEBUILD_ENABLED` | `true` | Enable the CodeBuild service |
 | `FLOCI_SERVICES_CODEBUILD_DOCKER_NETWORK` | _(none)_ | Docker network for CodeBuild build containers |
 | `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS` | `false` | Allow builds with `privilegedMode` to run their container with Docker privilege on the host. See [privileged builds](../services/codebuild.md) |
+| `FLOCI_SERVICES_CODEARTIFACT_DOCKER_NETWORK` | _(none)_ | Docker network for CodeArtifact's registry containers; unset, they join `floci-aws-backend-codeartifact` (see [Backend networks](docker.md#backend-networks)) |
+| `FLOCI_SERVICES_CODEARTIFACT_MAVEN_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for the managed Reposilite (`maven`) container; unset preserves the Docker daemon default |
+| `FLOCI_SERVICES_CODEARTIFACT_MAVEN_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for the managed Reposilite container; unset preserves the Docker daemon default. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
+| `FLOCI_SERVICES_CODEARTIFACT_NPM_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for each new Verdaccio (`npm`) container; unset preserves the Docker daemon default |
+| `FLOCI_SERVICES_CODEARTIFACT_NPM_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for each new Verdaccio container; unset preserves the Docker daemon default. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
+| `FLOCI_SERVICES_CODEARTIFACT_PYPI_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for each new pypiserver (`pypi`) container; unset preserves the Docker daemon default |
+| `FLOCI_SERVICES_CODEARTIFACT_PYPI_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for each new pypiserver container; unset preserves the Docker daemon default. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
+| `FLOCI_SERVICES_CODEARTIFACT_NUGET_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for each new BaGetter (`nuget`) container; unset preserves the Docker daemon default |
+| `FLOCI_SERVICES_CODEARTIFACT_NUGET_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for each new BaGetter container; unset preserves the Docker daemon default. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
 | `FLOCI_SERVICES_CODEDEPLOY_ENABLED` | `true` | Enable the CodeDeploy service |
 | `FLOCI_SERVICES_CODEPIPELINE_SOURCE_POLL_INTERVAL_MS` | `500` | How often (ms) the CodePipeline S3 source poller checks a configured `S3Bucket`/`S3ObjectKey` for a new object revision |
 | `FLOCI_SERVICES_NETWORKFIREWALL_ENABLED` | `true` | Enable the AWS Network Firewall service |
@@ -759,3 +808,28 @@ See [Web Console](../ui/index.md) for running the console and swapping in a thir
 | `FLOCI_SERVICES_APPCONFIGDATA_ENABLED` | `true` | Enable the AppConfig Data service |
 
 The shared Docker network uses `FLOCI_DOCKER_NETWORK`. The former `FLOCI_SERVICES_DOCKER_NETWORK` remains a deprecated alias; the canonical key wins when both are explicitly set at the same configuration priority.
+
+## Native VPC public API bridge
+
+These settings select the managed AWS API destination used by native VPC routing.
+They require the native VPC network and security-group enforcement configuration.
+The bridge remains disabled by default.
+
+| Variable | Default | Description |
+|---|---|---|
+| `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API` | `false` | Enable the managed public API bridge. |
+| `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API_UPSTREAM_HOST` | _(none)_ | Exact IPv4 front door. Unset uses the container-reachable Floci endpoint. |
+| `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API_UPSTREAM_HTTP_PORT` | `80` | HTTP port for an explicit front door. |
+| `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API_UPSTREAM_HTTPS_PORT` | `443` | HTTPS port for an explicit front door. |
+| `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API_NATIVE_HTTPS` | `false` | Select the distinct enabled Floci TLS listener and bridge source admission. |
+| `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API_HOSTS` | _(none)_ | Additional exact public endpoint peer names. |
+
+### Shared HTTPS listener routing
+
+`FLOCI_TLS_AWS_HTTPS_FALLBACK_PORT` selects an optional local TLS backend on the AWS HTTPS listener (zero disables it). `FLOCI_TLS_AWS_HTTPS_FALLBACK_HOST` defaults to loopback and must identify a local IPv4 address. `FLOCI_TLS_AWS_HTTPS_FALLBACK_HOSTS` lists exact DNS names that select this fallback ahead of registered listener routes. `FLOCI_TLS_AWS_HTTPS_FALLBACK_PROXY_PROTOCOL` enables the PROXY preface for a fallback that explicitly accepts it. Internal listeners receive the original socket identity; managed public bridge identities must pass the current source admission ticket.
+
+## Redshift TCP listener
+
+| Variable | Default | Description |
+|---|---|---|
+| `FLOCI_SERVICES_REDSHIFT_PROXY_BIND_ADDRESS` | (unset) | The one local address for the database TCP listener, for example `127.0.0.1`. This does not change the advertised endpoint hostname. An address that cannot be resolved or bound fails proxy startup. Unset, follows `QUARKUS_HTTP_HOST`: every address when that is a wildcard, as in the Docker images, otherwise `127.0.0.1`, that host and the `docker0` bridge address the containers Floci starts reach it at. An address outside loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE` |
