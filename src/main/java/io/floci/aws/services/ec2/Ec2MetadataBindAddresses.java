@@ -88,7 +88,7 @@ public class Ec2MetadataBindAddresses {
         List<String> relayTargets = new ArrayList<>();
         if (inContainer) {
             try {
-                relayTargets.addAll(currentContainer.resolveContainerAddresses().values());
+                relayTargets.addAll(currentContainer.resolveListenerAddresses().values());
             } catch (IllegalStateException e) {
                 throw new NetworksUnreadable(select(apiHost, List.of()), e);
             }
