@@ -6,6 +6,7 @@ import io.floci.aws.services.firehose.model.DeliveryStreamDescription.Processing
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.Processor;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.ProcessorParameter;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
+import io.floci.aws.services.lambda.LambdaResourceType;
 
 import java.util.HashSet;
 import java.util.List;
@@ -30,7 +31,7 @@ final class ProcessingConfigurationValidator {
      * which a looser pattern would have stored.
      */
     private static final Pattern LAMBDA_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":lambda:[a-z0-9-]+:\\d{12}:function:[a-zA-Z0-9_-]{1,64}"
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":lambda:[a-z0-9-]+:\\d{12}:" + LambdaResourceType.FUNCTION.prefix() + "[a-zA-Z0-9_-]{1,64}"
                     + "(:(\\$LATEST|[a-zA-Z0-9_-]{1,128}))?");
 
     private ProcessingConfigurationValidator() {}

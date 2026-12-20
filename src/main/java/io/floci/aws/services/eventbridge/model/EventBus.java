@@ -12,9 +12,9 @@ public class EventBus {
     private String name;
     private String arn;
     private String description;
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
     private Instant createdTime;
-    private String policy;
+    private volatile String policy;
     private String kmsKeyIdentifier;
     private String deadLetterConfig;  // raw JSON: {"Arn":"..."}
     private String logConfig;         // raw JSON: {"IncludeDetail":"...","Level":"..."}
