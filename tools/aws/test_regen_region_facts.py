@@ -330,6 +330,30 @@ def test_the_regional_saml_sign_in_urls_are_the_form_without_the_provider_id(tmp
                                "https:// region-code .signin.aws.amazon.com/saml/acs/ IdP-ID", sentence, page)
 
 
+@pytest.mark.parametrize("partition", ["aws", "aws-eusc"])
+def test_regional_saml_acs_accepts_native_markdown_replaceable_placeholders(tmp_path, partition):
+    _, _, guides, _ = write_sources(tmp_path)
+    path = guides / r.SAML_REGIONAL_ACS_SENTENCES[partition][0]
+    path.write_text(path.read_text().replace("region-code", "{{region-code}}")
+                    .replace("SAMLSP4SHN3UIS2D558H46", "{{SAMLSP4SHN3UIS2D558H46}}"))
+    assert r.parse_saml_regional_acs_urls(guides) == {
+        "aws": "https://{region}.signin.aws.amazon.com/saml/acs/{id}",
+        "aws-eusc": "https://{region}.signin.amazonaws-eusc.eu/saml/acs/{id}"}
+
+
+@pytest.mark.parametrize("partition", ["aws", "aws-eusc"])
+def test_regional_saml_sign_in_accepts_native_markdown_code_and_placeholders(tmp_path, partition):
+    _, _, guides, _ = write_sources(tmp_path)
+    path = guides / r.SAML_REGIONAL_SIGN_IN_SENTENCES[partition][0]
+    document = path.read_text().replace("region-code .\n", "`region-code`.\n")
+    document = document.replace("https:// region-code .signin.", "https://{{region-code}}.signin.")
+    path.write_text("\n".join("`" + line + "`" if line.startswith("https://") else line
+                              for line in document.splitlines()) + "\n")
+    assert r.parse_saml_regional_sign_in_urls(guides) == {
+        "aws": "https://{region}.signin.aws.amazon.com/saml",
+        "aws-eusc": "https://{region}.signin.amazonaws-eusc.eu/saml"}
+
+
 @pytest.mark.parametrize(("partition", "domain", "qualifier"), [
     ("aws", "aws.amazon.com", "optional"),
     ("aws-eusc", "amazonaws-eusc.eu", "required"),
@@ -424,7 +448,7 @@ def test_api_gateway_regional_zones_resolve_the_region_by_its_description():
         r.parse_apigateway_regional_zones(west_only, PARTITIONS)
 
 
-@pytest.mark.parametrize("ending", [" |", " |  ", " |\r\n", "\r\n"])
+@pytest.mark.parametrize("ending", [" |", " |  ", " |\n", " |\r\n", "\r\n"])
 def test_api_gateway_endpoint_table_accepts_markdown_row_endings(ending):
     table = "| US East | us-east-1 | execute-api.us-east-1.amazonaws.com | HTTPS | Z1UJRXOUMOOFQ8" + ending
     assert r.parse_apigateway_endpoint_zones(table) == {"us-east-1": "Z1UJRXOUMOOFQ8"}

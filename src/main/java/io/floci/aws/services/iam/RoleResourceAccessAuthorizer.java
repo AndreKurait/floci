@@ -4,8 +4,10 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.RequestConditionSpelling;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -18,6 +20,7 @@ import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
@@ -26,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -43,6 +47,18 @@ public class RoleResourceAccessAuthorizer {
 
     private static final Logger LOG = Logger.getLogger(RoleResourceAccessAuthorizer.class);
     private static final String ANY_RESOURCE = "*";
+    /**
+     * Operations a call made as a role is refused for though the generated tables read them. The Resource Groups
+     * Tagging API's TagResources and UntagResources change the tags of other services' resources, and AWS checks more
+     * than the operation's own action: "In addition to the tag:TagResources permission required by this operation,
+     * you must also have the tagging permission defined by the service that created the resource", and for
+     * UntagResources "the remove tags permission defined by the service that created the resource". The tables give
+     * such a call the operation's own action alone, on any resource, so it stays refused, as it was while the tables
+     * did not read the namespace, until the permission of each resource's own service is checked for it. Then this
+     * set goes.
+     */
+    private static final Set<String> NEEDING_EACH_RESOURCES_OWN_TAGGING_PERMISSION =
+            Set.of("tag:TagResources", "tag:UntagResources");
 
     private final IamService iamService;
     private final IamPolicyEvaluator evaluator;
@@ -50,6 +66,13 @@ public class RoleResourceAccessAuthorizer {
     private final Instance<ScpProvider> scpProvider;
     private final ResourceArnBuilder resourceArns;
     private final IamConditionContextResolver conditionContext;
+
+    public RoleResourceAccessAuthorizer(IamService iamService, IamPolicyEvaluator evaluator,
+                                        Instance<ResourcePolicyProvider> resourcePolicies,
+                                        ResourceArnBuilder resourceArns,
+                                        IamConditionContextResolver conditionContext) {
+        this(iamService, evaluator, resourcePolicies, null, resourceArns, conditionContext);
+    }
 
     @Inject
     public RoleResourceAccessAuthorizer(IamService iamService, IamPolicyEvaluator evaluator,
@@ -88,19 +111,45 @@ public class RoleResourceAccessAuthorizer {
      */
     public Optional<String> requestRefusalAs(String operation, SentRequest request, String partition, String region,
                                              String accountId, CheckDecision decision) {
+        RequestConditionSpelling spelling = requestConditionSpellingFor(operation);
+        RequestChecks.ContextReader parts =
+                (action, part) -> conditionContext.jsonPartConditions(action, operation, part, region, accountId);
         return checksRefusal(operation, request, region, accountId,
-                resourceArns.requestChecks(operation, request, partition, region, accountId, null), decision);
+                resourceArns.requestChecks(operation, request, partition, region, accountId, parts, spelling, null),
+                decision);
+    }
+
+    /** Decides the same generated checks without converting Query list members into JSON field names. */
+    public Optional<String> requestRefusalAsForm(String operation, MultivaluedMap<String, String> request,
+                                                 String partition, String region, String accountId,
+                                                 CheckDecision decision) {
+        RequestConditionSpelling spelling = requestConditionSpellingFor(operation);
+        List<RequestChecks.Check> checks = spelling == null
+                ? resourceArns.requestChecksOfForm(operation, request, partition, region, accountId)
+                : resourceArns.requestChecksOfForm(operation, request, partition, region, accountId, spelling);
+        return checksRefusal(operation, request == null ? SentRequest.json(null) : SentRequest.form(request),
+                region, accountId, checks, decision);
+    }
+
+    /** The registered namespace spelling used by other internal callers of the same generated request checks. */
+    public RequestConditionSpelling requestConditionSpellingFor(String operation) {
+        return conditionContext.requestConditionSpellingFor(operation);
     }
 
     /**
      * As {@link #requestRefusal(String, String, SentRequest, String, String, String)}, for a JSON request, with
-     * {@code roles} finding the roles the request passes, a task definition's among them.
+     * {@code roles} finding the roles the request passes, a task definition's among them. Each request part's condition keys and the
+     * service's spelling are those
+     * {@link #requestRefusalAs(String, SentRequest, String, String, String, CheckDecision)} gives the same request, so a
+     * deny a direct request meets refuses the call a service makes as the role too.
      */
     public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
                                            String region, String accountId, PassedRoleLookups roles) {
-        SentRequest sent = SentRequest.json(request);
-        return checksRefusal(operation, sent, region, accountId,
-                resourceArns.requestChecks(operation, sent, partition, region, accountId, roles),
+        RequestConditionSpelling spelling = requestConditionSpellingFor(operation);
+        RequestChecks.ContextReader parts = (checked, part) ->
+                conditionContext.jsonPartConditions(checked, operation, part, region, accountId);
+        return checksRefusal(operation, SentRequest.json(request), region, accountId,
+                resourceArns.requestChecks(operation, request, partition, region, accountId, parts, spelling, roles),
                 (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context, request));
     }
 
@@ -112,6 +161,10 @@ public class RoleResourceAccessAuthorizer {
      */
     private Optional<String> checksRefusal(String operation, SentRequest request, String region, String accountId,
                                            List<RequestChecks.Check> checks, CheckDecision decision) {
+        if (NEEDING_EACH_RESOURCES_OWN_TAGGING_PERMISSION.contains(operation)) {
+            return Optional.of(operation + " also needs the tagging permission of each resource's own service,"
+                    + " which is not checked for a call made as a role");
+        }
         if (checks.isEmpty()) {
             return Optional.of("the generated IAM tables read no " + operation + " request");
         }
@@ -166,14 +219,24 @@ public class RoleResourceAccessAuthorizer {
      * {@code dynamodb:LeadingKeys}; those its part of the request gives it, where it checks one
      * ({@link IamConditionContextResolver#jsonPartConditions}); and the check's own. {@code accountId} is the
      * caller's, whose resources a name in the request names. At least one set, the check's own where the request
-     * carries none.
+     * carries none. A key read from a field of each entry of a list AWS authorizes entry by entry
+     * ({@link IamConditionContextResolver#entryKeys}) is an entry's own: each set holds that entry's value of it
+     * alone, or none where the entry gives none.
      */
     public List<Map<String, List<String>>> checkContexts(String operation, SentRequest request, String region,
                                                          String accountId, RequestChecks.Check check) {
-        List<Map<String, List<String>>> carried = RequestChecks.requestKeysOf(operation, check)
-                .map(keysOf -> conditionContext.requestContexts(keysOf, request, check.resource(), region,
+        Optional<String> keysOf = RequestChecks.requestKeysOf(operation, check);
+        List<Map<String, List<String>>> carried = keysOf
+                .map(action -> conditionContext.requestContexts(action, request, check.resource(), region,
                         accountId))
                 .orElse(List.of());
+        // A check carries the keys its request's members give, read once for the whole request. A key read from
+        // a field of each entry of a list AWS authorizes entry by entry (PutEvents' events:source, from
+        // Entries.*.Source) is an entry's own: each set the request gives keeps its value of it, which the
+        // check's, read over every entry, does not override. Every other key is the check's.
+        Set<String> ownKeys = carried.isEmpty() ? Set.of()
+                : keysOf.map(IamConditionContextResolver::entryKeys).orElse(Set.of());
+        // A check is decided at least once, with no keys of the request where it carries none.
         if (carried.isEmpty()) {
             carried = List.of(Map.of());
         }
@@ -186,6 +249,13 @@ public class RoleResourceAccessAuthorizer {
                 requestKeys.putAll(partKeys);
             }
             requestKeys.putAll(check.context());
+            for (String key : ownKeys) {
+                if (each.containsKey(key)) {
+                    requestKeys.put(key, each.get(key));
+                } else {
+                    requestKeys.remove(key);
+                }
+            }
             contexts.add(requestKeys);
         }
         return contexts;
@@ -282,6 +352,9 @@ public class RoleResourceAccessAuthorizer {
         String invokingRoleArn = invokingRole.get().getArn();
         String sessionArn = sessionArn(invokingRoleArn);
         Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
+        String principalTagPrefix = "aws:PrincipalTag/";
+        serviceContext.keySet().removeIf(key ->
+                key.regionMatches(true, 0, principalTagPrefix, 0, principalTagPrefix.length()));
         serviceSession(invokingRole.get()).putPrincipalKeys(serviceContext);
         return principalRefusal(iamService.resolvePrincipalContext(invokingRoleArn), invokingRoleArn,
                 RequestPrincipal.roleSession(sessionArn, invokingRoleArn), sessionArn, action, resourceArn,
@@ -386,7 +459,22 @@ public class RoleResourceAccessAuthorizer {
     }
 
     public List<List<String>> scpLevels(String accountId) {
-        return scpProvider.isResolvable() ? scpProvider.get().effectiveScpLevels(accountId) : null;
+        List<List<String>> canonical = iamService.effectiveScpLevels(accountId);
+        List<List<String>> supplied = scpProvider != null && scpProvider.isResolvable()
+                ? scpProvider.get().effectiveScpLevels(accountId) : null;
+        if (supplied == null || supplied.equals(canonical)) {
+            return canonical;
+        }
+        if (canonical == null) {
+            return supplied;
+        }
+        List<List<String>> levels = new ArrayList<>(canonical);
+        for (List<String> level : supplied) {
+            if (!levels.contains(level)) {
+                levels.add(level);
+            }
+        }
+        return List.copyOf(levels);
     }
 
     /**
@@ -467,7 +555,7 @@ public class RoleResourceAccessAuthorizer {
         try {
             AwsArnUtils.Arn role = AwsArnUtils.parse(roleArn);
             String roleName = role.resourceId();
-            return AwsArnUtils.Arn.global(role.partition(), "sts", role.accountId(), "assumed-role/" + roleName)
+            return AwsArnUtils.Arn.global(role.partition(), "sts", role.accountId(), StsResourceType.ASSUMED_ROLE.prefix() + roleName)
                     .toString();
         } catch (IllegalArgumentException ignored) {
             // A role ARN that does not parse names no session, so the message names the ARN as given.
