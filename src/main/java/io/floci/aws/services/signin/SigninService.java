@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.SessionCreds;
@@ -268,7 +269,7 @@ public class SigninService {
         String secretAccessKey = randomAlphaNumeric(40);
         String sessionToken = randomAlphaNumeric(200);
         Instant expiration = issuedAt.plusSeconds(ACCESS_TOKEN_TTL_SECONDS);
-        String principalArn = regionResolver.buildGlobalArn("iam", accountId, "root");
+        String principalArn = regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix());
         iamService.registerSessionForAccount(
                 accountId, accessKeyId, secretAccessKey, sessionToken, principalArn, expiration, null);
 

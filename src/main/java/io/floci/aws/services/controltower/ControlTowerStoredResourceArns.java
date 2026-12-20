@@ -18,8 +18,8 @@ import java.util.Optional;
 @ApplicationScoped
 public class ControlTowerStoredResourceArns implements StoredResourceArns {
 
-    private static final String LANDING_ZONE_RESOURCE = "landingzone/";
-    private static final String ENABLED_CONTROL_RESOURCE = "enabledcontrol/";
+    private static final String LANDING_ZONE_RESOURCE = ControlTowerResourceType.LANDING_ZONE.prefix();
+    private static final String ENABLED_CONTROL_RESOURCE = ControlTowerResourceType.ENABLED_CONTROL.prefix();
 
     private final RegionResolver regionResolver;
     private final ControlTowerService landingZones;
