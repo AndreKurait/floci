@@ -8,7 +8,7 @@ import java.util.Map;
 public class DocDbInstance {
 
     private String dbInstanceIdentifier;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private String dbClusterIdentifier;
     private String dbInstanceClass;
     /** Null only on a record persisted before the field, which is filled from its cluster on read. */

@@ -1,11 +1,15 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -18,6 +22,8 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 class DynamoDbItemCollectionMetricsIntegrationTest {
@@ -27,6 +33,10 @@ class DynamoDbItemCollectionMetricsIntegrationTest {
     private static String lsiArn;
     private static String plain;
     private static String numbers;
+    private static String binaries;
+
+    @Inject
+    DynamoDbJsonHandler handler;
 
     @BeforeAll
     static void configureContentTypes() {
@@ -42,9 +52,11 @@ class DynamoDbItemCollectionMetricsIntegrationTest {
         lsi = "icm-lsi-" + suffix;
         plain = "icm-plain-" + suffix;
         numbers = "icm-num-" + suffix;
+        binaries = "icm-bin-" + suffix;
         lsiArn = create(lsi, "S", true);
         create(plain, "S", false);
         create(numbers, "N", true);
+        create(binaries, "B", true);
     }
 
     @AfterAll
@@ -190,6 +202,40 @@ class DynamoDbItemCollectionMetricsIntegrationTest {
         ddb("BatchWriteItem", batch("SIZE", numberWrites))
                 .statusCode(200)
                 .body(entries(numbers, "N"), contains("1.0", "12.50", "0.0", "400"));
+    }
+
+    @Test
+    void batchWriteReportsOneEntryForABinaryPartitionSharedByDistinctItems() {
+        ddb("BatchWriteItem", batch("SIZE", writes(binaries,
+                put("{\"B\":\"YQ==\"}", "1"), put("{\"B\":\"YQ==\"}", "2"),
+                put("{\"B\":\"Yg==\"}", "1"))))
+                .statusCode(200)
+                .body(entries(binaries, "B"), contains("YQ==", "Yg=="));
+    }
+
+    @Test
+    void transactWriteDeduplicatesBinaryPartitionKeysByTheirBytes() {
+        ddb("TransactWriteItems", transact("SIZE", null,
+                txPut(binaries, "{\"B\":\"YQ==\"}", "t1"), txPut(binaries, "{\"B\":\"YQ\"}", "t2"),
+                txDelete(binaries, "{\"B\":\"Yg==\"}", "t1")))
+                .statusCode(200)
+                .body(entries(binaries, "B"), contains("YQ==", "Yg=="));
+    }
+
+    @Test
+    void internalTransactionsRejectUnpaddedBinaryKeysBeforeAnyWrite() throws Exception {
+        JsonNode request = JacksonConfig.jsonMapper().readTree(transact("SIZE", null,
+                txPut(binaries, "{\"B\":\"YQ==\"}", "internal1"),
+                txPut(binaries, "{\"B\":\"YQ\"}", "internal2"),
+                txDelete(binaries, "{\"B\":\"Yg==\"}", "internal3")));
+        AwsException error = assertThrows(AwsException.class,
+                () -> handler.handle("TransactWriteItems", request, "us-east-1"));
+        assertEquals("SerializationException", error.getErrorCode());
+        for (String sortKey : List.of("internal1", "internal2")) {
+            ddb("GetItem", "{\"TableName\":\"" + binaries + "\",\"ConsistentRead\":true,"
+                    + "\"Key\":{\"pk\":{\"B\":\"YQ==\"},\"sk\":{\"S\":\"" + sortKey + "\"}}}")
+                    .statusCode(200).body("Item", nullValue());
+        }
     }
 
     @Test
