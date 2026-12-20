@@ -287,7 +287,7 @@ public class CortexSidecarManager implements ContainerTeardown {
         // The name is reused, so a container left under it must be gone before another is created.
         // Floci joins the backend network only from a container that can join networks; natively and on host
         // networking it reaches Cortex, and Cortex reaches Floci, through the host's routes.
-        boolean flociJoins = backendNetworks.flociJoinsItsNetworks();
+        boolean flociJoins = backendNetworks.joinsBackendNetwork(Optional.empty());
         String host = apiHost.get();
         if (flociJoins && !NetworkExposureGuard.isWildcard(host)) {
             throw new IllegalStateException("Floci runs in a container with its API on " + host + " only, so the"

@@ -41,8 +41,8 @@ import java.util.regex.Pattern;
  * {@link ContainerStorageHelper#SERVICE_LABEL} and Floci's owner label, and none of the labels an EC2 VPC network is
  * found by. Only a container labelled {@link #MEMBER_LABEL} with the same service joins one
  * ({@link #requireMayJoin}); an existing network of the name is used only when this Floci made it for that service.
- * A service's own {@code docker-network} key, when set, takes the backend there instead, as it did before, and no
- * network is made.
+ * A service's own {@code docker-network} key, or else the {@code floci.docker.network} every container defaults to, when
+ * set, takes the backend there instead, as it did before, and no network is made and Floci joins none.
  */
 @ApplicationScoped
 public class BackendNetworks implements ContainerTeardown {
@@ -99,13 +99,35 @@ public class BackendNetworks implements ContainerTeardown {
      *     it, with what to do about it
      */
     public String network(String service, Optional<String> configured) {
-        Optional<String> override = configured == null ? Optional.empty()
-                : configured.filter(name -> !name.isBlank());
-        return override.orElseGet(() -> network(service));
+        return pinnedNetwork(configured).orElseGet(() -> ownNetwork(service));
+    }
+
+    /**
+     * The network an operator pinned a service's backing containers to: the service's own {@code docker-network}
+     * {@code configured}, else the {@code floci.docker.network} every container Floci runs defaults to. A pinned
+     * network is one the operator chose and Floci is already on, so no backend network is made and Floci's own
+     * container joins nothing for it. Empty when neither is set, and the service gets its own backend network.
+     */
+    public Optional<String> pinnedNetwork(Optional<String> configured) {
+        Optional<String> own = configured == null ? Optional.empty() : configured.filter(name -> !name.isBlank());
+        return own.or(() -> config.docker() == null || config.docker().network() == null ? Optional.empty()
+                : config.docker().network().filter(name -> !name.isBlank()));
+    }
+
+    /**
+     * Whether Floci's own container joins the backend network of a service whose own {@code docker-network} is
+     * {@code configured}: only when nothing is pinned ({@link #pinnedNetwork}) and Floci runs where it can join.
+     */
+    public boolean joinsBackendNetwork(Optional<String> configured) {
+        return pinnedNetwork(configured).isEmpty() && flociJoinsItsNetworks();
     }
 
     /** As {@link #network(String, Optional)}, for a service without a key of its own. */
-    public synchronized String network(String service) {
+    public String network(String service) {
+        return network(service, Optional.empty());
+    }
+
+    private synchronized String ownNetwork(String service) {
         String name = networkName(service);
         Optional<String> flociContainer = attachingContainer(service, name);
         boolean internal = flociContainer.isPresent();

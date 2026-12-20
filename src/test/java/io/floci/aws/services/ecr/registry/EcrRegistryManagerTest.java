@@ -184,6 +184,8 @@ class EcrRegistryManagerTest {
         // container, as BackendNetworks decides.
         backendNetworks = Mockito.mock(BackendNetworks.class);
         when(backendNetworks.networkName("ecr")).thenReturn(BACKEND_NETWORK);
+        // No global network is pinned here: the service's own key is the only pin.
+        when(backendNetworks.pinnedNetwork(any())).thenAnswer(inv -> inv.getArgument(0));
         when(backendNetworks.network(eq("ecr"), any())).thenAnswer(
                 inv -> inv.<Optional<String>>getArgument(1).orElse(BACKEND_NETWORK));
         when(backendNetworks.exposesOnlyToItsNetwork()).thenAnswer(inv -> containerDetector.isRunningInContainer());

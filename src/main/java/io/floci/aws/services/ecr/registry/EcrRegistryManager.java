@@ -964,9 +964,9 @@ public class EcrRegistryManager implements ShutdownHook {
         }
     }
 
-    /** The network {@code floci.services.ecr.docker-network} names, when set. */
+    /** The network {@code floci.services.ecr.docker-network} names, or else {@code floci.docker.network}, when set. */
     private Optional<String> configuredNetwork() {
-        return config.services().ecr().dockerNetwork().map(String::strip).filter(name -> !name.isEmpty());
+        return backendNetworks.pinnedNetwork(config.services().ecr().dockerNetwork().map(String::strip));
     }
 
     /** The name of the network the registry joins, made or not. */
@@ -982,7 +982,8 @@ public class EcrRegistryManager implements ShutdownHook {
         Optional<String> configured = configuredNetwork();
         if (configured.isPresent() && !warnedSharedNetwork) {
             warnedSharedNetwork = true;
-            LOG.warnv("floci.services.ecr.docker-network puts the ECR backing registry on Docker network {0}, "
+            LOG.warnv("The pinned Docker network (floci.services.ecr.docker-network or floci.docker.network) puts the ECR "
+                    + "backing registry on Docker network {0}, "
                     + "beside every other container there, which can reach it past ECR's own checks", configured.get());
         }
         return backendNetworks.network(SERVICE, configured);
