@@ -2180,6 +2180,14 @@ class SamTransformProcessor {
             stageDependencies.computeIfAbsent(samStageId, ignored -> new ArrayList<>()).add(stageLogicalId);
         }
 
+        // The stage settings an Api declares belong to the stage SAM makes of it, as SAM puts them there.
+        for (String field : List.of("AccessLogSetting", "CacheClusterEnabled", "CacheClusterSize", "CanarySetting",
+                "MethodSettings", "TracingEnabled", "Variables")) {
+            copyIfPresent(properties, field, stageProps);
+        }
+        if (properties.hasNonNull("Tags")) {
+            stageProps.set("Tags", samTagsToCfnTags(properties.path("Tags")));
+        }
         stageDef.set("Properties", stageProps);
         ArrayNode stageDeps = objectMapper.createArrayNode();
         stageDeps.add(deploymentLogicalId);
