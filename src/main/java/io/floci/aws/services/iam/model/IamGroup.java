@@ -18,9 +18,9 @@ public class IamGroup {
     private String path;
     private String arn;
     private Instant createDate;
-    private List<String> userNames = new CopyOnWriteArrayList<>();
-    private List<String> attachedPolicyArns = new CopyOnWriteArrayList<>();
-    private Map<String, String> inlinePolicies = new ConcurrentHashMap<>();
+    private volatile List<String> userNames = new CopyOnWriteArrayList<>();
+    private volatile List<String> attachedPolicyArns = new CopyOnWriteArrayList<>();
+    private volatile Map<String, String> inlinePolicies = new ConcurrentHashMap<>();
 
     public IamGroup() {}
 

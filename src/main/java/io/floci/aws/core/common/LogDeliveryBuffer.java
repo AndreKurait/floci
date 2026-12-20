@@ -110,7 +110,7 @@ public final class LogDeliveryBuffer<K, R> {
         worker.resume();
     }
 
-    private void deliver(Instant now) {
+    private void deliver(Instant ignored) {
         for (K log : List.copyOf(pending.keySet())) {
             Pending<R> logPending = pending.remove(log);
             if (logPending == null) {
@@ -121,7 +121,9 @@ public final class LogDeliveryBuffer<K, R> {
                         logPending.dropped, describe.apply(log), maxPendingRecords);
             }
             if (!logPending.records.isEmpty()) {
-                writer.write(log, logPending.records, now);
+                // A previous log can take time to write while this log receives newer records.
+                // Timestamp its delivery after draining it, so the batch cannot predate those records.
+                writer.write(log, logPending.records, clock.instant());
             }
         }
     }

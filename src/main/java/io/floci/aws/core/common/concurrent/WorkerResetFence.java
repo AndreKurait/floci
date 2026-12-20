@@ -3,6 +3,8 @@ package io.floci.aws.core.common.concurrent;
 import io.floci.aws.core.common.AwsException;
 import org.jboss.logging.Logger;
 
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -22,8 +24,15 @@ public final class WorkerResetFence {
 
     /** What every worker wait in Floci uses; per-service deadlines add up, since a reset walks every service. */
     public static final long DRAIN_TIMEOUT_MILLIS = 5_000L;
-    private static final long ADMISSION_WAIT_MILLIS = 30_000L;
+    public static final long ADMISSION_WAIT_MILLIS = 30_000L;
 
+    @FunctionalInterface
+    public interface TimedWait {
+        void await(Object monitor, long timeoutNanos) throws InterruptedException;
+    }
+
+    private final LongSupplier nanoTime;
+    private final TimedWait timedWait;
     private final Object admissionLock;
     private final String workerName;
     private final Supplier<AwsException> refusal;
@@ -47,6 +56,15 @@ public final class WorkerResetFence {
 
     public WorkerResetFence(Object admissionLock, String workerName, Supplier<AwsException> refusal,
                             long drainTimeoutMillis) {
+        this(admissionLock, workerName, refusal, drainTimeoutMillis,
+                System::nanoTime, TimeUnit.NANOSECONDS::timedWait);
+    }
+
+    /** Constructor-only seam for monotonic deadline and monitor-wait tests. */
+    public WorkerResetFence(Object admissionLock, String workerName, Supplier<AwsException> refusal,
+                            long drainTimeoutMillis, LongSupplier nanoTime, TimedWait timedWait) {
+        this.nanoTime = nanoTime;
+        this.timedWait = timedWait;
         this.admissionLock = admissionLock;
         this.workerName = workerName;
         this.refusal = refusal;
@@ -61,14 +79,14 @@ public final class WorkerResetFence {
         if (!Thread.holdsLock(admissionLock)) {
             throw new IllegalStateException("admit() must be called holding the admission lock");
         }
-        long deadline = System.currentTimeMillis() + ADMISSION_WAIT_MILLIS;
+        long deadline = nanoTime.getAsLong() + TimeUnit.MILLISECONDS.toNanos(ADMISSION_WAIT_MILLIS);
         while (resetting) {
-            long remaining = deadline - System.currentTimeMillis();
+            long remaining = deadline - nanoTime.getAsLong();
             if (remaining <= 0) {
                 throw refusal.get();
             }
             try {
-                admissionLock.wait(remaining);
+                timedWait.await(admissionLock, remaining);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw refusal.get();
@@ -104,17 +122,17 @@ public final class WorkerResetFence {
             generation++;
         }
         boolean interrupted = false;
-        long deadline = System.currentTimeMillis() + drainTimeoutMillis;
+        long deadline = nanoTime.getAsLong() + TimeUnit.MILLISECONDS.toNanos(drainTimeoutMillis);
         synchronized (workerMonitor) {
             while (activeWorkers > 0) {
-                long remaining = deadline - System.currentTimeMillis();
+                long remaining = deadline - nanoTime.getAsLong();
                 if (remaining <= 0) {
                     LOG.warnv("{0} {1} worker(s) still running after {2}ms; a write in flight may land after the "
                             + "reset", activeWorkers, workerName, drainTimeoutMillis);
                     break;
                 }
                 try {
-                    workerMonitor.wait(remaining);
+                    timedWait.await(workerMonitor, remaining);
                 } catch (InterruptedException e) {
                     // Keep draining to the deadline; the interrupt is re-asserted on the way out.
                     interrupted = true;
