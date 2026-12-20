@@ -1,17 +1,20 @@
 package io.floci.aws.services.opensearch;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.IamService.OwnedSecretKey;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.AwsRequestSigner;
+import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
+import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.RequestOptions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,12 +24,20 @@ import tools.jackson.databind.JsonNode;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -35,8 +46,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 // Binds ephemeral ports for a node and its front.
@@ -93,6 +108,199 @@ class OpenSearchSecurityFrontTest {
     void tearDown() throws Exception {
         front.stop();
         vertx.close().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+    }
+
+    /** A front that fails to open on a later address, even by throwing, leaves none of the earlier ones listening. */
+    @Test
+    void aFrontThatFailsToOpenOnALaterAddressClosesTheEarlierOnes() throws Exception {
+        Vertx failing = spy(vertx);
+        doAnswer(invocation -> {
+            HttpServerOptions options = invocation.getArgument(0);
+            if ("127.0.0.2".equals(options.getHost())) {
+                throw new IllegalStateException("cannot open on 127.0.0.2");
+            }
+            return invocation.callRealMethod();
+        }).when(failing).createHttpServer(any(HttpServerOptions.class));
+        OpenSearchSecurityFront throwing = new OpenSearchSecurityFront(failing, iamService, Clock.systemUTC(),
+                "secured", REGION, KEY, "http://127.0.0.1:1", MAX_BODY);
+        int port = FreePorts.anyInterfacePort();
+
+        assertThrows(RuntimeException.class, () -> throwing.start(port, List.of("127.0.0.1", "127.0.0.2")));
+
+        awaitRefused("127.0.0.1", port);
+    }
+
+    /** Built outside CDI, the front is on loopback, never every address as it was. */
+    @Test
+    void aFrontStartedOnItsPortAloneListensOnLoopbackOnly() {
+        assertTrue(accepts("127.0.0.1", front.port()));
+        assertFalse(accepts("127.0.0.2", front.port()), "another address of this host must not reach the front");
+    }
+
+    @Test
+    void aFrontListensOnEveryAddressItIsGivenOnOnePort() throws Exception {
+        OpenSearchSecurityFront both = new OpenSearchSecurityFront(vertx, iamService, Clock.systemUTC(), "both",
+                REGION, KEY, "http://127.0.0.1:1", MAX_BODY);
+        both.start(0, List.of("127.0.0.1", "127.0.0.2"));
+        try {
+            assertTrue(accepts("127.0.0.1", both.port()));
+            assertTrue(accepts("127.0.0.2", both.port()));
+            assertFalse(accepts("127.0.0.3", both.port()));
+        } finally {
+            both.stop();
+        }
+        // A closed listener's socket can outlive its close by a moment, as under load: wait for it, as the test above
+        // does, rather than probe the address closed last within microseconds. One left open still fails after 5 s.
+        awaitRefused("127.0.0.1", both.port());
+        awaitRefused("127.0.0.2", both.port());
+    }
+
+    /**
+     * A front serves only the connections its admission admits: one it refuses is closed with nothing sent, on the
+     * address it arrived at, and the request it carried is never read.
+     */
+    @Test
+    void aFrontServesOnlyTheConnectionsItsAdmissionAdmits() throws Exception {
+        AtomicReference<String> arrivedAt = new AtomicReference<>();
+        OpenSearchSecurityFront guarded = new OpenSearchSecurityFront(vertx, iamService, Clock.systemUTC(), "guarded",
+                REGION, KEY, "http://127.0.0.1:1", MAX_BODY);
+        guarded.start(0, List.of("127.0.0.1"), refusing(arrivedAt));
+        try {
+            assertEquals(-1, firstByteAnswered(guarded.port()), "a refused connection gets no answer");
+            assertEquals("127.0.0.1", arrivedAt.get());
+        } finally {
+            guarded.stop();
+        }
+    }
+
+    /** The server a front makes when it tries a held port again is behind its admission, as the first one is. */
+    @Test
+    void aFrontThatListenedOnALaterTryServesOnlyTheConnectionsItsAdmissionAdmits() throws Exception {
+        AtomicReference<String> arrivedAt = new AtomicReference<>();
+        OpenSearchSecurityFront guarded = new OpenSearchSecurityFront(vertx, iamService, Clock.systemUTC(), "guarded",
+                REGION, KEY, "http://127.0.0.1:1", MAX_BODY);
+        ServerSocket held = new ServerSocket();
+        held.bind(new InetSocketAddress("127.0.0.1", 0));
+        int port = held.getLocalPort();
+        long heldAt = System.nanoTime();
+        Thread release = new Thread(() -> {
+            try {
+                Thread.sleep(300);
+                held.close();
+            } catch (IOException | InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        release.start();
+        try {
+            guarded.start(port, List.of("127.0.0.1"), refusing(arrivedAt));
+
+            assertTrue(System.nanoTime() - heldAt >= TimeUnit.MILLISECONDS.toNanos(300),
+                    "the front listened only once the port was let go");
+            assertEquals(-1, firstByteAnswered(port), "a refused connection gets no answer");
+            assertEquals("127.0.0.1", arrivedAt.get());
+        } finally {
+            guarded.stop();
+            release.join();
+            held.close();
+        }
+    }
+
+    /**
+     * A front started on the port of the one it replaces listens even while that port is still held a moment: the
+     * operating system can keep a closed listener's socket briefly after its front's stop returned, as under load.
+     */
+    @Test
+    void aFrontListensOnAPortStillHeldAMomentByTheOneBeforeIt() throws Exception {
+        OpenSearchSecurityFront next = new OpenSearchSecurityFront(vertx, iamService, Clock.systemUTC(), "next",
+                REGION, KEY, "http://127.0.0.1:1", MAX_BODY);
+        ServerSocket held = new ServerSocket();
+        held.bind(new InetSocketAddress("127.0.0.1", 0));
+        int port = held.getLocalPort();
+        long heldAt = System.nanoTime();
+        Thread release = new Thread(() -> {
+            try {
+                Thread.sleep(300);
+                held.close();
+            } catch (IOException | InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        release.start();
+        try {
+            next.start(port, List.of("127.0.0.1"));
+
+            assertTrue(System.nanoTime() - heldAt >= TimeUnit.MILLISECONDS.toNanos(300),
+                    "the front listened only once the port was let go");
+            assertEquals(port, next.port());
+            assertTrue(accepts("127.0.0.1", port));
+            assertFalse(accepts("127.0.0.2", port),
+                    "the server of the later try is on the front's address alone");
+        } finally {
+            next.stop();
+            release.join();
+            held.close();
+        }
+    }
+
+    /** A port held by something else for good still fails the start, once the retries are spent. */
+    @Test
+    void aFrontOnAPortHeldForGoodStillFailsToStart() throws Exception {
+        try (ServerSocket held = new ServerSocket()) {
+            held.bind(new InetSocketAddress("127.0.0.1", 0));
+            OpenSearchSecurityFront next = new OpenSearchSecurityFront(vertx, iamService, Clock.systemUTC(), "next",
+                    REGION, KEY, "http://127.0.0.1:1", MAX_BODY);
+
+            assertThrows(IllegalStateException.class, () -> next.start(held.getLocalPort(), List.of("127.0.0.1")));
+        }
+    }
+
+    /** An admission that refuses every connection, noting the address each arrived at. */
+    private static ConnectionAdmission refusing(AtomicReference<String> arrivedAt) {
+        return new ConnectionAdmission() {
+            @Override
+            public Verdict verdict(InetAddress local, InetAddress peer) {
+                arrivedAt.set(local.getHostAddress());
+                return Verdict.REFUSE;
+            }
+
+            @Override
+            public boolean admits(InetAddress local, InetAddress peer) {
+                return false;
+            }
+        };
+    }
+
+    /** The first byte a front on loopback answers a request with, or -1 when it closes the connection unanswered. */
+    private static int firstByteAnswered(int port) throws IOException {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write("GET / HTTP/1.1\r\nHost: front\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            try {
+                return socket.getInputStream().read();
+            } catch (SocketTimeoutException unanswered) {
+                throw unanswered;
+            } catch (IOException reset) {
+                return -1;
+            }
+        }
+    }
+
+    private static void awaitRefused(String address, int port) throws InterruptedException {
+        for (int attempt = 0; attempt < 100 && accepts(address, port); attempt++) {
+            Thread.sleep(50);
+        }
+        assertFalse(accepts(address, port), address + ":" + port + " still accepts once the front stopped");
+    }
+
+    private static boolean accepts(String address, int port) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(address, port), 1000);
+            return true;
+        } catch (IOException refused) {
+            return false;
+        }
     }
 
     @Test

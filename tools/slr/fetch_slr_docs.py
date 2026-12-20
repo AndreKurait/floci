@@ -157,6 +157,9 @@ def text(fragment: str) -> str:
 # Marks the start of a heading in a page's body while it is turned into text, its level after it.
 HEADING_MARK = "\x01"
 HEADING_MARK_RE = re.compile(HEADING_MARK + "([1-6])")
+# A sentence giving a policy to a role other than the section's own ("Network Firewall uses a separate service-linked
+# role with the managed policy AWSNetworkFirewallIGWServiceRolePolicy"): the policy is not the section's role's.
+OTHER_ROLE_RE = re.compile(r"(?i)\b(?:a|an)\s+(?:separate|another|different|other)\s+service[- ]linked\s+role\b")
 
 
 def prose_lines(page: str) -> list[tuple[str, int]]:
@@ -229,7 +232,8 @@ def roles_of(match: re.Match) -> list[str]:
 
 def statements(page: str, policies: re.Pattern) -> list[dict]:
     """Each trust statement of a page: the sentence as it stands, the roles and principals it names, and each
-    sentence of its section naming a service-role policy. A statement's section is the part of the page under its
+    sentence of its section naming a service-role policy, unless the sentence gives it to a separate role. A
+    statement's section is the part of the page under its
     heading, down to the next heading of its level or above, or, where several statements share it, the part from
     the statement to the next, the first's from the heading."""
     body = prose(page)
@@ -253,6 +257,8 @@ def statements(page: str, policies: re.Pattern) -> list[dict]:
         for policy in policies.finditer(body, section_start, section_end):
             entry = {"policy": policy.group("policy"),
                      "sentence": sentence(body, policy.start(), policy.end())}
+            if OTHER_ROLE_RE.search(entry["sentence"]):
+                continue
             if entry not in named:
                 named.append(entry)
         statement = {
@@ -353,11 +359,24 @@ def documentation(url: str) -> str:
     return url
 
 
+class LeftDocumentation(ValueError):
+    """A page of AWS's documentation that redirects off it: a retired guide now sends its readers elsewhere."""
+
+
 class DocumentationRedirects(urllib.request.HTTPRedirectHandler):
-    """Follows a redirect only to another page of AWS's documentation."""
+    """Follows a redirect only to another page of AWS's documentation. A guide's directory redirect names its
+    trailing-slash page over plain http on the same host (docs.aws.amazon.com/detective/latest/userguide); that
+    page is read over https, never downgraded."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return super().redirect_request(req, fp, code, msg, headers, documentation(newurl))
+        parts = urllib.parse.urlsplit(newurl)
+        if parts.scheme == "http" and parts.netloc == urllib.parse.urlsplit(DOCS).netloc:
+            newurl = urllib.parse.urlunsplit(parts._replace(scheme="https"))
+        try:
+            documentation(newurl)
+        except ValueError as e:
+            raise LeftDocumentation(f"{req.full_url} redirects off AWS's documentation, to {newurl}") from e
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 OPENER = urllib.request.build_opener(DocumentationRedirects)
@@ -370,10 +389,15 @@ def fetch_url(url: str) -> str:
 
 
 def fetch_many(urls: list[str], fetch) -> dict[str, str | None]:
-    """Each page, read once by a few workers; None for one AWS does not serve."""
+    """Each page, read once by a few workers; None for one AWS does not serve, or now redirects off its
+    documentation (the page is gone as documentation, as a 404 is; what it stated is then dropped only with
+    --allow-dropped)."""
     def read(url: str) -> tuple[str, str | None]:
         try:
             return url, fetch(url)
+        except LeftDocumentation as e:
+            print(f"note: {e}", file=sys.stderr)
+            return url, None
         except urllib.error.HTTPError as e:
             if e.code in (403, 404):
                 return url, None

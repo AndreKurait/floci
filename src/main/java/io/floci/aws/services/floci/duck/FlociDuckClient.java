@@ -159,7 +159,7 @@ public class FlociDuckClient {
             body.put("output_s3_path", outputS3Path);
         }
 
-        post(duckUrl + "/execute", body, "execute");
+        post(duckUrl + "/execute", body, "execute", secretAccessKey, sessionToken);
     }
 
     /**
@@ -214,8 +214,8 @@ public class FlociDuckClient {
                 accessKeyId, secretAccessKey, sessionToken, sql, setupDdl, null);
         Map<String, Object> body = buildBaseBody(sql, effectiveSetup, accessKeyId, secretAccessKey, statementTypes);
 
-        String responseBody = post(duckUrl + "/query", body, "query");
-        return parseQueryRows(responseBody);
+        String responseBody = post(duckUrl + "/query", body, "query", secretAccessKey, sessionToken);
+        return parseQueryRows(responseBody, secretAccessKey, sessionToken);
     }
 
     static String injectSessionToken(String setupDdl, String sessionToken) {
@@ -270,9 +270,17 @@ public class FlociDuckClient {
         return setupDdl == null || setupDdl.isBlank() ? secrets.toString() : secrets + setupDdl;
     }
 
-    /** {@code value} as a DuckDB string literal. */
+    /**
+     * {@code value} as a DuckDB string literal. This and {@link #escapeLiteral} are the one place a value Floci writes
+     * into floci-duck's SQL as a string is escaped; a location goes through {@link DuckLocations} first.
+     */
     public static String literal(String value) {
-        return "'" + value.replace("'", "''") + "'";
+        return "'" + escapeLiteral(value) + "'";
+    }
+
+    /** {@code value} as it is written between the quotes of a DuckDB string literal: each single quote doubled. */
+    public static String escapeLiteral(String value) {
+        return value.replace("'", "''");
     }
 
     // ── internals ─────────────────────────────────────────────────────────────
@@ -299,7 +307,12 @@ public class FlociDuckClient {
         return body;
     }
 
-    private String post(String url, Map<String, Object> body, String operation) {
+    /**
+     * Sends {@code body} to floci-duck. Neither the body, which carries the request's S3 credentials, nor the bearer
+     * token is ever logged or put in an error. floci-duck's own error can quote the setup SQL, whose temporary secrets
+     * name the credentials, so {@code secrets} are taken out of it before it becomes this error's message.
+     */
+    private String post(String url, Map<String, Object> body, String operation, String... secrets) {
         try {
             String json = mapper.writeValueAsString(body);
             HttpRequest.Builder request = HttpRequest.newBuilder()
@@ -310,7 +323,7 @@ public class FlociDuckClient {
             HttpResponse<String> response = httpClient.send(request.build(), HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
                 throw new RuntimeException("floci-duck " + operation + " returned HTTP "
-                        + response.statusCode() + ": " + response.body());
+                        + response.statusCode() + ": " + redacted(response.body(), secrets));
             }
             return response.body();
         } catch (RuntimeException e) {
@@ -320,12 +333,24 @@ public class FlociDuckClient {
         }
     }
 
+    /** {@code text} with each of {@code secrets} that is set replaced, as it is and as a SQL literal holds it. */
+    static String redacted(String text, String... secrets) {
+        String result = text == null ? "" : text;
+        for (String secret : secrets) {
+            if (secret != null && !secret.isBlank() && !"test".equals(secret)) {
+                result = result.replace(secret.replace("'", "''"), "[redacted]").replace(secret, "[redacted]");
+            }
+        }
+        return result;
+    }
+
     @SuppressWarnings("unchecked")
-    private List<Map<String, Object>> parseQueryRows(String responseBody) {
+    private List<Map<String, Object>> parseQueryRows(String responseBody, String... secrets) {
         try {
             JsonNode root = mapper.readTree(responseBody);
             if (!"success".equals(JsonNodes.asText(root.path("status")))) {
-                throw new RuntimeException("floci-duck query error: " + JsonNodes.asText(root.path("message")));
+                throw new RuntimeException("floci-duck query error: "
+                        + redacted(JsonNodes.asText(root.path("message")), secrets));
             }
             JsonNode rowsNode = root.path("rows");
             if (rowsNode.isMissingNode() || rowsNode.isNull()) {
