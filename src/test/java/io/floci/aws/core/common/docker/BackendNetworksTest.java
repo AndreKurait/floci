@@ -145,6 +145,42 @@ class BackendNetworksTest {
     }
 
     @Test
+    void theGlobalDockerNetworkPinsABackendWithNoNetworkMadeAndNothingJoined() {
+        inContainer("compose_default");
+        when(config.docker().network()).thenReturn(Optional.of("run-bridge"));
+
+        assertEquals("run-bridge", networks.network("dsql"));
+        assertEquals("run-bridge", networks.network("dsql", Optional.empty()));
+        assertEquals("run-bridge", networks.network("dsql", Optional.of(" ")));
+        assertFalse(networks.joinsBackendNetwork(Optional.empty()),
+                "a pinned network is one Floci is on already, so it joins nothing");
+
+        verify(docker, never()).createNetworkCmd();
+        verify(docker, never()).connectToNetworkCmd();
+        verify(resolver, never()).membershipChanged();
+    }
+
+    @Test
+    void aServicesOwnNetworkBeatsTheGlobalOne() {
+        inContainer("compose_default");
+        when(config.docker().network()).thenReturn(Optional.of("run-bridge"));
+
+        assertEquals("service-net", networks.network("dsql", Optional.of("service-net")));
+        assertEquals(Optional.of("service-net"), networks.pinnedNetwork(Optional.of("service-net")));
+        verify(docker, never()).createNetworkCmd();
+        verify(docker, never()).connectToNetworkCmd();
+    }
+
+    @Test
+    void withNothingPinnedFlociStillJoinsTheBackendNetwork() {
+        inContainer("compose_default");
+        when(config.docker().network()).thenReturn(Optional.empty());
+
+        assertEquals(Optional.empty(), networks.pinnedNetwork(Optional.empty()));
+        assertTrue(networks.joinsBackendNetwork(Optional.empty()));
+    }
+
+    @Test
     void inAContainerTheNetworkIsInternalAndFlociJoinsIt() {
         inContainer("compose_default");
         createdAs(true);

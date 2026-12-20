@@ -114,7 +114,7 @@ class CortexSidecarManagerTest {
         when(containerBuilder.newContainer("cortex:test")).thenReturn(builder);
         when(networks.network("aps")).thenReturn("floci-aws-backend-aps");
         when(networks.exposesOnlyToItsNetwork()).thenReturn(true);
-        when(networks.flociJoinsItsNetworks()).thenReturn(true);
+        when(networks.joinsBackendNetwork(any())).thenReturn(true);
         when(networks.flociAddressOn("floci-aws-backend-aps")).thenReturn(Optional.of("172.30.0.2"));
         when(reachable.port()).thenReturn(4566);
         when(lifecycleManager.createAndStart(any(), beforeStart())).thenReturn(new ContainerInfo("cortex-1",
@@ -134,7 +134,7 @@ class CortexSidecarManagerTest {
     @Test
     void inAContainerWithItsApiOnOneAddressFlociRefusesToStartCortexItCouldNotHearFrom() {
         when(aps.cortexUrl()).thenReturn(Optional.empty());
-        when(networks.flociJoinsItsNetworks()).thenReturn(true);
+        when(networks.joinsBackendNetwork(any())).thenReturn(true);
         apiHost = "172.18.0.5";
 
         IllegalStateException refused = assertThrows(IllegalStateException.class, () -> manager().ensureReady());
