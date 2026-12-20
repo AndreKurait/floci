@@ -1,0 +1,14 @@
+[Unit]
+Description=Floci EC2 Instance Connect trust anchor (from its read-only config disk)
+Documentation=file:///usr/local/libexec/floci-eic-trust-anchor
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Before=sshd.service cloud-init.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/floci-eic-trust-anchor
+
+[Install]
+WantedBy=multi-user.target
