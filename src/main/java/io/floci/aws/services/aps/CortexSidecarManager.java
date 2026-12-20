@@ -1,11 +1,14 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLiveness;
+import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
@@ -13,6 +16,7 @@ import io.floci.aws.core.common.docker.SidecarHealthHelper;
 import io.floci.core.docker.ContainerTeardown;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.Config;
 import org.jboss.logging.Logger;
 
 import java.nio.charset.StandardCharsets;
@@ -21,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Lazily starts and manages the shared Cortex container behind AMP's Prometheus-compatible APIs.
@@ -29,9 +34,15 @@ import java.util.Optional;
  *
  * <p>One container in Cortex's single-process mode ({@code -target=all}) backs every workspace,
  * each a Cortex tenant of its own, named by the {@code X-Scope-OrgID} header
- * {@link CortexSidecarClient} sets on every request. Cortex trusts that header, so the container
- * publishes its port on the host's loopback interface only, and clients reach it through the
- * data-plane controller, which checks the workspace and sets the tenant itself.
+ * {@link CortexSidecarClient} sets on every request. Cortex trusts that header, so clients reach it only
+ * through the data-plane controller, which checks the workspace and sets the tenant itself: the
+ * container joins AMP's own backend network ({@link BackendNetworks}), which only it and Floci are on,
+ * never the network Lambda functions, ECS tasks or EC2 instances share, and publishes its port on the
+ * host's loopback only when Floci runs natively. In a container it publishes nothing.
+ *
+ * <p>Its Alertmanager calls Floci back, publishing notifications to Floci's SNS ({@link #flociEndpoint}): in a
+ * container at Floci's own address on the backend network, where Floci's DNS server, on Floci's own network, is out
+ * of reach, so the container gets none; natively at the endpoint every container Floci starts reaches it by.
  *
  * <p>The configuration is Cortex's single-process example for blocks storage on the local file
  * system, given as flags since the image has no shell to write a file with: one in-memory ring,
@@ -52,6 +63,7 @@ import java.util.Optional;
 @ApplicationScoped
 public class CortexSidecarManager implements ContainerTeardown {
 
+    static final String SERVICE = "aps";
     static final String URL_ENV = "FLOCI_SERVICES_APS_CORTEX_URL";
     static final int CORTEX_PORT = 9009;
     static final String READY_PATH = "/ready";
@@ -75,18 +87,44 @@ public class CortexSidecarManager implements ContainerTeardown {
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
     private final EmulatorConfig config;
+    private final BackendNetworks backendNetworks;
+    private final ContainerReachableEndpoint reachableEndpoint;
+    private final Supplier<String> apiHost;
 
     private volatile String resolvedUrl;
+    /** Floci on AMP's backend network, as the managed Cortex calls it back in a container; null otherwise. */
+    private volatile String callbackUrl;
     private volatile String containerId;
     private volatile boolean shuttingDown;
     private volatile long generation;
 
     @Inject
     public CortexSidecarManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                                EmulatorConfig config) {
+                                EmulatorConfig config, BackendNetworks backendNetworks,
+                                ContainerReachableEndpoint reachableEndpoint, Config mpConfig) {
+        this(containerBuilder, lifecycleManager, config, backendNetworks, reachableEndpoint,
+                () -> NetworkExposureGuard.publicHost(mpConfig));
+    }
+
+    CortexSidecarManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                         EmulatorConfig config, BackendNetworks backendNetworks,
+                         ContainerReachableEndpoint reachableEndpoint, Supplier<String> apiHost) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
+        this.backendNetworks = backendNetworks;
+        this.reachableEndpoint = reachableEndpoint;
+        this.apiHost = apiHost;
+    }
+
+    /**
+     * Floci's endpoint as Cortex reaches it, where an alert manager definition's SNS receivers publish: Floci's
+     * address on AMP's backend network for the Cortex this manager runs while Floci is in a container, otherwise
+     * the endpoint every container Floci starts reaches it by, a Cortex given by {@value #URL_ENV} included.
+     */
+    public String flociEndpoint() {
+        String onBackendNetwork = callbackUrl;
+        return onBackendNetwork != null ? onBackendNetwork : reachableEndpoint.baseUrl();
     }
 
     /**
@@ -192,6 +230,7 @@ public class CortexSidecarManager implements ContainerTeardown {
     private void removeManagedContainer() {
         lifecycleManager.stopAndRemoveStrict(containerId, null);
         containerId = null;
+        callbackUrl = null;
     }
 
     private void startContainer() {
@@ -199,20 +238,46 @@ public class CortexSidecarManager implements ContainerTeardown {
         LOG.infov("Starting the Cortex container for AMP using image {0}", image);
         String containerName = ContainerStorageHelper.dockerName(config, CONTAINER_NAME);
         // The name is reused, so a container left under it must be gone before another is created.
+        // Floci joins the backend network only from a container that can join networks; natively and on host
+        // networking it reaches Cortex, and Cortex reaches Floci, through the host's routes.
+        boolean flociJoins = backendNetworks.flociJoinsItsNetworks();
+        String host = apiHost.get();
+        if (flociJoins && !NetworkExposureGuard.isWildcard(host)) {
+            throw new IllegalStateException("Floci runs in a container with its API on " + host + " only, so the"
+                    + " Cortex container on AMP's backend network could not publish alert notifications to Floci's"
+                    + " SNS. Let Floci's API listen on every address (QUARKUS_HTTP_HOST=0.0.0.0), or set " + URL_ENV
+                    + " to a Cortex you run.");
+        }
         lifecycleManager.removeIfExistsStrict(containerName);
 
-        ContainerSpec spec = containerBuilder.newContainer(image)
+        String network = backendNetworks.network(SERVICE);
+        String callback = null;
+        if (flociJoins) {
+            callback = "http://" + backendNetworks.flociAddressOn(network).orElseThrow(() -> new IllegalStateException(
+                    "Floci has no address on AMP's backend network " + network + " for Cortex to reach it at"))
+                    + ":" + reachableEndpoint.port();
+        }
+        ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 // One container serves every workspace, in any account or Region, so the identity names the
                 // service only, as the EventBridge Pipes Kafka bridge's does.
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels("aps", null, null, null))
+                .withLabels(ContainerStorageHelper.resourceIdentityLabels(SERVICE, null, null, null))
                 .withLabels(Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT))
+                .withLabels(BackendNetworks.memberLabels(SERVICE))
                 .withCmd(command())
-                .withLoopbackPortBinding(CORTEX_PORT, 0)
-                .withDockerNetwork(config.docker().network())
-                .withEmbeddedDns()
-                .withLogRotation()
-                .build();
+                .withNetworkMode(network)
+                .withLogRotation();
+        // Floci running natively reaches it on the host's loopback; in a container, on its network.
+        if (backendNetworks.exposesOnlyToItsNetwork()) {
+            specBuilder.withExposedPort(CORTEX_PORT);
+        } else {
+            specBuilder.withLoopbackPortBinding(CORTEX_PORT, 0);
+        }
+        if (!flociJoins) {
+            // Floci's name resolves through its DNS server, which a container on the host's routes reaches.
+            specBuilder.withEmbeddedDns();
+        }
+        ContainerSpec spec = specBuilder.build();
         ContainerInfo info = lifecycleManager.createAndStart(spec,
                 id -> copyRuntimeConfig(id, CortexRuntimeConfig.EMPTY));
         containerId = info.containerId();
@@ -228,6 +293,7 @@ public class CortexSidecarManager implements ContainerTeardown {
             }
             throw e;
         }
+        callbackUrl = callback;
         resolvedUrl = url;
         generation++;
         LOG.infov("Cortex for AMP is ready at {0}", resolvedUrl);

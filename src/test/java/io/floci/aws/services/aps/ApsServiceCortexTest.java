@@ -22,6 +22,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -337,6 +338,34 @@ class ApsServiceCortexTest {
         AwsException again = assertThrows(AwsException.class,
                 () -> service.createAlertManagerDefinition(REGION, workspaceId, DEFINITION));
         assertEquals("ConflictException", again.getErrorCode());
+    }
+
+    @Test
+    void aDefinitionIsWrittenForTheCortexItIsHandedToNotTheOneBeforeIt() {
+        // Floci's endpoint as Cortex reaches it is known once Cortex is ready: in a container, Floci's address on
+        // the backend network of the Cortex just started.
+        String beforeStart = "http://floci-before-start.test:4566";
+        String onItsNetwork = "http://192.0.2.10:4566";
+        AtomicReference<String> endpoint = new AtomicReference<>(beforeStart);
+        StorageFactory storageFactory = mock(StorageFactory.class);
+        when(storageFactory.create(anyString(), anyString(), any()))
+                .thenAnswer(invocation -> AccountAwareStorageBackend.inMemory(ACCOUNT));
+        ApsService starting = new ApsService(storageFactory, new RegionResolver(REGION, ACCOUNT),
+                new ApsEndpointFormatter(false, null, "http://localhost:4566"), mock(TlsCertificateManager.class),
+                cortex, endpoint::get);
+        String workspace = starting.createWorkspace(REGION, "starting", null, null).getWorkspaceId();
+        when(cortex.ready()).thenAnswer(invocation -> {
+            endpoint.set(onItsNetwork);
+            return Optional.of(new CortexSidecarManager.Ready(CORTEX, 2));
+        });
+
+        starting.createAlertManagerDefinition(REGION, workspace, DEFINITION);
+        endpoint.set(beforeStart);
+        starting.putAlertManagerDefinition(REGION, workspace, DEFINITION);
+
+        verify(cortex, times(2)).putAlertManagerDefinition(eq(CORTEX), eq(ACCOUNT + "_" + workspace),
+                contains("api_url: " + onItsNetwork));
+        verify(cortex, never()).putAlertManagerDefinition(anyString(), anyString(), contains(beforeStart));
     }
 
     @Test

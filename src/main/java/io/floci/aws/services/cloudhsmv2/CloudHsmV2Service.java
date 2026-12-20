@@ -738,11 +738,11 @@ public class CloudHsmV2Service {
      */
     public Optional<String> storedBackupPolicy(String arn) {
         return AwsArnUtils.resourceIfArnFor(arn, "cloudhsm")
-                .filter(resource -> resource.startsWith("backup/backup-"))
+                .filter(resource -> resource.startsWith(CloudHsmResourceType.BACKUP.resource("backup-")))
                 .flatMap(resource -> {
                     AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
                     return AccountAwareStorageBackend.readInAccount(backups, parsed.accountId(),
-                            regionKey(parsed.region(), resource.substring("backup/".length())));
+                            regionKey(parsed.region(), resource.substring(CloudHsmResourceType.BACKUP.prefix().length())));
                 })
                 .map(Backup::getResourcePolicy);
     }
@@ -773,10 +773,10 @@ public class CloudHsmV2Service {
         if (arn == null) {
             throw new AwsException("CloudHsmInvalidRequestException", "Invalid ResourceArn format", 400);
         }
-        if (arn.contains("backup/")) {
-            return arn.substring(arn.lastIndexOf('/') + 1);
-        } else if (arn.contains("cluster/")) {
-            return arn.substring(arn.lastIndexOf('/') + 1);
+        if (arn.contains(CloudHsmResourceType.BACKUP.prefix())) {
+            return AwsArnUtils.afterLastSlash(arn);
+        } else if (arn.contains(CloudHsmResourceType.CLUSTER.prefix())) {
+            return AwsArnUtils.afterLastSlash(arn);
         }
         if (arn.startsWith("cluster-") || arn.startsWith("backup-")) {
             return arn;

@@ -2,7 +2,9 @@ package io.floci.aws.services.lambdaweb;
 
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.Html;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -21,6 +23,7 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -47,17 +50,28 @@ public class LambdaWebMetadataServer {
     private static final String NO_HOST = "Bad Request: missing required Host header";
     private static final Logger LOG = Logger.getLogger(LambdaWebMetadataServer.class);
 
+    private static final HostListenerAddresses.Listener LISTENER =
+            HostListenerAddresses.Listener.of("Lambda Web metadata server");
+
     private final Vertx vertx;
     private final ContainerReachableEndpoint reachableEndpoint;
+    private final HostListenerAddresses listenerAddresses;
     private final Map<String, String> zones = new ConcurrentHashMap<>();
-    /** Guarded by this. */
-    private HttpServer server;
+    /** One server per address, all on one port. Guarded by this. */
+    private List<HttpServer> servers = List.of();
     private int port;
 
-    @Inject
+    /** A server outside CDI, as in tests, listening on loopback. */
     public LambdaWebMetadataServer(Vertx vertx, ContainerReachableEndpoint reachableEndpoint) {
+        this(vertx, reachableEndpoint, HostListenerAddresses.fixed(HostListenerAddresses.LOOPBACK));
+    }
+
+    @Inject
+    public LambdaWebMetadataServer(Vertx vertx, ContainerReachableEndpoint reachableEndpoint,
+                                   HostListenerAddresses listenerAddresses) {
         this.vertx = vertx;
         this.reachableEndpoint = reachableEndpoint;
+        this.listenerAddresses = listenerAddresses;
     }
 
     /** A token for a new environment in {@code region}. Floci answers the region's first zone. */
@@ -75,35 +89,43 @@ public class LambdaWebMetadataServer {
 
     /** The host and port an environment reaches the server at, the host being the one it reaches Floci at. */
     synchronized String address() {
-        if (server == null) {
+        if (servers.isEmpty()) {
             start();
         }
         return URI.create(reachableEndpoint.baseUrl()).getHost() + ":" + port;
     }
 
+    /**
+     * Listens on each address {@link HostListenerAddresses} gives: the first on a port the system picks, the rest on
+     * that same port. A bind that fails closes the servers already listening.
+     */
     private void start() {
-        HttpServer created = vertx.createHttpServer(new HttpServerOptions().setHttp2ClearTextEnabled(false))
-                .requestHandler(this::handle);
+        List<HttpServer> created = new ArrayList<>();
+        int picked = 0;
         try {
-            created.listen(0, "0.0.0.0").toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+            for (String host : listenerAddresses.resolve(LISTENER)) {
+                HttpServer server = vertx.createHttpServer(new HttpServerOptions().setHttp2ClearTextEnabled(false))
+                        .requestHandler(ConnectionAdmission.requests(vertx, listenerAddresses, this::handle));
+                created.add(server);
+                server.listen(picked, host).toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+                picked = server.actualPort();
+            }
         } catch (Exception e) {
-            created.close();
+            created.forEach(HttpServer::close);
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
             throw new IllegalStateException("Could not start the Lambda Web metadata server", e);
         }
-        server = created;
-        port = created.actualPort();
+        servers = List.copyOf(created);
+        port = picked;
         LOG.infov("Lambda Web metadata server started on port {0}", String.valueOf(port));
     }
 
     @PreDestroy
     synchronized void stop() {
-        if (server != null) {
-            server.close();
-            server = null;
-        }
+        servers.forEach(HttpServer::close);
+        servers = List.of();
     }
 
     private void handle(HttpServerRequest request) {
