@@ -39,7 +39,7 @@ public class DbProxyEndpoint {
     private String targetRole;
     private boolean isDefault;
     private String endpointNetworkType;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public DbProxyEndpoint() {}
 

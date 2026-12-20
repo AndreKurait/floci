@@ -16,8 +16,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verifyNoInteractions;
 
 @ResourceLock(ParallelLocks.PORTS)
 class MemoryDbAuthProxyTest {
@@ -69,13 +67,20 @@ class MemoryDbAuthProxyTest {
     }
 
     @Test
-    void anOpenAccessClusterRelaysWithoutTouchingTheBackend() throws Exception {
-        MemoryDbAuthProxy proxy = proxy(false, Map.of("default", "on ~* &* +@all"));
-        Socket socket = mock(Socket.class);
+    void anOpenAccessClusterRunsEachSessionAsARestrictedBackendUser() throws Exception {
+        MemoryDbAuthProxy proxy = proxy(false, Map.of());
 
-        proxy.initializeBackend(socket, "default");
+        initialize(proxy, null);
 
-        verifyNoInteractions(socket);
+        List<List<String>> commands = backend.commands();
+        assertEquals(List.of("ACL", "SETUSER", "default", "reset", "off"), commands.get(2),
+                "the backend's own unrestricted default user goes off");
+        List<String> rules = commands.get(3);
+        assertTrue(rules.get(2).startsWith("floci-default-"), rules.toString());
+        assertEquals(List.of("reset", "on", "~*", "&*", "+@all"), rules.subList(3, 8));
+        // AWS's restricted commands: none may have the backend replicate from, or move keys into, another cluster.
+        assertTrue(rules.containsAll(List.of("-replicaof", "-slaveof", "-migrate", "-config", "-module", "-sync",
+                "-psync")), rules.toString());
     }
 
     @Test
@@ -90,11 +95,15 @@ class MemoryDbAuthProxyTest {
     }
 
     @Test
-    void aSessionOfAnOpenAccessClusterSignsInAgainAsTheBackendsOwnDefaultUser() throws Exception {
+    void aSessionOfAnOpenAccessClusterSignsInAgainAsARestrictedBackendUser() throws Exception {
         MemoryDbAuthProxy proxy = proxy(false, Map.of());
 
-        assertEquals("default", proxy.backendCredentials("reader").get(0));
-        assertEquals(List.of(), backend.commands());
+        List<String> credentials = proxy.backendCredentials("reader");
+
+        List<String> rules = backend.commands().get(3);
+        assertEquals(List.of("ACL", "SETUSER", "reader", "reset", "on", "~*", "&*", "+@all"), rules.subList(0, 8));
+        assertTrue(rules.contains("-replicaof") && rules.contains("-migrate"), rules.toString());
+        assertEquals(List.of("reader", rules.get(rules.indexOf("resetpass") + 1).substring(1)), credentials);
     }
 
     @Test

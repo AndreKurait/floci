@@ -163,7 +163,7 @@ class RdsArchiveRetryTest {
         assertSame(uploads.failure, failure.getCause());
         assertEquals(permanent ? 1 : 6, uploads.commands.size());
         verify(lifecycle, never()).startCreated(anyString(), any());
-        verify(lifecycle).stopAndRemoveStrict(CONTAINER, null);
+        verify(lifecycle).stopAndRemoveStrict(CONTAINER, null, 5, true);
         verify(docker, never()).execCreateCmd(anyString());
 
         uploads.failures = 0;
@@ -358,6 +358,57 @@ class RdsArchiveRetryTest {
 
         assertEquals(exit, result.exit());
         assertEquals(left, result.dumpLeft());
+    }
+
+    /**
+     * The replay runs with the client's shell escape off when the client has the option: MySQL's
+     * {@code --skip-system-command} (8.0.40, 8.4.3) or MariaDB's {@code --sandbox}. A client with
+     * neither still restores, since an option it does not know would fail every restore.
+     */
+    @ParameterizedTest
+    @CsvSource({"--skip-system-command,--skip-system-command", "--sandbox,--sandbox", "none,"})
+    void mysqlRestoreScriptTurnsTheClientShellEscapeOffWhenTheClientHasTheOption(String accepted,
+            String expected, @TempDir Path dir) throws Exception {
+        Path dump = dir.resolve("dump.sql");
+        Files.writeString(dump, "SELECT 1;");
+        Path log = dir.resolve("calls.log");
+        Path client = dir.resolve("client");
+        // An option the client does not know fails its option parsing before --version is reached.
+        Files.writeString(client, """
+                #!/bin/sh
+                echo "$*" >> "$CALLS"
+                for argument in "$@"; do
+                  case "$argument" in
+                    --version) exit 0 ;;
+                    --skip-system-command|--sandbox) [ "$argument" = "$ACCEPTS" ] || exit 7 ;;
+                  esac
+                done
+                exit 0
+                """);
+        assertTrue(client.toFile().setExecutable(true));
+        Path file = dir.resolve("restore.sh");
+        Files.writeString(file, RdsContainerManager.mysqlRestoreScript().replace("/tmp/dump", dir + "/dump"));
+        ProcessBuilder pb = new ProcessBuilder("sh", file.toString(), client.toString(), "admin")
+                .redirectErrorStream(true);
+        pb.environment().put("CALLS", log.toString());
+        pb.environment().put("ACCEPTS", accepted);
+        Process process = pb.start();
+        process.getInputStream().readAllBytes();
+
+        assertEquals(0, process.waitFor());
+        List<String> calls = Files.readAllLines(log);
+        String replay = calls.getLast();
+        assertTrue(replay.endsWith("-h127.0.0.1 --protocol=TCP -uadmin"), replay);
+        List<String> options = List.of(replay.split(" "));
+        if (expected == null) {
+            assertTrue(!options.contains("--skip-system-command") && !options.contains("--sandbox"), replay);
+        } else {
+            assertEquals(expected, options.getFirst(), replay);
+            assertEquals(1, options.stream().filter(o -> o.equals("--skip-system-command")
+                    || o.equals("--sandbox")).count(), replay);
+        }
+        assertTrue(calls.stream().filter(call -> call.contains("-e SELECT 1")).count() == 1, calls.toString());
+        assertTrue(!Files.exists(dump), "the replayed dump is removed");
     }
 
     @ParameterizedTest

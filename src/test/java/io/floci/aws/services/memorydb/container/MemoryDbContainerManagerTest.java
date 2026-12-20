@@ -2,10 +2,12 @@ package io.floci.aws.services.memorydb.container;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
@@ -15,8 +17,10 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -40,9 +44,15 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -125,10 +135,39 @@ class MemoryDbContainerManagerTest {
         MemoryDbContainerManager manager = newManager(lifecycleManager);
 
         // No container was ever registered for this name (e.g. it failed before registration).
-        // Rollback must still fall back to the deterministic name so nothing is orphaned.
+        // Rollback still looks under the deterministic name, but removes only a container whose labels
+        // show this Floci created it, by its inspected ID.
         manager.stopByClusterName("my-cluster");
 
-        verify(lifecycleManager).removeIfExistsStrict("floci-aws-memorydb-my-cluster", true);
+        verify(lifecycleManager).removeIfFlociCreatedExistsStrict(eq("floci-aws-memorydb-my-cluster"), eq(true), any());
+        verify(lifecycleManager, Mockito.never()).removeIfExistsStrict(anyString(), anyBoolean());
+    }
+
+    /** The backend's data volume is mounted only when this Floci created it (with owner labels on a new one). */
+    @Test
+    void aBackendWithAVolumeMountsOnlyAVolumeFlociCreated() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        when(lifecycle.createAndStartEphemeral(any())).thenThrow(new IllegalStateException("stop once the spec is built"));
+        MemoryDbContainerManager manager = newManager(lifecycle);
+
+        assertThrows(IllegalStateException.class, () -> manager.start("cache", "valkey/valkey:8", "vol-1",
+                "000000000000", "us-east-1", "cache"));
+
+        verify(lifecycle).ensureOwnedVolume(eq("floci-aws-memorydb-vol-1"), any());
+        verify(lifecycle, Mockito.never()).ensureVolume(anyString());
+    }
+
+    @Test
+    void startRefusesANameHeldByAContainerFlociDidNotCreate() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        doThrow(new IllegalStateException("name held by a container Floci did not create")).when(lifecycle)
+                .removeIfFlociCreatedExistsStrict(eq("floci-aws-memorydb-cache"), eq(true), any());
+        MemoryDbContainerManager manager = newManager(lifecycle);
+
+        assertThrows(IllegalStateException.class, () -> manager.start("cache", "valkey/valkey:8"));
+
+        verify(lifecycle, Mockito.never()).removeIfExistsStrict(anyString(), anyBoolean());
+        verify(lifecycle, Mockito.never()).createAndStartEphemeral(any());
     }
 
     @Test
@@ -188,6 +227,77 @@ class MemoryDbContainerManagerTest {
         }
     }
 
+    /**
+     * DeleteCluster stops the backend through a handle it builds from the stored cluster, not the registered one. The
+     * registration goes all the same, and its engine-log poller with it, so neither the shutdown sweep nor a later
+     * rollback by name stops the removed container again.
+     */
+    @Test
+    void aStopThroughAFreshHandleRetiresTheRegisteredBackendAndItsLogPoller() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            CompletableFuture<Void> responder = startPongResponder(serverSocket, 1);
+            ContainerLifecycleManager lifecycle = lifecycleAnswering(serverSocket);
+            Closeable poller = mock(Closeable.class);
+            MemoryDbContainerManager manager = newManager(containers(builder()), lifecycle, polling(poller));
+            MemoryDbContainerHandle started = manager.tryStart("cluster1", "valkey/valkey:8");
+            responder.get(5, TimeUnit.SECONDS);
+
+            manager.stop(new MemoryDbContainerHandle(started.getContainerId(), "cluster1", started.getHost(),
+                    started.getPort()));
+            manager.stopAll();
+            manager.stopByClusterName("cluster1");
+
+            verify(lifecycle, times(1)).stopAndRemoveStrict(eq("container-id"), any(), anyInt(), anyBoolean());
+            verify(lifecycle).stopAndRemoveStrict("container-id", poller, 5, true);
+        }
+    }
+
+    @Test
+    void aFailedStopThroughAFreshHandleLeavesTheBackendForTheShutdownSweep() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            CompletableFuture<Void> responder = startPongResponder(serverSocket, 1);
+            ContainerLifecycleManager lifecycle = lifecycleAnswering(serverSocket);
+            Closeable poller = mock(Closeable.class);
+            MemoryDbContainerManager manager = newManager(containers(builder()), lifecycle, polling(poller));
+            MemoryDbContainerHandle started = manager.tryStart("cluster1", "valkey/valkey:8");
+            responder.get(5, TimeUnit.SECONDS);
+            doThrow(new RuntimeException("cleanup rejected")).doNothing()
+                    .when(lifecycle).stopAndRemoveStrict("container-id", poller, 5, true);
+
+            assertThrows(RuntimeException.class, () -> manager.stop(new MemoryDbContainerHandle(
+                    started.getContainerId(), "cluster1", started.getHost(), started.getPort())));
+            manager.stopAll();
+
+            verify(lifecycle, times(2)).stopAndRemoveStrict("container-id", poller, 5, true);
+        }
+    }
+
+    @Test
+    void aStopOfAnotherContainerLeavesTheRegisteredBackendInPlace() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            CompletableFuture<Void> responder = startPongResponder(serverSocket, 1);
+            ContainerLifecycleManager lifecycle = lifecycleAnswering(serverSocket);
+            Closeable poller = mock(Closeable.class);
+            MemoryDbContainerManager manager = newManager(containers(builder()), lifecycle, polling(poller));
+            manager.tryStart("cluster1", "valkey/valkey:8");
+            responder.get(5, TimeUnit.SECONDS);
+
+            manager.stop(new MemoryDbContainerHandle("earlier-id", "cluster1", "127.0.0.1", 6379));
+            manager.stopAll();
+
+            verify(lifecycle).stopAndRemoveStrict("earlier-id", null, 5, true);
+            verify(lifecycle).stopAndRemoveStrict("container-id", poller, 5, true);
+        }
+    }
+
+    /** A log streamer whose engine-log poller for every container is {@code poller}. */
+    private static ContainerLogStreamer polling(Closeable poller) {
+        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
+        lenient().when(logStreamer.generateLogStreamName(any())).thenReturn("log-stream");
+        when(logStreamer.attachPolled(any(), any(), any(), any(), any())).thenReturn(poller);
+        return logStreamer;
+    }
+
     @Test
     void startLabelsContainerWithResourceIdentity() throws Exception {
         try (ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
@@ -203,7 +313,9 @@ class MemoryDbContainerManagerTest {
                     "io.floci.service", "memorydb",
                     "io.floci.resource-id", "cluster1",
                     "io.floci.account", "000000000000",
-                    "io.floci.region", "us-east-1"));
+                    "io.floci.region", "us-east-1",
+                    // ownerIdentity of the test config: no resource namespace, floci.port 0
+                    "io.floci.owner", "0"));
             responder.get(5, TimeUnit.SECONDS);
         }
     }
@@ -301,8 +413,10 @@ class MemoryDbContainerManagerTest {
                 () -> manager.start("111111111111-eu-west-1-cache", "valkey/valkey:8", null,
                         "111111111111", "eu-west-1", "cache")));
         manager.stopByClusterName("111111111111-eu-west-1-cache", "111111111111", "eu-west-1", "cache");
-        verify(lifecycle, times(2)).removeIfExistsStrict("floci-aws-memorydb-cache", true);
-        verify(lifecycle, times(2)).removeIfExistsStrict("floci-aws-memorydb-111111111111_eu-west-1_cache", true);
+        verify(lifecycle, times(2)).removeIfFlociCreatedExistsStrict(eq("floci-aws-memorydb-cache"), eq(true), any());
+        verify(lifecycle, times(2)).removeIfFlociCreatedExistsStrict(
+                eq("floci-aws-memorydb-111111111111_eu-west-1_cache"), eq(true), any());
+        verify(lifecycle, Mockito.never()).removeIfExistsStrict(anyString(), anyBoolean());
     }
 
     private static CompletableFuture<Void> startPongResponder(ServerSocket backend, int connections) {
@@ -349,6 +463,24 @@ class MemoryDbContainerManagerTest {
         return containers;
     }
 
+    @Test
+    void removingStorageRemovesTheVolumeOnlyWhenThisFlociCreatedIt() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        when(config.storage().hostPersistentPath()).thenReturn(null);
+        when(config.storage().mode()).thenReturn("memory");
+        MemoryDbContainerManager manager = new MemoryDbContainerManager(containers(builder()), lifecycle,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"), mock(BackendNetworks.class));
+
+        manager.removeStorage("cluster1", "vol-1");
+
+        verify(lifecycle).removeOwnedVolumeStrict(
+                ContainerStorageHelper.resourceName(config, "memorydb", "vol-1", "cluster1"));
+        verify(lifecycle, never()).removeVolumeStrict(anyString());
+    }
+
     private MemoryDbContainerManager newManager(ContainerLifecycleManager lifecycleManager) {
         ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
         lenient().when(logStreamer.generateLogStreamName(any())).thenReturn("log-stream");
@@ -378,6 +510,150 @@ class MemoryDbContainerManagerTest {
         when(storage.hostPersistentPath()).thenReturn(hostPersistentPath);
 
         return new MemoryDbContainerManager(containerBuilder, lifecycleManager, logStreamer,
-                containerDetector, config, new RegionResolver("us-east-1", "000000000000"));
+                containerDetector, config, new RegionResolver("us-east-1", "000000000000"),
+                mock(BackendNetworks.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void configuredLimitsAreCarriedAndUnsetOnesKeepTheDaemonDefault(boolean bounded) {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.MemoryDbServiceConfig limits = mock(EmulatorConfig.MemoryDbServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.memorydb()).thenReturn(limits);
+        when(limits.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.storage()).thenReturn(mock(EmulatorConfig.StorageConfig.class));
+        MemoryDbContainerManager manager = new MemoryDbContainerManager(containerBuilder, lifecycle,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"), mock(BackendNetworks.class));
+        when(limits.containerMemoryMb()).thenReturn(bounded ? Optional.of(384) : Optional.empty());
+        when(limits.containerCpuUnits()).thenReturn(bounded ? Optional.of(256) : Optional.empty());
+        when(lifecycle.createAndStartEphemeral(any())).thenThrow(new IllegalStateException("stop once the spec is built"));
+
+        assertThrows(IllegalStateException.class, () -> manager.start("cache", "valkey/valkey:8"));
+
+        if (bounded) {
+            verify(builder).withMemoryMb(384);
+            verify(builder).withCpuUnits(256);
+        } else {
+            verify(builder, never()).withMemoryMb(anyInt());
+            verify(builder, never()).withCpuUnits(anyInt());
+        }
+    }
+    @ParameterizedTest
+    @ValueSource(strings = {"", "ops-network"})
+    void theBackendJoinsMemoryDbsOwnNetworkAsItsMemberUnlessTheKeyNamesAnother(String configured) {
+        Optional<String> key = configured.isEmpty() ? Optional.empty() : Optional.of(configured);
+        String expected = configured.isEmpty() ? "floci-aws-backend-memorydb" : configured;
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.MemoryDbServiceConfig memorydb = mock(EmulatorConfig.MemoryDbServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.memorydb()).thenReturn(memorydb);
+        when(memorydb.dockerNetwork()).thenReturn(key);
+        when(config.storage()).thenReturn(mock(EmulatorConfig.StorageConfig.class));
+        BackendNetworks networks = mock(BackendNetworks.class);
+        when(networks.network("memorydb", key)).thenReturn(expected);
+        MemoryDbContainerManager manager = new MemoryDbContainerManager(containerBuilder, lifecycle,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"), networks);
+        when(lifecycle.createAndStartEphemeral(any())).thenThrow(new IllegalStateException("stop once the spec is built"));
+
+        assertThrows(IllegalStateException.class, () -> manager.start("cache", "valkey/valkey:8"));
+
+        verify(builder).withNetworkMode(expected);
+        verify(builder, never()).withDockerNetwork(any());
+        verify(builder).withLabels(BackendNetworks.memberLabels("memorydb"));
+        // The network is made, or its mode changed, only once the stale container under the name is gone.
+        InOrder order = inOrder(lifecycle, networks);
+        order.verify(lifecycle).removeIfFlociCreatedExistsStrict(anyString(), Mockito.eq(true), any());
+        order.verify(networks).network("memorydb", key);
+    }
+
+    @Test
+    void aBackendNetworkThatCannotBeUsedFailsTheStartBeforeAContainerIsCreated() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.MemoryDbServiceConfig memorydb = mock(EmulatorConfig.MemoryDbServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.memorydb()).thenReturn(memorydb);
+        when(memorydb.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.storage()).thenReturn(mock(EmulatorConfig.StorageConfig.class));
+        BackendNetworks networks = mock(BackendNetworks.class);
+        when(networks.network("memorydb", Optional.empty()))
+                .thenThrow(new IllegalStateException("Docker network floci-aws-backend-memorydb exists"));
+        MemoryDbContainerManager manager = new MemoryDbContainerManager(mock(ContainerBuilder.class), lifecycle,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"), networks);
+
+        assertThrows(IllegalStateException.class, () -> manager.start("cache", "valkey/valkey:8"));
+
+        verify(lifecycle, never()).createAndStartEphemeral(any());
+    }
+
+    /** Only Floci's own proxy dials the MemoryDB backend, so its port never leaves the host's loopback address. */
+    @Test
+    void theBackendPortIsPublishedOnLoopbackOnly() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.MemoryDbServiceConfig limits = mock(EmulatorConfig.MemoryDbServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.memorydb()).thenReturn(limits);
+        when(limits.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.storage()).thenReturn(mock(EmulatorConfig.StorageConfig.class));
+        MemoryDbContainerManager manager = new MemoryDbContainerManager(containerBuilder, lifecycle,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"), mock(BackendNetworks.class));
+        when(lifecycle.createAndStartEphemeral(any())).thenThrow(new IllegalStateException("stop once the spec is built"));
+
+        assertThrows(IllegalStateException.class, () -> manager.start("cache", "valkey/valkey:8"));
+
+        verify(builder).withLoopbackPortBinding(6379, 0);
+        verify(builder, never()).withDynamicPort(anyInt());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void aNonPositiveLimitFailsBeforeAnythingIsRemovedOrCreated(int limit) {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.MemoryDbServiceConfig limits = mock(EmulatorConfig.MemoryDbServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.memorydb()).thenReturn(limits);
+        when(limits.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.storage()).thenReturn(mock(EmulatorConfig.StorageConfig.class));
+        MemoryDbContainerManager manager = new MemoryDbContainerManager(containerBuilder, lifecycle,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"), mock(BackendNetworks.class));
+        when(limits.containerMemoryMb()).thenReturn(Optional.of(limit));
+        when(limits.containerCpuUnits()).thenReturn(Optional.empty());
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> manager.start("cache", "valkey/valkey:8"));
+
+        assertTrue(failure.getMessage().contains("container-memory-mb"), failure.getMessage());
+        verify(lifecycle, never()).removeIfFlociCreatedExistsStrict(anyString(), Mockito.anyBoolean(), any());
+        verify(lifecycle, never()).createAndStartEphemeral(any());
     }
 }
