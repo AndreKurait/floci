@@ -13,6 +13,8 @@ import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.QuarkusTestProfile;
+import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
@@ -52,7 +54,16 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 @QuarkusTest
+@TestProfile(CloudFormationSchedulerScheduleIntegrationTest.Profile.class)
 class CloudFormationSchedulerScheduleIntegrationTest {
+
+    public static class Profile implements QuarkusTestProfile {
+        @Override
+        public Map<String, String> getConfigOverrides() {
+            // This class injects CRUD failures into a spy; background reads must not consume its pending stubs.
+            return Map.of("floci.services.scheduler.invocation-enabled", "false");
+        }
+    }
 
     private static final String AUTH = "AWS4-HMAC-SHA256 Credential=test/20261001/us-east-1/cloudformation/aws4_request";
     private static final String TEMPLATE = """
