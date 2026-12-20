@@ -54,12 +54,21 @@ class DocDbServiceTest {
     private RdsService rdsService;
     private Ec2Service ec2Service;
     private KmsService kmsService;
+    private AccountAwareStorageBackend<DocDbCluster> clusterStore;
 
     @BeforeEach
+    @SuppressWarnings("unchecked")
     void setUp() {
         StorageFactory storageFactory = Mockito.mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any()))
-                .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
+                .thenAnswer(inv -> {
+                    AccountAwareStorageBackend<?> store = AccountAwareStorageBackend.inMemory("000000000000");
+                    if ("docdb-clusters.json".equals(inv.getArgument(1))) {
+                        store = Mockito.spy(store);
+                        clusterStore = (AccountAwareStorageBackend<DocDbCluster>) store;
+                    }
+                    return store;
+                });
 
         EmulatorConfig config = Mockito.mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = Mockito.mock(EmulatorConfig.ServicesConfig.class);
@@ -119,6 +128,23 @@ class DocDbServiceTest {
         assertTrue(cluster.getDbClusterArn().contains("mock-cluster"));
 
         verify(containerManager, never()).start(anyString(), anyString(), anyString(), anyString(), any(), any());
+    }
+
+    /** The tags of a cluster are an authorization input: a store that refuses the write leaves the tags as they were. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfACluster() {
+        docDbService.createDbCluster("guarded", null, "admin", "secret", false);
+        String arn = docDbService.getDbCluster("guarded").getDbClusterArn();
+        docDbService.addTagsToResource(arn, Map.of("owner", "platform", "env", "prod"));
+        Mockito.doThrow(new IllegalStateException("the store refused the write")).when(clusterStore)
+                .put(any(), any());
+
+        assertThrows(IllegalStateException.class,
+                () -> docDbService.addTagsToResource(arn, Map.of("env", "dev", "extra", "x")));
+        assertEquals(Map.of("owner", "platform", "env", "prod"), docDbService.listTagsForResource(arn));
+        assertThrows(IllegalStateException.class,
+                () -> docDbService.removeTagsFromResource(arn, List.of("owner", "env")));
+        assertEquals(Map.of("owner", "platform", "env", "prod"), docDbService.listTagsForResource(arn));
     }
 
     @Test
