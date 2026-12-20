@@ -26,7 +26,7 @@ public class IotDomainConfiguration {
     private String applicationProtocol;
     private ClientCertificateConfig clientCertificateConfig;
     private Instant lastStatusChangeDate;
-    private Map<String, String> tags = new TreeMap<>();
+    private volatile Map<String, String> tags = new TreeMap<>();
 
     public String getDomainConfigurationName() { return domainConfigurationName; }
     public void setDomainConfigurationName(String domainConfigurationName) { this.domainConfigurationName = domainConfigurationName; }
