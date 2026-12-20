@@ -8,12 +8,16 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.Target;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
@@ -40,6 +44,27 @@ class SchedulerExecutionRoleTest {
         verify(serviceRoles).refusal("arn:aws-cn:iam::000000000000:role/run", "000000000000",
                 ServicePrincipals.of("scheduler"),
                 "arn:aws-cn:scheduler:xx-custom-1:000000000000:schedule-group/team", List.of());
+    }
+
+    // Without the role authorizers, as ScheduleInvoker's non-CDI constructor builds it, a schedule under IAM
+    // enforcement is refused outright, never run unchecked; with enforcement off nothing is checked.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void withoutRoleAuthorizersEnforcementRefusesTheSchedule(boolean enforced) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(enforced);
+        SchedulerExecutionRole executionRole = new SchedulerExecutionRole(config, null, null, null);
+        Target target = new Target();
+        target.setRoleArn("arn:aws:iam::000000000000:role/run");
+        Schedule schedule = new Schedule();
+        schedule.setArn("arn:aws:scheduler:us-east-1:000000000000:schedule/team/nightly");
+        schedule.setGroupName("team");
+        schedule.setTarget(target);
+
+        Optional<String> expected = enforced ? Optional.of("no role authorizer") : Optional.empty();
+        assertEquals(expected, executionRole.assumeRefusal(schedule));
+        assertEquals(expected,
+                executionRole.refusal(schedule, "ecs:RunTask", JsonNodeFactory.instance.objectNode(), "us-east-1"));
     }
 
     @Test
