@@ -71,7 +71,9 @@ class CloudFormationEcrRepositoryRollbackIntegrationTest {
                 {"Resources": {
                   "Repo": {"Type": "AWS::ECR::Repository",
                     "Properties": {"RepositoryName": "%s", "Tags": [{"Key": "a", "Value": "%s"}],
-                      "ImageTagMutability": "IMMUTABLE_WITH_EXCLUSION"}
+                      "ImageTagMutability": "IMMUTABLE_WITH_EXCLUSION",
+                      "ImageTagMutabilityExclusionFilters": [{"ImageTagMutabilityExclusionFilterType": "WILDCARD",
+                        "ImageTagMutabilityExclusionFilterValue": "dev-*"}]}
                   }%s
                 }}
                 """;
@@ -84,6 +86,8 @@ class CloudFormationEcrRepositoryRollbackIntegrationTest {
                         CfnStackWaits.failingResourceAfter("Repo")), "UPDATE_ROLLBACK_COMPLETE");
                 Repository repository = ecr.describeRepositories(r -> r.repositoryNames(stack)).repositories().getFirst();
                 assertEquals("IMMUTABLE_WITH_EXCLUSION", repository.imageTagMutabilityAsString());
+                assertEquals(1, repository.imageTagMutabilityExclusionFilters().size());
+                assertEquals("dev-*", repository.imageTagMutabilityExclusionFilters().getFirst().filter());
                 assertEquals(Map.of("a", "1"), tags(ecr, repository));
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
