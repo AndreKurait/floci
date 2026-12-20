@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.elasticache.ElastiCacheTagResourceArn.TagResourceRef;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.CacheCluster;
@@ -114,7 +115,7 @@ public class ElastiCacheServerlessService implements Resettable {
                 cache.setDescription(request.description() == null ? "" : request.description());
                 cache.setStatus("available");
                 cache.setCreateTime(Instant.now());
-                cache.setArn(resolver.buildArn("elasticache", region, "serverlesscache:" + name));
+                cache.setArn(resolver.buildArn("elasticache", region, ElastiCacheResourceType.SERVERLESS_CACHE.resource(name)));
                 cache.setEndpoint(backing.getConfigurationEndpoint());
                 cache.setReaderEndpoint(backing.getConfigurationEndpoint());
                 cache.setRegion(region);
@@ -262,12 +263,12 @@ public class ElastiCacheServerlessService implements Resettable {
             return Map.of();
         }
         String resource = parsed.resource();
-        if (!"elasticache".equals(parsed.service()) || !resource.startsWith("serverlesscache:")
+        if (!"elasticache".equals(parsed.service()) || !resource.startsWith(ElastiCacheResourceType.SERVERLESS_CACHE.prefix())
                 || !resolver.getAccountId().equals(parsed.accountId())) {
             return Map.of();
         }
         // The handlers find a cache by its name in lower case, whatever case a request spells it in.
-        String name = resource.substring("serverlesscache:".length()).toLowerCase(Locale.ROOT);
+        String name = resource.substring(ElastiCacheResourceType.SERVERLESS_CACHE.prefix().length()).toLowerCase(Locale.ROOT);
         return AccountAwareStorageBackend.readInAccount(caches, parsed.accountId(), key(parsed.region(), name))
                 .filter(cache -> arn.equalsIgnoreCase(cache.getArn()))
                 .map(ServerlessCache::getTags)
@@ -279,10 +280,9 @@ public class ElastiCacheServerlessService implements Resettable {
         synchronized (lockFor(ref.id())) {
             ServerlessCache cache = requireCache(ref.id());
             requireResourceArn(cache.getArn(), ref.resourceArn(), ref.id());
-            Map<String, String> updatedTags = cache.getTags();
-            updatedTags.putAll(tags);
-            cache.setTags(updatedTags);
-            caches.put(key(ref.id()), cache);
+            Map<String, String> previous = cache.getTags();
+            cache.setTags(TagCommits.with(previous, tags));
+            TagCommits.put(caches, key(ref.id()), cache, previous, cache::setTags);
             return cache.getTags();
         }
     }
@@ -292,10 +292,9 @@ public class ElastiCacheServerlessService implements Resettable {
         synchronized (lockFor(ref.id())) {
             ServerlessCache cache = requireCache(ref.id());
             requireResourceArn(cache.getArn(), ref.resourceArn(), ref.id());
-            Map<String, String> updatedTags = cache.getTags();
-            tagKeys.forEach(updatedTags::remove);
-            cache.setTags(updatedTags);
-            caches.put(key(ref.id()), cache);
+            Map<String, String> previous = cache.getTags();
+            cache.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(caches, key(ref.id()), cache, previous, cache::setTags);
             return cache.getTags();
         }
     }
@@ -371,7 +370,8 @@ public class ElastiCacheServerlessService implements Resettable {
     }
 
     private TagResourceRef parseTagResourceArn(String resourceArn, String region) {
-        return ElastiCacheTagResourceArn.parse(resourceArn, region, resolver, "serverlesscache");
+        return ElastiCacheTagResourceArn.parse(resourceArn, region, resolver,
+                ElastiCacheResourceType.SERVERLESS_CACHE.stem());
     }
 
     private static void requireResourceArn(String actualArn, String requestedArn, String id) {

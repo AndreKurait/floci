@@ -61,6 +61,7 @@ class ElastiCacheShellLessBackendIntegrationTest {
     private static final String RBAC_ID = "it-sl-rbac";
     private static final String BAD_SEED_ID = "it-sl-bad-seed";
     private static final String SNAPSHOT_NAME = "it-sl-snap";
+    private static final String ACL_SNAPSHOT_NAME = "it-sl-acl-snap";
     private static final String TOKEN = "shell-less-group-token";
     private static final String DEFAULT_USER_ID = "it-sl-default-user";
     private static final String APP_USER_ID = "it-sl-app-user";
@@ -96,10 +97,12 @@ class ElastiCacheShellLessBackendIntegrationTest {
                 // Best effort, as above.
             }
         }
-        try {
-            request("DeleteSnapshot").port(baseUri.getPort()).formParam("SnapshotName", SNAPSHOT_NAME).post("/");
-        } catch (RuntimeException expected) {
-            // Best effort, as above.
+        for (String snapshotName : List.of(ACL_SNAPSHOT_NAME, SNAPSHOT_NAME)) {
+            try {
+                request("DeleteSnapshot").port(baseUri.getPort()).formParam("SnapshotName", snapshotName).post("/");
+            } catch (RuntimeException expected) {
+                // Best effort, as above.
+            }
         }
         try {
             CDI.current().select(ElastiCacheContainerManager.class).get().stopByGroupId(BAD_SEED_ID);
@@ -233,16 +236,24 @@ class ElastiCacheShellLessBackendIntegrationTest {
             assertTrue(flush.startsWith("-NOPERM"), flush);
             assertEquals("allowed", bulk(socket, "GET", "app:key"));
         }
-        // Floci's own connection to the backend is not authenticated, so once the proxy has set up
-        // the backend's ACL a snapshot is refused rather than hanging or returning stale data.
+        // Once the proxy has set up the backend's ACL, Floci signs in to the backend as its own administrator, so a
+        // snapshot of a protected group is taken like any other.
         request("CreateSnapshot")
-            .formParam("SnapshotName", "it-sl-acl-snap")
+            .formParam("SnapshotName", ACL_SNAPSHOT_NAME)
             .formParam("ReplicationGroupId", RBAC_ID)
         .when()
             .post("/")
         .then()
-            .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("InvalidReplicationGroupState"));
+            .statusCode(200)
+            .body("CreateSnapshotResponse.CreateSnapshotResult.Snapshot.SnapshotStatus", equalTo("available"));
+        request("DescribeSnapshots")
+            .formParam("SnapshotName", ACL_SNAPSHOT_NAME)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("DescribeSnapshotsResponse.DescribeSnapshotsResult.Snapshots.Snapshot.SnapshotStatus",
+                    equalTo("available"));
     }
 
     @Test
@@ -285,12 +296,14 @@ class ElastiCacheShellLessBackendIntegrationTest {
             await().atMost(60, TimeUnit.SECONDS).untilAsserted(() ->
                     assertEquals("", containerOf(groupId), groupId + " container is removed"));
         }
-        request("DeleteSnapshot")
-            .formParam("SnapshotName", SNAPSHOT_NAME)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
+        for (String snapshotName : List.of(ACL_SNAPSHOT_NAME, SNAPSHOT_NAME)) {
+            request("DeleteSnapshot")
+                .formParam("SnapshotName", snapshotName)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
+        }
         for (String userId : List.of(APP_USER_ID, DEFAULT_USER_ID)) {
             request("DeleteUser").formParam("UserId", userId).post("/").then().statusCode(200);
         }
