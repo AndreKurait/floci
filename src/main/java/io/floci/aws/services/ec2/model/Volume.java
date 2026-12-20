@@ -29,6 +29,9 @@ public class Volume {
     private Instant createTime;
     private Boolean multiAttachEnabled;
     private String region;
+    private String managedFilesystem;
+    /** Whether a guest VM had it, whose store made its backing file; that file is removed with the volume. */
+    private boolean guestVmBacking;
     private List<Tag> tags = new ArrayList<>();
     private List<VolumeAttachment> attachments = new ArrayList<>();
     // The CreateVolume ClientToken and the request it came with, kept so a retry can be told
@@ -77,6 +80,16 @@ public class Volume {
 
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }
+
+    public String getManagedFilesystem() { return managedFilesystem; }
+    public boolean isGuestVmBacking() { return guestVmBacking; }
+    public void setGuestVmBacking(boolean guestVmBacking) { this.guestVmBacking = guestVmBacking; }
+    public void setManagedFilesystem(String managedFilesystem) {
+        if (managedFilesystem != null && !"ext4".equals(managedFilesystem)) {
+            throw new IllegalArgumentException("Managed volume filesystem must be ext4");
+        }
+        this.managedFilesystem = managedFilesystem;
+    }
 
     public List<Tag> getTags() { return tags; }
     public void setTags(List<Tag> tags) { this.tags = tags; }
