@@ -18,14 +18,22 @@ final class HostedVersionIndex {
     private final StorageBackend<String, HostedConfigurationVersion> versions;
     private final StorageBackend<String, Deployment> deployments;
     private final StorageBackend<String, Integer> lastNumbers;
+    private final StorageBackend<String, Integer> legacyLastNumbers;
     private final LinkedHashMap<ProfileScope, ProfileVersions> profiles = new LinkedHashMap<>(16, 0.75f, true);
 
     HostedVersionIndex(RegionResolver regions, StorageBackend<String, HostedConfigurationVersion> versions,
                        StorageBackend<String, Deployment> deployments, StorageBackend<String, Integer> lastNumbers) {
+        this(regions, versions, deployments, lastNumbers, null);
+    }
+
+    HostedVersionIndex(RegionResolver regions, StorageBackend<String, HostedConfigurationVersion> versions,
+                       StorageBackend<String, Deployment> deployments, StorageBackend<String, Integer> lastNumbers,
+                       StorageBackend<String, Integer> legacyLastNumbers) {
         this.regions = regions;
         this.versions = versions;
         this.deployments = deployments;
         this.lastNumbers = lastNumbers;
+        this.legacyLastNumbers = legacyLastNumbers;
     }
 
     int reserve(String appId, String profileId, Integer expectedLatest, String label) {
@@ -40,8 +48,16 @@ final class HostedVersionIndex {
                         "Expected latest version " + expectedLatest + " does not match actual latest version " + latest, 409);
             }
         }
-        if (label != null && indexedVersion(prefix, profile, label).isPresent()) {
-            throw new AwsException("BadRequestException", "VersionLabel is already in use in this profile.", 400);
+        Optional<HostedConfigurationVersion> labeled = label == null ? Optional.empty()
+                : indexedVersion(prefix, profile, label);
+        if (labeled.isPresent()) {
+            throw new AwsException("BadRequestException", "The version label '" + label
+                    + "' has already been assigned to hosted configuration version "
+                    + labeled.get().getVersionNumber() + ". Please provide a different version label "
+                    + "to create your hosted configuration version.", 400);
+        }
+        if (profile.lastIssued == Integer.MAX_VALUE) {
+            throw new AwsException("ServiceQuotaExceededException", "Hosted configuration version limit reached.", 400);
         }
 
         // Reserve before writing content. An interrupted create may leave a gap.
@@ -67,11 +83,13 @@ final class HostedVersionIndex {
 
     private ProfileVersions load(ProfileScope scope) {
         Optional<Integer> stored = lastNumbers.get(scope.key());
+        int previous = Math.max(stored.orElse(0), legacyLastNumbers == null ? 0
+                : legacyLastNumbers.get(scope.key()).orElse(0));
         ProfileVersions cached = profiles.get(scope);
-        if (cached != null && stored.isPresent() && cached.lastIssued == stored.get()) {
+        if (cached != null && stored.isPresent() && cached.lastIssued == previous) {
             return cached;
         }
-        ProfileVersions profile = rebuild(scope, stored.orElse(0));
+        ProfileVersions profile = rebuild(scope, previous);
         lastNumbers.put(scope.key(), profile.lastIssued);
         profiles.put(scope, profile);
         if (profiles.size() > MAX_CACHED_PROFILES) {
@@ -120,6 +138,9 @@ final class HostedVersionIndex {
     void deleteProfile(String appId, String profileId) {
         ProfileScope scope = scopeOf(appId, profileId);
         lastNumbers.delete(scope.key());
+        if (legacyLastNumbers != null) {
+            legacyLastNumbers.delete(scope.key());
+        }
         profiles.remove(scope);
     }
 

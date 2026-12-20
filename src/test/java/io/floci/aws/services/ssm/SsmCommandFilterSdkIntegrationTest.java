@@ -1,5 +1,7 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -29,6 +31,9 @@ class SsmCommandFilterSdkIntegrationTest extends SsmCommandIntegrationFixture {
     @Test
     void listCommandsAndInvocationsApplyEveryFilter() {
         String instanceId = "mi-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17);
+        // SendCommand answers InvalidInstanceId for a node that has not registered, so the test registers one.
+        RequestScopes.runAs(ACCOUNT, Region.US_EAST_1.id(), () -> commandService.updateInstanceInformation(
+                JacksonConfig.jsonMapper().createObjectNode().put("InstanceId", instanceId), Region.US_EAST_1.id()));
         try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
             String cancelled = send(ssm, instanceId);
             ssm.cancelCommand(r -> r.commandId(cancelled));

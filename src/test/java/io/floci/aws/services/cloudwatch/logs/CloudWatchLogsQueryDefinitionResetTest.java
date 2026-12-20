@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudwatch.logs;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.lifecycle.EmulatorInfoController;
+import io.floci.aws.lifecycle.InfoContributor;
 import io.floci.aws.services.cloudwatch.logs.model.QueryDefinition;
 import io.floci.aws.services.cloudwatch.logs.model.QueryDefinitionToken;
 import io.floci.core.docker.ContainerTeardown;
@@ -154,7 +155,8 @@ class CloudWatchLogsQueryDefinitionResetTest {
         when(resettables.iterator()).thenAnswer(call -> services.iterator());
         Instance<ContainerTeardown> teardowns = mock(Instance.class);
         when(teardowns.iterator()).thenAnswer(call -> List.<ContainerTeardown>of().iterator());
-        return new EmulatorInfoController(null, null, factory, resettables, teardowns, null, null, null);
+        return new EmulatorInfoController(null, null, factory, resettables, teardowns, null, null,
+                (Instance<InfoContributor>) null);
     }
 
     private static void await(CountDownLatch latch) {
