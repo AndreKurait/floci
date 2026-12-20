@@ -5,6 +5,8 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -82,6 +84,28 @@ class IotCommandServiceTest {
 
         assertEquals(204, service.deleteCommand("stale", REGION));
         assertEquals(204, service.deleteCommand("stale", REGION));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"thing/device", "client/device"})
+    void anotherPartitionsTargetCannotCreateAnExecution(String resource) throws Exception {
+        String command = createCommand("scoped");
+        String target = "arn:aws-cn:iot:" + REGION + ":" + ACCOUNT + ":" + resource;
+        JsonNode request = json("{\"commandArn\":\"" + command + "\",\"targetArn\":\"" + target + "\"}");
+        assertThrows(AwsException.class, () -> service.startCommandExecution(request, ACCOUNT, REGION));
+        assertEquals(0, service.listCommandExecutions(
+                json("{\"startedTimeFilter\":{\"after\":\"2026-01-01T00:00\"}}"), null, null, REGION).items().size());
+    }
+
+    @Test
+    void aTargetInTheCommandsChinaRegionRemainsSupported() throws Exception {
+        String region = "cn-north-1";
+        String command = service.createCommand("china", json("{\"payload\":{\"content\":\"e30=\"}}"), region)
+                .getCommandArn();
+        String target = "arn:aws-cn:iot:" + region + ":" + ACCOUNT + ":thing/device";
+        String id = service.startCommandExecution(json("{\"commandArn\":\"" + command
+                + "\",\"targetArn\":\"" + target + "\"}"), ACCOUNT, region);
+        assertEquals("CREATED", service.status(service.getCommandExecution(id, target, region)));
     }
 
     private String createCommand(String commandId) throws Exception {
