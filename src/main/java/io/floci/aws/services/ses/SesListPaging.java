@@ -162,22 +162,22 @@ public enum SesListPaging {
             false);
 
     private static final class Namespace {
-        static final String TEMPLATE = "template";
-        static final String IDENTITY = "identity";
-        static final String CONFIGURATION_SET = "configuration-set";
-        static final String CUSTOM_VERIFICATION_EMAIL_TEMPLATE = "custom-verification-email-template";
+        static final String TEMPLATE = SesResourceType.TEMPLATE.stem();
+        static final String IDENTITY = SesResourceType.IDENTITY.stem();
+        static final String CONFIGURATION_SET = SesResourceType.CONFIGURATION_SET.stem();
+        static final String CUSTOM_VERIFICATION_EMAIL_TEMPLATE = SesResourceType.CUSTOM_VERIFICATION_EMAIL_TEMPLATE.stem();
         static final String EXPORT_JOB = "export-job";
-        static final String TENANT = "tenant";
+        static final String TENANT = SesResourceType.TENANT.stem();
         static final String TENANT_RESOURCE = "tenant-resource";
         static final String RESOURCE_TENANT = "resource-tenant";
         static final String IMPORT_JOB = "import-job";
-        static final String CONTACT_LIST = "contact-list";
+        static final String CONTACT_LIST = SesResourceType.CONTACT_LIST.stem();
         static final String CONTACT = "contact";
         static final String IDENTITY_CERTIFICATE = "identity-certificate";
-        static final String DEDICATED_IP_POOL = "dedicated-ip-pool";
+        static final String DEDICATED_IP_POOL = SesResourceType.DEDICATED_IP_POOL.stem();
         static final String DEDICATED_IP = "dedicated-ip";
         static final String SUPPRESSED_DESTINATION = "suppressed-destination";
-        static final String RECEIPT_RULE_SET = "receipt-rule-set";
+        static final String RECEIPT_RULE_SET = SesResourceType.RECEIPT_RULE_SET.stem();
         static final String REPUTATION_ENTITY = "reputation-entity";
         static final String RECOMMENDATION = "recommendation";
     }
