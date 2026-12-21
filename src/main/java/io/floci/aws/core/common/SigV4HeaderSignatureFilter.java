@@ -559,15 +559,15 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
     }
 
     /**
-     * The secret {@code accessKeyId} signs with. A session Floci minted for a backend's S3 calls has one only for a
-     * request signed for {@code s3} ({@link IamService#findSecretKeyForS3Verification}), never for another service.
+     * The secret {@code accessKeyId} signs with. A credential Floci minted for one service's calls alone, such as a
+     * session for a backend's S3 calls or a service-call key for an AWS service's calls to SNS, has one only for a
+     * request signed for that service ({@link IamService#findSecretKeyForVerification}), never for another.
      */
     private Optional<String> resolveSecretKey(String accessKeyId, String sessionToken, String signingService) {
         if (LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
             return Optional.of(LEGACY_SECRET_KEY);
         }
-        return "s3".equals(signingService) ? iamService.findSecretKeyForS3Verification(accessKeyId, sessionToken)
-                : iamService.findSecretKey(accessKeyId, sessionToken);
+        return iamService.findSecretKeyForVerification(accessKeyId, sessionToken, signingService);
     }
 
     /**

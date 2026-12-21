@@ -78,18 +78,6 @@ final class ApsAlertManagerDefinitionRules {
         alertmanagerConfig(file);
     }
 
-    /**
-     * Whether the definition is as the class describes and no receiver of it notifies: it names no integration's
-     * configurations at all. False for one {@link #require} refuses.
-     */
-    static boolean notifiesNothing(byte[] file) {
-        try {
-            return !namesSns(alertmanagerConfig(file), Collections.newSetFromMap(new IdentityHashMap<>()));
-        } catch (AwsException ignored) {
-            // Refused: nothing says what it would notify.
-            return false;
-        }
-    }
 
     /** The definition's {@code alertmanager_config} as the mapping it holds, the whole definition checked. */
     private static MappingNode alertmanagerConfig(byte[] file) {
@@ -291,27 +279,6 @@ final class ApsAlertManagerDefinitionRules {
                 throw invalid("sigv4 in " + SNS + " is not a mapping.");
             }
         }
-    }
-
-    /** Whether the node, or anything below it, has a member naming Amazon SNS configurations. */
-    private static boolean namesSns(Node node, Set<Node> seen) {
-        if (!seen.add(node)) {
-            return false;
-        }
-        if (node instanceof MappingNode mapping) {
-            for (NodeTuple entry : mapping.getValue()) {
-                if (SNS.equals(((ScalarNode) entry.getKeyNode()).getValue()) || namesSns(entry.getValueNode(), seen)) {
-                    return true;
-                }
-            }
-        } else if (node instanceof SequenceNode sequence) {
-            for (Node element : sequence.getValue()) {
-                if (namesSns(element, seen)) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     private static AwsException invalid(String message) {

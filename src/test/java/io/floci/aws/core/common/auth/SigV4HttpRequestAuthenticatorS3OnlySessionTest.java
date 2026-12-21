@@ -26,7 +26,7 @@ class SigV4HttpRequestAuthenticatorS3OnlySessionTest {
     void aRequestSignedWithAnS3OnlySessionIsRefusedAndAnOrdinaryOneAuthenticated() throws Exception {
         S3OnlySessions.Fixture fixture = S3OnlySessions.create();
         SigV4HttpRequestAuthenticator authenticator = new SigV4HttpRequestAuthenticator(fixture.iam());
-        for (Credential credential : fixture.s3Only()) {
+        for (Credential credential : fixture.restricted()) {
             assertNull(authenticator.authenticate(request(credential), "neptune-db", "us-east-1"), credential.name());
         }
         for (Credential credential : fixture.ordinary()) {

@@ -2908,7 +2908,7 @@ public class S3Service implements Resettable, ResourceProvider {
             return true;
         }
         return iamService != null
-                && iamService.findSecretKeyForS3Verification(accessKeyId, authorization.sessionToken()).isPresent();
+                && iamService.findSecretKeyForVerification(accessKeyId, authorization.sessionToken(), "s3").isPresent();
     }
 
     private boolean publicBucketAclAllowsRead(Bucket bucket) {

@@ -29,7 +29,7 @@ class RdsSigV4ValidatorS3OnlySessionTest {
         RdsSigV4Validator validator = new RdsSigV4Validator(fixture.iam(), authorizer);
         RdsProxyBinding binding = new RdsProxyBinding("db.example.local", 3307, "us-east-1",
                 S3OnlySessions.ACCOUNT, "db-ABCDEFGHIJKL01234", true);
-        for (Credential credential : fixture.s3Only()) {
+        for (Credential credential : fixture.restricted()) {
             assertFalse(validator.validate(token(credential), "admin", binding), credential.name());
         }
         for (Credential credential : fixture.ordinary()) {

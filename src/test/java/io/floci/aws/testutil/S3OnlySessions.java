@@ -3,6 +3,7 @@ package io.floci.aws.testutil;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceCallKey;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.core.storage.StorageBackend;
 
@@ -11,17 +12,20 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
 /**
  * An IAM holding the credentials the central secret lookup tells apart: an ordinary user key and role session, which
  * every verifier takes, and the sessions Floci mints for its own backends' S3 calls, which only S3's own signature
  * checks verify (an internal presigned URL's, S3 Select's pre-authorized read, a role session restricted to S3, and a
- * forward access session a service completes a caller's request in S3 with).
+ * forward access session a service completes a caller's request in S3 with); and a service-call key, which only SNS's
+ * signature check verifies, for Amazon Managed Service for Prometheus publishing a workspace's alerts.
  */
 public final class S3OnlySessions {
 
     public static final String ACCOUNT = "000000000000";
     public static final String ROLE_ARN = "arn:aws:iam::" + ACCOUNT + ":role/worker";
+    public static final String WORKSPACE_ARN = "arn:aws:aps:us-east-1:" + ACCOUNT + ":workspace/ws-fixture";
 
     /** A credential as a client signs with it. */
     public record Credential(String name, String accessKeyId, String secretAccessKey, String sessionToken) {
@@ -33,11 +37,17 @@ public final class S3OnlySessions {
 
     /** The IAM and its credentials. */
     public record Fixture(IamService iam, Credential userKey, Credential roleSession, Credential presigned,
-                          Credential preAuthorized, Credential s3Backend, Credential forwarded) {
+                          Credential preAuthorized, Credential s3Backend, Credential forwarded,
+                          Credential serviceCall) {
 
         /** The sessions only S3's own signature checks may verify. */
         public List<Credential> s3Only() {
             return List.of(presigned, preAuthorized, s3Backend, forwarded);
+        }
+
+        /** Every credential only one service's own signature checks may verify: no identity to any other verifier. */
+        public List<Credential> restricted() {
+            return List.of(presigned, preAuthorized, s3Backend, forwarded, serviceCall);
         }
 
         /** The credentials every verifier takes. */
@@ -73,7 +83,11 @@ public final class S3OnlySessions {
                 Duration.ofMinutes(30));
         Credential forwarded = new Credential("forward access session", minted.accessKeyId(),
                 minted.secretAccessKey(), minted.sessionToken());
-        return new Fixture(iam, userKey, roleSession, presigned, preAuthorized, s3Backend, forwarded);
+        ServiceCallKey publishKey = iam.registerServiceCallKey("aps", "sns", Set.of("sns:Publish"),
+                WORKSPACE_ARN, ACCOUNT);
+        Credential serviceCall = new Credential("service-call key", publishKey.accessKeyId(),
+                publishKey.secretAccessKey(), null);
+        return new Fixture(iam, userKey, roleSession, presigned, preAuthorized, s3Backend, forwarded, serviceCall);
     }
 
     private static IamService newIamService() {

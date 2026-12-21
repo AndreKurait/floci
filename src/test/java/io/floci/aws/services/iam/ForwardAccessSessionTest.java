@@ -117,7 +117,7 @@ class ForwardAccessSessionTest {
         assertEquals(ACCOUNT, iam.resolveAccountId(session.accessKeyId()).orElseThrow());
         // Its secret verifies at S3's own signature checks alone; every other verifier finds none.
         assertEquals(session.secretAccessKey(),
-                iam.findSecretKeyForS3Verification(session.accessKeyId(), session.sessionToken()).orElseThrow());
+                iam.findSecretKeyForVerification(session.accessKeyId(), session.sessionToken(), "s3").orElseThrow());
         assertTrue(iam.findSecretKey(session.accessKeyId(), session.sessionToken()).isEmpty());
         assertTrue(iam.findSecretKey(session.accessKeyId()).isEmpty());
         assertTrue(iam.findSecretKeyInAnyAccount(session.accessKeyId(), session.sessionToken()).isEmpty());

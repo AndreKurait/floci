@@ -12,7 +12,6 @@ import java.util.List;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -91,7 +90,6 @@ class ApsAlertManagerDefinitionRulesTest {
         AwsException refused = refusal(definition);
 
         assertTrue(refused.getMessage().contains(reason), refused.getMessage());
-        assertFalse(notifiesNothing(definition));
     }
 
     /** The two sample files of the AMP user guide's "Create an alert manager configuration" page are accepted. */
@@ -134,7 +132,6 @@ class ApsAlertManagerDefinitionRulesTest {
                 """;
         for (String sample : List.of(basic, templated)) {
             ApsAlertManagerDefinitionRules.require(sample.getBytes(StandardCharsets.UTF_8));
-            assertFalse(notifiesNothing(sample));
         }
     }
 
@@ -174,11 +171,9 @@ class ApsAlertManagerDefinitionRulesTest {
                           region: us-east-1
                 """);
         ApsAlertManagerDefinitionRules.require(full.getBytes(StandardCharsets.UTF_8));
-        assertFalse(notifiesNothing(full));
 
         String quiet = config(ROUTE + "receivers:\n- name: r\n");
         ApsAlertManagerDefinitionRules.require(quiet.getBytes(StandardCharsets.UTF_8));
-        assertTrue(notifiesNothing(quiet));
     }
 
     /** A receiver other than Amazon SNS is refused wherever its configurations stand. */
@@ -276,7 +271,6 @@ class ApsAlertManagerDefinitionRulesTest {
             "alertmanager_config: |\n  route: [\n", "alertmanager_config: just text\n", "template_files: {}\n"})
     void aDefinitionThatCannotBeReadIsRefused(String definition) {
         refusal(definition);
-        assertFalse(notifiesNothing(definition));
     }
 
     /** The configuration as the text member of a definition, as the AMP user guide writes one. */
@@ -294,9 +288,5 @@ class ApsAlertManagerDefinitionRulesTest {
         assertEquals("ValidationException", refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
         return refused;
-    }
-
-    private static boolean notifiesNothing(String definition) {
-        return ApsAlertManagerDefinitionRules.notifiesNothing(definition.getBytes(StandardCharsets.UTF_8));
     }
 }

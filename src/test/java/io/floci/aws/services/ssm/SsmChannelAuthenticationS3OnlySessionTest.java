@@ -36,7 +36,7 @@ class SsmChannelAuthenticationS3OnlySessionTest {
         SsmChannelAuthentication authentication = new SsmChannelAuthentication(fixture.iam(),
                 mock(RegionResolver.class), mock(CallerCallAuthorizer.class), Clock.systemUTC(),
                 mock(Ec2Service.class));
-        for (Credential credential : fixture.s3Only()) {
+        for (Credential credential : fixture.restricted()) {
             Map<String, String> headers = signed(credential);
             assertThrows(AwsException.class, () -> authentication.verify("POST", CHANNEL, headers::get,
                     name -> null, BODY, "192.0.2.1", true), credential.name());

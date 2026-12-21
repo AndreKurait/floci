@@ -34,7 +34,7 @@ final class S3PostPolicySigner {
         }
         if (iamService != null) {
             // S3's own signature check: a session minted for a backend's S3 calls verifies here, and nowhere else.
-            return iamService.findSecretKeyForS3Verification(accessKeyId, sessionToken);
+            return iamService.findSecretKeyForVerification(accessKeyId, sessionToken, "s3");
         }
         return Optional.empty();
     }

@@ -154,14 +154,14 @@ Cortex for the workspace's tenant, so they run as they do on AMP.
 - **Alerts are published to Floci's SNS.** AMP's rules for an alert manager definition are
   checked first: SNS (`sns_configs`) is the only receiver, a receiver may not set `api_url` or
   `http_config`, and `sigv4` must give a `region`; anything else is `ValidationException`. As AMP
-  sets `api_url` itself, Floci sets it to Floci's own endpoint, and signs the publish as the
-  workspace's account, whatever topic a receiver names: a
-  topic in another account is published to as that account's SNS lets the workspace's account.
-  AMP publishes as its service principal, which the topic's access policy allows; Floci has no
-  such caller yet, so with `FLOCI_AUTH_VALIDATE_SIGNATURES=true` the publish is refused as signed
-  by an unknown key. Cortex then checks the definition as Alertmanager does and refuses it with its
-  reason as `ValidationException`. `DescribeAlertManagerDefinition` returns the definition as it
-  was sent.
+  sets `api_url` itself, Floci sets it to Floci's own endpoint, and signs the publish with a key
+  of the workspace's own. With IAM enforcement on, that key publishes as AMP does, as its service
+  principal (see [IAM](#iam)). With enforcement off, it is the workspace's account, whatever topic a
+  receiver names: a topic in another account is published to as that account's SNS lets the
+  workspace's account, and with `FLOCI_AUTH_VALIDATE_SIGNATURES=true` the publish is refused as
+  signed by an unknown key. Cortex then checks the definition as Alertmanager does and refuses it
+  with its reason as `ValidationException`. `DescribeAlertManagerDefinition` returns the
+  definition as it was sent, never the key.
   **A definition is refused unless Cortex reads it exactly as Floci does and its receivers can only
   publish to Amazon SNS**, with enforcement on or off (`ValidationException`):
   the file and its `alertmanager_config` must each be one YAML mapping Floci can read, and a file it
@@ -333,6 +333,8 @@ request is authorized as the API it reaches.
 - Enforcement covers requests made through Floci only. Cortex trusts the tenant header it is sent, so a process on
   the Docker host itself can still reach Cortex directly, at its loopback publish when Floci runs natively or at its
   address on AMP's backend network, and name any tenant. No workload container and no remote client reaches it.
+  Such a process can also read a workspace's alert publishing key from Cortex's configuration store; with it, it can
+  publish only to topics whose access policy allows `aps.amazonaws.com` for that workspace.
 
 A request reaches the APIs only when it is signed for `aps`, with enforcement on or off; one naming
 no credential is not routed to the data plane.
@@ -342,13 +344,41 @@ The control plane's operations are checked as any other service's. `CreateRuleGr
 Cortex container when none is running, with enforcement on or off. It is on AMP's backend network,
 which only it and Floci are on, so the data plane's checks are not reached around it.
 
-With enforcement on, an **alert manager definition that notifies is refused** with
-`ValidationException`: one in which any mapping has an `sns_configs` member. Cortex's Alertmanager
-would publish its alerts signed as the workspace's account, where
-AMP publishes as its service principal, which the topic's access policy must allow, and Floci does
-not check that policy for the publish yet. A definition stored while enforcement was off is not
-handed to Cortex once it is on: it is reported `CREATION_FAILED` or `UPDATE_FAILED` with that
-reason, and deleted from Cortex. A definition whose receivers have a name alone is accepted.
+With enforcement on, a workspace's **alerts are published as AMP's service principal**,
+`aps.amazonaws.com`, as AMP publishes them. The topic's access policy has to allow it `sns:Publish`
+for the workspace, as the policy in the AMP user guide's "Give Amazon Managed Service for
+Prometheus permission to send alert messages to your Amazon SNS topic" does, with `aws:SourceArn`
+the workspace's ARN and `aws:SourceAccount` its account:
+
+```json
+{
+  "Effect": "Allow",
+  "Principal": {"Service": "aps.amazonaws.com"},
+  "Action": ["sns:Publish", "sns:GetTopicAttributes"],
+  "Resource": "arn:aws:sns:<region>:<account>:<topic>",
+  "Condition": {
+    "ArnEquals": {"aws:SourceArn": "arn:aws:aps:<region>:<account>:workspace/<workspaceId>"},
+    "StringEquals": {"AWS:SourceAccount": "<account>"}
+  }
+}
+```
+
+- That policy alone decides each publish, a topic in another account by its own. No identity
+  policy or service control policy applies, as none does to a service principal. A publish the
+  policy does not allow is refused, and Alertmanager reports the notification failed.
+- Cortex's Alertmanager signs the publishes with a key Floci mints for the workspace alone. The key
+  can publish to a topic and do nothing else: a publish to a phone number or a platform endpoint,
+  which no access policy decides, is refused. It is no IAM identity: no other API takes it, and IAM
+  lists it nowhere.
+- A new key is minted each time the definition is handed to Cortex, and the one it replaces is
+  retired once Cortex holds the new one. A definition's key is retired when the definition or its
+  workspace is deleted, and every key when the Cortex container that held them is gone or replaced.
+  Keys are kept in memory only, and Cortex is handed every definition again, with new keys, the next
+  time it is used after a restart.
+- Neither `DescribeAlertManagerDefinition` nor the data plane's `GetAlertManagerStatus` returns the
+  key's secret, and Cortex's reason for refusing a definition is answered with it masked.
+- Not changed yet: an SSE-KMS topic's key policy is not checked for `aps.amazonaws.com`, as Floci's
+  SNS does not encrypt messages.
 
 ## Supported Operations
 

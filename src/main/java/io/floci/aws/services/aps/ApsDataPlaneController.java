@@ -1,6 +1,7 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamRouteModel;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
@@ -19,6 +20,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
@@ -58,6 +60,8 @@ import java.util.function.Supplier;
 public class ApsDataPlaneController {
 
     private static final String WORKSPACES = "/workspaces/";
+    /** The API whose reply holds the workspace's Alertmanager configuration. */
+    private static final String STATUS_API = "GetAlertManagerStatus";
 
     private final ApsService service;
     private final RegionResolver regionResolver;
@@ -144,13 +148,30 @@ public class ApsDataPlaneController {
         // or replacing one that stopped, is handed them first.
         CortexSidecarClient.Reply reply = cortex.forward(service::syncedCortex, tenant, method, below, rawQuery.get(),
                 name -> requestHeader(headers, name), body);
-        Response.ResponseBuilder response = Response.status(reply.status()).entity(reply.body());
+        Object entity = reply.body();
+        if (STATUS_API.equals(route.get().api())) {
+            // Alertmanager's status holds its configuration, whose SNS receivers carry the key their publishes sign
+            // with. Alertmanager renders the secret masked; it is masked here too, should Cortex not.
+            entity = service.redactPublishKey(tenant, readAll(reply.body()));
+        }
+        Response.ResponseBuilder response = Response.status(reply.status()).entity(entity);
         for (Map.Entry<String, List<String>> header : reply.headers().entrySet()) {
             for (String value : header.getValue()) {
                 response.header(header.getKey(), value);
             }
         }
         return response.build();
+    }
+
+    private static byte[] readAll(InputStream body) {
+        if (body == null) {
+            return new byte[0];
+        }
+        try (body) {
+            return body.readAllBytes();
+        } catch (IOException e) {
+            throw new AwsException("InternalServerException", "Cortex did not answer: " + e.getMessage(), 500);
+        }
     }
 
     private static List<String> requestHeader(HttpHeaders headers, String name) {

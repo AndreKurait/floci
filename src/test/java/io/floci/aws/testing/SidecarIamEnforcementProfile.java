@@ -23,15 +23,18 @@ import java.util.Map;
  *   external table as while S3's own {@code enforce-auth} stays off; in
  *   {@code AthenaForwardAccessSidecarIntegrationTest}, the caller whose S3 permissions a query reads and writes
  *   with; in {@code CurDeliveryIamEnforcementDockerNightlyIntegrationTest}, the bucket policy a report's
- *   delivery by the billing service needs; and in {@code FlociDuckUnsignedRequestSidecarIntegrationTest}, that a
- *   floci-duck request naming no key is the anonymous caller, whom only a bucket policy allowing everyone serves.</li>
+ *   delivery by the billing service needs; in {@code FlociDuckUnsignedRequestSidecarIntegrationTest}, that a
+ *   floci-duck request naming no key is the anonymous caller, whom only a bucket policy allowing everyone serves; and
+ *   in {@code ApsAlertPublishIamEnforcementDockerNightlyIntegrationTest}, the topic policy AMP's alerts need, and that
+ *   the key they publish with reaches no Cortex log.</li>
  *   <li>{@code floci.auth.validate-signatures=true} rejects a request whose SigV4 signature does not
  *   match its credentials. {@code AppSyncHttpDataSourceSidecarIntegrationTest} and
  *   {@code AwsIamHttpDataSourceIntegrationTest} check the signature an AWS_IAM HTTP data source
  *   sends with it. The Spectrum, Athena and CUR classes' floci-duck requests sign with the session Floci mints
  *   for them, and their own with the SDK. {@code FlociDuckUnsignedRequestSidecarIntegrationTest} relies on it to
  *   refuse a floci-duck request signed with a key Floci does not hold; its other floci-duck requests are unsigned on
- *   purpose, and signature validation passes an unsigned request to S3 to decide.</li>
+ *   purpose, and signature validation passes an unsigned request to S3 to decide. The AMP class's alerts are signed
+ *   with the key Floci mints for the workspace, which only SNS's signature check verifies.</li>
  * </ul>
  *
  * <p>The namespace never reaches {@code AwsIamHttpDataSourceIntegrationTest}, which starts no

@@ -25,6 +25,7 @@ import io.floci.aws.services.iam.RequestPrincipal;
 import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ScpProvider;
+import io.floci.aws.services.iam.ServiceCallKey;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iot.IotController;
 import io.floci.aws.services.lambda.LambdaController;
@@ -64,6 +65,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -4492,6 +4494,134 @@ class IamEnforcementFilterTest {
         filterWithResourcePolicy(null, "000000000000", false).filter(request);
 
         verify(request).abortWith(any());
+    }
+
+    // ─── Service-call keys ────────────────────────────────────────────────────
+
+    private static final String WORKSPACE_A = "arn:aws:aps:us-east-1:000000000000:workspace/ws-a";
+    private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:alerts";
+    private static final ServiceCallKey KEY_A = new ServiceCallKey("AKIAPUBLISHA00000001",
+            "secret-a", "aps", "sns", Set.of("sns:Publish"), WORKSPACE_A, "000000000000");
+    private static final ServiceCallKey KEY_B = new ServiceCallKey("AKIAPUBLISHB00000001",
+            "secret-b", "aps", "sns", Set.of("sns:Publish"), "arn:aws:aps:us-east-1:000000000000:workspace/ws-b",
+            "000000000000");
+    /** The topic policy the AMP user guide gives, granting the service for workspace A alone. */
+    private static final String GRANTS_WORKSPACE_A = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Principal\":{\"Service\":\"aps.amazonaws.com\"},\"Action\":[\"sns:Publish\",\"sns:GetTopicAttributes\"],"
+            + "\"Resource\":\"" + TOPIC + "\",\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"" + WORKSPACE_A + "\"},"
+            + "\"StringEquals\":{\"AWS:SourceAccount\":\"000000000000\"}}}]}";
+
+    /** A form POST signed with {@code key} for {@code action} on {@code resources}, publishing to the topic. */
+    private ContainerRequestContext serviceCallRequest(ServiceCallKey key, String scope, String action,
+                                                       List<String> resources) {
+        return serviceCallRequest(key, scope, action, resources, MediaType.APPLICATION_FORM_URLENCODED_TYPE,
+                "Action=Publish&TopicArn=" + TOPIC + "&Message=alert");
+    }
+
+    /** A POST of {@code body} as {@code mediaType} signed with {@code key} for {@code action} on {@code resources}. */
+    private ContainerRequestContext serviceCallRequest(ServiceCallKey key, String scope, String action,
+                                                       List<String> resources, MediaType mediaType, String body) {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        when(request.getUriInfo()).thenReturn(uriInfo);
+        when(request.getMethod()).thenReturn("POST");
+        when(request.getMediaType()).thenReturn(mediaType);
+        when(request.getEntityStream()).thenReturn(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+        // Properties kept as a request keeps them, so the body read once is read again from where it was buffered.
+        Map<String, Object> properties = new HashMap<>();
+        doAnswer(call -> properties.put(call.getArgument(0), call.getArgument(1))).when(request)
+                .setProperty(anyString(), any());
+        when(request.getProperty(anyString())).thenAnswer(call -> properties.get(call.<String>getArgument(0)));
+        // Off the Query root, so the stubbed registry resolves the action rather than the form's Action.
+        when(uriInfo.getPath()).thenReturn("/sns");
+        String auth = "AWS4-HMAC-SHA256 Credential=" + key.accessKeyId() + "/20261220/us-east-1/" + scope
+                + "/aws4_request, SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        when(request.getHeaderString("Authorization")).thenReturn(auth);
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn(key.accessKeyId());
+        when(actionRegistry.resolve(scope, request)).thenReturn(action);
+        when(iamService.serviceCallKey(key.accessKeyId())).thenReturn(Optional.of(key));
+        when(arnBuilder.buildResources(eq(scope), any(), eq(request), any(), any(), any())).thenReturn(resources);
+        when(conditionContextResolver.resolveRemainingTargets(scope, action, request)).thenReturn(List.of());
+        return request;
+    }
+
+    /**
+     * A service-call key publishes where the topic's access policy allows its service for its source, as AMP's
+     * Alertmanager does: decided on that policy alone, never as an IAM identity.
+     */
+    @Test
+    void aServiceCallKeyPublishesWhereTheTopicPolicyAllowsItsServiceForItsSource() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        ContainerRequestContext request = serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC));
+
+        filterWithResourcePolicy(GRANTS_WORKSPACE_A, "000000000000", false).filter(request);
+
+        verify(request, never()).abortWith(any());
+        verify(iamService, never()).resolveCallerContext(anyString(), any());
+        verify(iamService, never()).resolveCallerContext(anyString());
+    }
+
+    /** Another workspace's key is refused under that grant: each key stands for its own source alone. */
+    @Test
+    void anotherSourcesKeyCannotPublishUnderAGrantForThisOne() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        ContainerRequestContext request = serviceCallRequest(KEY_B, "sns", "sns:Publish", List.of(TOPIC));
+
+        filterWithResourcePolicy(GRANTS_WORKSPACE_A, "000000000000", false).filter(request);
+
+        ArgumentCaptor<Response> denied = ArgumentCaptor.captor();
+        verify(request).abortWith(denied.capture());
+        assertEquals(403, denied.getValue().getStatus());
+    }
+
+    /** A topic whose policy grants its own account alone, as one created through the API has, refuses the service. */
+    @Test
+    void aTopicPolicyThatGrantsNoServiceRefusesTheKey() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        String accountOnly = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:root\"},\"Action\":\"sns:Publish\","
+                + "\"Resource\":\"" + TOPIC + "\"}]}";
+        ContainerRequestContext request = serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC));
+
+        filterWithResourcePolicy(accountOnly, "000000000000", false).filter(request);
+
+        verify(request).abortWith(any());
+    }
+
+    /** A service-call key does nothing but its action, signed for its service, on a topic, whatever a policy says. */
+    @Test
+    void aServiceCallKeyDoesNothingButItsActionOnATopic() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        String everything = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":\"*\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
+        List<ContainerRequestContext> requests = List.of(
+                serviceCallRequest(KEY_A, "sns", "sns:Subscribe", List.of(TOPIC)),
+                serviceCallRequest(KEY_A, "sns", "sns:GetTopicAttributes", List.of(TOPIC)),
+                serviceCallRequest(KEY_A, "s3", "s3:GetObject", List.of("arn:aws:s3:::bucket/key")),
+                serviceCallRequest(KEY_A, "sns", "sns:Publish",
+                        List.of("arn:aws:sns:us-east-1:000000000000:endpoint/GCM/app/1")),
+                serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of("*")),
+                serviceCallRequest(KEY_A, "sns", null, List.of(TOPIC)),
+                // A phone number or a platform endpoint has no access policy to decide the publish.
+                serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC),
+                        MediaType.APPLICATION_FORM_URLENCODED_TYPE,
+                        "Action=Publish&TopicArn=" + TOPIC + "&PhoneNumber=%2B15555550100&Message=alert"),
+                serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC),
+                        MediaType.APPLICATION_FORM_URLENCODED_TYPE, "Action=Publish&TopicArn=" + TOPIC
+                                + "&TargetArn=arn%3Aaws%3Asns%3Aus-east-1%3A000000000000%3Aendpoint%2FGCM%2Fapp%2F1"),
+                // Only the query protocol, whose members are read here.
+                serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC),
+                        MediaType.valueOf("application/x-amz-json-1.0"),
+                        "{\"TopicArn\":\"" + TOPIC + "\",\"PhoneNumber\":\"+15555550100\"}"));
+
+        for (ContainerRequestContext request : requests) {
+            filterWithResourcePolicy(everything, "000000000000", false).filter(request);
+
+            verify(request).abortWith(any());
+        }
+        verify(iamService, never()).resolveCallerContext(anyString(), any());
     }
 
     private static String denyEveryAction() {

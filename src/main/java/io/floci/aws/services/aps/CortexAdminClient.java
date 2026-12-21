@@ -40,6 +40,8 @@ public class CortexAdminClient {
     static final String YAML = "application/yaml";
 
     private static final Logger LOG = Logger.getLogger(CortexAdminClient.class);
+    /** Cortex's Alertmanager configuration API, which takes a tenant's alert manager definition. */
+    private static final String ALERTS = "/api/v1/alerts";
 
     private final CortexSidecarManager manager;
     private final HttpClient httpClient;
@@ -122,12 +124,12 @@ public class CortexAdminClient {
 
     /** Stores the tenant's alert manager definition, replacing any; the reason Cortex refused it, or null. */
     String putAlertManagerDefinition(String url, String tenant, String definition) {
-        return put(url, tenant, "/api/v1/alerts", definition);
+        return put(url, tenant, ALERTS, definition);
     }
 
     /** Deletes the tenant's alert manager definition. */
     void deleteAlertManagerDefinition(String url, String tenant) {
-        send(url, tenant, "DELETE", "/api/v1/alerts", null, true);
+        send(url, tenant, "DELETE", ALERTS, null, true);
     }
 
     /**
@@ -196,7 +198,13 @@ public class CortexAdminClient {
     }
 
     private static AwsException failed(String path, Answer answer) {
-        LOG.warnv("Cortex answered {0} with {1}: {2}", path, answer.status(), answer.body().strip());
+        if (ALERTS.equals(path)) {
+            // Cortex may quote the configuration it was sent, whose receivers hold the key they publish with; the
+            // caller masks it in the answer it gives.
+            LOG.warnv("Cortex answered {0} with {1}", path, answer.status());
+        } else {
+            LOG.warnv("Cortex answered {0} with {1}: {2}", path, answer.status(), answer.body().strip());
+        }
         return new AwsException("InternalServerException", "Cortex answered " + answer.status() + ": "
                 + answer.body().strip(), 500);
     }

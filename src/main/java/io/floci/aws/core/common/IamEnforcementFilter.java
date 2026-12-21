@@ -43,6 +43,7 @@ import io.floci.aws.services.iam.RequestPrincipal;
 import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ResourcePolicyProviders;
+import io.floci.aws.services.iam.ServiceCallKey;
 import io.floci.aws.services.iam.StsCloudTrailEvents;
 import io.floci.aws.services.iam.StsSessionTags;
 import io.floci.aws.services.iam.StsSourceIdentity;
@@ -180,6 +181,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private final AccountResolver accountResolver;
     private final IamService iamService;
     private final IamPolicyEvaluator evaluator;
+    /** Decides a request signed with a service-call key ({@link ServiceCallKey}) as the service's call. */
+    private final ServiceCallAuthorizer serviceCalls;
     private final IamActionRegistry actionRegistry;
     private final AwsQueryServiceResolver queryServiceResolver;
     private final ResourceArnBuilder arnBuilder;
@@ -245,6 +248,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this.resourceInfo = resourceInfo;
         this.s3ServiceProvider = s3ServiceProvider;
         this.requestEndpoints = requestEndpoints;
+        this.serviceCalls = new ServiceCallAuthorizer(config, evaluator, resourcePolicyProviders);
         this.operationResolver =
                 new RequestOperationResolver(actionRegistry, queryServiceResolver, arnBuilder, catalog);
     }
@@ -430,6 +434,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 return;
             }
             requestContext.setForwardedVia(forwardAccess.get().service());
+        }
+        // A service-call key, which Floci mints for an AWS service whose call to a resource reaches it signed, is the
+        // service principal's and never an IAM identity's: decided here as the service's call, or refused.
+        Optional<ServiceCallKey> serviceCall = apiKey == null ? iamService.serviceCallKey(akid)
+                : Optional.empty();
+        if (serviceCall.isPresent()) {
+            decideServiceCall(ctx, serviceCall.get(), credentialScope, action, resolvedOperation);
+            return;
         }
         if (action == null) {
             if (!"OPTIONS".equalsIgnoreCase(ctx.getMethod())
@@ -3402,6 +3414,59 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     static Response accessDeniedResponse(String action, String credentialScope, MediaType requestMediaType, String resourceArn) {
         return accessDeniedResponse(action, credentialScope, requestMediaType, resourceArn, WireProtocol.REST);
+    }
+
+    /**
+     * Decides a request signed with a service-call key as the call its service makes for its source, as
+     * {@link ServiceCallAuthorizer} decides one: allowed only for one of the key's actions, signed for the service it
+     * calls in its query protocol, on that service's resources, each of which must be an Amazon SNS topic whose
+     * resource policy allows the service principal with {@code aws:SourceArn} and {@code aws:SourceAccount} the key's.
+     * A publish to a phone number or a platform endpoint is refused, as no access policy decides it. No identity
+     * policy, session policy, permissions boundary or service control policy applies, as none does to a service
+     * principal. Anything else is refused.
+     */
+    private void decideServiceCall(ContainerRequestContext ctx, ServiceCallKey key, String credentialScope,
+                                   String action, ResolvedOperation resolvedOperation) {
+        String principal = ServicePrincipals.of(key.service());
+        List<String> resources = List.of();
+        if (action != null && key.signingService().equals(credentialScope) && key.actions().contains(action)
+                && toTopicOnly(ctx)) {
+            String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+            String account = requestContext.getAccountId() == null ? key.sourceAccount()
+                    : requestContext.getAccountId();
+            resources = resolveResourceArns(credentialScope,
+                    targetResources(credentialScope, resolvedOperation.operation(), ctx, region, account));
+        }
+        String refused = resources.isEmpty() ? "" : resources.stream()
+                .filter(resource -> !isTopicArn(resource) || serviceCalls.authorize(key.service(), action, resource,
+                        key.sourceArn(), key.sourceAccount()) != IamPolicyEvaluator.Decision.ALLOW)
+                .findFirst().orElse(null);
+        if (refused != null) {
+            LOG.infov("IAM enforcement DENY: service={0} action={1} resource={2} source={3}", principal,
+                    action == null ? "" : action, loggable(refused), key.sourceArn());
+            ctx.abortWith(accessDeniedForRequest(action == null ? "Unknown" : action, credentialScope, ctx,
+                    refused.isEmpty() ? null : refused));
+        }
+    }
+
+    /**
+     * Whether the request is in the query protocol, whose members the filter reads, and names no phone number or target
+     * besides a topic, as a publish to a topic alone does.
+     */
+    private static boolean toTopicOnly(ContainerRequestContext ctx) {
+        boolean query = "GET".equalsIgnoreCase(ctx.getMethod()) ? IamActionRegistry.isQueryRequest(ctx)
+                : ProtocolErrorResponses.isFormEncoded(ResteasyRequests.mediaType(ctx));
+        return query && RequestBodyReader.formField(ctx, "PhoneNumber") == null
+                && RequestBodyReader.formField(ctx, "TargetArn") == null;
+    }
+
+    /** Whether {@code resource} is an Amazon SNS topic's ARN, the only resource a service-call key reaches. */
+    private static boolean isTopicArn(String resource) {
+        if (!AwsArnUtils.isArnFor(resource, "sns")) {
+            return false;
+        }
+        String name = AwsArnUtils.parse(resource).resource();
+        return name != null && !name.isEmpty() && name.matches("[A-Za-z0-9_-]{1,256}(\\.fifo)?");
     }
 
     private Response accessDeniedForRequest(String action, String credentialScope, ContainerRequestContext ctx) {

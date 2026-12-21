@@ -208,7 +208,7 @@ class IamServicePersistenceTest {
         assertEquals(0, restarted.sweepExpiredSessions(now));
         // A presigned URL's session verifies at S3's own signature checks alone.
         assertEquals("valid-secret",
-                restarted.findSecretKeyForS3Verification("ASIAVALIDPRESIGN", "valid-token").orElseThrow());
+                restarted.findSecretKeyForVerification("ASIAVALIDPRESIGN", "valid-token", "s3").orElseThrow());
         assertTrue(restarted.findSecretKey("ASIAVALIDPRESIGN", "valid-token").isEmpty());
 
         IamService subsequentRestart = newService(dir);

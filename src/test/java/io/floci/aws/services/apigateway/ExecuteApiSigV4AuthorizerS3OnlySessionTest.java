@@ -30,7 +30,7 @@ class ExecuteApiSigV4AuthorizerS3OnlySessionTest {
         RegionResolver regions = mock(RegionResolver.class);
         when(regions.getAccountId()).thenReturn(S3OnlySessions.ACCOUNT);
         ExecuteApiSigV4Authorizer authorizer = new ExecuteApiSigV4Authorizer(fixture.iam(), regions);
-        for (Credential credential : fixture.s3Only()) {
+        for (Credential credential : fixture.restricted()) {
             Map<String, String> headers = signed(credential);
             assertFalse(authorizer.authorize("GET", REQUEST, headers::get, name -> null, new byte[0], null)
                     .authorized(), credential.name());

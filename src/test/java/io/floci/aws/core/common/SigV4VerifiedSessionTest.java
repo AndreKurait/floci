@@ -54,7 +54,7 @@ class SigV4VerifiedSessionTest {
         session.setSecretAccessKey(SECRET);
         session.setSessionToken(TOKEN);
         when(iam.ec2InstanceProfileSession(KEY)).thenReturn(Optional.of(session));
-        when(iam.findSecretKey(KEY, TOKEN)).thenReturn(Optional.of(SECRET));
+        when(iam.findSecretKeyForVerification(eq(KEY), eq(TOKEN), anyString())).thenReturn(Optional.of(SECRET));
         filter = new SigV4HeaderSignatureFilter(() -> config, iam, catalog, null, context);
         filter.resourceInfo = mock(ResourceInfo.class);
         doReturn(AwsJson11Controller.class).when(filter.resourceInfo).getResourceClass();
@@ -89,7 +89,7 @@ class SigV4VerifiedSessionTest {
 
     @Test
     void expiredOrRetiredCredentialCannotCaptureSession() throws Exception {
-        when(iam.findSecretKey(KEY, TOKEN)).thenReturn(Optional.empty());
+        when(iam.findSecretKeyForVerification(eq(KEY), eq(TOKEN), anyString())).thenReturn(Optional.empty());
         when(iam.ec2InstanceProfileSession(KEY)).thenReturn(Optional.empty());
         ContainerRequestContext request = signed(SECRET, TOKEN, "codedeploy-commands", Instant.now());
         filter.filter(request);

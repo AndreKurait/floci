@@ -493,6 +493,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private final StorageBackend<String, SessionCredential> sessions;
     /** The sessions {@link #registerPreAuthorizedSession} registered, kept in this process alone. */
     private final Set<String> preAuthorizedSessions = ConcurrentHashMap.newKeySet();
+    /** The service-call keys Floci minted ({@link #registerServiceCallKey}); never stored. */
+    private final ServiceCallKeys serviceCallKeys = new ServiceCallKeys();
     /**
      * Holds at most one entry per account under {@link #ACCOUNT_ALIAS_KEY} — an account alias is a
      * single value, and the store is already account-namespaced, so no further keying is needed.
@@ -6613,8 +6615,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     // =========================================================================
 
     /**
-     * Returns the secret for an active access key or an unexpired temporary session. A session only S3's own signature
-     * checks may verify ({@link #s3VerificationOnly}) has none here, as for a key IAM does not know.
+     * Returns the secret for an active access key or an unexpired temporary session. A credential only one service's
+     * own signature checks may verify ({@link #findSecretKeyForVerification}) has none here, as for a key IAM does not
+     * know.
      */
     public Optional<String> findSecretKey(String accessKeyId) {
         return activeAccessKeySecret(accessKeyId)
@@ -6623,8 +6626,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
-     * Returns a temporary session secret only when the issued session token also matches. A session only S3's own
-     * signature checks may verify ({@link #s3VerificationOnly}) has none here, as for a key IAM does not know.
+     * Returns a temporary session secret only when the issued session token also matches. A credential only one
+     * service's own signature checks may verify ({@link #findSecretKeyForVerification}) has none here, as for a key IAM
+     * does not know.
      */
     public Optional<String> findSecretKey(String accessKeyId, String sessionToken) {
         return activeAccessKeySecret(accessKeyId).or(() -> currentSession(accessKeyId)
@@ -6634,17 +6638,24 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
-     * As {@link #findSecretKey(String, String)}, and also for a session only S3's own signature checks may verify
-     * ({@link #s3VerificationOnly}). Only those checks call it, for a request signed for S3: the S3 header signature
-     * and POST policy checks ({@code S3PostPolicySigner}), the presigned URL filter and generator, S3's check that a
-     * key is one IAM holds, and {@code SigV4HeaderSignatureFilter} for the {@code s3} scope. There the request is
-     * still decided by {@code IamEnforcementFilter}, which holds such a session to its own scope. No other verifier may
-     * call it: a credential Floci mints for its backends' S3 calls is no identity anywhere else.
+     * As {@link #findSecretKey(String, String)}, and also for a credential Floci minted for one service's signature
+     * checks alone, when {@code signingService} is that service: a session for its backends' S3 calls
+     * ({@link #s3VerificationOnly}) for {@code s3}, and a service-call key ({@link #registerServiceCallKey}), which
+     * carries no session token, for the service its calls are signed for. Only a service's own signature checks call
+     * it, for a request signed for that service: for {@code s3} the S3 header signature and POST policy checks
+     * ({@code S3PostPolicySigner}), the presigned URL filter and generator and S3's check that a key is one IAM holds,
+     * and {@code SigV4HeaderSignatureFilter} for the scope a request is signed for. There the request is still decided
+     * by {@code IamEnforcementFilter}, which holds such a credential to its own scope. No other verifier may call it: a
+     * credential Floci mints for one service's calls is no identity anywhere else.
      */
-    public Optional<String> findSecretKeyForS3Verification(String accessKeyId, String sessionToken) {
-        return activeAccessKeySecret(accessKeyId).or(() -> currentSession(accessKeyId)
-                .filter(session -> hasMatchingSessionToken(session, sessionToken))
-                .map(SessionCredential::getSecretAccessKey));
+    public Optional<String> findSecretKeyForVerification(String accessKeyId, String sessionToken,
+                                                         String signingService) {
+        return activeAccessKeySecret(accessKeyId)
+                .or(() -> currentSession(accessKeyId)
+                        .filter(session -> !s3VerificationOnly(session) || "s3".equals(signingService))
+                        .filter(session -> hasMatchingSessionToken(session, sessionToken))
+                        .map(SessionCredential::getSecretAccessKey))
+                .or(() -> serviceCallKeys.secretFor(accessKeyId, sessionToken, signingService));
     }
 
     /**
@@ -7712,6 +7723,27 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
+     * Mints a service-call key ({@link ServiceCallKey}) for {@code service}, for the resource {@code sourceArn} of
+     * {@code sourceAccount}, whose requests are signed for {@code signingService} and may perform {@code actions}
+     * alone. One key stands for one source: each resource gets its own, and it holds until
+     * {@link #retireServiceCallKey}.
+     */
+    public ServiceCallKey registerServiceCallKey(String service, String signingService, Set<String> actions,
+                                                 String sourceArn, String sourceAccount) {
+        return serviceCallKeys.mint(service, signingService, actions, sourceArn, sourceAccount);
+    }
+
+    /** The service-call key {@code accessKeyId} names, while it is registered, or empty for any other key. */
+    public Optional<ServiceCallKey> serviceCallKey(String accessKeyId) {
+        return serviceCallKeys.find(accessKeyId);
+    }
+
+    /** Retires the service-call key {@code accessKeyId} names, after which nothing signed with it verifies. */
+    public void retireServiceCallKey(String accessKeyId) {
+        serviceCallKeys.retire(accessKeyId);
+    }
+
+    /**
      * Stores a non-expiring session for a Lambda execution role under the function's account.
      * Lambda launches can happen outside request scope, so the account namespace must be explicit.
      */
@@ -7934,6 +7966,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      */
     @Override
     public Optional<String> resolveAccountId(String accessKeyId) {
+        Optional<ServiceCallKey> serviceCall = serviceCallKey(accessKeyId);
+        if (serviceCall.isPresent()) {
+            // The account of the resource the service calls for, whose requests run in it.
+            return Optional.of(serviceCall.get().sourceAccount());
+        }
         if (!isTemporaryAccessKey(accessKeyId)) {
             return activeAccessKeyInAnyAccount(accessKeyId).map(AccountAwareStorageBackend.AccountEntry::accountId);
         }
@@ -8330,6 +8367,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * neither deleted here nor then answered as a key that exists nowhere.
      */
     public CallerContext resolveCallerContext(String accessKeyId, Instant now) {
+        if (serviceCallKey(accessKeyId).isPresent()) {
+            // A service principal's key, never an IAM identity: as one it is allowed nothing, not let through.
+            return CallerContext.of(List.of());
+        }
         // Check user access keys, and long-term API keys
         Optional<String> keyUser = longTermKeyUser(accessKeyId);
         if (keyUser.isPresent()) {
@@ -9035,6 +9076,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     private Optional<CallerArns> callerArnsOf(String accessKeyId) {
+        if (serviceCallKey(accessKeyId).isPresent()) {
+            // A service principal's key names no IAM principal.
+            return Optional.empty();
+        }
         if (accessKeyId == null || accessKeyId.isBlank()) {
             return Optional.empty();
         }

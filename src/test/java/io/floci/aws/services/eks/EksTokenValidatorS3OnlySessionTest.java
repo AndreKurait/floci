@@ -21,7 +21,7 @@ class EksTokenValidatorS3OnlySessionTest {
     void aTokenSignedWithAnS3OnlySessionIsRefusedAndAnOrdinaryOneAccepted() throws Exception {
         S3OnlySessions.Fixture fixture = S3OnlySessions.create();
         EksTokenValidator validator = new EksTokenValidator(fixture.iam());
-        for (Credential credential : fixture.s3Only()) {
+        for (Credential credential : fixture.restricted()) {
             assertFalse(validator.validate(token(credential), "demo"), credential.name());
         }
         for (Credential credential : fixture.ordinary()) {
