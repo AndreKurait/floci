@@ -12,6 +12,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import io.floci.aws.services.dms.migration.DmsMigrationWorker;
 import io.floci.aws.services.dms.migration.TableMappings;
@@ -67,7 +68,7 @@ public class DmsService implements Resettable {
     private static final Pattern SUBNET_GROUP_IDENTIFIER = Pattern.compile("[A-Za-z0-9._-]+");
     private static final String SUBNET_GROUP_ID_FILTER = "replication-subnet-group-id";
     private static final int MINIMUM_AVAILABILITY_ZONES = 2;
-    private static final String SUBNET_GROUP_ARN_RESOURCE_TYPE = "subgrp";
+    private static final String SUBNET_GROUP_ARN_RESOURCE_TYPE = DmsResourceType.SUBNET_GROUP.typeName();
     private static final int DEFAULT_MAX_RECORDS = 100;
     private static final int MINIMUM_MAX_RECORDS = 20;
     private static final int MAXIMUM_MAX_RECORDS = 100;
@@ -118,7 +119,7 @@ public class DmsService implements Resettable {
             Set.of("start-replication", "resume-processing", "reload-target");
 
     /** One of the three ARN-addressed resource families and the names DMS uses for it. */
-    private record Kind(String label, AccountAwareStorageBackend<DmsResource> store, String arnType,
+    private record Kind(String label, AccountAwareStorageBackend<DmsResource> store, DmsResourceType arnType,
                         String idMember, String arnMember, int maxIdLength, boolean lowercaseId,
                         Map<String, List<String>> filters) {
     }
@@ -140,6 +141,12 @@ public class DmsService implements Resettable {
     private final DmsTaskRunner taskRunner;
     private final TaskJournal journal = new TaskJournal();
 
+    /** Preserves direct construction of the original metadata-only service without a worker registry. */
+    public DmsService(StorageFactory storageFactory, Ec2Service ec2Service, RegionResolver regionResolver) {
+        this(storageFactory, ec2Service, regionResolver, new DmsTaskRunner(List::of,
+                task -> Thread.ofVirtual().name("dms-task").start(task)));
+    }
+
     @Inject
     public DmsService(StorageFactory storageFactory, Ec2Service ec2Service, RegionResolver regionResolver,
                       DmsTaskRunner taskRunner) {
@@ -147,21 +154,21 @@ public class DmsService implements Resettable {
                 new TypeReference<Map<String, ReplicationSubnetGroup>>() {});
         TypeReference<Map<String, DmsResource>> type = new TypeReference<>() {};
         this.endpoints = new Kind("Endpoint", storageFactory.create("dms", "dms-endpoints.json", type),
-                "endpoint", "EndpointIdentifier", "EndpointArn", 255, false,
+                DmsResourceType.ENDPOINT, "EndpointIdentifier", "EndpointArn", 255, false,
                 Map.of("endpoint-arn", List.of("EndpointArn"),
                         "endpoint-type", List.of("EndpointType"),
                         "endpoint-id", List.of("EndpointIdentifier"),
                         "engine-name", List.of("EngineName")));
         this.instances = new Kind("Replication instance",
                 storageFactory.create("dms", "dms-replication-instances.json", type),
-                "rep", "ReplicationInstanceIdentifier", "ReplicationInstanceArn", 63, true,
+                DmsResourceType.REPLICATION_INSTANCE, "ReplicationInstanceIdentifier", "ReplicationInstanceArn", 63, true,
                 Map.of("replication-instance-arn", List.of("ReplicationInstanceArn"),
                         "replication-instance-id", List.of("ReplicationInstanceIdentifier"),
                         "replication-instance-class", List.of("ReplicationInstanceClass"),
                         "engine-version", List.of("EngineVersion")));
         this.tasks = new Kind("Replication task",
                 storageFactory.create("dms", "dms-replication-tasks.json", type),
-                "task", "ReplicationTaskIdentifier", "ReplicationTaskArn", 255, false,
+                DmsResourceType.REPLICATION_TASK, "ReplicationTaskIdentifier", "ReplicationTaskArn", 255, false,
                 Map.of("replication-task-arn", List.of("ReplicationTaskArn"),
                         "replication-task-id", List.of("ReplicationTaskIdentifier"),
                         "migration-type", List.of("MigrationType"),
@@ -169,12 +176,12 @@ public class DmsService implements Resettable {
                         "replication-instance-arn", List.of("ReplicationInstanceArn")));
         this.configs = new Kind("Replication config",
                 storageFactory.create("dms", "dms-replication-configs.json", type),
-                "replication-config", "ReplicationConfigIdentifier", "ReplicationConfigArn", Integer.MAX_VALUE, false,
+                DmsResourceType.REPLICATION_CONFIG, "ReplicationConfigIdentifier", "ReplicationConfigArn", Integer.MAX_VALUE, false,
                 Map.of("replication-config-arn", List.of("ReplicationConfigArn"),
                         "replication-config-id", List.of("ReplicationConfigIdentifier")));
         this.certificates = new Kind("Certificate",
                 storageFactory.create("dms", "dms-certificates.json", type),
-                "cert", "CertificateIdentifier", "CertificateArn", 255, false,
+                DmsResourceType.CERTIFICATE, "CertificateIdentifier", "CertificateArn", 255, false,
                 Map.of("certificate-arn", List.of("CertificateArn"),
                         "certificate-id", List.of("CertificateIdentifier")));
         this.tableStatistics = storageFactory.create("dms", "dms-table-statistics.json", type);
@@ -281,6 +288,14 @@ public class DmsService implements Resettable {
         return create(instances, region, identifier, attributes, request,
                 () -> attributes.putObject("ReplicationSubnetGroup")
                         .put("ReplicationSubnetGroupIdentifier", resolveInstanceSubnetGroup(request, region)));
+    }
+
+    /**
+     * The ARN of the caller's {@code default} replication subnet group in {@code region}, the one a replication
+     * instance a create names no subnet group for goes into ({@link #resolveInstanceSubnetGroup}).
+     */
+    public String defaultSubnetGroupArn(String region) {
+        return regionResolver.buildArn("dms", region, DmsResourceType.SUBNET_GROUP.prefix() + "default");
     }
 
     private String resolveInstanceSubnetGroup(JsonNode request, String region) {
@@ -1197,7 +1212,7 @@ public class DmsService implements Resettable {
     private boolean isCertificateArn(String value) {
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
-            return "dms".equals(arn.service()) && arn.resource().startsWith(certificates.arnType() + ":");
+            return "dms".equals(arn.service()) && arn.resource().startsWith(certificates.arnType().prefix());
         } catch (IllegalArgumentException expected) {
             // Not an ARN at all, which DMS rejects as an invalid CertificateArn value too.
             return false;
@@ -1318,7 +1333,7 @@ public class DmsService implements Resettable {
             return AccountAwareStorageBackend.readInAccount(subnetGroups, regionResolver.getAccountId(),
                             storageKey(region, identifier))
                     .map(group -> regionResolver.buildArn("dms", region,
-                            SUBNET_GROUP_ARN_RESOURCE_TYPE + ":" + identifier));
+                            DmsResourceType.SUBNET_GROUP.prefix() + identifier));
         }
         Kind kind = switch (type) {
             case "Endpoint" -> endpoints;
@@ -1367,7 +1382,7 @@ public class DmsService implements Resettable {
             tags = AccountAwareStorageBackend.readInAccount(subnetGroups, account,
                     storageKey(region, parsed[1].toLowerCase(Locale.ROOT))).map(ReplicationSubnetGroup::getTags);
         } else {
-            tags = Stream.of(endpoints, instances, tasks, configs, certificates).filter(kind -> kind.arnType().equals(parsed[0])).findFirst()
+            tags = Stream.of(endpoints, instances, tasks, configs, certificates).filter(kind -> kind.arnType().typeName().equals(parsed[0])).findFirst()
                     .flatMap(kind -> AccountAwareStorageBackend.readInAccount(kind.store(), account,
                             storageKey(region, parsed[1])))
                     .map(DmsResource::getTags);
@@ -1443,7 +1458,7 @@ public class DmsService implements Resettable {
         Map<String, String> tags = readTags(request.get("Tags"));
         beforeStore.run();
         attributes.put(kind.idMember(), identifier);
-        attributes.put(kind.arnMember(), regionResolver.buildArn("dms", region, kind.arnType() + ":" + resourceId));
+        attributes.put(kind.arnMember(), regionResolver.buildArn("dms", region, kind.arnType().prefix() + resourceId));
         DmsResource resource = new DmsResource();
         resource.setAttributes(attributes);
         resource.setTags(tags);
@@ -1523,7 +1538,7 @@ public class DmsService implements Resettable {
             throw invalidParameter("The parameter " + member + " must be provided and must not be blank.");
         }
         String[] parsed = parseArn(arn, region);
-        if (!kind.arnType().equals(parsed[0])) {
+        if (!kind.arnType().typeName().equals(parsed[0])) {
             throw notFoundForArn(arn);
         }
         String key = storageKey(region, parsed[1]);
@@ -1533,7 +1548,7 @@ public class DmsService implements Resettable {
 
     private Kind kindForArnType(String arnType, String resourceArn) {
         for (Kind kind : List.of(endpoints, instances, tasks, configs, certificates)) {
-            if (kind.arnType().equals(arnType)) {
+            if (kind.arnType().typeName().equals(arnType)) {
                 return kind;
             }
         }
@@ -1979,19 +1994,21 @@ public class DmsService implements Resettable {
         if (SUBNET_GROUP_ARN_RESOURCE_TYPE.equals(parsed[0])) {
             String key = storageKey(region, parsed[1].toLowerCase(Locale.ROOT));
             ReplicationSubnetGroup group = subnetGroups.get(key).orElseThrow(() -> notFoundForArn(resourceArn));
-            Map<String, String> tags = new LinkedHashMap<>(group.getTags());
+            Map<String, String> previous = group.getTags();
+            Map<String, String> tags = new LinkedHashMap<>(previous);
             mutation.accept(tags);
             group.setTags(tags);
-            subnetGroups.put(key, group);
+            TagCommits.put(subnetGroups, key, group, previous, group::setTags);
             return;
         }
         Kind kind = kindForArnType(parsed[0], resourceArn);
         String key = storageKey(region, parsed[1]);
         DmsResource resource = kind.store().get(key).orElseThrow(() -> notFoundForArn(resourceArn));
-        Map<String, String> tags = new LinkedHashMap<>(resource.getTags());
+        Map<String, String> previous = resource.getTags();
+        Map<String, String> tags = new LinkedHashMap<>(previous);
         mutation.accept(tags);
         resource.setTags(tags);
-        kind.store().put(key, resource);
+        TagCommits.put(kind.store(), key, resource, previous, resource::setTags);
     }
 
     private Map<String, String> tagsByArn(String resourceArn, String region) {

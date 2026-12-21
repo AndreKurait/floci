@@ -16,6 +16,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -103,7 +104,7 @@ class FlociDuckManagerTest {
     }
 
     @Test
-    void containerUsesInitSoSigtermReachesTheServer() {
+    void containerUsesInitAndKeepsTheBackendPortOnLoopback() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().duck().url()).thenReturn(Optional.empty());
         when(config.services().duck().defaultImage()).thenReturn("duck-test-image");
@@ -124,12 +125,55 @@ class FlociDuckManagerTest {
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycle).createAndStart(spec.capture());
         assertTrue(spec.getValue().init());
+        assertEquals(0, spec.getValue().portBindings().get(3000));
+        assertEquals(List.of(3000), spec.getValue().loopbackPortBindings());
+    }
+
+    /** The container holds no S3 credential of its own; each request names the one its S3 calls sign with. */
+    @Test
+    void theContainerHoldsNoS3CredentialOfItsOwn() {
+        List<String> env = startedEnv("duck-secret");
+
+        assertFalse(env.stream().anyMatch(entry -> entry.startsWith("FLOCI_DUCK_S3_ACCESS_KEY=")
+                || entry.startsWith("FLOCI_DUCK_S3_SECRET_KEY=")), env.toString());
+        assertTrue(env.stream().anyMatch(entry -> entry.startsWith("FLOCI_DUCK_S3_REGION=")), env.toString());
     }
 
     @Test
-    void containerGetsTheConfiguredTokenAndNoneWhenUnset() {
+    void containerGetsTheConfiguredToken() {
         assertTrue(startedEnv("duck-secret").contains("FLOCI_DUCK_TOKEN=duck-secret"));
-        assertTrue(startedEnv(null).stream().noneMatch(env -> env.startsWith("FLOCI_DUCK_TOKEN=")));
+    }
+
+    /**
+     * With no token set, the container Floci starts still requires one, the token Floci mints for the process:
+     * floci-duck's API takes SQL and S3 credentials of the caller's choosing, so nothing but Floci may call it.
+     */
+    @Test
+    void aContainerStartedWithNoTokenSetRequiresOneFlociMintsForTheProcess() {
+        EmulatorConfig config = containerConfig(null);
+        FlociDuckManager manager = startedManager(config);
+        String token = manager.token().orElseThrow();
+        List<String> env = startedSpec(config, manager).env();
+
+        assertTrue(env.contains("FLOCI_DUCK_TOKEN=" + token), env.toString());
+        assertTrue(token.matches("[A-Za-z0-9_-]{43}"), "32 bytes as base64url: " + token.length());
+        // The same token for the process, and another one for another process.
+        assertEquals(token, manager.token().orElseThrow());
+        assertNotEquals(token, startedManager(containerConfig(null)).token().orElseThrow());
+    }
+
+    /** A floci-duck at a configured URL that the operator started without a token is sent none, as before. */
+    @Test
+    void aConfiguredUrlWithNoTokenIsSentNone() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().duck().url()).thenReturn(Optional.of("http://duck.example.test"));
+        when(config.services().duck().token()).thenReturn(Optional.empty());
+        FlociDuckManager manager = new FlociDuckManager(mock(ContainerBuilder.class),
+                mock(ContainerLifecycleManager.class), mock(ContainerDetector.class), config);
+
+        assertEquals(Optional.empty(), manager.token());
+        when(config.services().duck().token()).thenReturn(Optional.of("shared-secret"));
+        assertEquals(Optional.of("shared-secret"), manager.token());
     }
 
     @Test
@@ -165,18 +209,33 @@ class FlociDuckManagerTest {
 
     private static List<String> startedEnv(String token) {
         EmulatorConfig config = containerConfig(token);
+        return startedSpec(config, startedManager(config)).env();
+    }
+
+    /** A manager whose container start fails after its spec is built, there being no Docker in this unit test. */
+    private static FlociDuckManager startedManager(EmulatorConfig config) {
         ContainerBuilder builder = new ContainerBuilder(
                 config, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class));
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         when(lifecycle.createAndStart(any())).thenThrow(new IllegalStateException("no Docker in this unit test"));
-        FlociDuckManager manager = new FlociDuckManager(
-                builder, lifecycle, mock(ContainerDetector.class), config);
+        return new FlociDuckManager(builder, lifecycle, mock(ContainerDetector.class), config);
+    }
 
+    /** The spec {@code manager}'s first start builds. */
+    private static ContainerSpec startedSpec(EmulatorConfig config, FlociDuckManager manager) {
         assertThrows(IllegalStateException.class, manager::ensureReady);
-
+        ContainerLifecycleManager lifecycle = (ContainerLifecycleManager) readField(manager, "lifecycleManager");
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycle).createAndStart(spec.capture());
-        return spec.getValue().env();
+        return spec.getValue();
+    }
+
+    private static Object readField(Object target, String name) {
+        try {
+            return getField(target, name);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static void setField(Object target, String name, Object value) throws Exception {

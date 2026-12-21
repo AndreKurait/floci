@@ -3,12 +3,16 @@ package io.floci.aws.services.aps;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -16,6 +20,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
@@ -23,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.Mockito.atLeastOnce;
@@ -30,6 +36,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+// The agent's listen address reads as a loopback port to ParallelLocksInventoryTest; the class opens no socket.
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ScraperCollectorManagerTest {
 
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
@@ -90,6 +98,43 @@ class ScraperCollectorManagerTest {
         assertEquals("secret", file.path("SecretAccessKey").asString());
         assertEquals("token", file.path("SessionToken").asString());
         assertEquals("2026-12-20T08:00:00Z", file.path("Expiration").asString());
+    }
+
+    @Test
+    void theWriterSessionMayOnlyRemoteWriteTheScrapersWorkspace() {
+        JsonNode policy = JSON.readTree(ScraperCollectorManager.remoteWriteOnly(WORKSPACE));
+
+        assertEquals("2012-10-17", policy.path("Version").asString());
+        assertEquals(1, policy.path("Statement").size());
+        JsonNode statement = policy.path("Statement").get(0);
+        assertEquals("Allow", statement.path("Effect").asString());
+        assertEquals("aps:RemoteWrite", statement.path("Action").asString());
+        assertEquals(WORKSPACE, statement.path("Resource").asString());
+        assertEquals(3, statement.size(), statement::toString);
+    }
+
+    @Test
+    void theAgentIsOnFlocisSharedNetworkPublishesNothingAndListensOnItsLoopback() {
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.docker().network()).thenReturn(Optional.of("floci-shared"));
+        when(config.services().aps().scraperImage()).thenReturn("prom/prometheus:test");
+        ContainerBuilder containers = Mockito.mock(ContainerBuilder.class);
+        ContainerBuilder.Builder agent = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containers.newContainer("prom/prometheus:test")).thenReturn(agent);
+        ScraperCollectorManager manager = new ScraperCollectorManager(containers,
+                Mockito.mock(ContainerLifecycleManager.class), config, null, null, null, null, null, null, null);
+
+        manager.agentContainer("s-1", "000000000000", "eu-west-1", "10.0.1.20");
+
+        // The shared network, for this release; the VPC network is joined once the container exists.
+        verify(agent).withDockerNetwork(Optional.of("floci-shared"));
+        verify(agent).withExtraHost(ScraperCollectorManager.API_SERVER_HOST, "10.0.1.20");
+        verify(agent).withCmd(List.of("--agent", "--config.file=/" + ScraperCollectorManager.CONFIG_FILE,
+                "--log.format=json", "--log.level=debug", "--web.listen-address=127.0.0.1:9090"));
+        verify(agent, never()).withDynamicPort(anyInt());
+        verify(agent, never()).withPortBinding(anyInt(), anyInt());
+        verify(agent, never()).withLoopbackPortBinding(anyInt(), anyInt());
+        verify(agent, never()).withExposedPort(anyInt());
     }
 
     @Test
