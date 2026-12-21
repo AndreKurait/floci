@@ -1289,6 +1289,14 @@ Parquet, laid out as RDS lays it out, so a reader written against RDS exports (O
 Prepper's `rds` source, Athena, Glue) reads Floci's. `ExportTaskIdentifier`, `SourceArn`,
 `S3BucketName`, `IamRoleArn` and `KmsKeyId` are required, `S3Prefix` and `ExportOnly` are optional.
 
+With [IAM enforcement](iam.md) on, the export is written as the task's `IamRoleArn`, as on RDS: the role must trust
+`export.rds.amazonaws.com`, with a trust policy condition on `aws:SourceArn` matched against the snapshot exported and
+`aws:SourceAccount` against its account, and its policies, the account's SCPs and the bucket's policy must allow
+`s3:PutObject` on each object of the export. A refused write fails the task with a `FailureCause` naming the role, the
+action and the object. `floci-duck` converts each table with a short-lived session that reaches only that table's
+objects in the staging bucket. With enforcement off, no role is checked. Not changed yet, as a follow-up: the export's
+`KmsKeyId` is not used as the role, so its `kms:` permissions are not checked.
+
 A task reports `STARTING` while the snapshot is restored, `IN_PROGRESS` with a `PercentProgress`
 while its tables are written, then `COMPLETE` or `FAILED` with a `FailureCause`. `CancelExportTask`
 moves a running task to `CANCELING`; it stops before its next table and becomes `CANCELED`, and the
