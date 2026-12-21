@@ -376,7 +376,8 @@ the workspace's ARN and `aws:SourceAccount` its account:
   Keys are kept in memory only, and Cortex is handed every definition again, with new keys, the next
   time it is used after a restart.
 - Neither `DescribeAlertManagerDefinition` nor the data plane's `GetAlertManagerStatus` returns the
-  key's secret, and Cortex's reason for refusing a definition is answered with it masked.
+  key's secret, and Cortex's reason for refusing a definition is answered with it masked, as is any
+  event Floci ships from Cortex's log to the workspace's log group.
 - Not changed yet: an SSE-KMS topic's key policy is not checked for `aps.amazonaws.com`, as Floci's
   SNS does not encrypt messages.
 

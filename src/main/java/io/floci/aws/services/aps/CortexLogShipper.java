@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.services.aps.model.LoggingConfiguration;
 import io.floci.aws.services.aps.model.QueryLoggingConfiguration;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -25,6 +26,7 @@ import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 /**
@@ -60,12 +62,30 @@ public class CortexLogShipper {
     private final ContainerLogStreamer streamer;
     private final ContainerLogSink sink;
     private final ApsLoggingStore store;
+    /**
+     * An event's text for a tenant, with the secret of the key its alert manager definition publishes with masked:
+     * Cortex runs the definition that holds the key, so a line it logs could carry it into the workspace's log group.
+     */
+    private final BiFunction<String, String, String> redactor;
 
     @Inject
-    public CortexLogShipper(ContainerLogStreamer streamer, ContainerLogSink sink, ApsLoggingStore store) {
+    public CortexLogShipper(ContainerLogStreamer streamer, ContainerLogSink sink, ApsLoggingStore store,
+                            Instance<ApsService> aps) {
+        this(streamer, sink, store, (tenant, text) -> aps.get().redactPublishKey(tenant, text));
+    }
+
+    /** As above, masking nothing: no tenant here publishes with a key of its own. */
+    CortexLogShipper(ContainerLogStreamer streamer, ContainerLogSink sink, ApsLoggingStore store) {
+        this(streamer, sink, store, (tenant, text) -> text);
+    }
+
+    /** As above, each event's text passing through {@code redactor} with its tenant. */
+    CortexLogShipper(ContainerLogStreamer streamer, ContainerLogSink sink, ApsLoggingStore store,
+                     BiFunction<String, String, String> redactor) {
         this.streamer = streamer;
         this.sink = sink;
         this.store = store;
+        this.redactor = redactor;
     }
 
     /**
@@ -213,12 +233,13 @@ public class CortexLogShipper {
                 event(tenant, entry, message, component));
     }
 
-    private static ContainerLogSink.Event event(Tenant tenant, JsonNode entry, ObjectNode message, String component) {
+    private ContainerLogSink.Event event(Tenant tenant, JsonNode entry, ObjectNode message, String component) {
         ObjectNode event = JSON.createObjectNode();
         event.put("workspaceId", tenant.workspaceId());
         event.set("message", message);
         event.put("component", component);
-        return new ContainerLogSink.Event(timestamp(entry), JSON.writeValueAsString(event));
+        return new ContainerLogSink.Event(timestamp(entry), redactor.apply(
+                ApsService.tenant(tenant.accountId(), tenant.workspaceId()), JSON.writeValueAsString(event)));
     }
 
     /**

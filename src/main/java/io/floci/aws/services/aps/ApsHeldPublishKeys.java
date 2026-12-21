@@ -73,6 +73,11 @@ final class ApsHeldPublishKeys {
         return redacted.equals(text) ? body : redacted.getBytes(StandardCharsets.UTF_8);
     }
 
+    /** {@code text}, given for the tenant, with the secret of the key its definition publishes with replaced. */
+    synchronized String redact(String tenant, String text) {
+        return redact(held.get(tenant), text);
+    }
+
     /** {@code text}, such as Cortex's reason for refusing a definition, with {@code key}'s secret replaced. */
     static String redact(ApsPublishKeys.Key key, String text) {
         if (text == null || key == null || key.secretAccessKey().isEmpty()) {

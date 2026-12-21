@@ -1200,6 +1200,11 @@ public class ApsService implements TagHandler, StoredResourceArns {
         return publishKeys.redact(tenant, body);
     }
 
+    /** {@code text}, such as a line of Cortex's log shipped for the tenant, with its definition's key's secret masked. */
+    String redactPublishKey(String tenant, String text) {
+        return publishKeys.redact(tenant, text);
+    }
+
     /** The namespace's rules file, checked as AMP checks it before Cortex reads it. */
     private static ApsRulesFile rulesFile(String encodedData) {
         requireNamespaceData(encodedData);
