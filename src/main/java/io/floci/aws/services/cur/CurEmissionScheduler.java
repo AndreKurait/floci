@@ -202,12 +202,14 @@ public class CurEmissionScheduler {
 
     private void emitForReport(String accountId, ReportDefinition definition, String region) {
         try {
+            String owner = accountId != null ? accountId : config.defaultAccountId();
             engine.emitForCurrentMonth(
                     definition.getReportName(),
                     definition.getS3Bucket(),
                     definition.getS3Prefix(),
                     region,
-                    accountId);
+                    accountId,
+                    ParquetEmitter.Delivery.report(config.defaultRegion(), owner, definition.getReportName()));
             if (accountId != null) {
                 curService.markReportStatusForAccount(accountId,
                         definition.getReportName(), region, "SUCCESS");
@@ -242,7 +244,8 @@ public class CurEmissionScheduler {
                     dest.getS3Bucket(),
                     dest.getS3Prefix(),
                     dest.getS3Region() != null ? dest.getS3Region() : region,
-                    accountId);
+                    accountId,
+                    ParquetEmitter.Delivery.export(export.getExportArn()));
             bcmService.completeExecution(accountId, exec, true, null);
             return exec;
         } catch (RuntimeException e) {

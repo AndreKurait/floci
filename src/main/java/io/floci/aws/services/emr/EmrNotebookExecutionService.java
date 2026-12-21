@@ -69,7 +69,7 @@ public class EmrNotebookExecutionService {
     /** What a notebook execution's id begins with, as EMR's do; its run is kept as work on its cluster under it. */
     static final String ID_PREFIX = "ex-";
     // A notebook execution's ARN's resource, before its id.
-    static final String EXECUTION_RESOURCE = "notebook-execution/";
+    static final String EXECUTION_RESOURCE = EmrResourceType.NOTEBOOK_EXECUTION.prefix();
     private static final int MAX_NAME_LENGTH = 256;
 
     private final AccountAwareStorageBackend<EmrNotebookExecution> store;

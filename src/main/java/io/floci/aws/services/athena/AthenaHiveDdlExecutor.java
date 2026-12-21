@@ -59,6 +59,15 @@ final class AthenaHiveDdlExecutor {
      * Athena.
      */
     List<String> execute(AthenaHiveDdl.Statement statement, String contextCatalog, String contextDatabase) {
+        return execute(statement, contextCatalog, contextDatabase, null);
+    }
+
+    /**
+     * As {@link #execute(AthenaHiveDdl.Statement, String, String)}, reaching the table's files in S3 with
+     * {@code access}, the caller's under IAM enforcement ({@link AthenaIcebergStatements.CallerAccess}).
+     */
+    List<String> execute(AthenaHiveDdl.Statement statement, String contextCatalog, String contextDatabase,
+                         AthenaIcebergStatements.CallerAccess access) {
         String database = statement.ref().database() != null ? statement.ref().database() : contextDatabase;
         String table = statement.ref().table();
         String bucket = AthenaIcebergStatements.s3TablesBucket(contextCatalog);
@@ -84,7 +93,7 @@ final class AthenaHiveDdlExecutor {
                 yield List.of();
             }
             case AthenaHiveDdl.DropTable drop -> {
-                dropTable(database, table, drop.ifExists());
+                dropTable(database, table, drop.ifExists(), access);
                 yield List.of();
             }
             case AthenaHiveDdl.AddPartitions add -> {
@@ -96,7 +105,7 @@ final class AthenaHiveDdlExecutor {
                 yield List.of();
             }
             case AthenaHiveDdl.RepairTable repair -> {
-                repair(database, existingTable(database, table));
+                repair(database, existingTable(database, table), access);
                 yield List.of();
             }
             case AthenaHiveDdl.ShowPartitions show -> partitionNames(database, existingTable(database, table));
@@ -131,7 +140,8 @@ final class AthenaHiveDdlExecutor {
         }
     }
 
-    private void dropTable(String database, String table, boolean ifExists) {
+    private void dropTable(String database, String table, boolean ifExists,
+                           AthenaIcebergStatements.CallerAccess access) {
         Table found = findTable(database, table);
         if (found == null) {
             if (ifExists) {
@@ -150,7 +160,11 @@ final class AthenaHiveDdlExecutor {
         }
         if (GlueTableResolver.isIcebergTable(found)) {
             // Athena treats an Iceberg table as managed: dropping it removes its data too.
-            icebergStatements.purge(found);
+            if (access == null) {
+                icebergStatements.purge(found);
+            } else {
+                icebergStatements.purge(found, access);
+            }
         }
     }
 
@@ -176,12 +190,17 @@ final class AthenaHiveDdlExecutor {
     }
 
     /** Adds every complete {@code key=value/...} folder path under the table's location that has no partition yet. */
-    private void repair(String database, Table table) {
+    private void repair(String database, Table table, AthenaIcebergStatements.CallerAccess access) {
         List<Column> keys = partitionKeys(table);
         TableLocation root = TableLocation.of(table.getStorageDescriptor() != null
                 ? table.getStorageDescriptor().getLocation() : null);
         if (keys.isEmpty() || root == null) {
             return;
+        }
+        // The repair lists the location's keys, the table's partition layout, which the caller has to be allowed to.
+        if (access != null && !access.mayList(root.bucket(), root.prefix())) {
+            throw new AwsException("AccessDenied", "Access Denied: the caller is not authorized to perform "
+                    + "s3:ListBucket on s3://" + root.bucket() + "/" + root.prefix(), 403);
         }
         Set<List<String>> existing = glueService.getPartitions(database, table.getName()).stream()
                 .map(Partition::getValues)
