@@ -10,6 +10,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.Ipv6Range;
+import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.SecurityGroupRule;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
@@ -335,6 +336,11 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
             range6.setCidrIpv6(cidr6);
             range6.setDescription(description);
             perm.getIpv6Ranges().add(range6);
+        }
+        if (prefixList != null && !prefixList.isBlank()) {
+            // The destination or source list is part of the rule's identity: two rules differing only in it are
+            // distinct, and a rule that dropped it would be a rule to nowhere.
+            perm.getPrefixListIds().add(new PrefixListId(prefixList, description));
         }
         if (peer != null && !peer.isBlank()) {
             UserIdGroupPair pair = new UserIdGroupPair();
