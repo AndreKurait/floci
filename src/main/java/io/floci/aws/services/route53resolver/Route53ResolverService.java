@@ -1,5 +1,6 @@
 package io.floci.aws.services.route53resolver;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
@@ -231,7 +232,7 @@ public class Route53ResolverService {
         String id = id("rslvr-fdl");
         ObjectNode list = objectMapper.createObjectNode();
         list.put("Id", id);
-        list.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, "firewall-domain-list/" + id).toString());
+        list.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, Route53ResolverResourceType.FIREWALL_DOMAIN_LIST.prefix() + id).toString());
         list.put("Name", name);
         list.put("DomainCount", 0);
         list.put("Status", "COMPLETE");
@@ -324,7 +325,8 @@ public class Route53ResolverService {
         String id = id(idPrefix);
         ObjectNode endpoint = objectMapper.createObjectNode();
         endpoint.put("Id", id);
-        endpoint.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, "resolver-endpoint/" + id).toString());
+        endpoint.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId,
+                Route53ResolverResourceType.RESOLVER_ENDPOINT.prefix() + id).toString());
         endpoint.put("Name", text(request, "Name"));
         endpoint.put("Direction", direction);
         endpoint.set("SecurityGroupIds", request.path("SecurityGroupIds").deepCopy());
@@ -584,7 +586,8 @@ public class Route53ResolverService {
         String id = id("rslvr-rr");
         ObjectNode rule = objectMapper.createObjectNode();
         rule.put("Id", id);
-        rule.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, "resolver-rule/" + id).toString());
+        rule.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId,
+                Route53ResolverResourceType.RESOLVER_RULE.prefix() + id).toString());
         rule.put("DomainName", domainName);
         rule.put("Status", "COMPLETE");
         rule.put("RuleType", text(request, "RuleType"));
@@ -951,11 +954,12 @@ public class Route53ResolverService {
                 .map(AwsArnUtils.Arn::resource)
                 .orElse("");
         int slash = resource.indexOf('/');
-        StorageBackend<String, ObjectNode> store = slash < 0 ? null : switch (resource.substring(0, slash)) {
-            case "resolver-endpoint" -> endpointStore;
-            case "resolver-rule" -> ruleStore;
-            case "firewall-domain-list" -> domainListStore;
-            default -> null;
+        StorageBackend<String, ObjectNode> store = slash < 0 ? null : switch (ArnResourcePrefix.forStem(
+                Route53ResolverResourceType.values(), resource.substring(0, slash))) {
+            case RESOLVER_ENDPOINT -> endpointStore;
+            case RESOLVER_RULE -> ruleStore;
+            case FIREWALL_DOMAIN_LIST -> domainListStore;
+            case null, default -> null;
         };
         return Optional.ofNullable(store)
                 .flatMap(s -> ownedBy(s, accountId, resource.substring(slash + 1),
@@ -1381,7 +1385,7 @@ public class Route53ResolverService {
     private static FirewallDomainList managedList(String region, String name) {
         String id = "rslvr-fdl-" + deterministicHex(region + "|" + name, 17);
         // Managed lists are AWS-owned: their ARNs carry no account id.
-        String arn = AwsArnUtils.Arn.of("route53resolver", region, "", "firewall-domain-list/" + id).toString();
+        String arn = AwsArnUtils.Arn.of("route53resolver", region, "", Route53ResolverResourceType.FIREWALL_DOMAIN_LIST.prefix() + id).toString();
         return new FirewallDomainList(id, arn, name, MANAGED_OWNER_NAME);
     }
 
