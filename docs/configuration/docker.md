@@ -8,11 +8,13 @@ Built-in helper Dockerfiles may declare additional source files in a sibling
 `<Dockerfile>.files` manifest, with one filename per line. The local builder includes
 those files from the Dockerfile's classpath directory in its Docker build context.
 Blank lines are ignored; duplicate, missing, and non-basename filenames fail the build.
-Set executable permissions in the Dockerfile when needed.
+The publishing workflow stages the same declared files in an empty directory, so an
+undeclared `COPY` input fails in both build paths. Files use mode `0644`; set executable
+permissions in the Dockerfile when needed.
 
 The helper cache label covers the Dockerfile and every declared file, so changing
-source invalidates the cached image even when the Dockerfile is unchanged. For multiple files,
-the local builder hashes the concatenated
+source invalidates the cached image even when the Dockerfile is unchanged. Local
+and published builds use the same digest: for multiple files, hash the concatenated
 `filename`, NUL, content SHA-256, and newline records in filename order. Dockerfile-only
 helpers keep their existing Dockerfile SHA-256 label. Custom image references remain
 the caller's responsibility and do not trigger a local build.
@@ -78,12 +80,26 @@ The entrypoint needs to start as root to read the socket's group and to honour t
 !!! warning "The mounted socket is root on the host"
     Whoever controls a Docker daemon can start a container with the host's `/` mounted in it. Access to the socket of a rootful daemon is therefore access to the host as root, and Docker's own guidance is that [only trusted users should control the daemon](https://docs.docker.com/engine/security/#docker-daemon-attack-surface).
 
-    Floci drives that daemon for whoever calls its API, and it accepts any credentials. That includes code running in the containers it starts: a Lambda function or an ECS task reaches Floci over the Docker network, whichever host address port 4566 is published on. Some services also start privileged containers, among them EKS in real mode, [EC2 instances](../services/ec2.md#instance-execution-model) once `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` is set and security-group enforcement is off, CodeBuild builds with `privilegedMode` once `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS` is set, and ECS tasks once `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS` is set.
+    In its default configuration, Floci drives that daemon for whoever calls its API, and it accepts any credentials. That includes code running in the containers it starts: a Lambda function or an ECS task reaches Floci over the Docker network, whichever host address port 4566 is published on. Some services also start privileged containers, among them EKS in real mode, [EC2 instances](../services/ec2.md#instance-execution-model) once `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` is set and security-group enforcement is off, CodeBuild builds with `privilegedMode` once `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS` is set, and ECS tasks once `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS` is set.
 
     To limit who gets that access:
 
     - Publish Floci's port on loopback only, as [Network Exposure](environment-variables.md#network-exposure) describes. The ports Floci publishes for the containers it starts then stay on loopback too: see [Published Port Address](#published-port-address).
     - Run only code you would run as root on that machine, or mount the socket of a daemon that is not root: see [Running on Rootless Docker](#running-on-rootless-docker).
+
+## DNS on Internal Bridges
+
+A managed container on an internal Docker bridge keeps Docker peer DNS first,
+followed by its explicitly configured DNS servers. The resolver file is mounted
+read-only before the native entrypoint starts, so non-root users, read-only root
+filesystems and container restarts do not need a startup wrapper.
+
+Containers with an explicit resolver mount, inherited volumes, a special network
+mode, or a security-group namespace helper keep their existing resolver.
+Unused resolver volumes are reclaimed during ordered teardown; Docker references
+and an in-flight container creation prevent early removal. Failed resolver
+preparation stops workload creation, and a cleanup failure preserves the original
+preparation error.
 
 ## Connection Pool
 
@@ -421,6 +437,9 @@ Floci also stamps bookkeeping labels it reads back itself: which Floci deploymen
 | `io.floci.service=ec2` and `io.floci.component=vpc-network` | `floci_component=ec2-vpc` | EC2 VPC networks | |
 | `io.floci.resource-id` | `floci_vpc_id` | EC2 VPC networks | The VPC id |
 | `io.floci.region` | `floci_vpc_region` | EC2 VPC networks | The VPC's region |
+| `io.floci.component=backend-network` and `io.floci.service` | `floci.component` | [Backend networks](#backend-networks) | The service the network backs |
+| `io.floci.owner` | `floci_owner_port` | Backend networks | The owning deployment, as above |
+| `io.floci.backend-network` | | A service's backing containers | The service whose backend network the container may join |
 
 Startup cleanup acts on an object only when every owner key it carries, new or legacy, names this deployment. An object whose new and legacy labels disagree was relabelled outside Floci and is left alone with a warning.
 
@@ -428,7 +447,7 @@ Startup cleanup acts on an object only when every owner key it carries, new or l
 
 Containers spawned by Floci (Lambda, RDS, ElastiCache, OpenSearch, MSK, ECS) need to be on the same Docker network to communicate with each other and with Floci itself.
 
-When Floci itself runs inside Docker and no network is configured, it automatically detects the current container's Docker network and uses it for spawned containers. You only need to set this manually when you want to force a specific network.
+When Floci itself runs inside Docker and no shared network is configured, it prefers the network selected when its container was created. Attaching managed VPC networks later does not move service endpoints or embedded DNS after a restart. Set the shared network explicitly when service containers should use a different attachment.
 
 Set the shared network at the top level:
 
@@ -442,10 +461,41 @@ Environment variable: `FLOCI_DOCKER_NETWORK`
 
 Individual services can override the network with their own `docker-network` setting (e.g. `floci.services.lambda.docker-network`).
 
+Spawned containers join the declared network at creation, including when they publish host
+ports. Floci does not add Docker's default bridge as a side effect of publishing ports.
+Services such as EC2 may explicitly attach additional networks, including their VPC network.
+
 A network mode of `host`, `none` or `container:<id>` places the spawned containers in that network namespace instead of on a Docker network. Docker publishes no host ports there, so a container on the host network serves its own port directly on the host (an OpenSearch domain listens on `9200` rather than on a port from its configured range), and Floci reaches it via `localhost`. A container placed in another container's namespace (`container:<id>`) is reached through that container's address instead: its IP on the Docker network, or `localhost` when it is itself on the host network.
 
 !!! tip
     In Docker Compose, the default network name is `<project-name>_default`. If your compose file is in a directory named `myapp`, the network is `myapp_default`.
+
+### Backend networks
+
+Some services keep their data in a backing container that accepts every connection that reaches it, because Floci checks each caller's credentials in front of it: the database behind an Aurora DSQL cluster is one. These containers never join the shared network above. Each such service gets a Docker network of its own, `floci-aws-backend-<service>` (with the resource namespace after `floci-aws-` when one is set), which only that service's backing containers and Floci are on:
+
+- Floci in a container: the network is internal (`--internal`), and Floci's own container joins it, as it joins a VPC's network. Floci reaches each backend at its address there. Nothing on it reaches other networks or the outside; the Docker host is still reachable at the network's gateway. A backend that calls Floci back, as AppSync's GraphQL sidecar resolves fields and Cortex's Alertmanager publishes to Floci's SNS, reaches Floci at Floci's address on that network, so Floci's API must listen on every address there (the image's default).
+- Floci running natively, or in a container on host networking: the network is an ordinary bridge, and each backend still publishes its port on `127.0.0.1` only. Docker's isolation between bridge networks keeps the containers on every other network, Docker's default bridge among them, off it.
+
+| Service | Network | Key that places the backend elsewhere |
+|---|---|---|
+| Aurora DSQL | `floci-aws-backend-dsql` | `floci.services.dsql.docker-network` |
+| ElastiCache (Valkey and Redis) | `floci-aws-backend-elasticache` | `floci.services.elasticache.docker-network` |
+| CodeArtifact (Reposilite, Verdaccio, pypiserver, BaGetter, Kellnr) | `floci-aws-backend-codeartifact` | `floci.services.codeartifact.docker-network` |
+| AppSync (the GraphQL sidecar) | `floci-aws-backend-appsync` | `floci.services.appsync.graphql-docker-network` |
+| MemoryDB | `floci-aws-backend-memorydb` | `floci.services.memorydb.docker-network` |
+| ECR (the backing `registry:2`, behind Floci's registry data plane) | `floci-aws-backend-ecr` | `floci.services.ecr.docker-network` |
+| Neptune (Gremlin Server and Neo4j) | `floci-aws-backend-neptune` | `floci.services.neptune.docker-network` |
+| Managed Service for Prometheus (the Cortex container) | `floci-aws-backend-aps` | None; `floci.services.aps.cortex-url` uses a Cortex you run instead |
+
+`floci.docker.network` alone no longer places these backends. A service's own `docker-network` key still does, and then Floci makes no network for it: use it only for a network your workloads are not on. No other container may join a backend network: a Lambda, ECS or other service key, or an additional Docker network, that names one fails the launch with an error naming the network. A backend container can still connect to Floci's own listeners, among them IMDS and the ECS and EKS credential endpoints, but obtains no credentials from them: IMDS answers only a registered instance's own address, and the credential endpoints require a task's unguessable credentials URI or a service account's token. Backend networks keep workloads away from the backends, but a backend container can still reach services listening on the Docker host at its network's gateway address, internal network or not: a backend that a client can make connect out must not be left able to.
+
+`floci.docker.backends-on-docker-network` (`FLOCI_DOCKER_BACKENDS_ON_DOCKER_NETWORK`, default `false`) puts the backends of the services above that have no `docker-network` key set on `floci.docker.network` instead, with no backend network made or joined. With this set, the backing containers of ECR, DSQL, ElastiCache, MemoryDB, Neptune, AppSync, AMP and CodeArtifact sit on that shared network, where any container on it can connect to them directly. Those backends accept a connection without Floci's checks, so a direct connection bypasses IAM, ElastiCache and MemoryDB authentication, ACL users and restricted commands, Neptune's IAM database authentication and AMP's tenant isolation. Use it only on a network where every container is trusted. Floci logs a warning naming the network the first time it places each service's backend there.
+
+Floci uses an existing network of the name only when it made it for that service, and fails the service's first backend with an error otherwise. It removes a backend network on `/state/reset` and at shutdown once no backend is on it. Each network takes one of the Docker daemon's address ranges, of which a default daemon has about thirty: when they run out, Floci's error names the ways out (remove unused networks, widen the daemon's `default-address-pools`, or set the service's `docker-network` key).
+
+!!! note
+    Natively, as for every port published on `127.0.0.1`, a workload with `NET_ADMIN` can still reach a backend's port on a Linux host where Docker enabled `route_localnet` on its bridges: with the userland proxy turned off, and on Docker Engine before 28. Floci does not change it. On hosts that run untrusted workloads, keep the userland proxy on with a current engine, or run Floci in a container, where the backend network is internal and publishes nothing.
 
 ## Published Port Address
 

@@ -1,12 +1,13 @@
 name: IAM Data Drift
 
-# Checks the eleven vendored files that come from AWS's live service reference rather than from a
+# Checks the twelve vendored files that come from AWS's live service reference rather than from a
 # pinned dependency: the IAM service namespace list, the map of which resource each IAM action is
 # authorized against, the map of operations AWS authorizes as an action of another name, the
 # table of the operations that pass a role and the services they pass it to, the table of the
 # operations that pass a Lambda network connector, the table of the
 # tagging actions operations that tag what they create need, the table of the resources each
-# operation's request names, the DynamoDB condition key table, the IAM condition key table, the
+# operation's request names, the table of the tagging actions each resource needs through the
+# Resource Groups Tagging API, the DynamoDB condition key table, the IAM condition key table, the
 # S3 Control tag condition key table, and the request condition key table. It
 # also checks the routes rest-routes.json takes from the AWS page that documents an endpoint botocore does
 # not model (Glue's Iceberg REST endpoint) and the legacy routes it takes from the botocore release whose
@@ -118,6 +119,12 @@ on:
       - 'tools/aws/sources/query-member-names.json'
       - 'tools/aws/fetch_query_member_names.py'
       - 'tools/aws/test_fetch_query_member_names.py'
+      - 'src/main/resources/aws/iam-tagging-api-actions.json'
+      - 'tools/aws/regen_iam_tagging_api_actions.py'
+      - 'tools/aws/test_regen_iam_tagging_api_actions.py'
+      - 'tools/aws/sources/tagging-api-permissions.json'
+      - 'tools/aws/fetch_tagging_api_permissions.py'
+      - 'tools/aws/test_fetch_tagging_api_permissions.py'
       - 'src/main/resources/aws/iam-request-resources.json'
       - 'tools/aws/regen_iam_request_resources.py'
       - 'tools/aws/test_regen_iam_request_resources.py'
@@ -541,7 +548,7 @@ jobs:
         run: pip install -r tools/aws/requirements.txt
 
       # A pull request checks the files it changes; the weekly and manual runs check every file. A
-      # diff that cannot be read leaves CHANGED empty, which checks every file too.
+      # unreadable diff fails the step; an empty manifest checks every file too.
       - name: Check the vendored IAM files still match upstream
         env:
           EVENT_NAME: ${{ github.event_name }}
