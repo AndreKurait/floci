@@ -137,7 +137,7 @@ public class EksPodIdentityCredentialsController {
         Instant expiration = Instant.now().plus(Duration.ofHours(1));
 
         String sessionName = podIdentitySessionName(cluster.getName(), association.serviceAccount());
-        String roleName = roleArn.contains("/") ? roleArn.substring(roleArn.lastIndexOf('/') + 1) : roleArn;
+        String roleName = roleArn.contains("/") ? AwsArnUtils.afterLastSlash(roleArn) : roleArn;
         // EKS Auth assumes the association's role through STS, so a role that is gone gets no
         // credentials. The lookup is by name only, and enforcement loads a session's policies the
         // same way, so a role recreated under another path is refused too: it is not the role the
