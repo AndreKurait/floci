@@ -275,6 +275,49 @@ class FlociDuckClientServiceTest {
         assertEquals("SET s3_session_token = 'tokenXYZ';\n", setupSql);
     }
 
+    /**
+     * floci-duck signs with an S3 credential of its own when a request names none, so a request naming no key names
+     * empty ones: its S3 calls are then unsigned. An account's 12-digit id named without a secret signs with
+     * {@code test}, as any client of the account does when IAM is off.
+     */
+    @Test
+    void aRequestNamingNoKeyNamesEmptyOnesSoItsS3CallsAreUnsigned() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        AtomicReference<JsonNode> requestBody = new AtomicReference<>();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/execute", exchange -> {
+            requestBody.set(mapper.readTree(exchange.getRequestBody().readAllBytes()));
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+
+        FlociDuckManager duckManager = mock(FlociDuckManager.class);
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        DockerHostResolver dockerHostResolver = mock(DockerHostResolver.class);
+        EmbeddedDnsServer embeddedDnsServer = mock(EmbeddedDnsServer.class);
+        when(duckManager.ensureReady()).thenReturn("http://localhost:" + server.getAddress().getPort());
+        when(config.baseUrl()).thenReturn("http://localhost:4566");
+        when(config.defaultRegion()).thenReturn("us-east-1");
+        when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
+        when(dockerHostResolver.resolve()).thenReturn("127.0.0.1");
+        FlociDuckClient client = new FlociDuckClient(duckManager, config,
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566), mapper);
+
+        for (String noKey : new String[] {null, ""}) {
+            client.execute("SELECT 1", "", null, noKey, null, null);
+            JsonNode body = requestBody.get();
+            assertTrue(body.has("s3_access_key") && body.has("s3_secret_key"), body.toString());
+            assertEquals("", body.path("s3_access_key").asString());
+            assertEquals("", body.path("s3_secret_key").asString());
+        }
+
+        client.execute("SELECT 1", "", null, "111111111111");
+        assertEquals("111111111111", requestBody.get().path("s3_access_key").asString());
+        assertEquals("test", requestBody.get().path("s3_secret_key").asString());
+    }
+
     @Test
     void sessionTokenQuotesAreEscaped() {
         assertEquals("SET s3_session_token = 'a''b';\nINSTALL x;",
@@ -303,5 +346,10 @@ class FlociDuckClientServiceTest {
                 + "USE_SSL false, SCOPE 's3://eu-data');\nSET threads = 1;", setup);
         assertEquals("SET threads = 1;", client.withBucketRegions("SET threads = 1;", null, null, null,
                 "SELECT * FROM read_csv('s3://us-data/b.csv') JOIN read_csv('s3://unknown/c.csv') USING (id)"));
+        // With no key, the region's secret names empty ones too, so its calls are unsigned as well.
+        assertEquals("CREATE OR REPLACE TEMPORARY SECRET floci_bucket_0 (TYPE s3, KEY_ID '', SECRET '', "
+                + "REGION 'eu-west-1', ENDPOINT 'floci.internal:4566', URL_STYLE 'path', "
+                + "USE_SSL false, SCOPE 's3://eu-data');\n", client.withBucketRegions(null, null, null, null,
+                "SELECT * FROM read_csv('s3://eu-data/a.csv')"));
     }
 }

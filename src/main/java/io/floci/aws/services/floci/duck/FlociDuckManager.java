@@ -173,8 +173,7 @@ public class FlociDuckManager implements ContainerTeardown {
         ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withInit()
-                .withEnv("FLOCI_DUCK_S3_ACCESS_KEY", "test")
-                .withEnv("FLOCI_DUCK_S3_SECRET_KEY", "test")
+                // No S3 credential of its own: each request names the one its S3 calls sign with.
                 .withEnv("FLOCI_DUCK_S3_REGION", config.defaultRegion());
         builder.withEnv("FLOCI_DUCK_TOKEN", token);
         ContainerSpec spec = builder

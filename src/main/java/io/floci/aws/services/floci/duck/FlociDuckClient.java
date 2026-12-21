@@ -295,9 +295,8 @@ public class FlociDuckClient {
                 continue;
             }
             secrets.append("CREATE OR REPLACE TEMPORARY SECRET floci_bucket_").append(index++).append(" (TYPE s3")
-                    .append(", KEY_ID ").append(literal(accessKeyId == null || accessKeyId.isEmpty() ? "test" : accessKeyId))
-                    .append(", SECRET ").append(literal(secretAccessKey == null || secretAccessKey.isEmpty()
-                            ? "test" : secretAccessKey));
+                    .append(", KEY_ID ").append(literal(signingKey(accessKeyId)))
+                    .append(", SECRET ").append(literal(signingSecret(accessKeyId, secretAccessKey)));
             if (sessionToken != null && !sessionToken.isBlank()) {
                 secrets.append(", SESSION_TOKEN ").append(literal(sessionToken));
             }
@@ -310,6 +309,25 @@ public class FlociDuckClient {
             return setupDdl;
         }
         return setupDdl == null || setupDdl.isBlank() ? secrets.toString() : secrets + setupDdl;
+    }
+
+    /**
+     * The access key a request signs its S3 calls with: the one it names, or none. floci-duck holds no S3 credential of
+     * its own for Floci; an empty key makes its S3 calls unsigned rather than falling back to one.
+     */
+    private static String signingKey(String accessKeyId) {
+        return accessKeyId == null ? "" : accessKeyId;
+    }
+
+    /**
+     * The secret a request's key signs with: its own; {@code test} for a key named without one, such as an account's
+     * 12-digit id, which any client of an account signs with when IAM is off; and none for no key.
+     */
+    private static String signingSecret(String accessKeyId, String secretAccessKey) {
+        if (accessKeyId == null || accessKeyId.isEmpty()) {
+            return "";
+        }
+        return secretAccessKey == null || secretAccessKey.isEmpty() ? "test" : secretAccessKey;
     }
 
     /**
@@ -337,10 +355,10 @@ public class FlociDuckClient {
         body.put("s3_endpoint", containerEndpoint.baseUrl());
         body.put("s3_region", config.defaultRegion());
         // A 12-digit access key flows through AccountResolver and selects the
-        // matching account partition for any S3 read/write the SQL performs.
-        // Anything else falls back to the configured default account.
-        body.put("s3_access_key", accessKeyId == null || accessKeyId.isEmpty() ? "test" : accessKeyId);
-        body.put("s3_secret_key", secretAccessKey == null || secretAccessKey.isEmpty() ? "test" : secretAccessKey);
+        // matching account partition for any S3 read/write the SQL performs. A
+        // request naming no key sends empty ones, so its S3 calls are unsigned.
+        body.put("s3_access_key", signingKey(accessKeyId));
+        body.put("s3_secret_key", signingSecret(accessKeyId, secretAccessKey));
         body.put("s3_url_style", "path");
         if (statementTypes != null && !statementTypes.isEmpty()) {
             body.put("allowed_statement_types", statementTypes);

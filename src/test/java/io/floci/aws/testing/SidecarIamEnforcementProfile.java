@@ -22,13 +22,16 @@ import java.util.Map;
  *   {@code RedshiftSpectrumIamEnforcementDockerNightlyIntegrationTest}, the cluster role floci-duck reads an
  *   external table as while S3's own {@code enforce-auth} stays off; in
  *   {@code AthenaForwardAccessSidecarIntegrationTest}, the caller whose S3 permissions a query reads and writes
- *   with; and in {@code CurDeliveryIamEnforcementDockerNightlyIntegrationTest}, the bucket policy a report's
- *   delivery by the billing service needs.</li>
+ *   with; in {@code CurDeliveryIamEnforcementDockerNightlyIntegrationTest}, the bucket policy a report's
+ *   delivery by the billing service needs; and in {@code FlociDuckUnsignedRequestSidecarIntegrationTest}, that a
+ *   floci-duck request naming no key is the anonymous caller, whom only a bucket policy allowing everyone serves.</li>
  *   <li>{@code floci.auth.validate-signatures=true} rejects a request whose SigV4 signature does not
  *   match its credentials. {@code AppSyncHttpDataSourceSidecarIntegrationTest} and
  *   {@code AwsIamHttpDataSourceIntegrationTest} check the signature an AWS_IAM HTTP data source
  *   sends with it. The Spectrum, Athena and CUR classes' floci-duck requests sign with the session Floci mints
- *   for them, and their own with the SDK.</li>
+ *   for them, and their own with the SDK. {@code FlociDuckUnsignedRequestSidecarIntegrationTest} relies on it to
+ *   refuse a floci-duck request signed with a key Floci does not hold; its other floci-duck requests are unsigned on
+ *   purpose, and signature validation passes an unsigned request to S3 to decide.</li>
  * </ul>
  *
  * <p>The namespace never reaches {@code AwsIamHttpDataSourceIntegrationTest}, which starts no

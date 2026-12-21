@@ -709,7 +709,7 @@ These services spawn Docker containers. They require access to the Docker socket
 | `FLOCI_SERVICES_ATHENA_ENABLED` | `true` | Enable the Athena service |
 | `FLOCI_SERVICES_ATHENA_MOCK` | `false` | When `true`, queries are accepted but not executed |
 | `FLOCI_SERVICES_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:1.2.0` | Docker image for the DuckDB query engine |
-| `FLOCI_SERVICES_DUCK_URL` | _(none)_ | URL of an existing DuckDB service. When set, Floci skips managing the container |
+| `FLOCI_SERVICES_DUCK_URL` | _(none)_ | URL of an existing DuckDB service. When set, Floci skips managing the container. Each request Floci sends names the S3 credential its S3 calls sign with, or empty keys for unsigned calls, so the service's own `FLOCI_DUCK_S3_ACCESS_KEY` and `FLOCI_DUCK_S3_SECRET_KEY` are not used for them; the container Floci manages is started without them |
 | `FLOCI_SERVICES_DUCK_TOKEN` | _(none)_ | Bearer token floci-duck requires on its SQL endpoints. The managed container is started with it; unset, Floci mints one for the process, so the container it starts always requires a token. A service at `FLOCI_SERVICES_DUCK_URL` must be started with the same `FLOCI_DUCK_TOKEN`; with none set, Floci sends none and logs a warning. Printable ASCII with no whitespace; a blank or other value stops floci-duck from being used. The token travels over plain HTTP, so a floci-duck at a remote URL should sit behind TLS or on a trusted network |
 
 ### Managed Service for Prometheus (AMP)

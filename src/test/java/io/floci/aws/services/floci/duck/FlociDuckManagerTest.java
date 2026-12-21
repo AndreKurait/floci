@@ -129,6 +129,16 @@ class FlociDuckManagerTest {
         assertEquals(List.of(3000), spec.getValue().loopbackPortBindings());
     }
 
+    /** The container holds no S3 credential of its own; each request names the one its S3 calls sign with. */
+    @Test
+    void theContainerHoldsNoS3CredentialOfItsOwn() {
+        List<String> env = startedEnv("duck-secret");
+
+        assertFalse(env.stream().anyMatch(entry -> entry.startsWith("FLOCI_DUCK_S3_ACCESS_KEY=")
+                || entry.startsWith("FLOCI_DUCK_S3_SECRET_KEY=")), env.toString());
+        assertTrue(env.stream().anyMatch(entry -> entry.startsWith("FLOCI_DUCK_S3_REGION=")), env.toString());
+    }
+
     @Test
     void containerGetsTheConfiguredToken() {
         assertTrue(startedEnv("duck-secret").contains("FLOCI_DUCK_TOKEN=duck-secret"));
