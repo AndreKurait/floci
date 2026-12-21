@@ -178,6 +178,7 @@ public class ApsScraperService {
                 }
             }
             requireRunnableExporter(region, jsonOrNull(request.get("exporters")), configuration);
+            requireVpcSourceTargetsAsNamed(request.path("source"), configuration);
             String scraperId = SCRAPER_PREFIX + UUID.randomUUID();
             Instant now = Instant.now();
             Scraper scraper = new Scraper();
@@ -263,6 +264,8 @@ public class ApsScraperService {
             requireSettled(scraper);
             requireRunnableExporter(region, request.has("exporters")
                             ? jsonOrNull(request.get("exporters")) : scraper.getExporters(),
+                    configuration != null ? configuration : scraper.getConfigurationBlob());
+            requireVpcSourceTargetsAsNamed(scraper.getSource() == null ? null : JSON.readTree(scraper.getSource()),
                     configuration != null ? configuration : scraper.getConfigurationBlob());
             if (request.has("alias")) {
                 scraper.setAlias(text(request, "alias"));
@@ -605,7 +608,8 @@ public class ApsScraperService {
      * or updated (the user guide's "Permission to create or update a scraper and to validate the cluster"): a filter
      * the model does not allow, a cluster that misses one of its prerequisites, or a scrape configuration without the
      * {@value KafkaExporter#JOB} job, which "is rejected". {@code exporters} and {@code configurationBlob} are the
-     * scraper's once the request applies: an update without exporters keeps the ones it has.
+     * scraper's once the request applies: an update without exporters keeps the ones it has. One that could run is
+     * refused too, for now ({@link ScraperCollectorManager#KAFKA_EXPORTER_REFUSED}).
      */
     private void requireRunnableExporter(String region, String exporters, String configurationBlob) {
         JsonNode kafka = KafkaExporter.configuration(exporters);
@@ -628,6 +632,26 @@ public class ApsScraperService {
         if (!KafkaExporter.hasJob(configurationBlob)) {
             throw ApsRequestShapes.validation("The scrape configuration must have a scrape_configs job named "
                     + KafkaExporter.JOB + " for the managed Kafka exporter.", "FIELD_VALIDATION_FAILED");
+        }
+        // Last, so a request AWS refuses too is told AWS's reason. Floci's own: the exporter would reach its broker
+        // only over Floci's shared network, and collectors run on their VPC network alone.
+        throw ApsRequestShapes.validation(ScraperCollectorManager.KAFKA_EXPORTER_REFUSED, "OTHER");
+    }
+
+    /**
+     * Refuses a VPC source's scrape configuration that rewrites where a target is scraped: its collector runs on its
+     * VPC network alone and scrapes the targets its configuration names
+     * ({@link ScraperCollectorManager#vpcSourceAddressRewrite}). The collector's start refuses it again. An EKS
+     * source's relabeling is left as it is. {@code source} is the scraper's, which no update changes, and
+     * {@code configurationBlob} the one it has once the request applies.
+     */
+    private static void requireVpcSourceTargetsAsNamed(JsonNode source, String configurationBlob) {
+        if (source == null || !source.path("vpcConfiguration").isObject() || configurationBlob == null) {
+            return;
+        }
+        Optional<String> rewrite = ScraperCollectorManager.vpcSourceAddressRewrite(configurationBlob);
+        if (rewrite.isPresent()) {
+            throw ApsRequestShapes.validation(rewrite.get(), "OTHER");
         }
     }
 

@@ -167,6 +167,17 @@ final class ApsAlertManagerDefinitionRules {
     }
 
     /**
+     * {@link #requireRead(Node, String, Set)} of another document Floci hands on as it read it, such as a scraper's
+     * configuration, which Prometheus reads.
+     *
+     * @param where how a refusal names the document, as in "in {@code where}"
+     * @throws AwsException {@code ValidationException}, saying what is not supported where
+     */
+    static void requireRead(Node node, String where) {
+        requireRead(node, where, Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    /**
      * Refuses what another parser may read otherwise in the node or anything below it: a tagged node, a key that is
      * not text, the merge key, a member a mapping gives twice. Each node is read once, so an anchor many aliases name
      * is.

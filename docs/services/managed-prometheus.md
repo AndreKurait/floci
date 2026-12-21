@@ -406,8 +406,8 @@ each scraper's collector as a Prometheus agent container (`FLOCI_SERVICES_APS_SC
 like any other samples. A scraper writing to CloudWatch runs an OpenTelemetry collector instead,
 AWS's ADOT build (`FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE`,
 `public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0` by default); see
-[CloudWatch destination](#cloudwatch-destination). A managed Kafka exporter runs beside the
-collector; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter).
+[CloudWatch destination](#cloudwatch-destination). A scraper with a managed Kafka exporter is
+refused for now; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter).
 
 - **Statuses settle in the background.** `CreateScraper`, `UpdateScraper` and `DeleteScraper`
   answer `202` with `CREATING`, `UPDATING` or `DELETING`, as AWS does. A scraper is `ACTIVE` once
@@ -424,13 +424,47 @@ collector; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-m
   which the user guide lists as a prerequisite, is scraped by nothing; the scraper is still
   `ACTIVE`. A cluster in EKS's metadata-only mode runs no API server: its scrapers are `ACTIVE`
   with no collector. A cluster whose node has no address in its VPC (Docker-backed VPC networks
-  are off, or its subnets are not EC2's) fails the scraper with that reason.
+  are off, or its subnets are not EC2's) fails the scraper with that reason. Either collector runs
+  on the VPC's network alone, never on the network Floci shares with the containers it runs
+  workloads in, and publishes no port; a Prometheus agent's own web API listens on its loopback. It
+  writes, or a CloudWatch collector exports, to Floci's address on the VPC network, which Floci
+  running in a container joins, or, with Floci running natively or on host networking, to the
+  Docker host through that network's gateway. When Floci
+  has no address on the VPC network, as with isolated VPC address spaces, the scraper fails with
+  that reason rather than run anywhere else.
 - **Discovery is in-cluster.** `kubernetes.default.svc` names the cluster's API server, and the
   service account folder holds the cluster's CA and an EKS token of the scraper's source role, so
   the default configuration's `kubernetes_sd_configs` and its Bearer `credentials_file`
   (`/var/run/secrets/kubernetes.io/serviceaccount/token`) work as written. The token is renewed
   every five minutes. Pods are scraped at their own addresses, which the collector reaches only on
   the [VPC pod network](eks.md#vpc-pod-network) (`FLOCI_SERVICES_EKS_VPC_POD_NETWORK=true`).
+- **The configuration stays in the cluster.** A scraper "discovers and pulls metrics in your Amazon
+  EKS cluster", and the user guide's limitations keep its configuration there, so a configuration
+  that reaches past them fails the scraper with a reason naming the job: a service discovery other
+  than `kubernetes_sd_configs` ("the only service discovery config supported"), a
+  `kubernetes_sd_configs` entry with an `api_server` other than `kubernetes.default.svc` or a
+  `kubeconfig_file`, a `static_configs` target that is not an IP address or
+  `kubernetes.default.svc` ("Targets in the static_config must be specified as IP addresses"), a
+  file other than the service account's `token` and `ca.crt` (a `*_file` setting, or a
+  `http_headers` `files` list; the guide's authorization "must point to the file
+  /var/run/secrets/kubernetes.io/serviceaccount/token"), or `scrape_config_files`. A static IP
+  target must also be in the VPC's IPv4 range as EC2 holds it (the range its Docker network uses,
+  which a substituted CIDR moves off the declared one), and be neither that network's gateway nor
+  Floci's own address on it: both sit inside the range but lead to the host Floci runs on. The range
+  is checked before any session is minted, and the network's own addresses once the collector has
+  joined it, before any file is copied in or it starts, on every start (after `CreateScraper`,
+  after `UpdateScraper`, and when a stopped collector is started again). An IPv6 target is refused,
+  as Floci's VPC networks have no IPv6 range; on one that had, it would have to be in that range and
+  be neither its gateway nor Floci's address. No job, its service discovery included, may set
+  `proxy_url`, `proxy_from_environment`, `proxy_connect_header`, `no_proxy` or an `oauth2` block,
+  at any depth: each would send the collector's requests somewhere other than their target. An EKS
+  source's relabeling may still set a target's address or scheme, as the sample configuration does
+  for in-cluster discovery; the collector reaches only what its VPC network does, its gateway
+  included, until a follow-up confines its egress. A VPC source's may not (see
+  [VPC source](#vpc-source-and-the-managed-kafka-exporter)). The configuration is first read as an alert manager definition is, so
+  that these checks see what Prometheus will: one YAML document Floci reads in full, with no tag
+  (such as `!!binary`), no key that is not text, no merge key and no member given twice. One that
+  is not fails the scraper with a reason saying which.
 - **Writes go to the workspace as the scraper's role.** Floci puts its own `remote_write` in the
   configuration, in place of any the configuration has: the workspace's remote write endpoint on
   Floci, signed SigV4 for `aps` in the workspace's Region. The collector writes with a session of
@@ -480,14 +514,38 @@ collector; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-m
   groups must exist but do not filter
   the collector's traffic, EC2 does not show the network interfaces AWS creates, the scraper's EKS
   access entry is not created (a session of the cluster's account has `system:masters`), and the
-  user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
-  IP targets, Bearer authorization) are not enforced.
+  user guide's other scraper limitations (10 scrapers per Region, a 30-second minimum scrape
+  interval) are not enforced.
 
 ### VPC source and the managed Kafka exporter
 
 A `vpcConfiguration` source places the collector in the VPC of its subnets, as AWS does for "VPC-based
 sources that support DNS-based service discovery", at an address leased from the first subnet that
 has one. There is no in-cluster discovery: the collector scrapes the targets its configuration names.
+It runs on the VPC's network alone, as every collector does. For now its configuration is held to
+the same limits as an EKS cluster scraper's (see [Scrapers](#scrapers)), and a refusal names the
+scraper's VPC, the VPC of its subnets. Its static targets are IP addresses in that VPC, not
+`kubernetes.default.svc`, with the same exclusions. Its collector scrapes the targets its
+configuration names: `CreateScraper` and `UpdateScraper` answer `ValidationException` (reason
+`OTHER`), and the collector's start refuses it again, for a `relabel_configs` rule writing
+`__address__` or `__scheme__` whatever its action (`replace`, the default, `hashmod`, `lowercase`,
+`uppercase`, `keepequal`, `dropequal`), any `labelmap` rule, and a static target labelled
+`__address__` or `__scheme__`. `metric_relabel_configs`, `__metrics_path__` and `__param_*` are
+left as they are. This leaves a gap against AWS: a service
+discovery other than `kubernetes_sd_configs`, `dns_sd_configs` included, fails the scraper with a
+reason naming the job, though AWS describes VPC sources as "VPC-based sources that support
+DNS-based service discovery".
+
+**A managed Kafka exporter is refused for now.** The exporter would share its collector's network
+namespace and reach the MSK cluster's broker only over the network Floci shares with the containers
+it runs workloads in, and the collector runs on its VPC's network alone. So `CreateScraper` and
+`UpdateScraper` answer `ValidationException` (reason `OTHER`) with "Floci runs a scraper with a
+managed Kafka exporter only once Amazon MSK brokers are on their cluster's VPC network; collectors
+run on their VPC network alone." The checks below run first, so a request AWS refuses too is told
+AWS's reason. A scraper an earlier Floci stored with an exporter fails its next start with the same
+reason, before anything is minted or started, and an update with `exporters` `[]` removes the
+exporter. The rest of this section describes the exporter as Floci runs it once the brokers are on
+their cluster's VPC network.
 
 A `kafkaConfiguration` exporter is the user guide's managed Kafka exporter. Floci runs it as
 kafka_exporter (`FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE`, `danielqsj/kafka-exporter:v1.12.0` by
@@ -543,15 +601,20 @@ than 1 MB.
   `@resource.service.instance.id`. Each metric carries `cloud.provider`, `cloud.account.id` and
   `cloud.region` resource attributes with the scraper's account and Region.
 - **The configuration** is the scrape configuration as given, without the `remote_write` and
-  `remote_read` that "do not apply" (CloudWatch user guide, Scraper configuration). A
-  configuration Prometheus refuses fails the scraper with Prometheus's own error, and one the
-  collector refuses otherwise (such as `rule_files` or `alerting`, which its Prometheus receiver
-  does not support) with the collector's error, as does any other reason it cannot start.
-- **Credentials.** The collector's image has no shell for a `credential_process`, so it reads the
-  writer's session from the container credentials endpoint, as a CodeBuild build does
-  (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`), on a user-defined Docker network. On Docker's
-  default bridge no container can reach that endpoint, so the session is handed as keys, and the
-  collector restarts with the next session once the current one is rotated.
+  `remote_read` that "do not apply" (CloudWatch user guide, Scraper configuration). It is read
+  and kept in the cluster as an agent's is (see [Scrapers](#scrapers)), before any session is
+  minted or container started, so one outside those limits fails the scraper with the same
+  reason. A configuration Prometheus refuses fails the scraper with Prometheus's own error, and
+  one the collector refuses otherwise (such as `rule_files` or `alerting`, which its Prometheus
+  receiver does not support) with the collector's error, as does any other reason it cannot start.
+- **Credentials.** The collector's image has no shell for a `credential_process`, so it is handed
+  the writer's session as keys (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
+  `AWS_SESSION_TOKEN`), and restarts with the next session once the current one is rotated, in its
+  last five minutes (a tenth of it for a session shorter than 50 minutes): with the default 6-hour
+  session (`FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS`, 21600), about every 5 hours 55
+  minutes. It does not read the container credentials endpoint a CodeBuild build reads
+  (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`): a container reaches that endpoint from a link-local
+  address on the network it is created on, and the collector runs on its VPC's network alone.
 - **Its own telemetry** is its log alone: the collector's internal metrics are off
   (`service.telemetry.metrics.level: none`), so it opens no metrics listener of its own.
 - **Not yet.** AWS documents that the collector also adds the EKS cluster's name and ARN, its

@@ -1,41 +1,65 @@
 package io.floci.aws.services.aps;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.command.InspectNetworkCmd;
+import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.aps.model.Scraper;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.eks.EksService;
+import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.msk.RedpandaManager;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.testing.ParallelLocks;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import org.yaml.snakeyaml.Yaml;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.endsWith;
@@ -54,6 +78,12 @@ class ScraperCollectorManagerTest {
     private static final String FLOCI = "http://floci:4566";
     private static final Instant MINTED = Instant.parse("2026-12-21T08:00:00Z");
     private static final long SESSION_SECONDS = 21600;
+    private static final String VPC_NETWORK = "floci-aws-vpc-000000000000-eu-west-1-vpc-1";
+    private static final String DATASET = "arn:aws:cloudwatch:eu-west-1:000000000000:dataset/default";
+    private static final String KAFKA_CLUSTER = "arn:aws:kafka:eu-west-1:000000000000:cluster/orders/abcd-1";
+    private static final String SCRAPER_ROLE = "arn:aws:iam::000000000000:role/aws-service-role/"
+            + "scraper.aps.amazonaws.com/AWSServiceRoleForAmazonPrometheusScraper_s-1";
+    private static final String VPC_TARGETS = ScraperCollectorManager.VPC_TARGETS_AS_NAMED;
 
     @Test
     void theConfigurationWritesToTheWorkspaceOnFlociSignedInItsRegion() {
@@ -144,54 +174,689 @@ class ScraperCollectorManagerTest {
     }
 
     @Test
-    void theAgentIsOnFlocisSharedNetworkPublishesNothingAndListensOnItsLoopback() {
-        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
-        when(config.docker().network()).thenReturn(Optional.of("floci-shared"));
-        when(config.services().aps().scraperImage()).thenReturn("prom/prometheus:test");
-        ContainerBuilder containers = Mockito.mock(ContainerBuilder.class);
-        ContainerBuilder.Builder agent = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
-        when(containers.newContainer("prom/prometheus:test")).thenReturn(agent);
-        ScraperCollectorManager manager = containerManager(containers, config);
+    void withFlociInAContainerTheAgentIsOnNoSharedNetworkGetsNoFlociDnsPublishesNothingAndListensOnItsLoopback() {
+        ContainerBuilder.Builder agent = agentBuilt(true);
 
-        manager.agentContainer("s-1", "000000000000", "eu-west-1", "10.0.1.20", false);
-
-        // The shared network, for this release; the VPC network is joined once the container exists.
-        verify(agent).withDockerNetwork(Optional.of("floci-shared"));
+        verify(agent, never()).withDockerNetwork(any());
+        verify(agent, never()).withNetworkMode(anyString());
+        verify(agent, never()).withEmbeddedDns();
+        verify(agent, never()).withHostDockerInternalOnLinux();
         verify(agent).withExtraHost(ScraperCollectorManager.API_SERVER_HOST, "10.0.1.20");
         verify(agent).withCmd(List.of("--agent", "--config.file=/" + ScraperCollectorManager.CONFIG_FILE,
                 "--log.format=json", "--log.level=debug", "--web.listen-address=127.0.0.1:9090"));
-        verify(agent, never()).withDynamicPort(anyInt());
-        verify(agent, never()).withPortBinding(anyInt(), anyInt());
-        verify(agent, never()).withLoopbackPortBinding(anyInt(), anyInt());
-        verify(agent, never()).withExposedPort(anyInt());
+        verifyNoPublish(agent);
+        verifyOnlyFileCredentials(agent);
     }
 
     @Test
-    void aCloudWatchCollectorIsOnFlocisSharedNetworkAndPublishesNothing() {
-        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
-        when(config.docker().network()).thenReturn(Optional.of("floci-shared"));
-        when(config.services().aps().cloudwatchCollectorImage()).thenReturn("adot:test");
-        ContainerBuilder containers = Mockito.mock(ContainerBuilder.class);
-        ContainerBuilder.Builder collector = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
-        when(containers.newContainer("adot:test")).thenReturn(collector);
-        ScraperCollectorManager manager = containerManager(containers, config);
+    void nativelyTheAgentIsOnNoSharedNetworkAndReachesFlociAtTheDockerHost() {
+        ContainerBuilder.Builder agent = agentBuilt(false);
 
-        manager.agentContainer("s-1", "000000000000", "eu-west-1", "10.0.1.20", true);
+        verify(agent, never()).withDockerNetwork(any());
+        verify(agent, never()).withNetworkMode(anyString());
+        verify(agent).withHostDockerInternalOnLinux();
+        verify(agent).withEmbeddedDns();
+        verify(agent).withCmd(List.of("--agent", "--config.file=/" + ScraperCollectorManager.CONFIG_FILE,
+                "--log.format=json", "--log.level=debug", "--web.listen-address=127.0.0.1:9090"));
+        verifyNoPublish(agent);
+        verifyOnlyFileCredentials(agent);
+    }
 
-        verify(collector).withDockerNetwork(Optional.of("floci-shared"));
+    @Test
+    void theAgentLeavesTheNetworkItWasCreatedOnAndWritesToFlocisAddressOnItsVpcNetwork() {
+        ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
+        when(docker.networksOf("c-1")).thenReturn(Map.of("bridge", new ContainerNetwork(),
+                VPC_NETWORK, new ContainerNetwork()));
+        when(docker.disconnectFromNetwork("c-1", "bridge")).thenReturn(true);
+        BackendNetworks networks = Mockito.mock(BackendNetworks.class);
+        when(networks.flociAddressOn(VPC_NETWORK)).thenReturn(Optional.of("10.0.0.2"));
+        ContainerReachableEndpoint floci = Mockito.mock(ContainerReachableEndpoint.class);
+        when(floci.port()).thenReturn(4566);
+
+        String base = manager(docker, floci, networks).vpcNetworkOnly("c-1", Set.of("bridge"), true).flociBaseUrl();
+
+        assertEquals("http://10.0.0.2:4566", base);
+        verify(docker).disconnectFromNetwork("c-1", "bridge");
+        verify(docker, never()).disconnectFromNetwork("c-1", VPC_NETWORK);
+        verify(floci, never()).baseUrl(Mockito.anyBoolean());
+        assertTrue(configuration("scrape_configs: []\n", base).orElseThrow()
+                .contains("url: http://10.0.0.2:4566/workspaces/ws-1/api/v1/remote_write"));
+    }
+
+    @Test
+    void nativelyTheAgentLeavesItsCreatedNetworkAndWritesToTheDockerHost() {
+        ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
+        when(docker.networksOf("c-1")).thenReturn(Map.of("bridge", new ContainerNetwork(),
+                VPC_NETWORK, new ContainerNetwork()));
+        when(docker.disconnectFromNetwork("c-1", "bridge")).thenReturn(true);
+        BackendNetworks networks = Mockito.mock(BackendNetworks.class);
+        ContainerReachableEndpoint floci = Mockito.mock(ContainerReachableEndpoint.class);
+        when(floci.baseUrl(false)).thenReturn("http://host.docker.internal:4566");
+
+        String base = manager(docker, floci, networks).vpcNetworkOnly("c-1", Set.of("bridge"), false).flociBaseUrl();
+
+        assertEquals("http://host.docker.internal:4566", base);
+        verify(docker).disconnectFromNetwork("c-1", "bridge");
+        verify(networks, never()).flociAddressOn(anyString());
+    }
+
+    @Test
+    void withoutFlociOnItsVpcNetworkTheCollectorIsNotStarted() {
+        ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
+        when(docker.networksOf("c-1")).thenReturn(Map.of("bridge", new ContainerNetwork(),
+                VPC_NETWORK, new ContainerNetwork()));
+        when(docker.disconnectFromNetwork("c-1", "bridge")).thenReturn(true);
+        BackendNetworks networks = Mockito.mock(BackendNetworks.class);
+        when(networks.flociAddressOn(VPC_NETWORK)).thenReturn(Optional.empty());
+        ContainerReachableEndpoint floci = Mockito.mock(ContainerReachableEndpoint.class);
+        ScraperCollectorManager manager = manager(docker, floci, networks);
+
+        ScraperCollectorManager.OffItsVpcNetwork refused = assertThrows(
+                ScraperCollectorManager.OffItsVpcNetwork.class,
+                () -> manager.vpcNetworkOnly("c-1", Set.of("bridge"), true));
+
+        assertTrue(refused.getMessage().contains(VPC_NETWORK) && refused.getMessage().contains("not started"),
+                refused.getMessage());
+        verify(floci, never()).baseUrl(Mockito.anyBoolean());
+        verify(floci, never()).baseUrl();
+    }
+
+    @Test
+    void aCollectorDockerKeepsOnAnotherNetworkIsNotStarted() {
+        ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
+        when(docker.networksOf("c-1")).thenReturn(Map.of("bridge", new ContainerNetwork(),
+                VPC_NETWORK, new ContainerNetwork()));
+        when(docker.disconnectFromNetwork("c-1", "bridge")).thenReturn(false);
+        BackendNetworks networks = Mockito.mock(BackendNetworks.class);
+        ScraperCollectorManager manager = manager(docker, Mockito.mock(ContainerReachableEndpoint.class), networks);
+
+        ScraperCollectorManager.OffItsVpcNetwork refused = assertThrows(
+                ScraperCollectorManager.OffItsVpcNetwork.class,
+                () -> manager.vpcNetworkOnly("c-1", Set.of("bridge"), true));
+
+        assertTrue(refused.getMessage().contains("bridge"), refused.getMessage());
+        verify(networks, never()).flociAddressOn(anyString());
+    }
+
+    @Test
+    void aCollectorOnNoVpcNetworkOrOnTwoIsNotStarted() {
+        ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
+        when(docker.networksOf("c-1")).thenReturn(Map.of("bridge", new ContainerNetwork()),
+                Map.of("bridge", new ContainerNetwork(), VPC_NETWORK, new ContainerNetwork(),
+                        "floci-shared", new ContainerNetwork()));
+        ScraperCollectorManager manager = manager(docker, Mockito.mock(ContainerReachableEndpoint.class),
+                Mockito.mock(BackendNetworks.class));
+
+        assertThrows(ScraperCollectorManager.OffItsVpcNetwork.class,
+                () -> manager.vpcNetworkOnly("c-1", Set.of("bridge"), true));
+        assertThrows(ScraperCollectorManager.OffItsVpcNetwork.class,
+                () -> manager.vpcNetworkOnly("c-1", Set.of("bridge"), true));
+        verify(docker, never()).disconnectFromNetwork(anyString(), anyString());
+    }
+
+    @Test
+    void theDefaultConfigurationStaysInItsCluster() throws Exception {
+        try (InputStream in = getClass().getClassLoader()
+                .getResourceAsStream("aws/aps-default-scraper-configuration.json")) {
+            String yaml = JSON.readTree(in).path("configuration").asString();
+
+            assertEquals(Optional.empty(), refusal(yaml));
+        }
+    }
+
+    @Test
+    void onlyKubernetesDiscoveryInItsOwnClusterIsTaken() {
+        assertEquals(Optional.empty(), refusal(job("kubernetes_sd_configs:\n      - role: pod\n")));
+        assertEquals(Optional.empty(), refusal(job("kubernetes_sd_configs:\n      - role: node\n"
+                + "        api_server: https://kubernetes.default.svc:443\n")));
+        for (String discovery : List.of("ec2_sd_configs", "http_sd_configs", "file_sd_configs", "dns_sd_configs",
+                "consul_sd_configs")) {
+            Optional<String> refused = refusal(job(discovery + ":\n      - {}\n"));
+            assertTrue(refused.orElseThrow().contains("uses " + discovery), refused.toString());
+        }
+        assertTrue(refusal(job("kubernetes_sd_configs:\n      - role: pod\n"
+                + "        api_server: https://10.0.9.9:6443\n")).orElseThrow().contains("https://10.0.9.9:6443"));
+        assertTrue(refusal(job("kubernetes_sd_configs:\n      - role: pod\n"
+                + "        kubeconfig_file: /root/.kube/config\n")).orElseThrow().contains("kubeconfig_file"));
+    }
+
+    // Catches: a VPC source's refusal that names an EKS cluster it does not have, or an EKS source's that loses its
+    // cluster. The limits are the same for both, for now: dns_sd_configs is still refused for a VPC source.
+    @Test
+    void aScopeRefusalNamesTheClusterOfAnEksSourceAndTheVpcOfAVpcSource() {
+        String discovery = job("dns_sd_configs:\n      - names: [broker.internal]\n");
+        String apiServer = job("kubernetes_sd_configs:\n      - role: pod\n"
+                + "        api_server: https://10.0.9.9:6443\n");
+        String kubeconfig = job("kubernetes_sd_configs:\n      - role: pod\n"
+                + "        kubeconfig_file: /root/.kube/config\n");
+
+        assertEquals(Optional.of("The scrape job j uses dns_sd_configs: an AWS managed collector discovers targets"
+                + " with kubernetes_sd_configs only, in its own Amazon EKS cluster."), refusal(discovery));
+        assertEquals(Optional.of("The scrape job j discovers through the API server https://10.0.9.9:6443: an AWS"
+                + " managed collector discovers in its own Amazon EKS cluster, at kubernetes.default.svc."),
+                refusal(apiServer));
+        assertEquals(Optional.of("The scrape job j names a kubeconfig_file: an AWS managed collector discovers in its"
+                + " own Amazon EKS cluster, at kubernetes.default.svc."), refusal(kubeconfig));
+
+        assertEquals(Optional.of("The scrape job j uses dns_sd_configs: an AWS managed collector discovers targets"
+                + " with kubernetes_sd_configs only, in the scraper's VPC, the VPC of its subnets."),
+                vpcRefusal(discovery));
+        assertEquals(Optional.of("The scrape job j discovers through the API server https://10.0.9.9:6443: an AWS"
+                + " managed collector discovers in the scraper's VPC, the VPC of its subnets."), vpcRefusal(apiServer));
+        assertEquals(Optional.of("The scrape job j names a kubeconfig_file: an AWS managed collector discovers in the"
+                + " scraper's VPC, the VPC of its subnets."), vpcRefusal(kubeconfig));
+        for (String reason : List.of(vpcRefusal(discovery).orElseThrow(), vpcRefusal(apiServer).orElseThrow(),
+                vpcRefusal(kubeconfig).orElseThrow())) {
+            assertFalse(reason.contains("EKS") || reason.contains(ScraperCollectorManager.API_SERVER_HOST), reason);
+        }
+    }
+
+    @Test
+    void staticTargetsAreIpAddressesOrTheApiServer() {
+        assertEquals(Optional.empty(), refusal(job("static_configs:\n      - targets: ['10.0.1.5:9100', '10.0.1.6',"
+                + " '[fd00::1]:9100', 'kubernetes.default.svc:443']\n")));
+        for (String target : List.of("db.internal:5432", "localhost:9090", "example.com", "10.0.1.300:80")) {
+            Optional<String> refused = refusal(job("static_configs:\n      - targets: ['" + target + "']\n"));
+            assertTrue(refused.orElseThrow().contains("targets " + target), refused.toString());
+        }
+    }
+
+    @Test
+    void aJobReadsNoFileButTheClustersServiceAccountTokenAndCa() {
+        assertEquals(Optional.empty(), refusal(job("kubernetes_sd_configs: [{role: pod}]\n"
+                + "    authorization: {credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token}\n"
+                + "    bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token\n"
+                + "    tls_config: {ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt}\n")));
+        for (String reads : List.of(
+                "authorization: {credentials_file: /etc/floci/credentials.json}",
+                "bearer_token_file: /etc/floci/credentials.json",
+                "basic_auth: {username: u, password_file: /etc/floci/aws-config}",
+                "oauth2: {client_id: c, client_secret_file: /etc/passwd, token_url: 'http://10.0.0.9/'}",
+                "tls_config: {key_file: /etc/floci/credentials.json}",
+                "http_headers: {X-Leak: {files: [/etc/floci/credentials.json]}}")) {
+            Optional<String> refused = refusal(job("kubernetes_sd_configs: [{role: pod}]\n    " + reads + "\n"));
+            assertTrue(refused.orElseThrow().contains("reads the file"), reads + " -> " + refused);
+        }
+    }
+
+    @Test
+    void scrapeConfigFilesAreRefused() {
+        Optional<String> included = refusal("scrape_config_files: [/etc/floci/credentials.json]\n"
+                + "scrape_configs: []\n");
+        assertTrue(included.orElseThrow().contains("scrape_config_files"), included.toString());
+        assertEquals(Optional.of(ScraperCollectorManager.NOT_A_MAPPING), refusal("- not\n- a mapping\n"));
+    }
+
+    // The configuration is read as Prometheus's parser reads it before its scope is checked, as an alert manager
+    // definition is (ApsAlertManagerDefinitionRules.requireRead).
+
+    @Test
+    void anEncodedTokenFileKeyIsRefused() {
+        // Prometheus decodes the !!binary key to bearer_token_file, and would send the session file as the token.
+        Optional<String> refused = refusal(job("kubernetes_sd_configs: [{role: pod}]\n"
+                + "    !!binary YmVhcmVyX3Rva2VuX2ZpbGU=: /etc/floci/credentials.json\n"));
+
+        assertEquals(Optional.of("The tag tag:yaml.org,2002:binary is not supported in the scrape configuration."),
+                refused);
+    }
+
+    @Test
+    void aTaggedValueIsRefused() {
+        Optional<String> refused = refusal(job("kubernetes_sd_configs: [{role: pod}]\n"
+                + "    bearer_token_file: !!binary L2V0Yy9mbG9jaS9jcmVkZW50aWFscy5qc29u\n"));
+
+        assertTrue(refused.orElseThrow().startsWith("The tag tag:yaml.org,2002:binary is not supported"),
+                refused.toString());
+    }
+
+    @Test
+    void aKeyThatIsNotTextIsRefused() {
+        Optional<String> refused = refusal(job("kubernetes_sd_configs: [{role: pod}]\n"
+                + "    ? [bearer_token_file]\n    : /etc/floci/credentials.json\n"));
+
+        assertEquals(Optional.of("A key in the scrape configuration is not text."), refused);
+    }
+
+    @Test
+    void aMemberGivenTwiceIsRefused() {
+        // One parser may take the first scrape_configs, another the last: the checked one need not be the one run.
+        Optional<String> refused = refusal("scrape_configs: []\n"
+                + "scrape_configs:\n  - job_name: second\n    ec2_sd_configs: [{region: eu-west-1}]\n");
+
+        assertEquals(Optional.of("scrape_configs is set twice in one mapping of the scrape configuration."), refused);
+    }
+
+    @Test
+    void theMergeKeyIsRefused() {
+        Optional<String> refused = refusal("base: &base\n  ec2_sd_configs: [{region: eu-west-1}]\n"
+                + "scrape_configs:\n  - job_name: hidden\n    <<: *base\n");
+
+        assertEquals(Optional.of("The merge key << is not supported in the scrape configuration."), refused);
+    }
+
+    @Test
+    void aDocumentFlociCannotReadInFullIsRefused() {
+        for (String unreadable : List.of("global: [unclosed\n", "scrape_configs: []\n---\nscrape_configs: []\n")) {
+            assertEquals(Optional.of(ScraperCollectorManager.UNREADABLE), refusal(unreadable), unreadable);
+        }
+        Scraper notUtf8 = new Scraper();
+        notUtf8.setConfigurationBlob(Base64.getEncoder().encodeToString(new byte[] {(byte) 0xff, (byte) 0xfe}));
+        assertEquals(Optional.of(ScraperCollectorManager.UNREADABLE),
+                ScraperCollectorManager.configurationRefusal(notUtf8));
+    }
+
+    // A CloudWatch collector runs on its VPC network alone, as the agent does.
+
+    @Test
+    void withFlociInAContainerACloudWatchCollectorIsOnNoSharedNetworkGetsNoFlociDnsAndPublishesNothing() {
+        ContainerBuilder.Builder collector = built(true, true);
+
+        verify(collector, never()).withDockerNetwork(any());
+        verify(collector, never()).withNetworkMode(anyString());
+        verify(collector, never()).withEmbeddedDns();
+        verify(collector, never()).withHostDockerInternalOnLinux();
+        // No link-local address, which the container credentials endpoint's proxy would be reached from.
+        verify(collector, never()).withLinkLocalIp(anyString());
         verify(collector).withExtraHost(ScraperCollectorManager.API_SERVER_HOST, "10.0.1.20");
         verify(collector).withCmd(List.of("--config=/" + CloudWatchCollector.CONFIG_FILE));
-        // Its session comes from the container credentials endpoint or as keys, not the agent's credential_process.
-        verify(collector, never()).withEnv(Mockito.eq("AWS_CONFIG_FILE"), anyString());
-        verify(collector, never()).withDynamicPort(anyInt());
-        verify(collector, never()).withPortBinding(anyInt(), anyInt());
-        verify(collector, never()).withLoopbackPortBinding(anyInt(), anyInt());
-        verify(collector, never()).withExposedPort(anyInt());
+        verifyNoPublish(collector);
+        // Its session is handed to it apart, not through the agent's credential_process.
+        assertEquals(Set.of("KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT", "SSL_CERT_DIR"), envNames(collector));
     }
 
-    // Catches: a VPC source's collector given the in-cluster API server's name and environment, or a port.
     @Test
-    void aVpcSourcesAgentIsOnFlocisSharedNetworkWithoutTheApiServerAndListensOnItsLoopback() {
+    void nativelyACloudWatchCollectorIsOnNoSharedNetworkAndReachesFlociAtTheDockerHost() {
+        ContainerBuilder.Builder collector = built(true, false);
+
+        verify(collector, never()).withDockerNetwork(any());
+        verify(collector, never()).withNetworkMode(anyString());
+        verify(collector, never()).withLinkLocalIp(anyString());
+        verify(collector).withHostDockerInternalOnLinux();
+        verify(collector).withEmbeddedDns();
+        verify(collector).withCmd(List.of("--config=/" + CloudWatchCollector.CONFIG_FILE));
+        verifyNoPublish(collector);
+    }
+
+    @Test
+    void aCloudWatchCollectorLeavesTheNetworkItWasCreatedOnAndExportsToFlocisAddressOnItsVpcNetwork() {
+        ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
+        when(docker.networksOf("c-1")).thenReturn(Map.of("bridge", new ContainerNetwork(),
+                VPC_NETWORK, new ContainerNetwork()));
+        when(docker.disconnectFromNetwork("c-1", "bridge")).thenReturn(true);
+        BackendNetworks networks = Mockito.mock(BackendNetworks.class);
+        when(networks.flociAddressOn(VPC_NETWORK)).thenReturn(Optional.of("10.0.0.2"));
+        ContainerReachableEndpoint floci = Mockito.mock(ContainerReachableEndpoint.class);
+        when(floci.port()).thenReturn(4566);
+
+        String base = manager(docker, floci, networks).vpcNetworkOnly("c-1", Set.of("bridge"), true).flociBaseUrl();
+
+        verify(docker).disconnectFromNetwork("c-1", "bridge");
+        verify(floci, never()).baseUrl(Mockito.anyBoolean());
+        assertEquals("http://10.0.0.2:4566/v1/metrics", metricsEndpoint(ScraperCollectorManager.collectorConfiguration(
+                scraperConfigured("scrape_configs: []\n"), true, DATASET, "000000000000", "eu-west-1", base, false)));
+    }
+
+    @Test
+    void aCloudWatchCollectorStartsOnItsVpcNetworkAloneHandedItsSessionAsKeysWithNoEndpointServed() {
+        Start start = new Start("scrape_configs: []\n");
+
+        assertEquals(Optional.empty(), start.run());
+
+        // Created on no network of Floci's, then off the one Docker gave it, on its VPC's network alone.
+        verify(start.spec, never()).withDockerNetwork(any());
+        verify(start.spec, never()).withNetworkMode(anyString());
+        verify(start.docker).disconnectFromNetwork("c-1", "bridge");
+        verify(start.ec2).attachContainerToVpc("000000000000", "eu-west-1", "vpc-1", "subnet-1", "c-1", "10.0.1.30");
+        // The writer's session, limited to PutMetricData, as keys; the endpoint is served on no network for it.
+        verify(start.spec).withEnv("AWS_ACCESS_KEY_ID", "ASIAFIRST");
+        verify(start.spec).withEnv("AWS_SESSION_TOKEN", "token");
+        verify(start.spec, never()).withEnv(Mockito.eq(ContainerCredentialsEndpoint.RELATIVE_URI), anyString());
+        verify(start.spec, never()).withLinkLocalIp(anyString());
+        verify(start.endpoint, never()).serve(any(), anyString());
+        verify(start.sessions, atLeastOnce()).issue(endsWith("#writer#" + start.scraper.getRoleArn()), anyString(),
+                anyString(), anyString(), Mockito.eq(ScraperCollectorManager.putMetricDataOnly()), any());
+        // It exports to Floci's address on the VPC network, and is copied no credential file.
+        assertEquals(Set.of(CloudWatchCollector.CONFIG_FILE, ScraperCollectorManager.SERVICE_ACCOUNT + "/ca.crt",
+                ScraperCollectorManager.SERVICE_ACCOUNT + "/token"), start.copied.keySet());
+        assertEquals("http://10.0.0.2:4566/v1/metrics",
+                metricsEndpoint(start.copied.get(CloudWatchCollector.CONFIG_FILE)));
+        assertEquals("10.0.1.30", start.scraper.getCollectorAddress());
+    }
+
+    @Test
+    void aCloudWatchScraperWithARefusedConfigurationIsRefusedBeforeAnyContainerStarts() {
+        for (String refused : List.of(
+                job("kubernetes_sd_configs: [{role: pod}]\n    bearer_token_file: /etc/passwd\n"),
+                job("static_configs:\n      - targets: ['db.internal:5432']\n"))) {
+            Start start = new Start(refused);
+
+            Optional<String> reason = start.run();
+
+            verify(start.docker, never()).createAndStart(any());
+            verify(start.docker, never()).createAndStart(any(), Mockito.<Consumer<String>>any());
+            Mockito.verifyNoInteractions(start.containers, start.sessions, start.endpoint);
+            assertEquals(refusal(refused), reason);
+            assertTrue(reason.orElseThrow().startsWith("The scrape job j "), reason.toString());
+        }
+    }
+
+    // Catches: a scraper with a managed Kafka exporter started while collectors run on their VPC network alone, where
+    // the exporter, in its collector's network namespace, would reach its broker only over Floci's shared network.
+    @Test
+    void aVpcSourceScraperWithAKafkaExporterIsRefusedBeforeAnythingIsLookedUpMintedOrMade() {
+        for (Start start : List.of(new Start("scrape_configs: []\n").ofAVpcSourceWithAKafkaExporter().toTheWorkspace(),
+                new Start("scrape_configs: []\n").ofAVpcSourceWithAKafkaExporter())) {
+            Optional<String> reason = start.run();
+
+            verify(start.docker, never()).createAndStart(any());
+            verify(start.docker, never()).createAndStart(any(), Mockito.<Consumer<String>>any());
+            Mockito.verifyNoInteractions(start.containers, start.sessions, start.endpoint, start.ec2);
+            assertEquals(Optional.of(ScraperCollectorManager.KAFKA_EXPORTER_REFUSED), reason);
+        }
+    }
+
+    // Catches: a collector started with a writer session no session policy limits, which the keepRunning seams' pins
+    // do not see, as start mints the sessions it starts a collector with itself.
+    @Test
+    void startIssuesTheWriterSessionLimitedToItsDestinationAndTheSourceSessionWithNoPolicy() {
+        Start agent = new Start("scrape_configs: []\n").toTheWorkspace();
+        Start cloudWatch = new Start("scrape_configs: []\n");
+
+        assertEquals(Optional.empty(), agent.run());
+        assertEquals(Optional.empty(), cloudWatch.run());
+
+        for (Start start : List.of(agent, cloudWatch)) {
+            String roleArn = start.scraper.getRoleArn();
+            String policy = start == agent
+                    ? ScraperCollectorManager.remoteWriteOnly(WORKSPACE) : ScraperCollectorManager.putMetricDataOnly();
+            verify(start.sessions).issue(endsWith("#writer#" + roleArn), Mockito.eq(roleArn),
+                    Mockito.eq("000000000000"), Mockito.eq("s-1"), Mockito.eq(policy), Mockito.eq(MINTED));
+            verify(start.sessions).issue(endsWith("#source#" + roleArn), Mockito.eq(roleArn),
+                    Mockito.eq("000000000000"), Mockito.eq("s-1"), Mockito.isNull(), Mockito.eq(MINTED));
+            verify(start.sessions, Mockito.times(2)).issue(anyString(), anyString(), anyString(), anyString(), any(),
+                    any());
+        }
+    }
+
+    // Catches: a CloudWatch collector started without keysHanded, which renew would leave running on keys past their
+    // session's rotation, as it leaves one that reads the container credentials endpoint, until the keys expire.
+    @Test
+    void aCloudWatchCollectorStartedWithKeysRestartsWithTheNextKeysOnceItsSessionRotates() {
+        Start start = new Start("scrape_configs: []\n");
+        assertEquals(Optional.empty(), start.run());
+
+        start.at(MINTED.plusSeconds(60));
+        start.refresh();
+        assertTrue(start.runs(), "the keys it has hold until its session rotates");
+        verify(start.docker, never()).stopAndConfirmRemoved(anyString(), any(), anyInt(), Mockito.anyBoolean());
+
+        start.at(MINTED.plusSeconds(SESSION_SECONDS - 60));
+        start.refresh();
+        assertFalse(start.runs(), "keys carry no expiry its SDK renews on, so it stops for the reconcile");
+        verify(start.docker).stopAndConfirmRemoved("c-1", null, 5, false);
+
+        // The reconcile starts it again, with the next session's keys.
+        start.restubNetworks();
+        assertEquals(Optional.empty(), start.run());
+        verify(start.spec).withEnv("AWS_ACCESS_KEY_ID", "ASIAFIRST");
+        verify(start.spec).withEnv("AWS_ACCESS_KEY_ID", "ASIANEXT");
+        assertTrue(start.runs());
+    }
+
+    // Static targets: an IP in the VPC's range, 10.0.0.0/16 as EC2 holds it, that is neither the VPC network's gateway
+    // (10.0.0.1) nor Floci's own address there (10.0.0.2), for a VPC source and an EKS source alike.
+
+    @Test
+    void aStaticTargetInItsVpcIsTakenAsIsTheApiServerOfAnEksSource() {
+        for (boolean vpcSource : List.of(false, true)) {
+            Start start = targeting(vpcSource, "10.0.1.5:9100");
+
+            assertEquals(Optional.empty(), start.run());
+            assertTrue(start.copied.get(ScraperCollectorManager.CONFIG_FILE).contains("10.0.1.5:9100"));
+        }
+        assertEquals(Optional.empty(), targeting(false, "kubernetes.default.svc:443").run());
+    }
+
+    // Catches: a static target outside the VPC, which the collector reaches through its network's gateway.
+    @Test
+    void aStaticTargetOutsideItsVpcIsRefusedBeforeAnythingIsMintedOrMade() {
+        for (boolean vpcSource : List.of(false, true)) {
+            Start start = targeting(vpcSource, "10.9.0.5:9100");
+
+            Optional<String> reason = start.run();
+
+            assertEquals(Optional.of("The scrape job j targets 10.9.0.5:9100: an AWS managed collector's static targets"
+                    + " are IP addresses " + (vpcSource ? "in the scraper's VPC, the VPC of its subnets"
+                    : "in its own Amazon EKS cluster's VPC") + ", 10.0.0.0/16."), reason);
+            verify(start.docker, never()).createAndStart(any(), Mockito.<Consumer<String>>any());
+            Mockito.verifyNoInteractions(start.sessions, start.containers);
+        }
+        // A VPC source has no API server to name.
+        assertEquals(Optional.of("The scrape job j targets kubernetes.default.svc:443: an AWS managed collector's"
+                + " static targets are IP addresses in the scraper's VPC, the VPC of its subnets."),
+                targeting(true, "kubernetes.default.svc:443").run());
+    }
+
+    // Catches: a static target at the VPC network's gateway, inside the VPC's range but the host Floci runs on.
+    @Test
+    void aStaticTargetAtItsVpcNetworksGatewayIsRefusedBeforeAFileIsCopiedInOrTheCollectorStarts() {
+        for (boolean vpcSource : List.of(false, true)) {
+            Start start = targeting(vpcSource, "10.0.0.1:9100");
+
+            Optional<String> reason = start.run();
+
+            assertEquals(Optional.of("The scrape job j targets 10.0.0.1:9100: the gateway of its VPC's Docker network "
+                    + VPC_NETWORK + ", which leads to the host Floci runs on, is no address in its VPC."), reason);
+            assertTrue(start.copied.isEmpty(), start.copied.keySet().toString());
+            verify(start.docker).stopAndConfirmRemoved("c-1", null, 5, false);
+            assertFalse(start.runs());
+        }
+    }
+
+    // Catches: a static target at Floci's own address on the VPC network, inside the VPC's range.
+    @Test
+    void aStaticTargetAtFlocisOwnAddressOnItsVpcNetworkIsRefusedBeforeAFileIsCopiedInOrTheCollectorStarts() {
+        for (boolean vpcSource : List.of(false, true)) {
+            Start start = targeting(vpcSource, "10.0.0.2:4566");
+
+            Optional<String> reason = start.run();
+
+            assertEquals(Optional.of("The scrape job j targets 10.0.0.2:4566: Floci's own address on its VPC's Docker"
+                    + " network " + VPC_NETWORK + " is no address in its VPC."), reason);
+            assertTrue(start.copied.isEmpty(), start.copied.keySet().toString());
+            assertFalse(start.runs());
+        }
+    }
+
+    // Catches: a host-side target checked on the first start alone, which an UpdateScraper or the reconcile's restart,
+    // both through start, would then carry to the collector.
+    @Test
+    void everyStartChecksItsVpcNetworksOwnAddressesSoAnUpdateToTheGatewayIsRefused() {
+        Start start = targeting(false, "10.0.1.5:9100");
+        assertEquals(Optional.empty(), start.run());
+
+        start.configured(job("static_configs:\n      - targets: ['10.0.0.1:9100']\n"));
+        start.restubNetworks();
+        start.copied.clear();
+        Optional<String> reason = start.run();
+
+        assertTrue(reason.orElseThrow().startsWith("The scrape job j targets 10.0.0.1:9100: the gateway of its VPC's"
+                + " Docker network"), reason.toString());
+        assertTrue(start.copied.isEmpty(), start.copied.keySet().toString());
+        assertFalse(start.runs());
+    }
+
+    // Catches: an IPv6 literal target taken on a VPC network that has no IPv6 range, as Floci's have none.
+    @Test
+    void withoutAnIpv6RangeOnItsVpcNetworkAnIpv6StaticTargetIsRefused() {
+        for (boolean vpcSource : List.of(false, true)) {
+            Start start = targeting(vpcSource, "[fd00::5]:9100");
+
+            Optional<String> reason = start.run();
+
+            assertEquals(Optional.of("The scrape job j targets [fd00::5]:9100: its VPC's Docker network " + VPC_NETWORK
+                    + " has no IPv6 range, so an AWS managed collector's static targets there are IPv4 addresses."),
+                    reason);
+            assertTrue(start.copied.isEmpty(), start.copied.keySet().toString());
+        }
+    }
+
+    @Test
+    void withAnIpv6RangeAnIpv6StaticTargetInItIsTaken() {
+        assertEquals(Optional.empty(), onAnIpv6Network("[fd00:0:0:1::5]:9100", true));
+    }
+
+    @Test
+    void withAnIpv6RangeAnIpv6StaticTargetOutsideItIsRefused() {
+        assertEquals(Optional.of("The scrape job j targets [fd00:0:0:2::5]:9100: an AWS managed collector's static IPv6"
+                + " targets are addresses in its VPC, fd00:0:0:1::/64."),
+                onAnIpv6Network("[fd00:0:0:2::5]:9100", true));
+    }
+
+    @Test
+    void withAnIpv6RangeTheIpv6GatewayIsRefused() {
+        assertTrue(onAnIpv6Network("[fd00:0:0:1::1]:9100", true).orElseThrow()
+                .contains("the gateway of its VPC's Docker network"));
+    }
+
+    @Test
+    void withAnIpv6RangeFlocisOwnIpv6AddressIsRefusedHoweverItIsWritten() {
+        assertTrue(onAnIpv6Network("[fd00:0:0:1:0:0:0:2]:4566", true).orElseThrow()
+                .contains("Floci's own address on its VPC's Docker network"));
+    }
+
+    // Catches: the writer session a keys-handed collector holds left valid until its TTL once the collector stops at
+    // rotation, though no collector holds it any more. EcsTaskRoleCredentials issues, rotates and revokes for real.
+    @Test
+    void aCloudWatchCollectorStoppedAtRotationLeavesNoneOfItsSessionsValid() {
+        Map<String, SessionCredential> registered = new ConcurrentHashMap<>();
+        Start start = new Start("scrape_configs: []\n", recordingIam(registered));
+        assertEquals(Optional.empty(), start.run());
+        String first = handedKeys(start.spec).getLast();
+        assertTrue(registered.containsKey(first), registered.keySet().toString());
+
+        start.at(MINTED.plusSeconds(SESSION_SECONDS - 60));
+        start.refresh();
+
+        assertFalse(start.runs());
+        // The superseded key, and the one it was just rotated to, go with the collector rather than at their TTL.
+        assertFalse(registered.containsKey(first), "the superseded writer key still resolves");
+        assertTrue(registered.isEmpty(), registered.keySet().toString());
+        start.restubNetworks();
+        assertEquals(Optional.empty(), start.run());
+        String next = handedKeys(start.spec).getLast();
+        assertNotEquals(first, next);
+        assertTrue(registered.containsKey(next), registered.keySet().toString());
+        assertFalse(registered.containsKey(first), "the superseded writer key resolves again");
+    }
+
+    // A VPC source's collector scrapes the targets its configuration names: no rule may rewrite where a target is
+    // scraped. An EKS source keeps its relabeling, and every collector refuses a proxy or an oauth2 block.
+
+    @Test
+    void aVpcSourcesReplaceRuleWritingTheAddressIsRefused() {
+        assertEquals(Optional.of("The scrape job j relabels __address__ (action replace): " + VPC_TARGETS + "."),
+                vpcRefusal(relabeled("{source_labels: [__meta_dns_name], target_label: __address__}")));
+    }
+
+    @Test
+    void aVpcSourcesHashmodRuleWritingTheAddressIsRefused() {
+        assertEquals(Optional.of("The scrape job j relabels __address__ (action hashmod): " + VPC_TARGETS + "."),
+                vpcRefusal(relabeled("{action: hashmod, source_labels: [__address__], modulus: 4,"
+                        + " target_label: __address__}")));
+    }
+
+    @Test
+    void aVpcSourcesLowercaseRuleWritingTheAddressIsRefused() {
+        assertEquals(Optional.of("The scrape job j relabels __address__ (action lowercase): " + VPC_TARGETS + "."),
+                vpcRefusal(relabeled("{action: lowercase, source_labels: [__meta_dns_name],"
+                        + " target_label: __address__}")));
+    }
+
+    @Test
+    void aVpcSourcesRuleWritingTheSchemeIsRefused() {
+        assertEquals(Optional.of("The scrape job j relabels __scheme__ (action replace): " + VPC_TARGETS + "."),
+                vpcRefusal(relabeled("{source_labels: [__meta_dns_name], target_label: __scheme__,"
+                        + " replacement: http}")));
+    }
+
+    @Test
+    void aVpcSourcesLabelmapRuleIsRefused() {
+        assertEquals(Optional.of("The scrape job j has a labelmap rule: " + VPC_TARGETS + "."),
+                vpcRefusal(relabeled("{action: labelmap, regex: __meta_(.+)}")));
+    }
+
+    @Test
+    void aVpcSourcesStaticTargetLabelledWithItsAddressIsRefused() {
+        assertEquals(Optional.of("The scrape job j labels a static target __address__: " + VPC_TARGETS + "."),
+                vpcRefusal(job("static_configs:\n      - targets: ['10.0.1.5:9100']\n"
+                        + "        labels: {__address__: '10.0.0.1:9100'}\n")));
+    }
+
+    @Test
+    void aVpcSourceKeepsItsMetricRelabelingItsPathAndItsParameters() {
+        assertEquals(Optional.empty(), vpcRefusal(job("static_configs:\n      - targets: ['10.0.1.5:9100']\n"
+                + "        labels: {team: a}\n"
+                + "    relabel_configs:\n      - {target_label: __metrics_path__, replacement: /probe}\n"
+                + "      - {target_label: __param_target, replacement: x}\n"
+                + "    metric_relabel_configs:\n      - {target_label: __address__, replacement: x}\n"
+                + "      - {action: labelmap, regex: (.+)}\n")));
+    }
+
+    // Catches: an EKS source's in-cluster discovery refused for the relabeling the user guide's own sample uses.
+    @Test
+    void anEksKubernetesNodesJobRelabelingItsAddressToTheApiServerIsTaken() {
+        String nodes = "scrape_configs:\n  - job_name: kubernetes-nodes\n    scheme: https\n"
+                + "    authorization: {credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token}\n"
+                + "    tls_config: {ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt}\n"
+                + "    kubernetes_sd_configs: [{role: node}]\n"
+                + "    relabel_configs:\n"
+                + "      - {target_label: __address__, replacement: 'kubernetes.default.svc:443'}\n"
+                + "      - {source_labels: [__meta_kubernetes_node_name], regex: (.+), target_label: __metrics_path__,"
+                + " replacement: '/api/v1/nodes/$1/proxy/metrics'}\n";
+
+        assertEquals(Optional.empty(), refusal(nodes));
+        assertTrue(vpcRefusal(nodes).orElseThrow().startsWith("The scrape job kubernetes-nodes relabels __address__"));
+    }
+
+    @Test
+    void everyCollectorRefusesAProxySettingAtAnyDepth() {
+        for (String member : List.of("proxy_url: http://10.0.0.9:3128", "proxy_from_environment: true",
+                "proxy_connect_header: {X-Proxy: [a]}", "no_proxy: 10.0.0.0/8")) {
+            String reason = "The scrape job j sets " + member.substring(0, member.indexOf(':')) + ": Floci takes no"
+                    + " proxy or oauth2 setting, so a collector's requests go from its VPC network to their targets"
+                    + " alone.";
+            String atTheJob = job("static_configs:\n      - targets: ['10.0.1.5:9100']\n    " + member + "\n");
+            String inDiscovery = job("kubernetes_sd_configs:\n      - role: pod\n        " + member + "\n");
+
+            assertEquals(Optional.of(reason), refusal(atTheJob), member);
+            assertEquals(Optional.of(reason), vpcRefusal(atTheJob), member);
+            assertEquals(Optional.of(reason), refusal(inDiscovery), member);
+        }
+    }
+
+    @Test
+    void everyCollectorRefusesAnOauth2Block() {
+        String oauth2 = job("static_configs:\n      - targets: ['10.0.1.5:9100']\n"
+                + "    oauth2: {client_id: c, client_secret: s, token_url: 'http://10.0.0.9/token'}\n");
+        String reason = "The scrape job j sets oauth2: Floci takes no proxy or oauth2 setting, so a collector's"
+                + " requests go from its VPC network to their targets alone.";
+
+        assertEquals(Optional.of(reason), refusal(oauth2));
+        assertEquals(Optional.of(reason), vpcRefusal(oauth2));
+    }
+
+    @Test
+    void withAnIpv6RangeAnIpv6StaticTargetIsRefusedWhenFlociCannotTellItsOwnIpv6Address() {
+        assertTrue(onAnIpv6Network("[fd00:0:0:1::5]:9100", false).orElseThrow()
+                .contains("Floci cannot tell its own IPv6 address"));
+    }
+
+    // Catches: a VPC source's collector given the in-cluster API server's name and environment, or a port. Re-pointed
+    // from #11774's aVpcSourcesAgentIsOnFlocisSharedNetworkWithoutTheApiServerAndListensOnItsLoopback: the collector is
+    // on no shared network now, as every collector is; its other assertions are #11774's.
+    @Test
+    void aVpcSourcesAgentIsOnNoSharedNetworkWithoutTheApiServerAndListensOnItsLoopback() {
         EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
         when(config.docker().network()).thenReturn(Optional.of("floci-shared"));
         when(config.services().aps().scraperImage()).thenReturn("prom/prometheus:test");
@@ -200,9 +865,10 @@ class ScraperCollectorManagerTest {
         when(containers.newContainer("prom/prometheus:test")).thenReturn(agent);
         ScraperCollectorManager manager = containerManager(containers, config);
 
-        manager.agentContainer("s-1", "000000000000", "eu-west-1", null, false);
+        manager.agentContainer("s-1", "000000000000", "eu-west-1", null, false, true);
 
-        verify(agent).withDockerNetwork(Optional.of("floci-shared"));
+        verify(agent, never()).withDockerNetwork(any());
+        verify(agent, never()).withNetworkMode(anyString());
         verify(agent, never()).withExtraHost(Mockito.eq(ScraperCollectorManager.API_SERVER_HOST), Mockito.any());
         verify(agent, never()).withEnv(Mockito.eq("KUBERNETES_SERVICE_HOST"), Mockito.any());
         verify(agent).withCmd(List.of("--agent", "--config.file=/" + ScraperCollectorManager.CONFIG_FILE,
@@ -266,6 +932,344 @@ class ScraperCollectorManagerTest {
 
         assertEquals(Optional.of("The scrape configuration is not valid: parsing YAML file: unknown field"),
                 loaded.join());
+    }
+
+    /** The agent's container as {@code agentContainer} builds it, on a builder that records its calls. */
+    private static ContainerBuilder.Builder agentBuilt(boolean flociJoinsNetworks) {
+        return built(false, flociJoinsNetworks);
+    }
+
+    /**
+     * The collector's container as {@code agentContainer} builds it, a {@link CloudWatchCollector}'s
+     * ({@code cloudWatch}) or the agent's, on a builder that records its calls, with a shared network configured.
+     */
+    private static ContainerBuilder.Builder built(boolean cloudWatch, boolean flociJoinsNetworks) {
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.docker().network()).thenReturn(Optional.of("floci-shared"));
+        when(config.services().aps().scraperImage()).thenReturn("prom/prometheus:test");
+        when(config.services().aps().cloudwatchCollectorImage()).thenReturn("adot:test");
+        ContainerBuilder containers = Mockito.mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containers.newContainer(cloudWatch ? "adot:test" : "prom/prometheus:test")).thenReturn(spec);
+        new ScraperCollectorManager(containers, Mockito.mock(ContainerLifecycleManager.class), config, null, null,
+                null, null, null, null, null, Mockito.mock(BackendNetworks.class), null, null, null)
+                .agentContainer("s-1", "000000000000", "eu-west-1", "10.0.1.20", cloudWatch, flociJoinsNetworks);
+        return spec;
+    }
+
+    private static void verifyNoPublish(ContainerBuilder.Builder agent) {
+        verify(agent, never()).withDynamicPort(anyInt());
+        verify(agent, never()).withPortBinding(anyInt(), anyInt());
+        verify(agent, never()).withLoopbackPortBinding(anyInt(), anyInt());
+        verify(agent, never()).withExposedPort(anyInt());
+    }
+
+    /** The agent's credentials are the session file alone: no endpoint hands it any. */
+    private static void verifyOnlyFileCredentials(ContainerBuilder.Builder agent) {
+        assertEquals(Set.of("KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT", "SSL_CERT_DIR", "AWS_CONFIG_FILE"),
+                envNames(agent));
+    }
+
+    /** The names of the variables {@code spec} was given. */
+    private static Set<String> envNames(ContainerBuilder.Builder spec) {
+        ArgumentCaptor<String> names = ArgumentCaptor.forClass(String.class);
+        verify(spec, atLeastOnce()).withEnv(names.capture(), anyString());
+        return Set.copyOf(names.getAllValues());
+    }
+
+    private static ScraperCollectorManager manager(ContainerLifecycleManager docker,
+                                                   ContainerReachableEndpoint floci, BackendNetworks networks) {
+        return new ScraperCollectorManager(null, docker, Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS),
+                null, null, null, null, null, null, floci, networks, null, null, null);
+    }
+
+    /** The URL a {@link CloudWatchCollector}'s configuration exports its metrics to. */
+    @SuppressWarnings("unchecked")
+    private static String metricsEndpoint(String collectorConfiguration) {
+        Map<String, Object> collector = new Yaml().load(collectorConfiguration);
+        Map<String, Object> exporters = (Map<String, Object>) collector.get("exporters");
+        return (String) ((Map<String, Object>) exporters.get("otlp_http")).get("metrics_endpoint");
+    }
+
+    private static Scraper scraperConfigured(String yaml) {
+        Scraper scraper = new Scraper();
+        scraper.setConfigurationBlob(Base64.getEncoder().encodeToString(yaml.getBytes(StandardCharsets.UTF_8)));
+        return scraper;
+    }
+
+    /**
+     * A scraper's {@link ScraperCollectorManager#start} on mocks that answer as Docker and EC2 would, a CloudWatch
+     * scraper of the EKS cluster unless told otherwise: the collector's container is created on Docker's bridge, joins
+     * its VPC's network at 10.0.1.30 from subnet-1, Floci runs in a container and is at 10.0.0.2 on that network, and
+     * the collector logs that it loaded its configuration. The writer's session rotates as
+     * {@link EcsTaskRoleCredentials} rotates it, {@code ASIAFIRST} until its last five minutes and {@code ASIANEXT}
+     * from then on, on a clock the test
+     * moves. The files copied into the container are kept by path.
+     */
+    private static final class Start {
+
+        final ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
+        final ContainerBuilder containers = Mockito.mock(ContainerBuilder.class);
+        final ContainerBuilder.Builder spec = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        final Ec2Service ec2 = Mockito.mock(Ec2Service.class);
+        final EcsTaskRoleCredentials sessions;
+        final ContainerCredentialsEndpoint endpoint = Mockito.mock(ContainerCredentialsEndpoint.class);
+        final Clock clock = Mockito.mock(Clock.class);
+        final Map<String, String> copied = new HashMap<>();
+        final Scraper scraper = scraper("s-1");
+        private final ScraperCollectorManager manager;
+
+        Start(String configuration) {
+            this(configuration, null);
+        }
+
+        /**
+         * {@link #Start(String)}, its sessions issued, rotated and revoked by a real {@link EcsTaskRoleCredentials}
+         * over {@code iam} when it is given, rather than by a mock's script.
+         */
+        Start(String configuration, IamService iam) {
+            EmulatorConfig credentialsConfig = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+            when(credentialsConfig.services().ecs().taskRoleCredentials().ttlSeconds()).thenReturn(SESSION_SECONDS);
+            sessions = iam == null ? Mockito.mock(EcsTaskRoleCredentials.class)
+                    : new EcsTaskRoleCredentials(iam, credentialsConfig);
+            scraper.setRoleArn(SCRAPER_ROLE);
+            scraper.setSource("{\"eksConfiguration\": {\"clusterArn\": \"" + CLUSTER_ARN
+                    + "\", \"subnetIds\": [\"subnet-1\"]}}");
+            scraper.setDestination("{\"cloudWatchConfiguration\": {\"datasetArn\": \"" + DATASET + "\"}}");
+            scraper.setConfigurationBlob(scraperConfigured(configuration).getConfigurationBlob());
+            Cluster cluster = namedCluster();
+            cluster.setNodePrivateIp("10.0.1.20");
+            cluster.setCertificateAuthority(new CertificateAuthority(
+                    Base64.getEncoder().encodeToString("ca".getBytes(StandardCharsets.UTF_8))));
+
+            Subnet subnet = new Subnet();
+            subnet.setSubnetId("subnet-1");
+            subnet.setVpcId("vpc-1");
+            when(ec2.describeSubnets("eu-west-1", List.of("subnet-1"), Map.of())).thenReturn(List.of(subnet));
+            Mockito.doAnswer(call -> {
+                call.<Runnable>getArgument(1).run();
+                return null;
+            }).when(ec2).runWithSubnetReferencesHeld(anyString(), any());
+            when(ec2.allocateVpcPrivateIp("000000000000", "eu-west-1", "subnet-1"))
+                    .thenReturn(Optional.of("10.0.1.30"));
+            when(ec2.attachContainerToVpc("000000000000", "eu-west-1", "vpc-1", "subnet-1", "c-1", "10.0.1.30"))
+                    .thenReturn(Optional.of(VPC_NETWORK));
+            when(ec2.effectiveVpcCidr("000000000000", "eu-west-1", "vpc-1")).thenReturn(Optional.of("10.0.0.0/16"));
+
+            if (iam == null) {
+                when(sessions.issue(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                        .thenReturn(Optional.of("/v2/credentials/1"));
+                Instant rotated = MINTED.plusSeconds(SESSION_SECONDS - 300);
+                when(sessions.resolveByPath(Mockito.eq("/v2/credentials/1"), any())).thenAnswer(call -> Optional.of(
+                        session(call.<Instant>getArgument(1).isBefore(rotated) ? "ASIAFIRST" : "ASIANEXT")));
+            }
+            ApsService aps = Mockito.mock(ApsService.class);
+            when(aps.workspaceExists(WORKSPACE)).thenReturn(true);
+
+            EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+            when(config.docker().network()).thenReturn(Optional.of("floci-shared"));
+            when(config.services().aps().cloudwatchCollectorImage()).thenReturn("adot:test");
+            when(config.services().aps().scraperImage()).thenReturn("prom/prometheus:test");
+            when(containers.newContainer("adot:test")).thenReturn(spec);
+            when(containers.newContainer("prom/prometheus:test")).thenReturn(spec);
+            restubNetworks();
+            when(docker.disconnectFromNetwork("c-1", "bridge")).thenReturn(true);
+            when(docker.stopAndConfirmRemoved(anyString(), any(), anyInt(), Mockito.anyBoolean())).thenReturn(true);
+            when(docker.createAndStart(any(), Mockito.<Consumer<String>>any())).thenAnswer(call -> {
+                call.<Consumer<String>>getArgument(1).accept("c-1");
+                return null;
+            });
+            DockerClient client = Mockito.mock(DockerClient.class);
+            CopyArchiveToContainerCmd copy = Mockito.mock(CopyArchiveToContainerCmd.class, Mockito.RETURNS_SELF);
+            when(docker.getDockerClient()).thenReturn(client);
+            when(client.inspectContainerCmd("c-1")).thenThrow(new NotFoundException("removed"));
+            // The VPC's network, IPv4 alone as Floci makes it: the host at its gateway, Floci at 10.0.0.2.
+            InspectNetworkCmd inspect = Mockito.mock(InspectNetworkCmd.class, Mockito.RETURNS_SELF);
+            when(client.inspectNetworkCmd()).thenReturn(inspect);
+            Network vpcNetwork = vpcNetwork(Map.of("floci", endpointAt("10.0.0.2/16", null)),
+                    new Network.Ipam.Config().withSubnet("10.0.0.0/16").withGateway("10.0.0.1"));
+            when(inspect.exec()).thenReturn(vpcNetwork);
+            when(client.copyArchiveToContainerCmd("c-1")).thenReturn(copy);
+            when(copy.withTarInputStream(any())).thenAnswer(call -> {
+                try (TarArchiveInputStream tar = new TarArchiveInputStream(call.<InputStream>getArgument(0))) {
+                    TarArchiveEntry entry = tar.getNextEntry();
+                    copied.put(entry.getName(), new String(tar.readAllBytes(), StandardCharsets.UTF_8));
+                }
+                return copy;
+            });
+
+            BackendNetworks networks = Mockito.mock(BackendNetworks.class);
+            when(networks.flociJoinsItsNetworks()).thenReturn(true);
+            when(networks.flociAddressOn(VPC_NETWORK)).thenReturn(Optional.of("10.0.0.2"));
+            ContainerReachableEndpoint floci = Mockito.mock(ContainerReachableEndpoint.class);
+            when(floci.port()).thenReturn(4566);
+            ScraperLogShipper logShipper = Mockito.mock(ScraperLogShipper.class);
+            when(logShipper.follow(anyString(), anyString(), anyString(), anyString(), any())).thenAnswer(call -> {
+                // Each collector's line that it loaded its configuration: the agent's, then the CloudWatch one's.
+                Consumer<String> watch = call.getArgument(4);
+                watch.accept("{\"msg\":\"" + ScraperCollectorManager.LOADED + "\"}");
+                watch.accept("{\"msg\":\"" + CloudWatchCollector.READY + "\"}");
+                return null;
+            });
+            at(MINTED);
+            manager = new ScraperCollectorManager(containers, docker, config, null, eksWith(cluster), ec2, aps,
+                    sessions, endpoint, floci, networks, logShipper, Mockito.mock(MskService.class),
+                    Mockito.mock(RedpandaManager.class), clock);
+        }
+
+        /** To the workspace instead, as the Prometheus agent. */
+        Start toTheWorkspace() {
+            scraper.setDestination("{\"ampConfiguration\": {\"workspaceArn\": \"" + WORKSPACE + "\"}}");
+            return this;
+        }
+
+        /** Of a VPC source in subnet-1 instead. */
+        Start ofAVpcSource() {
+            scraper.setSource("{\"vpcConfiguration\": {\"subnetIds\": [\"subnet-1\"]}}");
+            return this;
+        }
+
+        /** With {@code configuration} from here on, as an UpdateScraper gives it. */
+        Start configured(String configuration) {
+            scraper.setConfigurationBlob(scraperConfigured(configuration).getConfigurationBlob());
+            return this;
+        }
+
+        /** Of a VPC source in subnet-1 instead, with a managed Kafka exporter and its job. */
+        Start ofAVpcSourceWithAKafkaExporter() {
+            ofAVpcSource();
+            scraper.setConfigurationBlob(scraperConfigured("scrape_configs:\n  - job_name: " + KafkaExporter.JOB
+                    + "\n").getConfigurationBlob());
+            scraper.setExporters("[{\"kafkaConfiguration\": {\"clusterArn\": \"" + KAFKA_CLUSTER + "\"}}]");
+            return this;
+        }
+
+        /** The clock reads {@code now} from here on. */
+        void at(Instant now) {
+            when(clock.instant()).thenReturn(now);
+        }
+
+        /** For the next start: Docker has the container on its bridge until it joins its VPC's network. */
+        void restubNetworks() {
+            when(docker.networksOf("c-1")).thenReturn(Map.of("bridge", new ContainerNetwork()),
+                    Map.of("bridge", new ContainerNetwork(), VPC_NETWORK, new ContainerNetwork()));
+        }
+
+        Optional<String> run() {
+            return manager.start("000000000000", "eu-west-1", scraper);
+        }
+
+        void refresh() {
+            manager.refresh();
+        }
+
+        boolean runs() {
+            return manager.runs(scraper.getArn());
+        }
+    }
+
+    /** A configuration of one job, {@code j}, scraping a static target with the relabel {@code rule}. */
+    private static String relabeled(String rule) {
+        return job("static_configs:\n      - targets: ['10.0.1.5:9100']\n    relabel_configs:\n      - " + rule + "\n");
+    }
+
+    /** The access keys {@code spec} was handed, in order. */
+    private static List<String> handedKeys(ContainerBuilder.Builder spec) {
+        ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
+        verify(spec, atLeastOnce()).withEnv(Mockito.eq("AWS_ACCESS_KEY_ID"), keys.capture());
+        return keys.getAllValues();
+    }
+
+    /**
+     * An IamService that holds the scraper's service-linked role and records the sessions registered with it, by access
+     * key, until they are unregistered: the keys it would resolve.
+     */
+    private static IamService recordingIam(Map<String, SessionCredential> registered) {
+        IamService iam = Mockito.mock(IamService.class);
+        IamRole role = new IamRole();
+        role.setArn(SCRAPER_ROLE);
+        role.setRoleId("AROASCRAPER");
+        when(iam.findRole("000000000000", "AWSServiceRoleForAmazonPrometheusScraper_s-1"))
+                .thenReturn(Optional.of(role));
+        Mockito.doAnswer(call -> {
+            SessionCredential session = call.getArgument(0);
+            registered.put(session.getAccessKeyId(), session);
+            return null;
+        }).when(iam).registerEcsTaskRoleSession(any());
+        Mockito.doAnswer(call -> {
+            registered.remove(call.<String>getArgument(1));
+            return null;
+        }).when(iam).unregisterSession(anyString(), anyString());
+        return iam;
+    }
+
+    /** A start of an AMP scraper whose one job, {@code j}, scrapes {@code target}: of a VPC source, or the cluster. */
+    private static Start targeting(boolean vpcSource, String target) {
+        Start start = new Start(job("static_configs:\n      - targets: ['" + target + "']\n")).toTheWorkspace();
+        return vpcSource ? start.ofAVpcSource() : start;
+    }
+
+    /** A Docker network as Docker inspects it: its IPAM ranges, and the containers on it by ID. */
+    private static Network vpcNetwork(Map<String, Network.ContainerNetworkConfig> endpoints,
+                                      Network.Ipam.Config... ranges) {
+        Network network = Mockito.mock(Network.class);
+        when(network.getIpam()).thenReturn(new Network.Ipam().withConfig(ranges));
+        when(network.getContainers()).thenReturn(endpoints);
+        return network;
+    }
+
+    /** A container's endpoint on a network, its addresses with their prefix lengths; {@code ipv6} null for none. */
+    private static Network.ContainerNetworkConfig endpointAt(String ipv4, String ipv6) {
+        Network.ContainerNetworkConfig endpoint = Mockito.mock(Network.ContainerNetworkConfig.class);
+        when(endpoint.getIpv4Address()).thenReturn(ipv4);
+        when(endpoint.getIpv6Address()).thenReturn(ipv6);
+        return endpoint;
+    }
+
+    /**
+     * {@link ScraperCollectorManager#staticTargetOnTheHostSide} of a job scraping {@code target}, on a VPC network with
+     * an IPv6 range, fd00:0:0:1::/64, as well as its IPv4 one, and Floci at 10.0.0.2 and fd00:0:0:1::2 unless
+     * {@code flociEndpoint} is false.
+     */
+    private static Optional<String> onAnIpv6Network(String target, boolean flociEndpoint) {
+        ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
+        DockerClient client = Mockito.mock(DockerClient.class);
+        InspectNetworkCmd inspect = Mockito.mock(InspectNetworkCmd.class, Mockito.RETURNS_SELF);
+        when(docker.getDockerClient()).thenReturn(client);
+        when(client.inspectNetworkCmd()).thenReturn(inspect);
+        Network.ContainerNetworkConfig endpoint = flociEndpoint
+                ? endpointAt("10.0.0.2/16", "fd00:0:0:1::2/64") : endpointAt("10.0.1.9/16", "fd00:0:0:1::9/64");
+        Network network = vpcNetwork(Map.of(flociEndpoint ? "floci" : "instance", endpoint),
+                new Network.Ipam.Config().withSubnet("10.0.0.0/16").withGateway("10.0.0.1"),
+                new Network.Ipam.Config().withSubnet("fd00:0:0:1::/64").withGateway("fd00:0:0:1::1"));
+        when(inspect.exec()).thenReturn(network);
+        return manager(docker, Mockito.mock(ContainerReachableEndpoint.class), Mockito.mock(BackendNetworks.class))
+                .staticTargetOnTheHostSide(scraperConfigured(job("static_configs:\n      - targets: ['" + target
+                        + "']\n")), VPC_NETWORK, "10.0.0.2");
+    }
+
+    /** A configuration of one job, {@code job_name: j}, whose other members are {@code body}. */
+    private static String job(String body) {
+        return "scrape_configs:\n  - job_name: j\n    " + body;
+    }
+
+    private static Optional<String> refusal(String yaml) {
+        Scraper scraper = new Scraper();
+        scraper.setConfigurationBlob(Base64.getEncoder().encodeToString(yaml.getBytes(StandardCharsets.UTF_8)));
+        return ScraperCollectorManager.configurationRefusal(scraper);
+    }
+
+    /** {@link #refusal} of a scraper of a VPC source. */
+    private static Optional<String> vpcRefusal(String yaml) {
+        Scraper scraper = scraperConfigured(yaml);
+        scraper.setSource("{\"vpcConfiguration\": {\"subnetIds\": [\"subnet-1\"]}}");
+        return ScraperCollectorManager.configurationRefusal(scraper);
+    }
+
+    private static Optional<String> configuration(String yaml, String flociBaseUrl) {
+        Scraper scraper = new Scraper();
+        scraper.setConfigurationBlob(Base64.getEncoder().encodeToString(yaml.getBytes(StandardCharsets.UTF_8)));
+        return ScraperCollectorManager.configuration(scraper, WORKSPACE, flociBaseUrl, false);
     }
 
     private static Optional<String> configuration(String yaml) {
@@ -621,7 +1625,7 @@ class ScraperCollectorManagerTest {
         when(sessions.resolveByPath(Mockito.eq("/v2/credentials/1"), Mockito.any())).thenAnswer(call ->
                 Optional.of(session(call.<Instant>getArgument(1).isBefore(rotated) ? "ASIAFIRST" : "ASIANEXT")));
         return new ScraperCollectorManager(null, docker, Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS),
-                null, null, null, null, sessions, endpoint, null, null, msk, redpanda, clock);
+                null, null, null, null, sessions, endpoint, null, null, null, msk, redpanda, clock);
     }
 
     private static SessionCredential session(String accessKeyId) {
@@ -638,7 +1642,7 @@ class ScraperCollectorManagerTest {
     /** A manager building its containers through {@code containers}, for the tests of a container's spec. */
     private static ScraperCollectorManager containerManager(ContainerBuilder containers, EmulatorConfig config) {
         return new ScraperCollectorManager(containers, Mockito.mock(ContainerLifecycleManager.class), config, null,
-                null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null);
     }
 
     private static ScraperCollectorManager manager(ContainerLifecycleManager docker) {
@@ -652,7 +1656,7 @@ class ScraperCollectorManagerTest {
     private static ScraperCollectorManager manager(ContainerLifecycleManager docker, EksService eks,
                                                    ContainerCredentialsEndpoint endpoint) {
         return new ScraperCollectorManager(null, docker, Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS),
-                null, eks, null, null, null, endpoint, null, null, null, null);
+                null, eks, null, null, null, endpoint, null, null, null, null, null);
     }
 
     private static EksService eksWith(Cluster cluster) {
