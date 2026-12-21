@@ -88,7 +88,7 @@ class CloudFormationPrefixListEgressPairIntegrationTest {
 
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "000000000000", Region.US_EAST_1)) {
             // The stack's region is the default one; the group is found through its tag-free id below.
-            List<SecurityGroupRule> rules = ec2.describeSecurityGroupRules().securityGroupRules().stream()
+            List<SecurityGroupRule> rules = ec2.describeSecurityGroupRules(r -> { }).securityGroupRules().stream()
                     .filter(rule -> rule.description() != null
                             && (rule.description().equals("to S3") || rule.description().equals("to DynamoDB")))
                     .toList();
