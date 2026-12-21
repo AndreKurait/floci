@@ -43,6 +43,15 @@ public final class ParallelLocks {
      */
     public static final String REDSHIFT_COPY_LIMITS = "floci-redshift-copy-limits";
 
+    /**
+     * Static fields of {@code Ec2ContainerManager} and {@code UserDataPipeline} that plain tests change
+     * for a while: the bridge IP poll ({@code containerBridgeIpAttempts}, {@code containerBridgeIpPollMillis})
+     * and {@code userDataDecompressionTestHook}. A test sets them for its own run and its class resets them
+     * afterwards, so a class running beside it can reset them partway through: a launch expected to fail
+     * after two 1 ms polls then polls 30 times at 500 ms, and decompressions run the other test's hook.
+     */
+    public static final String EC2_CONTAINER_MANAGER_STATICS = "floci-ec2-container-manager-statics";
+
     private ParallelLocks() {
     }
 }

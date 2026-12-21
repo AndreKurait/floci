@@ -5,8 +5,6 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageSettings;
-import io.floci.core.storage.WalDialect;
-import io.floci.core.storage.WalStorage;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -23,15 +21,16 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 /**
- * The storage factory AWS services use. Each store comes from floci-core's
- * {@link io.floci.core.storage.StorageFactory}, which owns the files, the storage mode, the data directory and the
- * lifecycle, and whose {@code create} scoping wraps every store in an {@link AccountAwareStorageBackend}, so its keys
+ * The storage factory AWS services use. Floci-core's
+ * {@link io.floci.core.storage.StorageFactory} owns the file registry, storage mode, data directory and lifecycle.
+ * Every store is wrapped in an {@link AccountAwareStorageBackend}, so its keys
  * are namespaced by the account ID of the calling credential ({@code <account>/<key>}), with unprefixed keys from
  * before multi-account support migrated on read.
  *
- * <p>What only AWS has stays here, as backends this factory builds and brings under core's lifecycle with
- * {@link io.floci.core.storage.StorageFactory#register}: {@link WriteProfile#APPEND_HEAVY} stores journaled under
- * {@code persistent} mode, and {@link #createPartitioned partitioned} stores.
+ * <p>Disk backends retain AWS conditional persistence, durable batches and legacy journal formats and are brought
+ * under core's lifecycle with {@link io.floci.core.storage.StorageFactory#register}. This includes
+ * {@link WriteProfile#APPEND_HEAVY} stores journaled under {@code persistent} mode and
+ * {@link #createPartitioned partitioned} stores.
  *
  * <p>A file path names one store, and every caller of that path shares one account view of it.
  */
@@ -97,25 +96,32 @@ public class StorageFactory {
                                                                  TypeReference<Map<String, V>> typeReference,
                                                                  WriteProfile profile) {
         io.floci.core.storage.StorageFactory factory = base();
-        if (profile != WriteProfile.APPEND_HEAVY || !StorageSettings.PERSISTENT.equals(factory.mode(serviceName))) {
+        String mode = factory.mode(serviceName);
+        if (StorageSettings.MEMORY.equals(mode)) {
             // The create scoping makes every store an account store.
             return (AccountAwareStorageBackend<V>) factory.create(serviceName, fileName, typeReference);
         }
-        // The store file doubles as the WAL snapshot: a file written by the plain persistent backend is the
-        // first snapshot, and after a clean shutdown the file is current again. Only the .wal file next to it
-        // is new.
         Path filePath = factory.file(fileName);
-        Path walFilePath = factory.walFile(fileName);
-        WalStorage<String, V> wal = factory.register(filePath, () -> {
-            WalStorage<String, V> created = new WalStorage<>(filePath, walFilePath, typeReference,
-                    config.storage().wal().compactionIntervalMs(), WalDialect.AWS_CBOR);
-            LOG.infov("Journaling {0} for service {1} to {2}; the store file is rewritten on the WAL compaction interval",
-                    filePath, serviceName, walFilePath);
-            return created;
-        }, ignored -> {
-            // The core factory stops a WAL itself.
+        StorageBackend<String, V> store = factory.register(filePath, () -> {
+            if (StorageSettings.PERSISTENT.equals(mode) && profile == WriteProfile.APPEND_HEAVY) {
+                // The persistent file remains the snapshot when its write profile becomes journaled.
+                return new WalStorage<>(filePath, factory.walFile(fileName), typeReference,
+                        config.storage().wal().compactionIntervalMs());
+            }
+            return switch (mode) {
+                case StorageSettings.PERSISTENT -> new PersistentStorage<>(filePath, typeReference);
+                case StorageSettings.HYBRID -> new HybridStorage<>(filePath, typeReference,
+                        factory.flushIntervalMs(serviceName));
+                case StorageSettings.WAL -> new WalStorage<>(factory.snapshotFile(fileName),
+                        factory.walFile(fileName), typeReference, config.storage().wal().compactionIntervalMs());
+                default -> throw new IllegalArgumentException("Unknown storage mode: " + mode);
+            };
+        }, backend -> {
+            if (backend instanceof StorageWorkerLifecycle lifecycle) {
+                lifecycle.shutdown();
+            }
         });
-        return accountView(wal);
+        return accountView(store);
     }
 
     /**
@@ -190,7 +196,7 @@ public class StorageFactory {
 
             @Override
             public Map<String, Map<String, E>> read() {
-                return WalStorage.readContents(snapshot, log, typeReference, WalDialect.AWS_CBOR);
+                return WalStorage.readContents(snapshot, log, typeReference);
             }
         };
         return new PartitionedFileStorage.LegacyStore<>() {
@@ -259,8 +265,7 @@ public class StorageFactory {
     }
 
     /**
-     * Release the data directory without flushing or stopping any store, as a process that is killed leaves it; see
-     * the core factory.
+     * Stop storage workers and release the data directory without flushing, as a process that exits leaves it.
      */
     public void releaseDataDirectory() {
         io.floci.core.storage.StorageFactory factory = baseIfBuilt();

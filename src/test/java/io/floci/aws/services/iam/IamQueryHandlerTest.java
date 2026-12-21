@@ -8,6 +8,7 @@ import io.floci.aws.services.ssoadmin.SsoAdminService;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -17,11 +18,15 @@ import org.w3c.dom.NodeList;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** Direct Query handler tests with a mocked service, without a Quarkus application or HTTP server. */
@@ -107,6 +112,48 @@ class IamQueryHandlerTest {
                 assertXmlMember(response, "CreateDate", expected);
             }
         }
+    }
+
+    /**
+     * The credentials a delegation issued cannot replace or remove the boundary that delegation put on a role, and any
+     * other caller's can.
+     */
+    @Test
+    void aDelegatedSessionCannotLiftTheBoundaryItsDelegationRegistered() throws Exception {
+        String boundary = "arn:aws:iam::partner:policy/permission_boundary/example.com/ReadOnlyAccess_20261101";
+        String other = "arn:aws:iam::000000000000:policy/other";
+        IamRole role = new IamRole();
+        role.setRoleName(ROLE_NAME);
+        role.setPermissionsBoundaryArn(boundary);
+        IamService service = mock(IamService.class);
+        when(service.getValidatedRole(ROLE_NAME)).thenReturn(role);
+        when(service.delegatedRoleBoundaryArn("ASIADELEGATED")).thenReturn(Optional.of(boundary));
+        when(service.delegatedRoleBoundaryArn("AKIAOWNER")).thenReturn(Optional.empty());
+        RequestContext context = new RequestContext();
+        IamQueryHandler handler = new IamQueryHandler(service, null, null, null, null, null, null, null, null,
+                context, null, mock(IamCloudTrailEvents.class), mock(SsoAdminService.class));
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("RoleName", ROLE_NAME);
+        params.putSingle("PermissionsBoundary", other);
+
+        context.setAccessKeyId("ASIADELEGATED");
+        for (String action : List.of("PutRolePermissionsBoundary", "DeleteRolePermissionsBoundary")) {
+            try (Response refused = handler.handle(action, params, null)) {
+                assertEquals(403, refused.getStatus(), action);
+                Document error = XmlParser.parseDocument((String) refused.getEntity());
+                NodeList codes = error.getElementsByTagNameNS("*", "Code");
+                assertEquals(1, codes.getLength(), action);
+                assertEquals("AccessDenied", codes.item(0).getTextContent(), action);
+            }
+        }
+        verify(service, never()).putRolePermissionsBoundary(any(), any());
+        verify(service, never()).deleteRolePermissionsBoundary(any());
+
+        context.setAccessKeyId("AKIAOWNER");
+        try (Response allowed = handler.handle("PutRolePermissionsBoundary", params, null)) {
+            assertEquals(200, allowed.getStatus());
+        }
+        verify(service).putRolePermissionsBoundary(ROLE_NAME, other);
     }
 
     private static void assertXmlMember(Response response, String member, String expected) throws Exception {
