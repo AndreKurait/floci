@@ -3,6 +3,7 @@ package io.floci.aws.services.codeartifact;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
@@ -47,7 +48,7 @@ class KellnrSidecarManagerTest {
     private final EmulatorConfig config = mock(EmulatorConfig.class);
 
     @Test
-    void implementsContainerTeardownSoStateResetCanFindIt() {
+    void implementsContainerTeardownSoStateResetAndNukeCanFindIt() {
         assertInstanceOf(ContainerTeardown.class, manager());
     }
 
@@ -81,7 +82,7 @@ class KellnrSidecarManagerTest {
                 deepConfig, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class));
         when(lifecycleManager.startCreated(any(), any())).thenThrow(new IllegalStateException("no Docker here"));
         KellnrSidecarManager manager = new KellnrSidecarManager(realBuilder, lifecycleManager, deepConfig,
-                new CodeArtifactContainerRuns(lifecycleManager, deepConfig).containers());
+                new CodeArtifactContainerRuns(lifecycleManager, deepConfig).containers(), mock(BackendNetworks.class));
 
         assertThrows(IllegalStateException.class, () -> manager.ensureReady("cargo-repo-1", "http://localhost:4566"));
 
@@ -153,7 +154,7 @@ class KellnrSidecarManagerTest {
 
     private KellnrSidecarManager manager() {
         return new KellnrSidecarManager(containerBuilder, lifecycleManager, config,
-                new CodeArtifactContainerRuns(lifecycleManager, config).containers());
+                new CodeArtifactContainerRuns(lifecycleManager, config).containers(), mock(BackendNetworks.class));
     }
 
     @SuppressWarnings("unchecked")
