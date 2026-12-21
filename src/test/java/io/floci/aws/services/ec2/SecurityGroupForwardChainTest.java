@@ -6,6 +6,7 @@ import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -53,8 +54,10 @@ class SecurityGroupForwardChainTest {
                 < nft.indexOf("add rule inet floci_sg forward_in ct state established,related accept"));
         assertTrue(nft.indexOf("flush chain inet floci_sg fwd_ingress")
                 < nft.indexOf("add rule inet floci_sg fwd_ingress ip saddr 172.17.0.3 tcp dport 80 accept"));
-        assertEquals(List.of("ct state established,related accept", "jump fwd_ingress"), rules(nft, "forward_in"));
-        assertEquals(List.of("ct state established,related accept", "jump fwd_egress"), rules(nft, "forward_out"));
+        assertEquals(dispatch("iifname", "fwd_ingress", "ct state established,related accept"),
+                rules(nft, "forward_in"));
+        assertEquals(dispatch("oifname", "fwd_egress", "ct state established,related accept"),
+                rules(nft, "forward_out"));
         // The groups' rules alone, as the namespace's own chains end with them: none of its admissions, no loopback,
         // DHCP, neighbor discovery, resolver, metadata, Pod Identity, control connection or translated public API.
         assertEquals(List.of(
@@ -92,12 +95,12 @@ class SecurityGroupForwardChainTest {
         List<String> own = SecurityGroupNftCompiler.compileAttached(attached, device, List.of(primary), Map.of(),
                 peer -> true).lines().toList();
 
-        assertEquals(List.of("ct state established,related accept",
-                "iifname \"eth2\" jump attached_eni_0attached_fwd_ingress", "iifname \"eth2\" drop",
-                "jump fwd_ingress"), rules(nft, "forward_in"));
-        assertEquals(List.of("ct state established,related accept",
-                "oifname \"eth2\" jump attached_eni_0attached_fwd_egress", "oifname \"eth2\" drop",
-                "jump fwd_egress"), rules(nft, "forward_out"));
+        assertEquals(dispatch("iifname", "fwd_ingress", "ct state established,related accept",
+                "iifname \"eth2\" jump attached_eni_0attached_fwd_ingress", "iifname \"eth2\" drop"),
+                rules(nft, "forward_in"));
+        assertEquals(dispatch("oifname", "fwd_egress", "ct state established,related accept",
+                "oifname \"eth2\" jump attached_eni_0attached_fwd_egress", "oifname \"eth2\" drop"),
+                rules(nft, "forward_out"));
         assertTrue(nft.contains("add chain inet floci_sg attached_eni_0attached_fwd_ingress"), String.join("\n", nft));
         // Its own groups, toward its own VPC: the customer range, never the primary interface's.
         assertTrue(rules(own, "attached_eni_0attached_fwd_ingress")
@@ -120,6 +123,43 @@ class SecurityGroupForwardChainTest {
         assertTrue(quarantine.containsAll(List.of("flush chain inet floci_sg ingress",
                 "flush chain inet floci_sg egress")));
         assertTrue(quarantine.stream().noneMatch(line -> line.startsWith("add rule")), String.join("\n", quarantine));
+    }
+
+    /**
+     * Only an interface's device meets its groups' rules: one of the workload's own, as a node's pod bridge, is not an
+     * interface, so a connection from it meets only the outbound rules of the interface it leaves by, and one to it
+     * only the inbound rules of the interface it arrives on, as on AWS. Each interface's device drops what its rules
+     * do not accept.
+     */
+    @Test
+    void aConnectionFromOrToAWorkloadsOwnDeviceMeetsOnlyTheInterfaceAtItsOtherEnd() {
+        List<String> nft = policy().lines().toList();
+
+        for (String chain : List.of("forward_in", "forward_out")) {
+            List<String> rules = rules(nft, chain);
+            assertEquals("accept", rules.getLast(), String.join("\n", rules));
+            String field = chain.equals("forward_in") ? "iifname" : "oifname";
+            for (String device : List.of("eth*", "flp*", "tunl0")) {
+                int jump = rules.indexOf(field + " \"" + device + "\" jump "
+                        + (chain.equals("forward_in") ? "fwd_ingress" : "fwd_egress"));
+                assertTrue(jump > 0, chain + " sends " + device + " to its groups' rules");
+                assertEquals(field + " \"" + device + "\" drop", rules.get(jump + 1), chain + " " + device);
+            }
+        }
+    }
+
+    /**
+     * A forward chain's rules: {@code first}, then each interface device to {@code groups} and dropped if they
+     * return, then an accept for any other device.
+     */
+    private static List<String> dispatch(String field, String groups, String... first) {
+        List<String> rules = new ArrayList<>(List.of(first));
+        for (String device : List.of("eth*", "flp*", "tunl0")) {
+            rules.add(field + " \"" + device + "\" jump " + groups);
+            rules.add(field + " \"" + device + "\" drop");
+        }
+        rules.add("accept");
+        return rules;
     }
 
     /** The rules of {@code chain}, without their prefix. */

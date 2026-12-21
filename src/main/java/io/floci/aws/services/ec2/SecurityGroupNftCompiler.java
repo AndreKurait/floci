@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.net.VpcRoutes;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -550,11 +551,21 @@ public final class SecurityGroupNftCompiler {
     }
 
     /**
+     * The devices Floci gives a security-group namespace that a forwarded connection can cross, each an interface
+     * whose security groups apply to what crosses it: Docker's network attachments ({@code ethN}, a hot-attached
+     * interface's among them) and the IP-in-IP tunnels of its VPC routes ({@code flpN}, with the kernel's fallback
+     * {@code tunl0}). Any other device is the workload's own, such as the pod bridge of a node that runs its pods in
+     * the namespace, which no security group filters on AWS either.
+     */
+    static final List<String> INTERFACE_DEVICES = List.of("eth*", VpcRoutes.TUNNEL_PREFIX + "*", "tunl0");
+
+    /**
      * The policy for connections routed through the namespace ({@link #FORWARD_CHAINS}): established and related
      * traffic, then each attached interface's own chains for what arrives on or leaves by its device, and the primary
-     * interface's for every other device. Those hold the security groups' rules alone: the namespace's own
-     * admissions, loopback, DHCP, the resolver, metadata and control connections among them, are for its own
-     * traffic, never for a connection another machine routes through it.
+     * interface's for every other device of {@link #INTERFACE_DEVICES}. A connection from or to any other device
+     * meets only the rules of the interface at its other end. Those hold the security groups' rules alone: the
+     * namespace's own admissions, loopback, DHCP, the resolver, metadata and control connections among them, are for
+     * its own traffic, never for a connection another machine routes through it.
      */
     private static void appendForwardPolicy(StringBuilder rules, Endpoint target, List<Endpoint> managed,
                                             Map<String, List<String>> prefixLists, boolean isolatedAddressSpaces,
@@ -579,8 +590,17 @@ public final class SecurityGroupNftCompiler {
                     .append("add rule inet floci_sg forward_out oifname \"").append(device.device())
                     .append("\" drop\n");
         }
-        rules.append("add rule inet floci_sg forward_in jump fwd_ingress\n")
-                .append("add rule inet floci_sg forward_out jump fwd_egress\n");
+        for (String pattern : INTERFACE_DEVICES) {
+            rules.append("add rule inet floci_sg forward_in iifname \"").append(pattern).append("\" jump fwd_ingress\n")
+                    .append("add rule inet floci_sg forward_in iifname \"").append(pattern).append("\" drop\n")
+                    .append("add rule inet floci_sg forward_out oifname \"").append(pattern)
+                    .append("\" jump fwd_egress\n")
+                    .append("add rule inet floci_sg forward_out oifname \"").append(pattern).append("\" drop\n");
+        }
+        // A device of the workload's own, as a pod bridge of a node that runs its pods here: what crosses it meets only
+        // the interface at the other end.
+        rules.append("add rule inet floci_sg forward_in accept\n")
+                .append("add rule inet floci_sg forward_out accept\n");
         appendGroupRules(rules, "fwd_ingress", "fwd_egress", target, managed, prefixLists, isolatedAddressSpaces,
                 admitted, emulatorOrigins, emulatorAddresses, routedPublicAddresses);
     }
