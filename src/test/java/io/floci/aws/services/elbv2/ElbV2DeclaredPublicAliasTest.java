@@ -68,6 +68,26 @@ class ElbV2DeclaredPublicAliasTest {
         assertTrue(fixture.source.resolveDeclaredPublicAliasTarget(NAME, "ZOWNED", 1, CALLER).isEmpty());
     }
 
+    @Test
+    void publicNetworkAliasAnswersOnlyWithItsOwnReadyProtectedAddresses() {
+        Fixture f = new Fixture();
+        f.balancer.setType("network");
+        f.balancer.setScheme("internet-facing");
+        f.balancer.setSecurityGroups(List.of("sg-protected"));
+        when(f.networks.frontendAddresses(f.balancer, CALLER)).thenReturn(List.of());
+        assertEquals(DnsAnswer.noData(), f.source.resolveDeclaredPublicAliasTarget(NAME, "ZOWNED", 1, CALLER).orElseThrow());
+        when(f.networks.frontendAddresses(f.balancer, CALLER)).thenReturn(FRONTENDS);
+        assertEquals(FRONTENDS, f.source.resolveDeclaredPublicAliasTarget(NAME, "ZOWNED", 1, CALLER).orElseThrow().addresses());
+        when(f.networks.usesSharedFrontend(f.balancer.getLoadBalancerArn())).thenReturn(true);
+        assertEquals(DnsAnswer.noData(), f.source.resolveDeclaredPublicAliasTarget(NAME, "ZOWNED", 1, CALLER).orElseThrow());
+        // A concurrent listener withdrawal can retire the native addresses during DNS resolution.
+        when(f.networks.usesSharedFrontend(f.balancer.getLoadBalancerArn())).thenReturn(false, true);
+        when(f.networks.frontendAddresses(f.balancer, CALLER)).thenReturn(List.of());
+        assertEquals(DnsAnswer.noData(), f.source.resolveDeclaredPublicAliasTarget(NAME, "ZOWNED", 1, CALLER).orElseThrow());
+        when(f.networks.frontendsEnabled()).thenReturn(false);
+        assertEquals(DnsAnswer.refused(), f.source.resolveDeclaredPublicAliasTarget(NAME, "ZOWNED", 1, CALLER).orElseThrow());
+    }
+
     private static final class Fixture {
         private final ElbV2Service service = mock(ElbV2Service.class);
         private final EmbeddedDnsServer dns = mock(EmbeddedDnsServer.class);

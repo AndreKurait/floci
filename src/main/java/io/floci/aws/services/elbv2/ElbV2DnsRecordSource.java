@@ -139,13 +139,17 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
 
     private DnsAnswer frontendAnswer(LoadBalancer target, int type, ClientVpc origin,
                                      Supplier<Optional<String>> listenerAddress) {
+        if (type == 1 && networks.usesSharedFrontend(target.getLoadBalancerArn())) {
+            return sharedAnswer(target, origin, listenerAddress);
+        }
+        return ownedFrontendAnswer(target, type, origin);
+    }
+
+    private DnsAnswer ownedFrontendAnswer(LoadBalancer target, int type, ClientVpc origin) {
         if (type == 28 && "dualstack".equals(target.getIpAddressType())) {
             List<DnsRecord> addresses = networks.externalIpv6Addresses(target, origin).stream()
                     .<DnsRecord>map(address -> new DnsRecord.Address(28, address)).toList();
             return addresses.isEmpty() ? DnsAnswer.noData() : DnsAnswer.typedRecords(addresses, 60);
-        }
-        if (networks.usesSharedFrontend(target.getLoadBalancerArn())) {
-            return type == 1 ? sharedAnswer(target, origin, listenerAddress) : DnsAnswer.noData();
         }
         List<String> addresses = type == 1 ? networks.frontendAddresses(target, origin) : List.of();
         return addresses.isEmpty() ? DnsAnswer.noData() : DnsAnswer.records(addresses, 60);
@@ -239,9 +243,17 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
         }
         LoadBalancer target = matches.getFirst();
         boolean inVpc = addresses != null && addresses.inVpc(target);
-        if ((!inVpc && !"application".equals(target.getType())) || hostedZoneId == null
+        boolean guardedNetwork = !inVpc && networks != null && networks.frontendsEnabled()
+                && ElbV2VpcNetworkManager.publicNetworkFrontend(target);
+        if ((!inVpc && !guardedNetwork && !"application".equals(target.getType())) || hostedZoneId == null
                 || !hostedZoneId.equals(target.getCanonicalHostedZoneId()) || (type != 1 && type != 28)) {
             return Optional.of(DnsAnswer.refused());
+        }
+        if (guardedNetwork) {
+            if (networks.usesSharedFrontend(target.getLoadBalancerArn())) {
+                return Optional.of(DnsAnswer.noData());
+            }
+            return Optional.of(ownedFrontendAnswer(target, type, origin));
         }
         if (type == 28) {
             return Optional.of(networks != null && networks.frontendsEnabled()

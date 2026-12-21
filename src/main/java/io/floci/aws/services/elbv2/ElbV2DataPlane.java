@@ -499,12 +499,18 @@ public class ElbV2DataPlane implements Resettable {
         List.copyOf(dedicatedSockets.keySet()).forEach(this::closeDedicatedSocket);
     }
 
+    private boolean guardedNetworkFrontend(Listener listener, String region) {
+        return vpcNetworks != null && vpcNetworks.frontendsEnabled() && ElbV2VpcNetworkManager.publicNetworkFrontend(
+                elbV2Service.getLoadBalancer(region, listener.getLoadBalancerArn()));
+    }
+
     boolean publishListener(Listener listener, String region, Integer previousPort,
                             BooleanSupplier publication, Supplier<List<Rule>> rules,
                             Function<Supplier<Boolean>, Boolean> admission) {
         boolean live = !config.services().elbv2().mock() && !stopping && listener.getPort() != null
                 && (servesOnFlociAddress(listener.getProtocol())
-                    || config.services().elbv2().addressesInVpc() && "TLS".equalsIgnoreCase(listener.getProtocol()));
+                    || "TLS".equalsIgnoreCase(listener.getProtocol()) && (config.services().elbv2().addressesInVpc()
+                        || guardedNetworkFrontend(listener, region)));
         // Certificate ownership and material resolution must precede every port gate.
         ListenerBinding prepared = live ? binding(listener, region) : null;
         String arn = listener.getListenerArn();
@@ -630,8 +636,14 @@ public class ElbV2DataPlane implements Resettable {
         }
         listenerRegions.put(arn, region);
         if (prepared.nodeTls()) {
-            forgetFrontendSelection(arn);
-            closeOwnedListener(arn);
+            if (vpcNetworks != null && vpcNetworks.frontendsEnabled()
+                    && ElbV2VpcNetworkManager.publicNetworkFrontend(elbV2Service.getLoadBalancer(region, prepared.loadBalancerArn()))) {
+                selectFrontend(arn, prepared);
+                ensureOwnedListener(arn, prepared);
+            } else {
+                forgetFrontendSelection(arn);
+                closeOwnedListener(arn);
+            }
             if (expected != null && !expected.nodeTls()) {
                 removePortBinding(arn, expected);
             }
@@ -1209,16 +1221,21 @@ public class ElbV2DataPlane implements Resettable {
     private void startOwnedNetworkStream(String arn, ListenerBinding binding) {
         NetServerOptions options = new NetServerOptions().setHost("127.0.0.1").setPort(0)
                 .setUseProxyProtocol(true).setTcpKeepAlive(true);
+        ReloadingKeyManager keyManager = null;
         if (binding.secure()) {
-            options.setSsl(true).setKeyCertOptions(tlsKeyCertOptions(binding.port(), List.of(binding)));
+            keyManager = new ReloadingKeyManager(new ElbV2TlsKeyManager(vertx,
+                    tlsKeyCertOptions(binding.port(), List.of(binding))));
+            options.setSsl(true).setSslEngineOptions(new JdkSSLEngineOptions())
+                    .setKeyCertOptions(KeyCertOptions.wrap(keyManager));
         }
         NetServer server = vertx.createNetServer(options);
-        OwnedListener selected = new OwnedListener(binding.port(), binding.secure(), server::close, null);
+        OwnedListener selected = new OwnedListener(binding.port(), binding.secure(), server::close, keyManager);
         ownedListeners.put(arn, selected);
         server.connectHandler(socket -> {
             socket.pause();
             PortState state = portStates.get(binding.port());
-            RoutedListener listener = state == null ? null : state.routing.listeners().get(arn);
+            RoutedListener listener = binding.nodeTls() ? routedListener(arn)
+                    : state == null ? null : state.routing.listeners().get(arn);
             if (listener == null || ownedListeners.get(arn) != selected) {
                 socket.close();
                 return;

@@ -91,6 +91,12 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         return "application".equals(type) || ("network".equals(type) && groups != null && !groups.isEmpty());
     }
 
+    static boolean publicNetworkFrontend(LoadBalancer balancer) {
+        return balancer != null && "network".equals(balancer.getType())
+                && "internet-facing".equals(balancer.getScheme())
+                && balancer.getSecurityGroups() != null && !balancer.getSecurityGroups().isEmpty();
+    }
+
     boolean frontendsEnabled() {
         return enabled() && frontends != null && frontends.enabled();
     }
@@ -220,7 +226,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                     attachment = prepare(balancer, account, region, arn, eni, groups);
                 } else {
                     register(account, region, eni, groups, attachment);
-                    if ("application".equals(balancer.getType()) && frontendsEnabled()) {
+                    if (frontendsEnabled() && ("application".equals(balancer.getType()) || publicNetworkFrontend(balancer))) {
                         frontends.reconcile(eni.getNetworkInterfaceId(), balancer);
                     }
                 }
@@ -252,7 +258,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
             String controller = controllerAddress(namespace.transportAddress());
             Attachment attachment = new Attachment(eni.getNetworkInterfaceId(), namespace.helperId(),
                     namespace.transportAddress(), controller, namespace.transportIpv6Address());
-            if ("application".equals(balancer.getType()) && frontendsEnabled()) {
+            if (frontendsEnabled() && ("application".equals(balancer.getType()) || publicNetworkFrontend(balancer))) {
                 frontends.prepare(balancer, eni, attachment);
             }
             register(account, region, eni, groups, attachment);
@@ -269,7 +275,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                             "for i in $(seq 1 50); do ss -ltnH 'sport = :1080' | grep -q . && exit 0;"
                                     + " sleep 0.1; done; exit 1"}, 6)
                     .throwIfTimedOut(namespace.helperId()), "wait for ALB backend proxy");
-            if ("application".equals(balancer.getType()) && frontendsEnabled()) {
+            if (frontendsEnabled() && ("application".equals(balancer.getType()) || publicNetworkFrontend(balancer))) {
                 frontends.reconcile(eni.getNetworkInterfaceId());
             }
             return attachment;
