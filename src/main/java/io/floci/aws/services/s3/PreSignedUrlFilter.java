@@ -410,7 +410,8 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
             return LEGACY_SECRET_KEY;
         }
         if (iamService != null) {
-            Optional<String> registered = iamService.findSecretKey(accessKeyId, sessionToken);
+            // S3's own signature check: a session minted for a backend's S3 calls verifies here, and nowhere else.
+            Optional<String> registered = iamService.findSecretKeyForS3Verification(accessKeyId, sessionToken);
             if (registered.isPresent()) {
                 return registered.get();
             }

@@ -79,6 +79,11 @@ public class SessionCredential implements VerifiedRequestCredential {
     /** Exact object ARN or UUID-scoped prefix permitted for an internal S3 transfer. */
     private String scratchResourceArn;
     /**
+     * Whether only S3's own signature checks may verify the session: Floci minted it for one of its backends' S3 calls,
+     * so no other service takes it for its holder's identity.
+     */
+    private boolean s3VerificationOnly;
+    /**
      * The long-term identity whose key minted this session through GetSessionToken or
      * GetFederationToken: an IAM user's ARN, or the account root's. Null for every other session.
      */
@@ -304,6 +309,9 @@ public class SessionCredential implements VerifiedRequestCredential {
 
     public String getPresignedResourceArn() { return presignedResourceArn; }
     public void setPresignedResourceArn(String presignedResourceArn) { this.presignedResourceArn = presignedResourceArn; }
+
+    public boolean isS3VerificationOnly() { return s3VerificationOnly; }
+    public void setS3VerificationOnly(boolean s3VerificationOnly) { this.s3VerificationOnly = s3VerificationOnly; }
 
     public String getScratchResourceArn() { return scratchResourceArn; }
     public void setScratchResourceArn(String scratchResourceArn) {

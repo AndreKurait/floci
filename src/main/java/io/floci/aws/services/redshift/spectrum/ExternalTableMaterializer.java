@@ -673,7 +673,7 @@ public class ExternalTableMaterializer {
 
     private RedshiftRoleAccess.RoleSession openRoleSession(ExternalSchemaBinding binding, SpectrumSession session) {
         try {
-            return RedshiftRoleAccess.resolveRoleSession(binding.iamRoleArn(), iamService, session.accountId(),
+            return RedshiftRoleAccess.resolveBackendRoleSession(binding.iamRoleArn(), iamService, session.accountId(),
                     session.iamRoleArns(), RedshiftRoleAccess.STREAMING_ROLE_SESSION_TTL);
         } catch (S3CopySimulator.S3TransferException exception) {
             throw new SpectrumSqlException(exception.sqlState(), exception.getMessage());

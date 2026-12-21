@@ -338,7 +338,7 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
         // The seeded deployer's secret is published in the documentation, so it proves nothing about who holds it.
         Optional<String> secretKey = localLookup ? iamService.findSecretKey(scope.accessKeyId(), token)
                 .filter(secret -> !iamService.isSeededDeployerSecret(secret))
-                : resolveSecretKey(scope.accessKeyId(), token);
+                : resolveSecretKey(scope.accessKeyId(), token, scope.service());
         if (secretKey.isEmpty()) {
             LOG.debugv("Refusing {0} request signed with unknown access key {1}",
                     scope.service(), SigV4RequestValidator.sanitizeForLog(scope.accessKeyId()));
@@ -558,11 +558,16 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
         return body;
     }
 
-    private Optional<String> resolveSecretKey(String accessKeyId, String sessionToken) {
+    /**
+     * The secret {@code accessKeyId} signs with. A session Floci minted for a backend's S3 calls has one only for a
+     * request signed for {@code s3} ({@link IamService#findSecretKeyForS3Verification}), never for another service.
+     */
+    private Optional<String> resolveSecretKey(String accessKeyId, String sessionToken, String signingService) {
         if (LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
             return Optional.of(LEGACY_SECRET_KEY);
         }
-        return iamService.findSecretKey(accessKeyId, sessionToken);
+        return "s3".equals(signingService) ? iamService.findSecretKeyForS3Verification(accessKeyId, sessionToken)
+                : iamService.findSecretKey(accessKeyId, sessionToken);
     }
 
     /**

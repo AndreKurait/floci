@@ -33,7 +33,8 @@ final class S3PostPolicySigner {
             return Optional.of(LEGACY_SECRET_KEY);
         }
         if (iamService != null) {
-            return iamService.findSecretKey(accessKeyId, sessionToken);
+            // S3's own signature check: a session minted for a backend's S3 calls verifies here, and nowhere else.
+            return iamService.findSecretKeyForS3Verification(accessKeyId, sessionToken);
         }
         return Optional.empty();
     }

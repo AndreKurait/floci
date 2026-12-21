@@ -6610,17 +6610,64 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     // Internal helpers
     // =========================================================================
 
-    /** Returns the secret for an active access key or an unexpired temporary session. */
+    /**
+     * Returns the secret for an active access key or an unexpired temporary session. A session only S3's own signature
+     * checks may verify ({@link #s3VerificationOnly}) has none here, as for a key IAM does not know.
+     */
     public Optional<String> findSecretKey(String accessKeyId) {
         return activeAccessKeySecret(accessKeyId)
-                .or(() -> currentSession(accessKeyId).map(SessionCredential::getSecretAccessKey));
+                .or(() -> currentSession(accessKeyId).filter(session -> !s3VerificationOnly(session))
+                        .map(SessionCredential::getSecretAccessKey));
     }
 
-    /** Returns a temporary session secret only when the issued session token also matches. */
+    /**
+     * Returns a temporary session secret only when the issued session token also matches. A session only S3's own
+     * signature checks may verify ({@link #s3VerificationOnly}) has none here, as for a key IAM does not know.
+     */
     public Optional<String> findSecretKey(String accessKeyId, String sessionToken) {
+        return activeAccessKeySecret(accessKeyId).or(() -> currentSession(accessKeyId)
+                .filter(session -> !s3VerificationOnly(session))
+                .filter(session -> hasMatchingSessionToken(session, sessionToken))
+                .map(SessionCredential::getSecretAccessKey));
+    }
+
+    /**
+     * As {@link #findSecretKey(String, String)}, and also for a session only S3's own signature checks may verify
+     * ({@link #s3VerificationOnly}). Only those checks call it, for a request signed for S3: the S3 header signature
+     * and POST policy checks ({@code S3PostPolicySigner}), the presigned URL filter and generator, S3's check that a
+     * key is one IAM holds, and {@code SigV4HeaderSignatureFilter} for the {@code s3} scope. There the request is
+     * still decided by {@code IamEnforcementFilter}, which holds such a session to its own scope. No other verifier may
+     * call it: a credential Floci mints for its backends' S3 calls is no identity anywhere else.
+     */
+    public Optional<String> findSecretKeyForS3Verification(String accessKeyId, String sessionToken) {
         return activeAccessKeySecret(accessKeyId).or(() -> currentSession(accessKeyId)
                 .filter(session -> hasMatchingSessionToken(session, sessionToken))
                 .map(SessionCredential::getSecretAccessKey));
+    }
+
+    /**
+     * Whether only S3's own signature checks may verify a request signed with {@code session}: a credential Floci mints
+     * for one of its own backends' S3 calls, which no other service may take for its holder's identity. That is an
+     * internal presigned URL's session, S3 Select's pre-authorized read ({@link #registerPreAuthorizedSession}), which is
+     * one, and a session Floci restricted to S3 when it minted it for a backend's S3 calls
+     * ({@link #restrictToS3Verification}).
+     */
+    private static boolean s3VerificationOnly(SessionCredential session) {
+        return session.getPresignedAction() != null || session.isS3VerificationOnly();
+    }
+
+    /**
+     * Restricts the session {@code accessKeyId} names to S3's own signature checks ({@link #s3VerificationOnly}), for
+     * one Floci minted for its backends' S3 calls alone, such as the role session floci-duck reads an external table
+     * with. Call it right after the session is registered, before its credentials leave the caller.
+     */
+    public void restrictToS3Verification(String accessKeyId) {
+        currentSession(accessKeyId).ifPresent(session -> {
+            session.setS3VerificationOnly(true);
+            String accountId = session.getOriginAccountId() != null ? session.getOriginAccountId()
+                    : regionResolver.getAccountId();
+            putSessionForAccount(accountId, accessKeyId, session);
+        });
     }
 
     /**
@@ -6753,6 +6800,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                         ? aware.accountId() : null));
         return own
                 .or(() -> currentSession(accessKeyId)
+                        .filter(session -> !s3VerificationOnly(session))
                         .filter(session -> hasMatchingSessionToken(session, sessionToken))
                         .map(session -> new OwnedSecretKey(session.getSecretAccessKey(), null)))
                 .or(() -> activeAccessKeyInAnyAccount(accessKeyId)

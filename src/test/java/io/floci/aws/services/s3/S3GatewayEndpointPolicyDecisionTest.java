@@ -82,7 +82,7 @@ class S3GatewayEndpointPolicyDecisionTest {
         when(access.storageFlushInterval(anyString())).thenReturn(3_600_000L);
         factory = new StorageFactory(config, access);
         IamService iam = mock(IamService.class);
-        when(iam.findSecretKey(ACCESS_KEY, null)).thenReturn(Optional.of("secret"));
+        when(iam.findSecretKeyForS3Verification(ACCESS_KEY, null)).thenReturn(Optional.of("secret"));
         requestEndpoints = mock(RequestEndpoints.class);
         service = new S3Service(factory, config, null, null, null, null, null,
                 new RegionResolver("us-east-1", ACCOUNT), JacksonConfig.jsonMapper(), iam, Clock.systemUTC(), null,
