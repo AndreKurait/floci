@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.LongNode;
 import tools.jackson.databind.node.StringNode;
 
@@ -63,8 +64,26 @@ public interface CfnResourceProvisioner {
         return Map.of();
     }
 
+    /**
+     * GetAtt attributes the registry schema types as arrays of strings, by resource type, which this provisioner stores
+     * comma-joined. They reach a template as a list, as {@code Fn::GetAtt} gives them on CloudFormation, where a custom
+     * resource's property keeps them as a JSON array and a scalar context refuses them.
+     */
+    default Map<String, Set<String>> listAttributes() {
+        return Map.of();
+    }
+
     /** The JSON type of a stored GetAtt value; most resource attributes are strings. */
     default JsonNode attributeValue(String resourceType, String attributeName, String value) {
+        if (listAttributes().getOrDefault(resourceType, Set.of()).contains(attributeName)) {
+            ArrayNode members = StoredJson.MAPPER.createArrayNode();
+            if (value != null && !value.isEmpty()) {
+                for (String member : value.split(",", -1)) {
+                    members.add(member);
+                }
+            }
+            return members;
+        }
         if (integerAttributes().getOrDefault(resourceType, Set.of()).contains(attributeName)) {
             return LongNode.valueOf(Long.parseLong(value));
         }
