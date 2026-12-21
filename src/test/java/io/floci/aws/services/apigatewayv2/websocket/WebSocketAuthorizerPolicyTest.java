@@ -3,6 +3,8 @@ package io.floci.aws.services.apigatewayv2.websocket;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.apigateway.AuthorizerPolicyEvaluator;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.AuthorizerPolicyFixtures;
@@ -80,8 +82,8 @@ class WebSocketAuthorizerPolicyTest {
         authorizer.setAuthorizerType("REQUEST");
         authorizer.setAuthorizerUri("arn:aws:lambda:us-east-1:000000000000:function:authorizer");
         when(gateway.getAuthorizer("us-east-1", "api", "auth")).thenReturn(authorizer);
-        WebSocketProxyEventBuilder builder =
-                new WebSocketProxyEventBuilder(mapper, new RegionResolver("us-east-1", "000000000000"));
+        RegionResolver regions = new RegionResolver("us-east-1", "000000000000");
+        WebSocketProxyEventBuilder builder = new WebSocketProxyEventBuilder(mapper, regions);
         when(lambda.invokeTarget(eq("us-east-1"), eq("arn:aws:lambda:us-east-1:000000000000:function:" + "authorizer"), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenAnswer(invocation -> {
                     JsonNode event = mapper.readTree((byte[]) invocation.getArgument(2));
@@ -93,7 +95,8 @@ class WebSocketAuthorizerPolicyTest {
                     return new InvokeResult(200, null, payload.getBytes(StandardCharsets.UTF_8), null, "request");
                 });
         WebSocketAuthorizerService service = new WebSocketAuthorizerService(gateway, lambda, builder, mapper,
-                new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)));
+                new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)),
+                mock(ServiceCallAuthorizer.class), regions, mock(ServiceRoleCallAuthorizer.class));
         WebSocketAuthorizerService.AuthorizerResult result = service.invokeAndEvaluate(
                 new ConnectionInfo("connection", "api", "test", "us-east-1", 0, 0, sourceIp, "agent"), "auth",
                 Map.of(), Map.of(), new RequestConnection(sourceIp, secureTransport, Map.of()), Map.of());
