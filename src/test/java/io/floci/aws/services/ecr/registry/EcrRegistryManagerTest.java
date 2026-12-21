@@ -192,7 +192,7 @@ class EcrRegistryManagerTest {
                 backendNetworks));
         Mockito.doAnswer(invocation -> {
             RegistryHttpClient client = Mockito.spy((RegistryHttpClient) invocation.callRealMethod());
-            Mockito.doReturn(true).when(client).ping(any(Duration.class));
+            Mockito.doReturn(true).when(client).ready(any(Duration.class));
             return client;
         }).when(manager).httpClient();
     }
@@ -206,7 +206,7 @@ class EcrRegistryManagerTest {
         CountDownLatch waiting = new CountDownLatch(1);
         CountDownLatch ready = new CountDownLatch(1);
         AtomicInteger probes = new AtomicInteger();
-        when(registry.ping(any(Duration.class))).thenAnswer(invocation -> {
+        when(registry.ready(any(Duration.class))).thenAnswer(invocation -> {
             if (probes.getAndIncrement() == 0) {
                 return false;
             }
@@ -237,7 +237,7 @@ class EcrRegistryManagerTest {
         configureStartup(adopt);
         RegistryHttpClient registry = Mockito.mock(RegistryHttpClient.class);
         Mockito.doReturn(registry).when(manager).httpClient();
-        when(registry.ping(any(Duration.class))).thenAnswer(invocation -> {
+        when(registry.ready(any(Duration.class))).thenAnswer(invocation -> {
             Duration timeout = invocation.getArgument(0);
             assertTrue(timeout.isPositive() && timeout.compareTo(Duration.ofSeconds(1)) <= 0);
             return false;
@@ -248,10 +248,30 @@ class EcrRegistryManagerTest {
         assertFalse(manager.isStarted());
 
         configureStartup(true);
-        when(registry.ping(any(Duration.class))).thenReturn(true);
+        when(registry.ready(any(Duration.class))).thenReturn(true);
         manager.ensureStarted();
         assertTrue(manager.isStarted());
         verify(lifecycleManager, times(adopt ? 0 : 1)).createAndStart(any(), any(Consumer.class));
+    }
+
+    /**
+     * A registry that takes the credential but also answers a request without it, as an image that ignores the
+     * authentication settings would, ends the wait at once and is not used.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRegistryThatAnswersWithoutTheCredentialIsNotUsed(boolean adopt) {
+        configureStartup(adopt);
+        RegistryHttpClient registry = Mockito.mock(RegistryHttpClient.class);
+        Mockito.doReturn(registry).when(manager).httpClient();
+        when(registry.ready(any(Duration.class))).thenThrow(new IllegalStateException("answers without its credential"));
+        long started = System.nanoTime();
+
+        assertThrows(RuntimeException.class, manager::ensureStarted);
+
+        assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(5), "the wait for it ends at once");
+        assertFalse(manager.isStarted());
+        verify(registry, times(1)).ready(any(Duration.class));
     }
 
     @ParameterizedTest
@@ -260,7 +280,7 @@ class EcrRegistryManagerTest {
         configureStartup(adopt);
         RegistryHttpClient registry = Mockito.mock(RegistryHttpClient.class);
         Mockito.doReturn(registry).when(manager).httpClient();
-        when(registry.ping(any(Duration.class))).thenAnswer(invocation -> {
+        when(registry.ready(any(Duration.class))).thenAnswer(invocation -> {
             Thread.currentThread().interrupt();
             return false;
         });
@@ -313,9 +333,9 @@ class EcrRegistryManagerTest {
         RegistryHttpClient client = registryClient();
         manager.ensureStarted();
 
-        verify(client).ping(any(Duration.class));
+        verify(client).ready(any(Duration.class));
         manager.ensureStarted();
-        verify(client).ping(any(Duration.class));
+        verify(client).ready(any(Duration.class));
     }
 
     @Test
@@ -323,14 +343,14 @@ class EcrRegistryManagerTest {
         when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
                 new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
         RegistryHttpClient client = registryClient();
-        when(client.ping(any(Duration.class)))
+        when(client.ready(any(Duration.class)))
                 .thenThrow(new IllegalStateException("Registry is not healthy"))
                 .thenReturn(true);
 
         assertFalse(manager.tryEnsureStarted());
         assertTrue(manager.tryEnsureStarted());
 
-        verify(client, times(2)).ping(any(Duration.class));
+        verify(client, times(2)).ready(any(Duration.class));
         verify(lifecycleManager).createAndStart(any(), any(Consumer.class));
     }
 
@@ -346,7 +366,7 @@ class EcrRegistryManagerTest {
             return List.of("repository");
         });
         Mockito.doReturn(client).when(manager).httpClient();
-        when(client.ping(any(Duration.class))).thenAnswer(invocation -> {
+        when(client.ready(any(Duration.class))).thenAnswer(invocation -> {
             events.add("healthy");
             return true;
         });
@@ -440,7 +460,7 @@ class EcrRegistryManagerTest {
     /** A registry client the manager uses in place of HTTP, answering the health check at once. */
     private RegistryHttpClient registryClient() {
         RegistryHttpClient client = Mockito.mock(RegistryHttpClient.class);
-        when(client.ping(any(Duration.class))).thenReturn(true);
+        when(client.ready(any(Duration.class))).thenReturn(true);
         when(client.baseUrl()).thenReturn("http://localhost:" + BASE_PORT);
         Mockito.doReturn(client).when(manager).httpClient();
         return client;
@@ -974,7 +994,7 @@ class EcrRegistryManagerTest {
             RegistryHttpClient client = (RegistryHttpClient) invocation.callRealMethod();
             real.add(client);
             RegistryHttpClient spied = Mockito.spy(client);
-            Mockito.doReturn(true).when(spied).ping(any(Duration.class));
+            Mockito.doReturn(true).when(spied).ready(any(Duration.class));
             return spied;
         }).when(manager).httpClient();
         return real;

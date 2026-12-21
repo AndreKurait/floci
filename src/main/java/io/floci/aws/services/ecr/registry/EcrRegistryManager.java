@@ -1015,7 +1015,9 @@ public class EcrRegistryManager implements ShutdownHook {
                 throw new IllegalStateException("ECR backing registry did not become ready within "
                         + REGISTRY_STARTUP_TIMEOUT.toSeconds() + " seconds");
             }
-            if (registry.ping(Duration.ofNanos(Math.min(remaining, TimeUnit.SECONDS.toNanos(1))))) {
+            // Ready once it takes Floci's credential and refuses a request without it; one that answers without it
+            // ends the wait at once and is not used.
+            if (registry.ready(Duration.ofNanos(Math.min(remaining, TimeUnit.SECONDS.toNanos(1))))) {
                 return;
             }
             try {

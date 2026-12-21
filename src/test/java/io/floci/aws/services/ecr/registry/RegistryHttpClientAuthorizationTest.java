@@ -12,11 +12,13 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Every request a registry client makes carries the registry's credential when it has one, and none otherwise. */
@@ -83,6 +85,31 @@ class RegistryHttpClientAuthorizationTest {
 
         assertFalse(new RegistryHttpClient(baseUrl(), "Basic ZmxvY2k6c3RhbGU=").ping());
         assertTrue(new RegistryHttpClient(baseUrl()).ping(), "a registry that answers is ready to a client without one");
+    }
+
+    /** A registry that takes the credential and refuses a request without it is ready. */
+    @Test
+    void aRegistryThatRefusesARequestWithoutTheCredentialIsReady() {
+        registry.removeContext("/");
+        registry.createContext("/", exchange -> {
+            boolean credentialed = exchange.getRequestHeaders().getFirst("Authorization") != null;
+            exchange.sendResponseHeaders(credentialed ? 200 : 401, -1);
+            exchange.close();
+        });
+
+        assertTrue(new RegistryHttpClient(baseUrl(), "Basic ZmxvY2k6YmFja2luZw==").ready(Duration.ofSeconds(1)));
+    }
+
+    /**
+     * One that answers a request without the credential, as an image that ignores the authentication settings would,
+     * is never ready: the wait for it ends at once, rather than serving its storage to anyone who reaches it.
+     */
+    @Test
+    void aRegistryThatAnswersWithoutTheCredentialIsNeverReady() {
+        RegistryHttpClient client = new RegistryHttpClient(baseUrl(), "Basic ZmxvY2k6YmFja2luZw==");
+
+        assertTrue(client.ping(), "it does take the credential");
+        assertThrows(IllegalStateException.class, () -> client.ready(Duration.ofSeconds(1)));
     }
 
     private String baseUrl() {

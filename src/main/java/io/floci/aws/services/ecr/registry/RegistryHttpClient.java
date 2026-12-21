@@ -67,6 +67,37 @@ public class RegistryHttpClient {
     }
 
     /**
+     * Whether the registry is ready for Floci: it takes this client's credential ({@link #ping(Duration)}), and it
+     * refuses a request without one with 401. One that answers such a request, as an image that ignores the
+     * authentication settings would, serves its storage to anyone who reaches it, so it is never ready: this throws,
+     * which ends the wait for it at once. A registry that cannot be asked yet is not ready.
+     */
+    boolean ready(Duration timeout) {
+        if (authorization == null) {
+            throw new IllegalStateException("Only a client with the registry's credential can tell it is ready");
+        }
+        if (!ping(timeout)) {
+            return false;
+        }
+        int anonymous;
+        try {
+            anonymous = http.send(HttpRequest.newBuilder(URI.create(baseUrl + "/v2/")).timeout(timeout).GET().build(),
+                    HttpResponse.BodyHandlers.discarding()).statusCode();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (IOException e) {
+            LOG.debugv("Registry probe without its credential failed: {0}", e.getMessage());
+            return false;
+        }
+        if (anonymous == 401) {
+            return true;
+        }
+        throw new IllegalStateException("The ECR backing registry at " + baseUrl + " answers a request without its"
+                + " credential with " + anonymous + " rather than 401, so it is not used");
+    }
+
+    /**
      * Returns true if the registry responds to {@code GET /v2/}: with this client's credential, only once it takes it
      * (200), so a registry that refuses it, such as one still holding an earlier run's, is never taken as ready.
      */
