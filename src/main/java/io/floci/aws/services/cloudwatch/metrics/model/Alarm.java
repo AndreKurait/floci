@@ -32,7 +32,7 @@ public abstract class Alarm {
     private long stateUpdatedTimestamp;
     private long stateTransitionedTimestamp;
     private volatile long stateForcedTimestamp;
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
     private String region;
 
 

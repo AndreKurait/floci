@@ -10,6 +10,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.resourcegroupstagging.model.ResourceTagMapping;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackedMap;
@@ -29,6 +30,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -36,6 +38,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -95,6 +98,61 @@ public class ResourceGroupsTaggingService implements Resettable {
         this.storage = storageFactory.create("tagging",
                 "tagging-resource-mappings.json", new TypeReference<Map<String, ResourceTagMapping>>() {});
         this.store = new StorageBackedMap<>(storage);
+        try {
+            removeArchiveMappings();
+        } catch (RuntimeException e) {
+            // Reads hide archives, so the entries left in place do no harm; a store that cannot be cleaned still serves.
+            LOG.warnv(e, "Could not remove the central tagging entries of EventBridge archives; they stay, hidden");
+        }
+    }
+
+    /**
+     * Whether {@code arn} names an EventBridge archive. AWS does not tag archives, so the store never returns one.
+     */
+    private static boolean isArchiveArn(String arn) {
+        return arn != null && AwsArnUtils.isArnFor(arn, "events")
+                && AwsArnUtils.parse(arn).resource().startsWith(EventBridgeResourceType.ARCHIVE.prefix());
+    }
+
+    /** Whether a store key, {@code region::arn}, names an archive's ARN. */
+    private static boolean isArchiveKey(String key) {
+        int separator = key.indexOf("::");
+        return separator >= 0 && isArchiveArn(key.substring(separator + 2));
+    }
+
+    /**
+     * Drops the entries an earlier Floci wrote for archives, which stayed until the archive was deleted: they are this
+     * store's own, and the same removal run again finds none. The count is logged.
+     */
+    private void removeArchiveMappings() {
+        int removed;
+        if (storage instanceof AccountAwareStorageBackend<ResourceTagMapping> aware) {
+            // By the stored key itself: an entry written before account keys has none, and is not found by
+            // an account and a relative key. The store's region-and-ARN form is the same after any prefix.
+            Set<String> rawKeys = new LinkedHashSet<>();
+            aware.scanRaw(rawKey -> {
+                if (isArchiveKey(rawKey)) {
+                    rawKeys.add(rawKey);
+                }
+                return false;
+            });
+            rawKeys.forEach(aware::deleteRaw);
+            removed = rawKeys.size();
+        } else {
+            Set<String> keys = new HashSet<>();
+            for (String key : storage.keys()) {
+                if (isArchiveKey(key)) {
+                    keys.add(key);
+                }
+            }
+            removed = keys.size();
+            if (removed > 0) {
+                storage.deleteAllAtomically(keys);
+            }
+        }
+        if (removed > 0) {
+            LOG.infov("Removed {0} central tagging entries of EventBridge archives, which AWS does not tag", removed);
+        }
     }
 
     private String key(String region, String arn) {
@@ -105,6 +163,9 @@ public class ResourceGroupsTaggingService implements Resettable {
      * Returns the tags for a single resource, or an empty map if no tags have been applied.
      */
     public Map<String, String> getTagsForResource(String region, String arn) {
+        if (isArchiveArn(arn)) {
+            return Map.of();
+        }
         ResourceTagMapping mapping = store.get(key(region, arn));
         return mapping != null ? Collections.unmodifiableMap(mapping.getTags()) : Map.of();
     }
@@ -114,6 +175,9 @@ public class ResourceGroupsTaggingService implements Resettable {
      * read in place, a pre-multi-account mapping of the default account included; empty when none were applied.
      */
     public Map<String, String> storedTags(String accountId, String region, String arn) {
+        if (isArchiveArn(arn)) {
+            return Map.of();
+        }
         String storeKey = key(region, arn);
         Optional<ResourceTagMapping> mapping = storage == null ? Optional.ofNullable(store.get(storeKey))
                 : AccountAwareStorageBackend.readInAccount(storage, accountId, storeKey);
@@ -125,32 +189,66 @@ public class ResourceGroupsTaggingService implements Resettable {
     // Mutators are synchronized: StorageBackedMap has no atomic computeIfAbsent, so
     // the get-mutate-put sequence would otherwise lose updates under concurrent calls.
     public synchronized void tagResources(List<String> resourceArns, Map<String, String> tags, String region) {
-        for (String arn : resourceArns) {
-            String storeKey = key(region, arn);
-            ResourceTagMapping mapping = store.get(storeKey);
-            if (mapping == null) {
-                mapping = new ResourceTagMapping(arn);
-            }
-            Map<String, String> next = new LinkedHashMap<>(mapping.getTags());
+        commitMappings(resourceArns, region, (arn, current) -> {
+            Map<String, String> next = new LinkedHashMap<>(current == null ? Map.of() : current.getTags());
             next.putAll(tags);
-            mapping.setTags(next);
-            // Re-put so StorageBackedMap routes the mutation through the backend
-            store.put(storeKey, mapping);
-        }
+            return mappingOf(arn, next);
+        });
     }
 
     // ─── UntagResources ────────────────────────────────────────────────────────
 
     public synchronized void untagResources(List<String> resourceArns, List<String> tagKeys, String region) {
-        for (String arn : resourceArns) {
-            String storeKey = key(region, arn);
-            ResourceTagMapping mapping = store.get(storeKey);
-            if (mapping != null) {
-                Map<String, String> next = new LinkedHashMap<>(mapping.getTags());
-                tagKeys.forEach(next::remove);
-                mapping.setTags(next);
-                store.put(storeKey, mapping);
+        commitMappings(resourceArns, region, (arn, current) -> {
+            if (current == null) {
+                return null;
             }
+            Map<String, String> next = new LinkedHashMap<>(current.getTags());
+            tagKeys.forEach(next::remove);
+            return mappingOf(arn, next);
+        });
+    }
+
+    private static ResourceTagMapping mappingOf(String arn, Map<String, String> tags) {
+        ResourceTagMapping mapping = new ResourceTagMapping(arn);
+        mapping.setTags(tags);
+        return mapping;
+    }
+
+    /**
+     * Stores, for each ARN, the mapping {@code change} gives from the one stored (null when none, and null back to leave
+     * the ARN as it is). A stored mapping is never changed: a new one replaces it, so a store that refuses a write leaves
+     * the old tags, and the ARNs already written by the call are given their old mappings back before the failure is
+     * rethrown. Called under the service monitor.
+     */
+    private void commitMappings(List<String> resourceArns, String region,
+                                BiFunction<String, ResourceTagMapping, ResourceTagMapping> change) {
+        Map<String, ResourceTagMapping> written = new LinkedHashMap<>();
+        try {
+            for (String arn : resourceArns) {
+                String storeKey = key(region, arn);
+                ResourceTagMapping current = store.get(storeKey);
+                ResourceTagMapping next = change.apply(arn, current);
+                if (next != null) {
+                    store.put(storeKey, next);
+                    if (!written.containsKey(storeKey)) {
+                        written.put(storeKey, current);
+                    }
+                }
+            }
+        } catch (RuntimeException failure) {
+            written.forEach((storeKey, previous) -> {
+                try {
+                    if (previous == null) {
+                        store.remove(storeKey);
+                    } else {
+                        store.put(storeKey, previous);
+                    }
+                } catch (RuntimeException restoreFailure) {
+                    failure.addSuppressed(restoreFailure);
+                }
+            });
+            throw failure;
         }
     }
 
@@ -187,23 +285,45 @@ public class ResourceGroupsTaggingService implements Resettable {
     // ─── Write-through for the tagging API ────────────────────────────────────
 
     /**
+     * Why IAM refuses the caller of a tagging API write the tags of one resource it names, as the handler decides it:
+     * the tagging permission of the service that owns the resource ({@link ResourceGroupsTaggingAuthorizer}). Empty when
+     * the caller may write them.
+     */
+    @FunctionalInterface
+    public interface ArnAuthorizer {
+
+        /** Refuses nothing, as with IAM enforcement off. */
+        ArnAuthorizer NONE = arn -> Optional.empty();
+
+        Optional<AwsException> refusal(String arn);
+    }
+
+    /**
      * TagResources from the tagging API. An ARN that a {@link ResourceProvider} currently lists,
      * visible to the request's region and account as on the read path, goes to its owning
      * service's {@link TagHandler} only, so the owner holds the one copy; any other ARN goes to
      * the tagging store. {@link #tagResources} stays store-only for services that dual-write, so
-     * they can never recurse through their own handler.
+     * they can never recurse through their own handler. An ARN of another account is refused first, then each other ARN
+     * is checked by {@code authorizer} before anything reads or writes it, its owner's own validation included, so a
+     * caller IAM refuses learns nothing from it; an ARN refused there is written nowhere.
      *
      * @return the owning service's rejection per ARN, empty when every ARN was tagged; an ARN whose
-     *         owner could not be read is reported as {@code InternalServiceException}, and one from
-     *         another account as {@code AccessDeniedException}
+     *         owner could not be read is reported as {@code InternalServiceException}, one from
+     *         another account as {@code AccessDeniedException}, an EventBridge archive, which AWS does not tag, as
+     *         {@code UnknownOperationException}, as EventBridge answers, and one {@code authorizer} refuses with its
+     *         refusal
      * @throws AwsException {@code ValidationException} when a member is outside the sizes the AWS model
      *                      declares, or {@code InvalidParameterException} when an ARN names another region;
      *                      nothing is tagged then
      */
-    public Map<String, AwsException> applyTags(List<String> resourceArns, Map<String, String> tags, String region) {
+    public Map<String, AwsException> applyTags(List<String> resourceArns, Map<String, String> tags, String region,
+                                               ArnAuthorizer authorizer) {
         rejectUnsupportedTagSizes(resourceArns, tags);
         rejectOtherRegion(resourceArns, region, "TagResources");
         Map<String, AwsException> failures = new LinkedHashMap<>();
+        reportArchives(resourceArns, failures);
+        rejectOtherAccounts(resourceArns, failures);
+        authorize(resourceArns, authorizer, failures);
         Map<String, TagHandler> owners = listedOwners(resourceArns, region, failures);
         for (String arn : resourceArns) {
             if (failures.containsKey(arn)) {
@@ -224,25 +344,31 @@ public class ResourceGroupsTaggingService implements Resettable {
     }
 
     /**
-     * UntagResources from the tagging API, routed as {@link #applyTags} routes. The keys also
-     * leave the tagging store for every ARN except one reported as unresolved or from another
-     * account, still including one its owning service rejected, so a copy stored earlier can
-     * always be cleared.
+     * UntagResources from the tagging API, routed and checked as {@link #applyTags} routes and checks. The keys
+     * also leave the tagging store for every ARN except one reported as unresolved, from another account or refused
+     * by {@code authorizer}, still including one its owning service rejected, so a copy stored earlier can always be
+     * cleared by a caller allowed to.
      *
      * @return the owning service's rejection per ARN, empty when every ARN was untagged; an ARN whose
-     *         owner could not be read is reported as {@code InternalServiceException}, and one from
-     *         another account as {@code AccessDeniedException}
+     *         owner could not be read is reported as {@code InternalServiceException}, one from
+     *         another account as {@code AccessDeniedException}, an EventBridge archive, which AWS does not tag, as
+     *         {@code UnknownOperationException}, as EventBridge answers, and one {@code authorizer} refuses with its
+     *         refusal
      * @throws AwsException {@code ValidationException} when a member is outside the sizes the AWS model
      *                      declares, or {@code InvalidParameterException} when an ARN names another region;
      *                      nothing is untagged then
      */
-    public Map<String, AwsException> removeTags(List<String> resourceArns, List<String> tagKeys, String region) {
+    public Map<String, AwsException> removeTags(List<String> resourceArns, List<String> tagKeys, String region,
+                                                ArnAuthorizer authorizer) {
         rejectUnsupportedUntagSizes(resourceArns, tagKeys);
         rejectOtherRegion(resourceArns, region, "UntagResources");
         Map<String, AwsException> failures = new LinkedHashMap<>();
+        reportArchives(resourceArns, failures);
+        rejectOtherAccounts(resourceArns, failures);
+        authorize(resourceArns, authorizer, failures);
         Map<String, TagHandler> owners = listedOwners(resourceArns, region, failures);
         List<String> resolved = resourceArns.stream().filter(arn -> !failures.containsKey(arn)).toList();
-        for (String arn : resourceArns) {
+        for (String arn : resolved) {
             TagHandler owner = owners.get(arn);
             if (owner != null) {
                 try {
@@ -254,6 +380,43 @@ public class ResourceGroupsTaggingService implements Resettable {
         }
         untagResources(resolved, tagKeys, region);
         return failures;
+    }
+
+    // ponytail: AWS returns the owner's own error code per ARN; Floci uses AccessDeniedException 403 for all.
+    private void rejectOtherAccounts(List<String> resourceArns, Map<String, AwsException> failures) {
+        String accountId = regionResolver != null ? regionResolver.getAccountId() : null;
+        if (accountId == null) {
+            return;
+        }
+        for (String arn : resourceArns) {
+            // An archive is answered as EventBridge answers it, whatever its account.
+            if (!failures.containsKey(arn) && !AwsArnUtils.accountOrDefault(arn, accountId).equals(accountId)) {
+                failures.put(arn, new AwsException("AccessDeniedException",
+                        "The resource belongs to another account.", 403));
+            }
+        }
+    }
+
+    private static void authorize(List<String> resourceArns, ArnAuthorizer authorizer,
+                                  Map<String, AwsException> failures) {
+        for (String arn : resourceArns) {
+            if (!failures.containsKey(arn)) {
+                authorizer.refusal(arn).ifPresent(refusal -> failures.put(arn, refusal));
+            }
+        }
+    }
+
+    /**
+     * AWS does not tag EventBridge archives, and the tagging API reports an ARN it cannot tag in the failed map, as
+     * EventBridge's own tag operations answer for one, while the other ARNs of the request are still written.
+     */
+    private static void reportArchives(List<String> resourceArns, Map<String, AwsException> failures) {
+        for (String arn : resourceArns) {
+            if (isArchiveArn(arn)) {
+                failures.put(arn, new AwsException("UnknownOperationException",
+                        "Operation is disabled in this region.", 400));
+            }
+        }
     }
 
     /**
@@ -330,10 +493,7 @@ public class ResourceGroupsTaggingService implements Resettable {
         Set<String> listed = null;
         Set<String> unreadServices = Set.of();
         for (String arn : resourceArns) {
-            // ponytail: AWS returns the owner's own error code per ARN; Floci uses AccessDeniedException 403 for all.
-            if (accountId != null && !AwsArnUtils.accountOrDefault(arn, accountId).equals(accountId)) {
-                failures.put(arn, new AwsException("AccessDeniedException",
-                        "The resource belongs to another account.", 403));
+            if (failures.containsKey(arn)) {
                 continue;
             }
             TagHandler handler = ownerHandler(arn);
@@ -487,7 +647,7 @@ public class ResourceGroupsTaggingService implements Resettable {
             for (ResourceTagMapping stored : store.values()) {
                 String arn = stored.getResourceArn();
                 // ponytail: IAM is the only global service with store-only ARNs handled here; another would need adding.
-                if (isVisible(arn, region, accountId) && !AwsArnUtils.isArnFor(arn, "iam")) {
+                if (isVisible(arn, region, accountId) && !AwsArnUtils.isArnFor(arn, "iam") && !isArchiveArn(arn)) {
                     byArn.computeIfAbsent(arn, ViewEntry::of).mapping().getTags().putAll(stored.getTags());
                 }
             }
@@ -496,7 +656,8 @@ public class ResourceGroupsTaggingService implements Resettable {
             String arn = withoutWildcard(resource.arn());
             String resourceRegion = providerRegion(arn, resource.region());
             // A global resource, or one owned in another region, hides any store copy of its ARN too.
-            if (resourceRegion == null || !resourceRegion.equals(region) || !isVisible(arn, region, accountId)) {
+            if (resourceRegion == null || !resourceRegion.equals(region) || !isVisible(arn, region, accountId)
+                    || isArchiveArn(arn)) {
                 byArn.remove(arn);
                 continue;
             }
