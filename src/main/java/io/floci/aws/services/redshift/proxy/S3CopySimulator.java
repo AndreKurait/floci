@@ -228,7 +228,7 @@ public final class S3CopySimulator {
             String iamRoleArn, CopyStatementParser.AccessKeys accessKeys, S3Service s3, IamService iamService,
             String clusterAccountId, List<String> associatedRoleArns) {
         if (iamRoleArn != null) {
-            return RedshiftRoleAccess.resolveRoleSession(iamRoleArn, iamService, clusterAccountId, associatedRoleArns);
+            return RedshiftRoleAccess.resolveBackendRoleSession(iamRoleArn, iamService, clusterAccountId, associatedRoleArns);
         }
         if (accessKeys != null && s3.checksAccess()) {
             return RedshiftRoleAccess.resolveKeySession(accessKeys, iamService);

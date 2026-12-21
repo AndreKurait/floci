@@ -7,6 +7,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.floci.duck.DuckLocations;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.GlueTableResolver;
@@ -261,8 +262,8 @@ public class ExternalTableMaterializer {
         String label = binding.schemaName() + "." + tableName;
         // Checked ahead of the cache probe below, so a revoke takes effect on data already loaded.
         authorizeLakeFormation(binding, session, table.getName(), label);
-        // DuckDB reads as the account, so the bound role's access is enforced here, ahead of the read,
-        // with the same signed authorization COPY uses: identity policy and bucket policy.
+        // The bound role's access is checked here, ahead of DuckDB's read, with the same signed authorization COPY
+        // uses: identity policy and bucket policy.
         RedshiftRoleAccess.RoleSession roleSession = openRoleSession(binding, session);
         try {
             Location location = Location.parse(table);
@@ -672,7 +673,7 @@ public class ExternalTableMaterializer {
 
     private RedshiftRoleAccess.RoleSession openRoleSession(ExternalSchemaBinding binding, SpectrumSession session) {
         try {
-            return RedshiftRoleAccess.resolveRoleSession(binding.iamRoleArn(), iamService, session.accountId(),
+            return RedshiftRoleAccess.resolveBackendRoleSession(binding.iamRoleArn(), iamService, session.accountId(),
                     session.iamRoleArns(), RedshiftRoleAccess.STREAMING_ROLE_SESSION_TTL);
         } catch (S3CopySimulator.S3TransferException exception) {
             throw new SpectrumSqlException(exception.sqlState(), exception.getMessage());
@@ -748,8 +749,8 @@ public class ExternalTableMaterializer {
     }
 
     /**
-     * Iceberg manifests can name data files outside the table location. DuckDB performs the scan
-     * with account credentials, so authorize each live data-file path as the bound role first.
+     * Iceberg manifests can name data files outside the table location. DuckDB scans whatever they name,
+     * so authorize each live data-file path as the bound role first.
      * The listing and the scan re-read the metadata, so both name the snapshot pinned when the manifests
      * were authorized, and the metadata object's ETag is checked around them (see {@link #verifyIcebergPin}).
      */
@@ -783,8 +784,8 @@ public class ExternalTableMaterializer {
 
     /**
      * Iceberg's metadata scan reads manifest lists and manifests before it can return data-file paths.
-     * Resolve and authorize both levels first, so the sidecar cannot read them using the emulator's
-     * account credentials when the bound Redshift role is denied access.
+     * Resolve and authorize both levels first, so the sidecar reads none that the bound Redshift role is
+     * denied.
      */
     private IcebergPin authorizeIcebergManifests(String accountId, ExternalSchemaBinding binding,
                                                  RedshiftRoleAccess.RoleSession roleSession, Table table,
@@ -879,8 +880,7 @@ public class ExternalTableMaterializer {
     }
 
     private static String sqlPathLiteral(String path) {
-        String globLiteral = path.replace("[", "[[]").replace("*", "[*]").replace("?", "[?]");
-        return "'" + globLiteral.replace("'", "''") + "'";
+        return DuckLocations.exactLiteral(path, "An Iceberg metadata path");
     }
 
     private String cacheKey(SpectrumSession session, ExternalSchemaBinding binding, String tableName) {
@@ -1261,7 +1261,7 @@ public class ExternalTableMaterializer {
         // the scan must read the metadata object that was authorized, before and after it runs
         verifyIcebergPin(accountId, pin);
         try {
-            if (s3Service.isAuthEnforced()) {
+            if (readsAsRole()) {
                 requireSignedSession(roleSession);
                 duckClient.execute(query + " LIMIT " + (maxRows + 1), setup, outputPath,
                         roleSession.accessKeyId(), roleSession.secretAccessKey(), roleSession.sessionToken());
@@ -1286,7 +1286,7 @@ public class ExternalTableMaterializer {
     private List<Map<String, Object>> duckQuery(String accountId, RedshiftRoleAccess.RoleSession roleSession,
                                                 String sql, String setup) {
         try {
-            if (!s3Service.isAuthEnforced()) {
+            if (!readsAsRole()) {
                 return duckClient.query(sql, setup, accountId);
             }
             requireSignedSession(roleSession);
@@ -1323,7 +1323,16 @@ public class ExternalTableMaterializer {
         return false;
     }
 
-    /** Under S3 auth enforcement a transfer never falls back to the account-scoped development credentials. */
+    /**
+     * Whether DuckDB's S3 requests sign as the cluster role's session, as Spectrum reads as that role: whenever they
+     * are checked, under S3's {@code enforce-auth} or under IAM enforcement, where the role's policies decide them.
+     * Otherwise nothing checks them, and they sign as the account.
+     */
+    private boolean readsAsRole() {
+        return s3Service.isAuthEnforced() || config.services().iam().enforcementEnabled();
+    }
+
+    /** When the transfer is checked it never falls back to the account-scoped development credentials. */
     private static void requireSignedSession(RedshiftRoleAccess.RoleSession roleSession) {
         if (roleSession == null || roleSession.accessKeyId() == null || roleSession.secretAccessKey() == null) {
             throw new SpectrumReadException(SQLSTATE_LOAD_FAILED,
@@ -1433,7 +1442,7 @@ public class ExternalTableMaterializer {
                 String value = partitionValue(key, values, index);
                 String expression = value == null
                         ? "CAST(NULL AS VARCHAR)"
-                        : "CAST('" + value.replace("'", "''") + "' AS VARCHAR)";
+                        : "CAST(" + FlociDuckClient.literal(value) + " AS VARCHAR)";
                 parts.add("COALESCE(" + expression + ", '\\N') AS " + quote(key.getName()));
             }
             projection = String.join(", ", parts);

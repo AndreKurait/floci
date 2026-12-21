@@ -500,7 +500,7 @@ public class RedshiftDynamoDbZeroEtlConsumer implements Resettable {
 
     private static String integrationId(Integration integration) {
         String arn = integration.getIntegrationArn();
-        return arn.substring(arn.lastIndexOf(':') + 1);
+        return AwsArnUtils.afterLastColon(arn);
     }
 
     /** The item as an AWS stream {@code INSERT} record, with an event id stable across scans. */

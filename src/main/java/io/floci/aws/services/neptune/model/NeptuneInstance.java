@@ -27,7 +27,7 @@ public class NeptuneInstance {
     private String dbSubnetGroupName;
     private String preferredBackupWindow;
     private String preferredMaintenanceWindow;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private Instant createdAt;
 
     public NeptuneInstance() {}

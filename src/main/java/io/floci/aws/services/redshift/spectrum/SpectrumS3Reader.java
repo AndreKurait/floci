@@ -74,7 +74,7 @@ public final class SpectrumS3Reader {
         RedshiftRoleAccess.RoleSession roleSession = null;
         try {
             if (roleArn != null) {
-                roleSession = RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, accountId, associatedRoleArns,
+                roleSession = RedshiftRoleAccess.resolveBackendRoleSession(roleArn, iamService, accountId, associatedRoleArns,
                         RedshiftRoleAccess.STREAMING_ROLE_SESSION_TTL);
             }
             RedshiftRoleAccess.RoleSession session = roleSession;
