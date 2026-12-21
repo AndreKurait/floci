@@ -505,14 +505,22 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     boolean publishListener(Listener listener, String region, Integer previousPort,
-                            BooleanSupplier publication, Supplier<List<Rule>> rules,
+                            BooleanSupplier requested, Supplier<List<Rule>> rules,
                             Function<Supplier<Boolean>, Boolean> admission) {
         boolean live = !config.services().elbv2().mock() && !stopping && listener.getPort() != null
                 && (servesOnFlociAddress(listener.getProtocol())
                     || "TLS".equalsIgnoreCase(listener.getProtocol()) && (config.services().elbv2().addressesInVpc()
                         || guardedNetworkFrontend(listener, region)));
+        // A network load balancer's TLS listener that is not live on Floci's address (it has no addresses of its own
+        // in the VPC) is published as a listener that is not live there, which also releases the port of the TCP
+        // listener it replaces. Its frontends serve it.
+        boolean tls = !live && isNetworkTlsListener(listener);
         // Certificate ownership and material resolution must precede every port gate.
-        ListenerBinding prepared = live ? binding(listener, region) : null;
+        ListenerBinding prepared = live || tls && !config.services().elbv2().mock() && !stopping
+                ? binding(listener, region) : null;
+        BooleanSupplier publication = tls
+                ? () -> requested.getAsBoolean() && publishNetworkTlsListener(listener, region, prepared, rules)
+                : () -> requested.getAsBoolean() && dropNetworkTlsListener(listener.getListenerArn());
         String arn = listener.getListenerArn();
         ListenerBinding expected = listenerBindings.get(arn);
         Integer runtimePort = expected == null ? previousPort : Integer.valueOf(expected.port());
@@ -569,6 +577,7 @@ public class ElbV2DataPlane implements Resettable {
             if (listenerBindings.get(arn) != expected || !publication.getAsBoolean()) {
                 return false;
             }
+            dropNetworkTlsListener(arn);
             if (expected != null) {
                 dropBinding(arn, expected);
             }
@@ -719,6 +728,11 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     public void recompileRules(String listenerArn, Supplier<List<Rule>> rules) {
+        NetworkTlsListener tls = tlsListeners.get(listenerArn);
+        if (tls != null) {
+            tls.chain().set(compileRules(rules.get()));
+            return;
+        }
         while (!stopping) {
             ListenerBinding expected = listenerBindings.get(listenerArn);
             if (expected == null) {
@@ -1218,6 +1232,83 @@ public class ElbV2DataPlane implements Resettable {
                 .onFailure(failure -> ownedListenerFailed(arn, selected, failure));
     }
 
+    /**
+     * A network load balancer's TLS listener: its certificates, region and compiled rules, kept apart from the
+     * listeners Floci's own address serves. Floci's address never serves it, so it takes no part in port ownership.
+     */
+    private record NetworkTlsListener(ListenerBinding binding, String region,
+                                      AtomicReference<List<CompiledRule>> chain) {}
+
+    /** The TLS listeners of network load balancers, by listener ARN, each served on its load balancer's frontends only. */
+    private final Map<String, NetworkTlsListener> tlsListeners = new ConcurrentHashMap<>();
+
+    private static boolean isNetworkTlsListener(Listener listener) {
+        return listener.getPort() != null && "TLS".equalsIgnoreCase(listener.getProtocol())
+                && listener.getLoadBalancerArn() != null
+                && AwsArnUtils.resourceIfArnFor(listener.getLoadBalancerArn(), "elasticloadbalancing")
+                        .filter(resource -> resource.startsWith(ElbResourceType.NETWORK_LOAD_BALANCER.prefix()))
+                        .isPresent();
+    }
+
+    /**
+     * Serves a network load balancer's TLS listener on the load balancer's frontends, as a PrivateLink endpoint or a
+     * client in the VPC reaches it: TLS ends at the listener with its certificates, and the decrypted stream goes to
+     * the target as a TCP listener's does. Floci's own address serves no TLS listener, so none takes a port there.
+     */
+    private boolean publishNetworkTlsListener(Listener listener, String region, ListenerBinding prepared,
+                                              Supplier<List<Rule>> rules) {
+        String arn = listener.getListenerArn();
+        dropNetworkTlsListener(arn);
+        if (prepared == null) {
+            return true;
+        }
+        tlsListeners.put(arn, new NetworkTlsListener(prepared, region,
+                new AtomicReference<>(compileRules(rules.get()))));
+        if (vpcNetworks != null && vpcNetworks.frontendsEnabled()) {
+            startOwnedNetworkTlsStream(arn, prepared);
+            selectFrontend(arn, prepared);
+        }
+        return true;
+    }
+
+    private boolean dropNetworkTlsListener(String arn) {
+        if (tlsListeners.remove(arn) != null) {
+            closeOwnedListener(arn);
+        }
+        return true;
+    }
+
+    private void startOwnedNetworkTlsStream(String arn, ListenerBinding binding) {
+        closeOwnedListener(arn);
+        NetServerOptions options = new NetServerOptions().setHost("127.0.0.1").setPort(0)
+                .setUseProxyProtocol(true).setTcpKeepAlive(true).setSsl(true)
+                .setKeyCertOptions(tlsKeyCertOptions(binding.port(), List.of(binding)));
+        NetServer server = vertx.createNetServer(options);
+        OwnedListener selected = new OwnedListener(binding.port(), true, server::close, null);
+        ownedListeners.put(arn, selected);
+        server.connectHandler(socket -> {
+            socket.pause();
+            socket.exceptionHandler(err -> socket.close());
+            NetworkTlsListener tls = tlsListeners.get(arn);
+            if (tls == null || ownedListeners.get(arn) != selected) {
+                socket.close();
+                return;
+            }
+            RoutedListener listener = new RoutedListener(arn, tls.region(), binding.canonicalHostedZoneId(),
+                    tls.chain().get(), binding.certificateHosts(), false);
+            RequestScopes.runAs(AwsArnUtils.parse(arn).accountId(), tls.region(),
+                    () -> dispatchTcpConnection(socket, listener));
+        });
+        server.listen().onSuccess(ready -> frontendTask(() ->
+                vpcNetworks.publishFrontend(arn, binding.loadBalancerArn(), binding.port(), selected,
+                        new Backend(ready.actualPort(), true, () -> !stopping && ownedListeners.get(arn) == selected)))
+                .whenComplete((done, failure) -> {
+                    if (failure != null) {
+                        ownedListenerFailed(arn, selected, failure);
+                    }
+                })).onFailure(failure -> ownedListenerFailed(arn, selected, failure));
+    }
+
     private void startOwnedNetworkStream(String arn, ListenerBinding binding) {
         NetServerOptions options = new NetServerOptions().setHost("127.0.0.1").setPort(0)
                 .setUseProxyProtocol(true).setTcpKeepAlive(true);
@@ -1656,7 +1747,7 @@ public class ElbV2DataPlane implements Resettable {
         if (secure) {
             List<String> served = listener.servedCertificates();
             if (served.isEmpty()) {
-                throw new IllegalStateException("HTTPS listener has no default certificate");
+                throw new IllegalStateException(listener.getProtocol() + " listener has no default certificate");
             }
             for (String certificateArn : served) {
                 CertificateMaterial certificate = certificateResolver.publishedMaterial(
