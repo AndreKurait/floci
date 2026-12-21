@@ -25,6 +25,7 @@ public class RequestContext {
     private String verifiedToken;
     /** The account of the registered credential an identity lookup was signed with; only the signature filter sets it. */
     private String verifiedAccountId;
+    private String forwardedVia;
 
     public String getVerifiedAccountId() {
         return verifiedAccountId;
@@ -193,5 +194,18 @@ public class RequestContext {
 
     public void setS3VirtualHostBucket(String s3VirtualHostBucket) {
         this.s3VirtualHostBucket = s3VirtualHostBucket;
+    }
+
+    /**
+     * The service principal this request comes through when it is signed with a forward access session, which
+     * {@code IamEnforcementFilter} sets once it has checked the session's reach, or null for any other request. A
+     * service the request then asks, as S3 asks KMS for an object's key, sees it in {@code aws:CalledVia}.
+     */
+    public String getForwardedVia() {
+        return forwardedVia;
+    }
+
+    public void setForwardedVia(String forwardedVia) {
+        this.forwardedVia = forwardedVia;
     }
 }

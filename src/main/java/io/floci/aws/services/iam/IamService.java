@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -25,6 +26,7 @@ import io.floci.aws.core.common.SshPublicKeyException;
 import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.common.Totp;
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -6649,11 +6651,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * Whether only S3's own signature checks may verify a request signed with {@code session}: a credential Floci mints
      * for one of its own backends' S3 calls, which no other service may take for its holder's identity. That is an
      * internal presigned URL's session, S3 Select's pre-authorized read ({@link #registerPreAuthorizedSession}), which is
-     * one, and a session Floci restricted to S3 when it minted it for a backend's S3 calls
-     * ({@link #restrictToS3Verification}).
+     * one, a forward access session ({@link #registerForwardAccessSession}), and a session Floci restricted to S3 when
+     * it minted it for a backend's S3 calls ({@link #restrictToS3Verification}).
      */
     private static boolean s3VerificationOnly(SessionCredential session) {
-        return session.getPresignedAction() != null || session.isS3VerificationOnly();
+        return session.getPresignedAction() != null || session.getForwardedAccessKeyId() != null
+                || session.isS3VerificationOnly();
     }
 
     /**
@@ -7574,6 +7577,141 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
+     * The credentials of a forward access session ({@link #registerForwardAccessSession}), whose secret and token are
+     * kept out of its string form.
+     */
+    public record ForwardAccessCredentials(String accessKeyId, String secretAccessKey, String sessionToken) {
+        @Override
+        public String toString() {
+            return "ForwardAccessCredentials[accessKeyId=" + accessKeyId + "]";
+        }
+    }
+
+    /**
+     * What a forward access session reaches: the caller whose request it completes, which each of its requests is
+     * decided as ({@link #resolveCallerContext}), the service it comes through, and the S3 paths, each
+     * {@code bucket/key-prefix}, it may read and those it may also write. It reaches nothing else, whatever the caller
+     * may do: no other service, no other S3 action and no other path.
+     */
+    public record ForwardAccess(String callerAccessKeyId, String service, List<String> readPaths,
+                                List<String> writePaths) {
+
+        private static final Set<String> READ_OBJECT = Set.of("s3:GetObject", "s3:GetObjectVersion");
+        private static final Set<String> READ_BUCKET = Set.of("s3:ListBucket", "s3:GetBucketLocation");
+        private static final Set<String> WRITE_OBJECT = Set.of("s3:PutObject", "s3:AbortMultipartUpload",
+                "s3:ListMultipartUploadParts");
+        private static final Set<String> WRITE_BUCKET = Set.of("s3:ListBucketMultipartUploads");
+        private static final Set<String> LISTINGS = Set.of("s3:ListBucket", "s3:ListBucketMultipartUploads");
+
+        /**
+         * Whether a request signed with the session, for {@code action} of {@code credentialScope} on every one of
+         * {@code resourceArns}, stays inside it. A listing has to list under one of the paths, by {@code listPrefix}.
+         *
+         * <p>For a caller's session this narrows a credential that already acts as the caller: a backstop against its
+         * leaking, not the authorization, since the paths come from text that includes the caller's own query and
+         * every request inside them is still decided on the caller's policies. For a session of an account's root that
+         * Floci mints for its own transfer, whose paths Floci alone builds, it is the boundary.
+         *
+         * <p>A path ending in {@code /} admits every key under it; any other admits that key itself and the keys under
+         * it as a folder ({@code key/...}), never a sibling that merely starts with the same characters.
+         */
+        public boolean permits(String credentialScope, String action, List<String> resourceArns, String listPrefix) {
+            if (!"s3".equals(credentialScope) || action == null || resourceArns == null || resourceArns.isEmpty()) {
+                return false;
+            }
+            for (String resourceArn : resourceArns) {
+                if (!permits(action, resourceArn, listPrefix == null ? "" : listPrefix)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private boolean permits(String action, String resourceArn, String listPrefix) {
+            if (!AwsArnUtils.isArnFor(resourceArn, "s3")) {
+                return false;
+            }
+            String resource = AwsArnUtils.parse(resourceArn).resource();
+            int slash = resource.indexOf('/');
+            String bucket = slash < 0 ? resource : resource.substring(0, slash);
+            String key = slash < 0 ? null : resource.substring(slash + 1);
+            boolean read = key == null ? READ_BUCKET.contains(action) : READ_OBJECT.contains(action);
+            boolean write = key == null ? WRITE_BUCKET.contains(action) : WRITE_OBJECT.contains(action);
+            return read && (within(readPaths, action, bucket, key, listPrefix)
+                    || within(writePaths, action, bucket, key, listPrefix))
+                    || write && within(writePaths, action, bucket, key, listPrefix);
+        }
+
+        private static boolean within(List<String> paths, String action, String bucket, String key,
+                                      String listPrefix) {
+            for (String path : paths) {
+                int slash = path.indexOf('/');
+                if (slash < 0 || !path.substring(0, slash).equals(bucket)) {
+                    continue;
+                }
+                String prefix = path.substring(slash + 1);
+                if (key != null ? under(key, prefix) : !LISTINGS.contains(action) || under(listPrefix, prefix)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** Whether {@code key} is {@code prefix} itself or under it, a {@code /}-ended prefix being a folder. */
+        private static boolean under(String key, String prefix) {
+            return prefix.isEmpty() || prefix.endsWith("/") ? key.startsWith(prefix)
+                    : key.equals(prefix) || key.startsWith(prefix + "/");
+        }
+    }
+
+    /**
+     * Mints a forward access session in {@code accountId} for a service, {@code service}, to complete in S3 a request
+     * the caller signed with {@code callerAccessKeyId}: an {@code ASIA} key living for {@code lifetime} at most, whose
+     * requests IAM decides as the caller's own with the caller's policies as they are at each request, and which
+     * reaches only {@code readPaths} and {@code writePaths} ({@link ForwardAccess}). The caller's secret is never
+     * used. A caller whose session has already ended gets none.
+     *
+     * @throws AwsException {@code ExpiredTokenException} for an expired caller session
+     */
+    public ForwardAccessCredentials registerForwardAccessSession(String accountId, String callerAccessKeyId,
+                                                                 String service, List<String> readPaths,
+                                                                 List<String> writePaths, Duration lifetime) {
+        if (accountId == null || accountId.isBlank()) {
+            throw new IllegalArgumentException("Session account ID must not be blank");
+        }
+        if (callerAccessKeyId == null || callerAccessKeyId.isBlank()) {
+            throw new AwsException("AccessDenied", "There is no caller to act for.", 403);
+        }
+        Instant now = clock.instant();
+        if (isExpiredSession(callerAccessKeyId, now)) {
+            throw new AwsException("ExpiredTokenException", "The security token included in the request is expired",
+                    403);
+        }
+        String accessKeyId = TEMPORARY_ACCESS_KEY_PREFIX + randomId(16);
+        String secretAccessKey = randomSecret(40);
+        String sessionToken = randomSecret(200);
+        SessionCredential session = new SessionCredential(accessKeyId, secretAccessKey, sessionToken, null,
+                now.plus(lifetime), null, accountId);
+        session.setForwardedAccessKeyId(callerAccessKeyId);
+        session.setForwardedVia(service);
+        session.setForwardedReadPaths(readPaths);
+        session.setForwardedWritePaths(writePaths);
+        putSessionForAccount(accountId, accessKeyId, issuedNow(session));
+        return new ForwardAccessCredentials(accessKeyId, secretAccessKey, sessionToken);
+    }
+
+    /** The reach of the live forward access session {@code accessKeyId} names, or empty for any other key. */
+    public Optional<ForwardAccess> forwardAccess(String accessKeyId) {
+        if (!isTemporaryAccessKey(accessKeyId)) {
+            return Optional.empty();
+        }
+        return currentSession(accessKeyId)
+                .filter(session -> session.getForwardedAccessKeyId() != null)
+                .map(session -> new ForwardAccess(session.getForwardedAccessKeyId(), session.getForwardedVia(),
+                        session.getForwardedReadPaths(), session.getForwardedWritePaths()));
+    }
+
+    /**
      * Stores a non-expiring session for a Lambda execution role under the function's account.
      * Lambda launches can happen outside request scope, so the account namespace must be explicit.
      */
@@ -7853,7 +7991,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * permissions are resolved, which grants it nothing.
      */
     private boolean isOrphanedIssuedSession(SessionCredential session) {
-        if (session.getDelegatedApproverArn() != null) {
+        if (session.getDelegatedApproverArn() != null || session.getForwardedAccessKeyId() != null) {
             return false;
         }
         boolean issued = isFederatedUserSession(session)
@@ -7965,7 +8103,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private static boolean isSessionTokenSession(SessionCredential session) {
         return session.getDelegatedApproverArn() == null
                 && session.getRoleArn() == null
-                && session.getPresignedAction() == null;
+                && session.getPresignedAction() == null
+                && session.getForwardedAccessKeyId() == null;
     }
 
     /**
@@ -8210,12 +8349,32 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 deleteSession(accessKeyId, session);
                 return null; // expired — unknown key → bypass
             }
+            if (session.getForwardedAccessKeyId() != null) {
+                return forwardedCallerContext(session.getForwardedAccessKeyId(), now);
+            }
 
             return sessionContext(session);
         }
 
         // Unknown key — bypass
         return null;
+    }
+
+    /**
+     * The context a forward access session's request is decided with: its caller's, as IAM holds it now. The legacy
+     * key gets none, as it is let through unchecked everywhere, and an account's root its implicit allow, under its
+     * account's service control policies as anywhere. A caller IAM no longer holds, or whose session has ended since,
+     * is allowed nothing, rather than being taken for a credential with no policies to read.
+     */
+    private CallerContext forwardedCallerContext(String callerAccessKeyId, Instant now) {
+        if (SigV4RequestValidator.LEGACY_ACCESS_KEY_ID.equals(callerAccessKeyId)) {
+            return null;
+        }
+        if (AccountResolver.isAccountId(callerAccessKeyId)) {
+            return CallerContext.accountRoot();
+        }
+        CallerContext caller = resolveCallerContext(callerAccessKeyId, now);
+        return caller != null ? caller : CallerContext.of(List.of());
     }
 
     private CallerContext sessionPolicyContext(SessionCredential session) {
@@ -8893,6 +9052,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             if (isExpired(session, now)) {
                 deleteSession(accessKeyId, session);
                 return Optional.empty();
+            }
+            if (session.getForwardedAccessKeyId() != null) {
+                // A forward access session's requests are its caller's, and say so in the keys that name the caller.
+                String caller = session.getForwardedAccessKeyId();
+                return AccountResolver.isAccountId(caller)
+                        ? Optional.of(CallerArns.accountRoot(
+                                regionResolver.buildGlobalArn("iam", caller, IamResourceType.ROOT.prefix()), caller))
+                        : callerArnsOf(caller);
             }
             return sessionCaller(session);
         }

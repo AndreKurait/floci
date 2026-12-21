@@ -53,6 +53,9 @@ public class FlociDuckClient {
      */
     static final List<String> READ_PREFIXES = List.of("s3a://", "s3n://");
 
+    /** An S3 path an {@code s3://}, {@code s3a://} or {@code s3n://} literal names, up to the quote that ends it. */
+    private static final Pattern S3_PATH = Pattern.compile("s3[an]?://([a-z0-9][a-z0-9.-]{1,62})(/[^'\"\\s]*)?");
+
     /** The statement types of a {@code COPY ... TO}, which floci-duck admits only when a request names them. */
     public static final List<String> COPY_STATEMENT = List.of("COPY");
 
@@ -224,6 +227,45 @@ public class FlociDuckClient {
         }
         String setToken = "SET s3_session_token = '" + sessionToken.replace("'", "''") + "';\n";
         return setupDdl == null || setupDdl.isBlank() ? setToken : setToken + setupDdl;
+    }
+
+    /**
+     * Every S3 path {@code texts} name, the SQL, setup and output path a request sends floci-duck, as
+     * {@code bucket/key-prefix}: the key up to its last slash before a glob character, as a glob reads every key under
+     * that prefix, or the whole key without one. A path into an Iceberg table's {@code metadata/} folder gives the
+     * table's location, the part before that folder, as the table's data files lie beside it.
+     */
+    public static List<String> s3Paths(String... texts) {
+        Set<String> paths = new LinkedHashSet<>();
+        for (String text : texts) {
+            if (text == null || text.isEmpty()) {
+                continue;
+            }
+            Matcher matcher = S3_PATH.matcher(text);
+            while (matcher.find()) {
+                String key = matcher.group(2) == null ? "" : matcher.group(2).substring(1);
+                int glob = firstGlob(key);
+                if (glob >= 0) {
+                    key = key.substring(0, key.lastIndexOf('/', glob) + 1);
+                }
+                int metadata = key.startsWith("metadata/") ? 0 : key.indexOf("/metadata/") + 1;
+                if (metadata > 0 || key.startsWith("metadata/")) {
+                    key = key.substring(0, metadata);
+                }
+                paths.add(matcher.group(1) + "/" + key);
+            }
+        }
+        return List.copyOf(paths);
+    }
+
+    private static int firstGlob(String key) {
+        for (int i = 0; i < key.length(); i++) {
+            char c = key.charAt(i);
+            if (c == '*' || c == '?' || c == '[' || c == '{') {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /**

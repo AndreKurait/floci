@@ -349,6 +349,12 @@ Athena manages Iceberg tables through AWS Glue's Iceberg REST catalog, which Flo
 
 `CREATE TABLE AS` with `table_type = 'ICEBERG'` and `OPTIMIZE` are not supported yet.
 
+### Amazon S3 access under IAM enforcement
+
+With IAM enforcement on, a query reads its tables and writes its results with the caller's own S3 permissions, as the Athena user guide's [Control access to Amazon S3 from Athena](https://docs.aws.amazon.com/athena/latest/ug/s3-permissions.html) says: "their permissions pass through Athena to determine what Athena can access". The query engine signs its S3 requests with a short-lived session Floci mints for the caller from the `StartQueryExecution` request's own credential, and each request is decided on the caller's policies, permissions boundary, session policy and tags, the account's service control policies and the bucket's policy, with `aws:ViaAWSService` `true` and `aws:CalledVia` `athena.amazonaws.com`. The session reaches only Amazon S3, only the reads and writes the query needs, and only the paths the query names: its tables' locations (an Iceberg table's location, from its metadata), the result object and an Iceberg write's table. It ends with the query.
+
+So a caller needs `s3:GetObject` and `s3:ListBucket` on the data it queries and `s3:PutObject` on the output location, and a query whose caller lacks one fails with the S3 refusal as its `StateChangeReason`. The output bucket has to exist: Floci no longer creates it for the caller. A `SHOW PARTITIONS` result is written only when the caller may put it. Two cases are refused under IAM enforcement for now: queries over an [S3 Tables catalog](#s3-tables-catalogs) fail, since their data reads are authorized by `s3tables:GetTableData` on the table, which Floci does not yet check for the engine; and an Iceberg table's data file outside the table's location and the paths the query names (one added with `add_files`, say) is not read. With IAM enforcement off nothing changes.
+
 ### S3 Tables catalogs
 
 A table bucket integrated with the Glue Data Catalog (see [Glue's catalogs and Amazon S3 Tables](glue.md#catalogs-and-amazon-s3-tables)) is the catalog `s3tablescatalog/<bucket>`, with its namespaces as databases. With that catalog in the query's `QueryExecutionContext` (`{"Catalog": "s3tablescatalog/<bucket>", "Database": "<namespace>"}`), or named in the query (`"s3tablescatalog/<bucket>".<namespace>.<table>`):

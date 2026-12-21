@@ -402,6 +402,35 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // A controller whose operations are its model's routes alone serves nothing those routes do not authorize.
         boolean routeModelOnly = action == null && !"OPTIONS".equalsIgnoreCase(ctx.getMethod())
                 && resourceInfo != null && IamActionRegistry.routeModel(resourceInfo.getResourceClass()).isPresent();
+        // A forward access session, which Floci mints for a service completing a caller's request in S3, reaches S3
+        // alone, and only the actions and paths that request needs, whatever the caller may do. Inside them, each of its
+        // requests is decided as the caller's own (IamService#resolveCallerContext), with the keys of a call a service
+        // makes for its caller added once the request's own are read.
+        Optional<IamService.ForwardAccess> forwardAccess = apiKey == null ? iamService.forwardAccess(akid)
+                : Optional.empty();
+        if (forwardAccess.isPresent()) {
+            String forwardRegion = requestContext.getRegion() == null ? config.defaultRegion()
+                    : requestContext.getRegion();
+            String forwardAccount = requestContext.getAccountId() == null ? accountResolver.resolve(auth)
+                    : requestContext.getAccountId();
+            List<String> forwardResources = action == null ? List.of() : resolveResourceArns(credentialScope,
+                    targetResources(credentialScope, resolvedOperation.operation(), ctx, forwardRegion,
+                            forwardAccount));
+            String listPrefix = ctx.getUriInfo() == null ? null
+                    : ctx.getUriInfo().getQueryParameters().getFirst("prefix");
+            if (!forwardAccess.get().permits(credentialScope, action, forwardResources, listPrefix)) {
+                String refused = forwardResources.stream()
+                        .filter(resource -> !forwardAccess.get().permits(credentialScope, action, List.of(resource),
+                                listPrefix))
+                        .findFirst().orElse(null);
+                LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}, outside its forward access session",
+                        loggable(akid), action, refused == null ? "" : loggable(refused));
+                ctx.abortWith(accessDeniedForRequest(action == null ? "Unknown" : action, credentialScope, ctx,
+                        refused));
+                return;
+            }
+            requestContext.setForwardedVia(forwardAccess.get().service());
+        }
         if (action == null) {
             if (!"OPTIONS".equalsIgnoreCase(ctx.getMethod())
                     && iamService.presignedScope(akid).isPresent()) {
@@ -591,6 +620,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
 
         Map<String, List<String>> conditionContext = conditionContextResolver.resolve(credentialScope, action, ctx);
+        if (forwardAccess.isPresent()) {
+            conditionContext = withForwardedCall(conditionContext, forwardAccess.get().service());
+        }
         // A request naming several resources is authorized once per resource, as on AWS, so a
         // permitted first target cannot carry later targets that the policy does not allow. A request
         // whose entries AWS authorizes one by one (PutEvents) is checked once per entry, with its own keys.
@@ -661,7 +693,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         Function<List<Map<String, List<String>>>, List<Map<String, List<String>>>> withTargets = tags -> {
             List<Map<String, List<String>>> contexts = IamConditionContextResolver.withRequestTags(ownContext, tags);
             for (Map<String, List<String>> target : remainingTargets) {
-                Map<String, List<String>> targetContext = new HashMap<>(target);
+                Map<String, List<String>> targetContext = forwardAccess.isPresent()
+                        ? withForwardedCall(target, forwardAccess.get().service()) : new HashMap<>(target);
                 ownCaller.ifPresent(arns -> arns.putPrincipalKeys(targetContext));
                 contexts.addAll(IamConditionContextResolver.withRequestTags(
                         withCarriedValues(companions, action, ctx, targetContext), tags));
@@ -2023,6 +2056,49 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * The access key of the caller this request is decided as, for a service that completes the request later with a
+     * forward access session ({@link IamService#registerForwardAccessSession}); empty with IAM enforcement off or for a
+     * request that carries none. It is read from the request's own credential, never from its body.
+     */
+    public Optional<String> forwardableCaller() {
+        if (!enforces()) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(requestContext.getAccessKeyId()).filter(key -> !key.isBlank());
+    }
+
+    /**
+     * Mints a forward access session for {@code service} to complete in S3 the request of the caller
+     * {@link #forwardableCaller} gave ({@link IamService#registerForwardAccessSession}).
+     */
+    public IamService.ForwardAccessCredentials forwardAccessSession(String accountId, String callerAccessKeyId,
+                                                                    String service, List<String> readPaths,
+                                                                    List<String> writePaths, Duration lifetime) {
+        return iamService.registerForwardAccessSession(accountId, callerAccessKeyId, service, readPaths, writePaths,
+                lifetime);
+    }
+
+    /** Ends the forward access session {@code accessKeyId} names, minted in {@code accountId}. */
+    public void endForwardAccessSession(String accountId, String accessKeyId) {
+        iamService.unregisterSession(accountId, accessKeyId);
+    }
+
+    /**
+     * {@code context} with the keys of a call {@code service} makes for its caller with a forward access session:
+     * {@code aws:ViaAWSService} true ({@link IamConditionContextResolver#putForwardedCallValues}), and
+     * {@code aws:CalledVia}, {@code aws:CalledViaFirst} and {@code aws:CalledViaLast} naming the service. The keys of
+     * the connection the request came on are the request's own, as the service's requests come from its own address.
+     */
+    public static Map<String, List<String>> withForwardedCall(Map<String, List<String>> context, String service) {
+        Map<String, List<String>> forwarded = context == null ? new HashMap<>() : new HashMap<>(context);
+        IamConditionContextResolver.putForwardedCallValues(forwarded);
+        forwarded.put("aws:CalledVia", List.of(service));
+        forwarded.put("aws:CalledViaFirst", List.of(service));
+        forwarded.put("aws:CalledViaLast", List.of(service));
+        return forwarded;
+    }
+
+    /**
      * Authorizes {@code action} on {@code resource} for the caller signing a request whose route maps no action, which
      * {@link #filter} lets through for its handler to check, as {@link #filter} checks a request's own action: the
      * request has to carry a credential IAM knows, and the caller's policies and the resource's decide together, with
@@ -2852,7 +2928,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * called in {@code region} through ({@link RequestEndpoints#route}); as it is for a filter that routes none.
      */
     private RequestConnection routed(RequestConnection connection, String action, String region) {
-        return requestEndpoints == null ? connection : requestEndpoints.route(connection, action, region);
+        // A call a service makes for its caller with a forward access session is the service's own request, made
+        // through no VPC endpoint of the caller's, whatever address it arrives from.
+        if (requestEndpoints == null || requestContext.getForwardedVia() != null) {
+            return connection;
+        }
+        return requestEndpoints.route(connection, action, region);
     }
 
     /** Whether {@code connection}, routed for {@code action} called in {@code region}, is made through an endpoint. */

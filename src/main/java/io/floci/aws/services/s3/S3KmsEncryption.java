@@ -182,6 +182,13 @@ public class S3KmsEncryption {
         context.put("kms:ViaService", List.of("s3." + region + "." + AwsRegions.dnsSuffixFor(region)));
         context.put("kms:CallerAccount", List.of(account));
         context.put("aws:ViaAWSService", List.of("true"));
+        String forwardedVia = request.getForwardedVia();
+        if (forwardedVia != null) {
+            // S3 asks for the key on a request a service sent with its caller's forward access session.
+            context.put("aws:CalledVia", List.of(forwardedVia));
+            context.put("aws:CalledViaFirst", List.of(forwardedVia));
+            context.put("aws:CalledViaLast", List.of(forwardedVia));
+        }
         context.put("kms:EncryptionContextKeys", List.copyOf(encryptionContext.keySet()));
         for (Map.Entry<String, String> entry : encryptionContext.entrySet()) {
             context.put("kms:EncryptionContext:" + entry.getKey(), List.of(entry.getValue()));

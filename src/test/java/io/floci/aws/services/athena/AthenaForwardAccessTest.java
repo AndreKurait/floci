@@ -1,0 +1,185 @@
+package io.floci.aws.services.athena;
+
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.athena.model.QueryExecution;
+import io.floci.aws.services.athena.model.QueryExecutionState;
+import io.floci.aws.services.athena.model.ResultConfiguration;
+import io.floci.aws.services.floci.duck.FlociDuckClient;
+import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.s3.S3Service;
+import io.vertx.core.Vertx;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Under IAM enforcement a query's S3 reads and writes are its caller's, as on AWS, where the caller's "permissions
+ * pass through Athena to determine what Athena can access" (Athena user guide, "Control access to Amazon S3 from
+ * Athena"): floci-duck signs them with a forward access session of the caller, never with the account's id, which IAM
+ * takes for the account's root.
+ */
+class AthenaForwardAccessTest {
+
+    private static final String ACCOUNT = "000000000000";
+    private static final String REGION = "us-east-1";
+    private static final String CALLER = "AKIACALLERKEY0000001";
+    private static final IamService.ForwardAccessCredentials SESSION =
+            new IamService.ForwardAccessCredentials("ASIAFORWARDSESSION01", "forward-secret", "forward-token");
+
+    private Vertx vertx;
+    private FlociDuckClient duck;
+    private S3Service s3;
+    private GlueViewDdlBuilder ddlBuilder;
+    private IamEnforcementFilter enforcement;
+    private AthenaService service;
+
+    @BeforeEach
+    void setUp() {
+        vertx = Vertx.vertx();
+        duck = mock(FlociDuckClient.class);
+        StorageFactory storageFactory = mock(StorageFactory.class);
+        when(storageFactory.create(anyString(), anyString(), any()))
+                .thenAnswer(invocation -> AccountAwareStorageBackend.inMemory(ACCOUNT));
+        GlueService glue = mock(GlueService.class);
+        when(glue.getTables(anyString())).thenReturn(List.of());
+        s3 = mock(S3Service.class);
+        ddlBuilder = mock(GlueViewDdlBuilder.class);
+        when(ddlBuilder.build(anyString(), anyString()))
+                .thenReturn("CREATE VIEW events AS SELECT * FROM read_csv_auto('s3://data/events/*.csv');\n");
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.AthenaServiceConfig athena = mock(EmulatorConfig.AthenaServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.athena()).thenReturn(athena);
+        enforcement = mock(IamEnforcementFilter.class);
+        when(enforcement.enforces()).thenReturn(true);
+        when(enforcement.forwardableCaller()).thenReturn(Optional.of(CALLER));
+        when(enforcement.forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any()))
+                .thenReturn(SESSION);
+        service = new AthenaService(storageFactory, duck, glue, s3, config, vertx, ddlBuilder,
+                new RegionResolver(REGION, ACCOUNT), mock(AthenaIcebergStatements.class), enforcement);
+    }
+
+    @AfterEach
+    void tearDown() {
+        vertx.close();
+    }
+
+    @Test
+    void theEngineReadsAndWritesAsTheCallersForwardAccessSessionAndNeverAsTheAccount() {
+        String id = service.startQueryExecution("SELECT * FROM events", "primary", null,
+                new ResultConfiguration("s3://athena-results/"));
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+
+        String output = "s3://athena-results/" + id + ".csv";
+        verify(duck).execute(eq("SELECT * FROM events\n"), anyString(), eq(output), eq(SESSION.accessKeyId()),
+                eq(SESSION.secretAccessKey()), eq(SESSION.sessionToken()), eq(List.of()));
+        verify(duck).query(eq("DESCRIBE SELECT * FROM events"), anyString(), eq(SESSION.accessKeyId()),
+                eq(SESSION.secretAccessKey()), eq(SESSION.sessionToken()));
+        verify(duck, never()).execute(anyString(), any(), any(), eq(ACCOUNT), any());
+        verify(duck, never()).query(anyString(), any(), eq(ACCOUNT));
+        verify(enforcement).forwardAccessSession(eq(ACCOUNT), eq(CALLER), eq("athena.amazonaws.com"),
+                eq(List.of("data/events/")), eq(List.of("athena-results/" + id + ".csv")), any());
+        verify(enforcement, times(1)).endForwardAccessSession(ACCOUNT, SESSION.accessKeyId());
+        // A bucket the caller names is not created for it as the account.
+        verify(s3, never()).createBucket(anyString(), anyString());
+    }
+
+    @Test
+    void theSessionEndsWhenTheQueryFailsPartway() {
+        doThrow(new IllegalStateException("HTTP 403 (Forbidden)")).when(duck).execute(anyString(), any(), any(),
+                eq(SESSION.accessKeyId()), any(), any(), any());
+
+        String id = service.startQueryExecution("SELECT * FROM events", "primary", null,
+                new ResultConfiguration("s3://athena-results/"));
+        awaitState(id, QueryExecutionState.FAILED);
+
+        verify(enforcement, times(1)).endForwardAccessSession(ACCOUNT, SESSION.accessKeyId());
+    }
+
+    @Test
+    void aQueryWithNoCallerToActForFailsRatherThanRunningAsTheAccount() {
+        when(enforcement.forwardableCaller()).thenReturn(Optional.empty());
+
+        String id = service.startQueryExecution("SELECT * FROM events", "primary", null,
+                new ResultConfiguration("s3://athena-results/"));
+        awaitState(id, QueryExecutionState.FAILED);
+
+        assertTrue(reason(id).contains("no caller"), reason(id));
+        verify(duck, never()).execute(anyString(), any(), any(), any(), any());
+        verify(duck, never()).execute(anyString(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aCallerNoSessionCanBeMintedForFailsTheQueryWithTheReason() {
+        when(enforcement.forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any()))
+                .thenThrow(new AwsException("ExpiredTokenException",
+                        "The security token included in the request is expired", 403));
+
+        String id = service.startQueryExecution("SELECT * FROM events", "primary", null,
+                new ResultConfiguration("s3://athena-results/"));
+        awaitState(id, QueryExecutionState.FAILED);
+
+        assertTrue(reason(id).contains("expired"), reason(id));
+        verify(duck, never()).execute(anyString(), any(), any(), any(), any());
+        verify(duck, never()).execute(anyString(), any(), any(), any(), any(), any(), any());
+        verify(enforcement, never()).endForwardAccessSession(anyString(), anyString());
+    }
+
+    @Test
+    void withEnforcementOffTheEngineGoesOnSigningAsTheAccount() {
+        when(enforcement.enforces()).thenReturn(false);
+        when(enforcement.forwardableCaller()).thenReturn(Optional.empty());
+
+        String id = service.startQueryExecution("SELECT * FROM events", "primary", null,
+                new ResultConfiguration("s3://athena-results/"));
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+
+        verify(duck).execute(eq("SELECT * FROM events\n"), anyString(), anyString(), eq(ACCOUNT), eq(List.of()));
+        verify(duck).query(eq("DESCRIBE SELECT * FROM events"), anyString(), eq(ACCOUNT));
+        verify(enforcement, never()).forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any());
+        verify(s3).createBucket(eq("athena-results"), any());
+    }
+
+    private String reason(String id) {
+        String reason = service.getQueryExecution(REGION, id).getStatus().getStateChangeReason();
+        return reason == null ? "" : reason;
+    }
+
+    private void awaitState(String id, QueryExecutionState expected) {
+        QueryExecutionState actual = await("Athena query " + id + " to finish")
+                .pollInSameThread()
+                .pollInterval(10, TimeUnit.MILLISECONDS)
+                .atMost(10, TimeUnit.SECONDS)
+                .until(() -> {
+                    QueryExecution execution = service.getQueryExecution(REGION, id);
+                    synchronized (execution) {
+                        return execution.getStatus().getState();
+                    }
+                }, state -> state != QueryExecutionState.QUEUED && state != QueryExecutionState.RUNNING);
+        assertEquals(expected, actual, "final state of query " + id);
+    }
+}

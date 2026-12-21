@@ -357,8 +357,9 @@ public class AthenaIcebergStatements {
      * A data-changing statement whose target is an Iceberg table, rewritten to write that table through the query
      * engine's attachment of Glue's Iceberg REST catalog: the setup SQL that attaches it with a catalog token for the
      * calling account and Region, and the table's write lock it holds, both given up once the statement ends.
+     * {@code location} is where the table's files are written: its location, or its metadata's when it has none.
      */
-    record IcebergWrite(String query, String setupSql, String token, Lock lock) {
+    record IcebergWrite(String query, String setupSql, String token, Lock lock, String location) {
     }
 
     /**
@@ -393,7 +394,9 @@ public class AthenaIcebergStatements {
         String rewritten = query.substring(0, target.start()) + CATALOG_ALIAS + "."
                 + GlueViewDdlBuilder.quote(database) + "." + GlueViewDdlBuilder.quote(target.table())
                 + query.substring(target.end());
-        return new IcebergWrite(rewritten, setup, token, lock);
+        String location = table.getStorageDescriptor() != null && table.getStorageDescriptor().getLocation() != null
+                ? table.getStorageDescriptor().getLocation() : GlueTableResolver.icebergMetadataLocation(table);
+        return new IcebergWrite(rewritten, setup, token, lock, location);
     }
 
     /** Gives up the catalog token and the table lock of a write once its statement has ended, on its thread. */

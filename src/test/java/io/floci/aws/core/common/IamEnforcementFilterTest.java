@@ -4386,6 +4386,114 @@ class IamEnforcementFilterTest {
         assertEquals("999900001111", requestContext.getAccountId());
     }
 
+    // ─── Forward access sessions ──────────────────────────────────────────────
+
+    private static final IamService.ForwardAccess FORWARD_ACCESS = new IamService.ForwardAccess("AKIACALLER",
+            "athena.amazonaws.com", List.of("data/events/"), List.of("results/q.csv"));
+
+    /** A request signed with a forward access session for {@code action} on {@code resources}. */
+    private ContainerRequestContext forwardedRequest(String scope, String action, List<String> resources,
+                                                     String callerPolicy) {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        when(request.getUriInfo()).thenReturn(uriInfo);
+        when(request.getMethod()).thenReturn("GET");
+        String auth = "AWS4-HMAC-SHA256 Credential=ASIAFORWARD/20261219/us-east-1/" + scope + "/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        when(request.getHeaderString("Authorization")).thenReturn(auth);
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("ASIAFORWARD");
+        when(actionRegistry.resolve(scope, request)).thenReturn(action);
+        when(iamService.forwardAccess("ASIAFORWARD")).thenReturn(Optional.of(FORWARD_ACCESS));
+        when(iamService.isKnownAccessKey("ASIAFORWARD")).thenReturn(true);
+        when(iamService.resolveCallerContext(eq("ASIAFORWARD"), any()))
+                .thenReturn(CallerContext.of(List.of(callerPolicy)));
+        when(arnBuilder.buildResources(eq(scope), any(), eq(request), any(), any(), any())).thenReturn(resources);
+        when(conditionContextResolver.resolveRemainingTargets(scope, action, request)).thenReturn(List.of());
+        return request;
+    }
+
+    @Test
+    void aForwardAccessSessionReachesNoServiceButS3() {
+        ContainerRequestContext request = forwardedRequest("sts", "sts:GetCallerIdentity", List.of("*"),
+                FULL_AWS_ACCESS);
+
+        newFilter().filter(request);
+
+        ArgumentCaptor<Response> denied = ArgumentCaptor.captor();
+        verify(request).abortWith(denied.capture());
+        assertEquals(403, denied.getValue().getStatus());
+        assertNull(requestContext.getForwardedVia());
+    }
+
+    @Test
+    void aForwardAccessSessionReachesOnlyItsPathsWhateverTheCallerMayDo() {
+        ContainerRequestContext request = forwardedRequest("s3", "s3:GetObject",
+                List.of("arn:aws:s3:::data/private/secret.csv"), FULL_AWS_ACCESS);
+
+        newFilter().filter(request);
+
+        ArgumentCaptor<Response> denied = ArgumentCaptor.captor();
+        verify(request).abortWith(denied.capture());
+        assertEquals(403, denied.getValue().getStatus());
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aForwardAccessSessionWritesOnlyWhereItsQueryWrites() {
+        ContainerRequestContext request = forwardedRequest("s3", "s3:PutObject",
+                List.of("arn:aws:s3:::data/events/p9.csv"), FULL_AWS_ACCESS);
+
+        newFilter().filter(request);
+
+        verify(request).abortWith(any());
+    }
+
+    /**
+     * Inside its reach the request is the caller's, and carries the keys of a call Athena makes for it: a Deny keyed
+     * on {@code aws:CalledVia} refuses it, and one on {@code aws:ViaAWSService} false does not.
+     */
+    @Test
+    void insideItsReachTheRequestIsTheCallersAsAthenaCallsForIt() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        String readsData = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::data/*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"*\",\"Resource\":\"*\","
+                + "\"Condition\":{\"Bool\":{\"aws:ViaAWSService\":\"false\"}}}]}";
+        ContainerRequestContext allowed = forwardedRequest("s3", "s3:GetObject",
+                List.of("arn:aws:s3:::data/events/p1.csv"), readsData);
+
+        filterWithResourcePolicy(null, "000000000000", false).filter(allowed);
+
+        verify(allowed, never()).abortWith(any());
+        assertEquals("athena.amazonaws.com", requestContext.getForwardedVia());
+
+        String deniesAthena = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::data/*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"*\",\"Resource\":\"*\",\"Condition\":"
+                + "{\"ForAnyValue:StringEquals\":{\"aws:CalledVia\":\"athena.amazonaws.com\"}}}]}";
+        ContainerRequestContext refused = forwardedRequest("s3", "s3:GetObject",
+                List.of("arn:aws:s3:::data/events/p1.csv"), deniesAthena);
+
+        filterWithResourcePolicy(null, "000000000000", false).filter(refused);
+
+        verify(refused).abortWith(any());
+    }
+
+    @Test
+    void insideItsReachTheCallersOwnPoliciesStillDecide() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        String athenaOnly = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"athena:*\",\"Resource\":\"*\"}]}";
+        ContainerRequestContext request = forwardedRequest("s3", "s3:GetObject",
+                List.of("arn:aws:s3:::data/events/p1.csv"), athenaOnly);
+
+        filterWithResourcePolicy(null, "000000000000", false).filter(request);
+
+        verify(request).abortWith(any());
+    }
+
     private static String denyEveryAction() {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
                 + "\"Principal\":\"*\",\"Action\":\"*\",\"Resource\":\"*\"}]}";

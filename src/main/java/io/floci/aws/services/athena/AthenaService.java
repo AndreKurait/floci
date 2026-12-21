@@ -3,12 +3,14 @@ package io.floci.aws.services.athena;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CsvParser;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -36,6 +38,8 @@ import io.floci.aws.services.glue.PartitionProjection;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.storage.StorageBackend;
@@ -48,6 +52,7 @@ import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.time.DateTimeException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -311,6 +316,8 @@ public class AthenaService {
         // decide the Glue catalog it reads and the stores its record and result column types go to.
         String accountId = regionResolver.getAccountId();
         String region = regionResolver.getRegion();
+        // Read here, from the request's own credential: the query's S3 reads and writes are the caller's.
+        Optional<String> caller = iamEnforcementFilter.forwardableCaller();
         VertxContext.createNewDuplicatedContext(vertx.getOrCreateContext()).executeBlocking(() ->
                 RequestScopes.callAsChecked(accountId, region, () -> {
                     // Athena fails a query that reads a table with an incomplete location template, or that
@@ -349,15 +356,25 @@ public class AthenaService {
                                 + (s3Tables != null ? s3Tables.searchPathSql() : "");
                         String duckQuery = TrinoSqlCompatibility.translate(
                                 icebergWrite != null ? icebergWrite.query() : statement);
-                        if (outputLocation != null) {
+                        if (outputLocation != null && !iamEnforcementFilter.enforces()) {
                             ensureOutputBucket(outputLocation);
                         }
                         // floci-duck runs a query that returns rows as COPY (<query>) TO ... on one line, so a line
                         // comment ending the query would comment out the ) TO ... after it; a line break ends it.
-                        duckClient.execute(duckQuery + "\n", setupDdl, outputLocation, accountId,
-                                outputLocation != null ? List.of() : engineStatementTypes(duckQuery));
-                        if (outputLocation != null) {
-                            resultColumnTypeStore.put(id, describeColumnTypes(duckQuery, setupDdl, accountId));
+                        String engineQuery = duckQuery + "\n";
+                        List<String> statementTypes = outputLocation != null ? List.of()
+                                : engineStatementTypes(duckQuery);
+                        try (QueryCredentials credentials = queryCredentials(accountId, caller, engineQuery, setupDdl,
+                                outputLocation, icebergWrite)) {
+                            if (credentials.forwarded()) {
+                                duckClient.execute(engineQuery, setupDdl, outputLocation, credentials.accessKeyId(),
+                                        credentials.secretAccessKey(), credentials.sessionToken(), statementTypes);
+                            } else {
+                                duckClient.execute(engineQuery, setupDdl, outputLocation, accountId, statementTypes);
+                            }
+                            if (outputLocation != null) {
+                                resultColumnTypeStore.put(id, describeColumnTypes(duckQuery, setupDdl, credentials));
+                            }
                         }
                     } finally {
                         if (icebergWrite != null) {
@@ -1641,7 +1658,14 @@ public class AthenaService {
 
     /** Writes {@code rows} as a one-column result CSV, the shape the query engine writes, typed varchar. */
     private void writeSingleColumnResult(String id, String outputLocation, String column, List<String> rows) {
-        ensureOutputBucket(outputLocation);
+        if (iamEnforcementFilter.enforces()) {
+            // The caller writes the result, as the engine's results are written, into a bucket that has to exist.
+            iamEnforcementFilter.authorizeDelegatedResource("s3:PutObject", S3ResourceArns.object(
+                    AwsRegions.partitionFor(regionResolver.getRegion()), extractBucket(outputLocation),
+                    extractKey(outputLocation)), IamEnforcementFilter.withForwardedCall(Map.of(), CALLED_VIA));
+        } else {
+            ensureOutputBucket(outputLocation);
+        }
         StringBuilder csv = new StringBuilder(column).append('\n');
         for (String row : rows) {
             csv.append('"').append(row.replace("\"", "\"\"")).append("\"\n");
@@ -1649,6 +1673,61 @@ public class AthenaService {
         s3Service.putObject(extractBucket(outputLocation), extractKey(outputLocation),
                 csv.toString().getBytes(StandardCharsets.UTF_8), "text/csv", null);
         resultColumnTypeStore.put(id, List.of("VARCHAR"));
+    }
+
+    /** The service a query's S3 reads and writes come through, as AWS names it in {@code aws:CalledVia}. */
+    static final String CALLED_VIA = ServicePrincipals.of("athena");
+    /** The longest a query's forward access session lives, Athena's default DML query timeout. */
+    static final Duration FORWARD_ACCESS_LIFETIME = Duration.ofMinutes(30);
+
+    /**
+     * The credentials floci-duck reads and writes S3 with for one query. Under IAM enforcement they are a forward
+     * access session of the caller, whose permissions "pass through Athena to determine what Athena can access", as the
+     * Athena user guide says, so each request is the caller's, with {@code aws:CalledVia} naming Athena; they reach
+     * only the paths the query names and end with it. Otherwise they are the account's id, which nothing checks.
+     */
+    record QueryCredentials(String accessKeyId, String secretAccessKey, String sessionToken, String accountId,
+                            IamEnforcementFilter enforcement) implements AutoCloseable {
+
+        boolean forwarded() {
+            return enforcement != null;
+        }
+
+        @Override
+        public void close() {
+            if (enforcement != null) {
+                enforcement.endForwardAccessSession(accountId, accessKeyId);
+            }
+        }
+
+        @Override
+        public String toString() {
+            return "QueryCredentials[accessKeyId=" + accessKeyId + "]";
+        }
+    }
+
+    /**
+     * The credentials of a query that sends floci-duck {@code sql}, {@code setupDdl} and {@code outputLocation}: under
+     * IAM enforcement a forward access session of {@code caller} reaching what those name, and, for a write to an
+     * Iceberg table, the table's location, the output and the written table being the paths it may write. A query
+     * with no caller to act for fails, and never falls back to the account.
+     */
+    private QueryCredentials queryCredentials(String accountId, Optional<String> caller, String sql, String setupDdl,
+                                              String outputLocation, AthenaIcebergStatements.IcebergWrite icebergWrite) {
+        if (!iamEnforcementFilter.enforces()) {
+            return new QueryCredentials(accountId, null, null, accountId, null);
+        }
+        String callerKey = caller.orElseThrow(() -> new AwsException("AccessDenied",
+                "The query has no caller to read and write Amazon S3 as.", 403));
+        List<String> writePaths = new ArrayList<>(FlociDuckClient.s3Paths(outputLocation));
+        if (icebergWrite != null && icebergWrite.location() != null) {
+            writePaths.addAll(FlociDuckClient.s3Paths(icebergWrite.location()));
+        }
+        List<String> readPaths = FlociDuckClient.s3Paths(sql, setupDdl);
+        IamService.ForwardAccessCredentials session = iamEnforcementFilter.forwardAccessSession(accountId, callerKey,
+                CALLED_VIA, readPaths, writePaths, FORWARD_ACCESS_LIFETIME);
+        return new QueryCredentials(session.accessKeyId(), session.secretAccessKey(), session.sessionToken(),
+                accountId, iamEnforcementFilter);
     }
 
     private void ensureOutputBucket(String s3Path) {
@@ -1665,9 +1744,13 @@ public class AthenaService {
      * so the types come from DuckDB describing the same query, as the account that ran it. The query has already succeeded, so a
      * failure here only costs the types: its columns are reported as varchar.
      */
-    private List<String> describeColumnTypes(String query, String setupDdl, String accountId) {
+    private List<String> describeColumnTypes(String query, String setupDdl, QueryCredentials credentials) {
         try {
-            return duckClient.query("DESCRIBE " + query, setupDdl, accountId).stream()
+            List<Map<String, Object>> columns = credentials.forwarded()
+                    ? duckClient.query("DESCRIBE " + query, setupDdl, credentials.accessKeyId(),
+                            credentials.secretAccessKey(), credentials.sessionToken())
+                    : duckClient.query("DESCRIBE " + query, setupDdl, credentials.accessKeyId());
+            return columns.stream()
                     .map(column -> String.valueOf(column.get("column_type")))
                     .toList();
         } catch (RuntimeException e) {

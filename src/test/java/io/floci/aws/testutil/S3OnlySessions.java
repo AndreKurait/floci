@@ -8,13 +8,15 @@ import io.floci.core.storage.StorageBackend;
 
 import java.lang.reflect.Constructor;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
 /**
  * An IAM holding the credentials the central secret lookup tells apart: an ordinary user key and role session, which
  * every verifier takes, and the sessions Floci mints for its own backends' S3 calls, which only S3's own signature
- * checks verify (an internal presigned URL's, S3 Select's pre-authorized read, and a role session restricted to S3).
+ * checks verify (an internal presigned URL's, S3 Select's pre-authorized read, a role session restricted to S3, and a
+ * forward access session a service completes a caller's request in S3 with).
  */
 public final class S3OnlySessions {
 
@@ -31,11 +33,11 @@ public final class S3OnlySessions {
 
     /** The IAM and its credentials. */
     public record Fixture(IamService iam, Credential userKey, Credential roleSession, Credential presigned,
-                          Credential preAuthorized, Credential s3Backend) {
+                          Credential preAuthorized, Credential s3Backend, Credential forwarded) {
 
         /** The sessions only S3's own signature checks may verify. */
         public List<Credential> s3Only() {
-            return List.of(presigned, preAuthorized, s3Backend);
+            return List.of(presigned, preAuthorized, s3Backend, forwarded);
         }
 
         /** The credentials every verifier takes. */
@@ -66,7 +68,12 @@ public final class S3OnlySessions {
         iam.registerSessionForAccount(ACCOUNT, s3Backend.accessKeyId(), s3Backend.secretAccessKey(),
                 s3Backend.sessionToken(), ROLE_ARN, expiration, null);
         iam.restrictToS3Verification(s3Backend.accessKeyId());
-        return new Fixture(iam, userKey, roleSession, presigned, preAuthorized, s3Backend);
+        IamService.ForwardAccessCredentials minted = iam.registerForwardAccessSession(ACCOUNT, userKey.accessKeyId(),
+                "athena.amazonaws.com", List.of("bucket/"), List.of("bucket/results/"),
+                Duration.ofMinutes(30));
+        Credential forwarded = new Credential("forward access session", minted.accessKeyId(),
+                minted.secretAccessKey(), minted.sessionToken());
+        return new Fixture(iam, userKey, roleSession, presigned, preAuthorized, s3Backend, forwarded);
     }
 
     private static IamService newIamService() {

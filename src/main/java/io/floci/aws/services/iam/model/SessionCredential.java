@@ -84,6 +84,17 @@ public class SessionCredential implements VerifiedRequestCredential {
      */
     private boolean s3VerificationOnly;
     /**
+     * The access key of the caller a forward access session acts for: the principal whose request a service completes
+     * with it, an account's 12-digit id standing for its root. Null for every other session.
+     */
+    private String forwardedAccessKeyId;
+    /** The service principal a forward access session's requests come through, such as athena.amazonaws.com. */
+    private String forwardedVia;
+    /** The S3 paths, each {@code bucket/key-prefix}, a forward access session may read. */
+    private List<String> forwardedReadPaths = List.of();
+    /** The S3 paths, each {@code bucket/key-prefix}, a forward access session may also write. */
+    private List<String> forwardedWritePaths = List.of();
+    /**
      * The long-term identity whose key minted this session through GetSessionToken or
      * GetFederationToken: an IAM user's ARN, or the account root's. Null for every other session.
      */
@@ -316,6 +327,24 @@ public class SessionCredential implements VerifiedRequestCredential {
     public String getScratchResourceArn() { return scratchResourceArn; }
     public void setScratchResourceArn(String scratchResourceArn) {
         this.scratchResourceArn = scratchResourceArn;
+    }
+
+    public String getForwardedAccessKeyId() { return forwardedAccessKeyId; }
+    public void setForwardedAccessKeyId(String forwardedAccessKeyId) {
+        this.forwardedAccessKeyId = forwardedAccessKeyId;
+    }
+
+    public String getForwardedVia() { return forwardedVia; }
+    public void setForwardedVia(String forwardedVia) { this.forwardedVia = forwardedVia; }
+
+    public List<String> getForwardedReadPaths() { return forwardedReadPaths; }
+    public void setForwardedReadPaths(List<String> paths) {
+        this.forwardedReadPaths = paths == null ? List.of() : List.copyOf(paths);
+    }
+
+    public List<String> getForwardedWritePaths() { return forwardedWritePaths; }
+    public void setForwardedWritePaths(List<String> paths) {
+        this.forwardedWritePaths = paths == null ? List.of() : List.copyOf(paths);
     }
 
     public boolean isLambdaExecutionRole() { return lambdaExecutionRole; }
