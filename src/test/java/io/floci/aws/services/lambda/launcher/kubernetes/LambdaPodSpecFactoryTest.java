@@ -117,6 +117,14 @@ class LambdaPodSpecFactoryTest {
                 .containsExactly("task");
     }
 
+    /** A function's pod gets no raw sockets, as on AWS, so it cannot forge another pod's address. */
+    @Test
+    void theRuntimeContainerHasNoRawSockets() {
+        JsonNode runtime = spec(buildZipPod()).path("containers").get(0);
+
+        assertThat(texts(runtime.path("securityContext").path("capabilities").path("drop"))).containsExactly("NET_RAW");
+    }
+
     @Test
     void standardLabelsAreApplied() {
         Map<String, String> labels = stringMap(buildZipPod().path("metadata").path("labels"));

@@ -1,7 +1,9 @@
 package io.floci.aws.services.appsync;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -11,6 +13,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.core.docker.ContainerTeardown;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.Config;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -23,6 +26,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
  * Lazily starts and manages the GraphQL sidecar used by AppSync (issue #2917).
@@ -32,6 +36,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * A sidecar speaking a different contract major fails fast with a message naming the fix, rather
  * than surfacing later as an unexplained request error. A sidecar whose health body is not JSON
  * predates the contract and is accepted with a warning.
+ *
+ * <p>A managed sidecar joins AppSync's own backend network ({@link BackendNetworks}), which only it and Floci are on,
+ * never the network Lambda functions, ECS tasks or EC2 instances share. It calls Floci back for every field with a
+ * resolver: when Floci's own container joins that network, at Floci's address there ({@link #callbackHost()}), which
+ * Floci's API listens on only when it listens on every address; natively, and with Floci in a container on host
+ * networking, at the address every container reaches Floci on.
+ * {@code floci.services.appsync.graphql-docker-network} puts it on another network instead.
  */
 @ApplicationScoped
 public class GraphqlSidecarManager implements ContainerTeardown {
@@ -41,6 +52,7 @@ public class GraphqlSidecarManager implements ContainerTeardown {
     static final String URL_ENV = "FLOCI_SERVICES_APPSYNC_GRAPHQL_URL";
 
     private static final Logger LOG = Logger.getLogger(GraphqlSidecarManager.class);
+    static final String SERVICE = "appsync";
     private static final String CONTAINER_NAME = "floci-graphql";
     private static final int GRAPHQL_PORT = 8181;
     private static final int HEALTH_POLL_MAX_MS = 30_000;
@@ -50,20 +62,44 @@ public class GraphqlSidecarManager implements ContainerTeardown {
     private final ContainerLifecycleManager lifecycleManager;
     private final EmulatorConfig config;
     private final ObjectMapper objectMapper;
+    private final BackendNetworks backendNetworks;
+    private final Supplier<String> apiHost;
     private final AtomicBoolean contractReported = new AtomicBoolean();
 
     private volatile String resolvedUrl;
     private volatile String containerId;
+    private volatile String callbackHost;
 
     @Inject
     public GraphqlSidecarManager(ContainerBuilder containerBuilder,
                                  ContainerLifecycleManager lifecycleManager,
                                  EmulatorConfig config,
-                                 ObjectMapper objectMapper) {
+                                 ObjectMapper objectMapper,
+                                 BackendNetworks backendNetworks,
+                                 Config mpConfig) {
+        this(containerBuilder, lifecycleManager, config, objectMapper, backendNetworks,
+                () -> NetworkExposureGuard.publicHost(mpConfig));
+    }
+
+    GraphqlSidecarManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                          EmulatorConfig config, ObjectMapper objectMapper, BackendNetworks backendNetworks,
+                          Supplier<String> apiHost) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
         this.objectMapper = objectMapper;
+        this.backendNetworks = backendNetworks;
+        this.apiHost = apiHost;
+    }
+
+    /**
+     * The host the managed sidecar calls Floci back on, when it is not the one every launched container reaches Floci
+     * on: Floci's address on AppSync's backend network, when Floci's own container joined it. Empty natively, with
+     * Floci in a container on host networking, for a sidecar on a network {@code graphql-docker-network} names, and
+     * for a pre-configured {@code graphql-url}.
+     */
+    public Optional<String> callbackHost() {
+        return Optional.ofNullable(callbackHost);
     }
 
     public synchronized boolean isAvailable() {
@@ -112,6 +148,7 @@ public class GraphqlSidecarManager implements ContainerTeardown {
         String staleContainerId = containerId;
         resolvedUrl = null;
         containerId = null;
+        callbackHost = null;
         LOG.warnv("GraphQL sidecar at {0} is no longer healthy; restarting the managed container", staleUrl);
         if (staleContainerId != null) {
             try {
@@ -126,21 +163,47 @@ public class GraphqlSidecarManager implements ContainerTeardown {
         String image = config.services().appsync().graphqlImage();
         LOG.infov("Starting GraphQL sidecar container using image {0}", image);
         String containerName = ContainerStorageHelper.dockerName(config, CONTAINER_NAME);
+        Optional<String> configuredNetwork = config.services().appsync().graphqlDockerNetwork()
+                .filter(name -> !name.isBlank());
+        // Floci joins the backend network only from a container that can join networks; natively and on host
+        // networking it reaches the sidecar, and the sidecar reaches Floci, through the host's routes.
+        boolean flociJoins = configuredNetwork.isEmpty() && backendNetworks.flociJoinsItsNetworks();
+        String host = apiHost.get();
+        if (flociJoins && !NetworkExposureGuard.isWildcard(host)) {
+            throw new IllegalStateException("Floci runs in a container with its API on " + host + " only, so the"
+                    + " GraphQL sidecar on AppSync's backend network could not call Floci back for resolver fields."
+                    + " Set floci.services.appsync.graphql-docker-network to a network Floci's API listens on, or"
+                    + " floci.services.appsync.graphql-url to a GraphQL sidecar you run.");
+        }
         lifecycleManager.removeIfExists(containerName);
 
-        ContainerSpec spec = containerBuilder.newContainer(image)
+        String network = backendNetworks.network(SERVICE, configuredNetwork);
+        String callback = null;
+        if (flociJoins) {
+            callback = backendNetworks.flociAddressOn(network).orElseThrow(() -> new IllegalStateException(
+                    "Floci has no address on AppSync's backend network " + network + " for the GraphQL sidecar to"
+                            + " call it back on"));
+        }
+        ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
-                .withDynamicPort(GRAPHQL_PORT)
-                .withDockerNetwork(config.docker().network())
+                .withLabels(BackendNetworks.memberLabels(SERVICE))
+                .withNetworkMode(network)
                 .withEmbeddedDns()
                 // The sidecar calls Floci back for every field that has a resolver, so it needs a
                 // route to the host even when the embedded DNS server is not the one answering.
                 .withHostDockerInternalOnLinux()
-                .withLogRotation()
-                .build();
+                .withLogRotation();
+        // Floci running natively reaches it on the host's loopback; in a container, on its network.
+        if (backendNetworks.exposesOnlyToItsNetwork()) {
+            specBuilder.withExposedPort(GRAPHQL_PORT);
+        } else {
+            specBuilder.withLoopbackPortBinding(GRAPHQL_PORT, 0);
+        }
+        ContainerSpec spec = specBuilder.build();
         ContainerInfo info = lifecycleManager.createAndStart(spec);
         EndpointInfo endpoint = info.getEndpoint(GRAPHQL_PORT);
         containerId = info.containerId();
+        callbackHost = callback;
         String url = "http://" + endpoint;
         waitForHealth(url);
         resolvedUrl = url;
@@ -233,6 +296,7 @@ public class GraphqlSidecarManager implements ContainerTeardown {
         }
         LOG.info("Stopping GraphQL sidecar container");
         resolvedUrl = null;
+        callbackHost = null;
         lifecycleManager.stopAndRemoveStrict(containerId, null);
         containerId = null;
     }
