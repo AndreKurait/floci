@@ -2,6 +2,7 @@ package io.floci.aws.services.rds.proxy;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.model.DatabaseEngine;
@@ -17,12 +18,14 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketAddress;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -54,6 +57,62 @@ import static org.mockito.Mockito.when;
 class RdsProxyManagerTest {
 
     private static final InetSocketAddress LOOPBACK = new InetSocketAddress("127.0.0.1", 0);
+
+    @Test
+    void explicitBindAddressRestrictsTheActualRdsListener() throws Exception {
+        EmulatorConfig config = testConfig();
+        when(config.services().rds().proxyBindAddress()).thenReturn(Optional.of("127.0.0.1"));
+        RdsProxyManager manager = manager(config);
+        try {
+            start(manager, "proxy", 0);
+            ServerSocket socket = listeningSocket(registry(manager, "proxies").get("proxy"));
+            assertEquals(InetAddress.getByName("127.0.0.1"), socket.getInetAddress());
+            assertTrue(socket.isBound());
+            assertFalse(socket.getInetAddress().isAnyLocalAddress());
+        } finally {
+            manager.stopAll();
+        }
+    }
+
+    /** Built outside CDI, an unset address is loopback, never every address as it was. */
+    @Test
+    void unsetBindAddressOfAManagerBuiltOutsideCdiIsLoopback() throws Exception {
+        RdsProxyManager manager = manager();
+        try {
+            start(manager, "proxy", 0);
+            ServerSocket socket = listeningSocket(registry(manager, "proxies").get("proxy"));
+            assertEquals(InetAddress.getByName("127.0.0.1"), socket.getInetAddress());
+            assertFalse(socket.getInetAddress().isAnyLocalAddress());
+        } finally {
+            manager.stopAll();
+        }
+    }
+
+    /** In a container the addresses are every address, as before. */
+    @Test
+    void unsetBindAddressFollowsTheAddressesTheManagerIsGiven() throws Exception {
+        RdsProxyManager manager = manager(testConfig(), HostListenerAddresses.fixed("0.0.0.0"));
+        try {
+            start(manager, "proxy", 0);
+            assertTrue(listeningSocket(registry(manager, "proxies").get("proxy")).getInetAddress().isAnyLocalAddress());
+        } finally {
+            manager.stopAll();
+        }
+    }
+
+    @Test
+    void unbindableExplicitRdsAddressDoesNotRegisterOrLeakAProxy() throws Exception {
+        EmulatorConfig config = testConfig();
+        when(config.services().rds().proxyBindAddress()).thenReturn(Optional.of("203.0.113.254"));
+        RdsProxyManager manager = manager(config);
+        try {
+            assertThrows(RuntimeException.class, () -> start(manager, "proxy", 0));
+            assertFalse(registry(manager, "proxies").containsKey("proxy"));
+            assertFalse(registry(manager, "pendingFailedStarts").containsKey("proxy"));
+        } finally {
+            manager.stopAll();
+        }
+    }
 
     @Test
     void interruptedRetirementRetainsOwnershipAndCanBeRetried() throws Exception {
@@ -468,13 +527,24 @@ class RdsProxyManagerTest {
     }
 
     private static RdsProxyManager manager() {
+        return manager(testConfig());
+    }
+
+    private static RdsProxyManager manager(EmulatorConfig config) {
+        return manager(config, null);
+    }
+
+    /** {@code addresses} null builds the manager as outside CDI. */
+    private static RdsProxyManager manager(EmulatorConfig config, HostListenerAddresses addresses) {
         RdsContainerManager containerManager = mock(RdsContainerManager.class);
         when(containerManager.resolveBackendEndpoint(
                 anyString(), any(DatabaseEngine.class)))
                 .thenReturn(new EndpointInfo("localhost", 1));
-        return new RdsProxyManager(
-                mock(RdsSigV4Validator.class), mock(RdsProxyTlsCertificates.class),
-                testConfig(), RdsBackendGate.OPEN, containerManager, RdsMysqlIamLogins.inMemory());
+        return addresses == null
+                ? new RdsProxyManager(mock(RdsSigV4Validator.class), mock(RdsProxyTlsCertificates.class),
+                        config, RdsBackendGate.OPEN, containerManager, RdsMysqlIamLogins.inMemory())
+                : new RdsProxyManager(mock(RdsSigV4Validator.class), mock(RdsProxyTlsCertificates.class),
+                        config, RdsBackendGate.OPEN, containerManager, RdsMysqlIamLogins.inMemory(), addresses);
     }
 
     private static void start(RdsProxyManager manager, String key, int proxyPort) {
@@ -528,15 +598,22 @@ class RdsProxyManagerTest {
     }
 
     private static void setAcceptThread(RdsAuthProxy proxy, Thread thread) throws Exception {
-        Field field = RdsAuthProxy.class.getDeclaredField("acceptThread");
+        Field field = RdsAuthProxy.class.getDeclaredField("acceptThreads");
         field.setAccessible(true);
-        field.set(proxy, thread);
+        field.set(proxy, List.of(thread));
     }
 
     private static void setServerSocket(RdsAuthProxy proxy, ServerSocket socket) throws Exception {
-        Field field = RdsAuthProxy.class.getDeclaredField("serverSocket");
+        Field field = RdsAuthProxy.class.getDeclaredField("serverSockets");
         field.setAccessible(true);
-        field.set(proxy, socket);
+        field.set(proxy, List.of(socket));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ServerSocket listeningSocket(RdsAuthProxy proxy) throws Exception {
+        Field field = RdsAuthProxy.class.getDeclaredField("serverSockets");
+        field.setAccessible(true);
+        return ((List<ServerSocket>) field.get(proxy)).getFirst();
     }
 
     @SuppressWarnings("unchecked")

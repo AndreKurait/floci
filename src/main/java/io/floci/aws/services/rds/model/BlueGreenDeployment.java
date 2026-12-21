@@ -32,7 +32,7 @@ public class BlueGreenDeployment {
     private String statusDetails;
     private List<SwitchoverDetail> switchoverDetails = new ArrayList<>();
     private List<Task> tasks = new ArrayList<>();
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private Instant createTime;
     private Instant deleteTime;
 
