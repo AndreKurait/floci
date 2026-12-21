@@ -67,6 +67,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -129,7 +130,16 @@ class FirehoseServiceTest {
      * @param kinesisDecorator applied to the source service before the poller sees it,
      *                         e.g. {@code Mockito::spy} to park a poll mid-way.
      */
+    private FirehoseService newService(int flushRecordCount, FirehoseDeliveryAccess access) {
+        return newService(flushRecordCount, UnaryOperator.identity(), access);
+    }
+
     private FirehoseService newService(int flushRecordCount, UnaryOperator<KinesisService> kinesisDecorator) {
+        return newService(flushRecordCount, kinesisDecorator, null);
+    }
+
+    private FirehoseService newService(int flushRecordCount, UnaryOperator<KinesisService> kinesisDecorator,
+                                       FirehoseDeliveryAccess access) {
         EmulatorConfig.FirehoseServiceConfig firehoseCfg = mock(EmulatorConfig.FirehoseServiceConfig.class);
         when(firehoseCfg.enabled()).thenReturn(true);
         when(firehoseCfg.tickIntervalSeconds()).thenReturn(10L);
@@ -145,6 +155,11 @@ class FirehoseServiceTest {
         // sees what a GetRecords consumer sees, and a stubbed one could not show that.
         kinesisService = kinesisDecorator.apply(new KinesisService(storageFactory, regionResolver));
         lambdaTransformer = mock(FirehoseLambdaTransformer.class);
+        if (access != null) {
+            return new FirehoseService(storageFactory, s3Service, kinesisService, regionResolver, clock, config,
+                    mock(FirehoseParquetConverter.class), lambdaTransformer, null, Runnable::run,
+                    Executors.newSingleThreadScheduledExecutor(), access);
+        }
         return new FirehoseService(storageFactory, s3Service, kinesisService,
                 regionResolver, clock, config, mock(FirehoseParquetConverter.class), lambdaTransformer);
     }
@@ -680,6 +695,52 @@ class FirehoseServiceTest {
         firehoseService.flushDueBuffers(afterInterval.plusSeconds(301));
 
         verify(s3Service).putObject(anyString(), anyString(), any(byte[].class), anyString(), anyMap(),
+                any(PutObjectOptions.class));
+    }
+
+    /**
+     * Under IAM enforcement a delivery is written as the destination's role: a role that may not put the object gets
+     * nothing written, no bucket created for it, and the records stay buffered for the next flush, as Firehose retries
+     * a delivery S3 refuses; once the role may, the same records are delivered.
+     */
+    @Test
+    void aDestinationRoleThatMayNotPutTheObjectKeepsTheRecordsBuffered() {
+        FirehoseDeliveryAccess access = mock(FirehoseDeliveryAccess.class);
+        when(access.enforces()).thenReturn(true);
+        firehoseService = newService(0, access);
+        S3Destination s3 = destination("arn:aws:s3:::custom-bucket", "UNCOMPRESSED");
+        s3.setRoleArn("arn:aws:iam::000000000000:role/firehose-delivery");
+        firehoseService.createDeliveryStream("guarded-stream", s3);
+        doThrow(new IllegalStateException("refused")).when(access).requirePut(any(),
+                eq("arn:aws:iam::000000000000:role/firehose-delivery"), eq("custom-bucket"), anyString());
+
+        putRecordsAndFlush("guarded-stream");
+
+        verify(s3Service, never()).putObject(anyString(), anyString(), any(byte[].class), anyString(), anyMap(),
+                any(PutObjectOptions.class));
+        verify(s3Service, never()).createBucket(anyString(), anyString());
+
+        reset(access);
+        when(access.enforces()).thenReturn(true);
+        firehoseService.flush("guarded-stream");
+
+        assertEquals(FIVE_RECORDS, delivered("custom-bucket").text());
+    }
+
+    /**
+     * Under IAM enforcement a stream with no S3 destination of its own delivers nothing: Floci's default bucket is an
+     * ordinary bucket of the account that no role governs, and AWS has no stream without a destination.
+     */
+    @Test
+    void underEnforcementAStreamWithNoDestinationOfItsOwnDeliversNothing() {
+        FirehoseDeliveryAccess access = mock(FirehoseDeliveryAccess.class);
+        when(access.enforces()).thenReturn(true);
+        firehoseService = newService(0, access);
+        firehoseService.createDeliveryStream("bare-stream", null);
+
+        putRecordsAndFlush("bare-stream");
+
+        verify(s3Service, never()).putObject(anyString(), anyString(), any(byte[].class), anyString(), anyMap(),
                 any(PutObjectOptions.class));
     }
 

@@ -66,6 +66,16 @@ public class ServiceRoleCallAuthorizer {
      */
     public Decision authorize(String service, String roleArn, String action, String resourceArn,
                               String sourceArn, String sourceAccount) {
+        return authorize(service, roleArn, action, resourceArn, sourceArn, sourceAccount, Map.of());
+    }
+
+    /**
+     * As {@link #authorize(String, String, String, String, String, String)}, with {@code trustKeys} the service's
+     * assume request carries besides its source keys, such as the {@code sts:ExternalId} Firehose sends, which the
+     * role's trust policy is evaluated with.
+     */
+    public Decision authorize(String service, String roleArn, String action, String resourceArn,
+                              String sourceArn, String sourceAccount, Map<String, List<String>> trustKeys) {
         if (!config.services().iam().enforcementEnabled()) {
             return Decision.ALLOW;
         }
@@ -76,8 +86,12 @@ public class ServiceRoleCallAuthorizer {
         if (!source.accountId().equals(sourceAccount)) {
             return Decision.DENY;
         }
-        return authorizeRole(service, roleArn, action, resourceArn, sourceAccount,
-                source.partition(), sourceArn, sourceAccount);
+        if (!AwsArnUtils.isArn(resourceArn)) {
+            return Decision.DENY;
+        }
+        return authorizeRole(service, roleArn, action, resourceArn, sourceAccount, source.partition(), sourceArn,
+                sourceAccount, AwsArnUtils.parse(resourceArn).region(), Map.of(),
+                trustKeys == null ? Map.of() : Map.copyOf(trustKeys));
     }
 
     /**
@@ -134,11 +148,19 @@ public class ServiceRoleCallAuthorizer {
     private Decision authorizeRole(String service, String roleArn, String action, String resourceArn,
                                     String ownerAccount, String partition, String sourceArn, String sourceAccount,
                                     String region, Map<String, List<String>> resourceContext) {
+        return authorizeRole(service, roleArn, action, resourceArn, ownerAccount, partition, sourceArn, sourceAccount,
+                region, resourceContext, Map.of());
+    }
+
+    private Decision authorizeRole(String service, String roleArn, String action, String resourceArn,
+                                    String ownerAccount, String partition, String sourceArn, String sourceAccount,
+                                    String region, Map<String, List<String>> resourceContext,
+                                    Map<String, List<String>> trustKeys) {
         if (!"*".equals(resourceArn) && (!AwsArnUtils.isArn(resourceArn)
                 || !AwsArnUtils.parse(resourceArn).partition().equals(partition))) {
             return Decision.DENY;
         }
-        RoleTrustSource source = new RoleTrustSource(ownerAccount, partition, sourceArn, sourceAccount);
+        RoleTrustSource source = new RoleTrustSource(ownerAccount, partition, sourceArn, sourceAccount, trustKeys);
         return withRoleSession(service, roleArn, source,
                 session -> evaluateSession(action, resourceArn, session.role(), session.principal(), session.caller(),
                         session.now(), region, resourceContext), Decision.DENY);
@@ -177,7 +199,12 @@ public class ServiceRoleCallAuthorizer {
     public record RoleSessionContext(IamRole role, IamService.CallerArns principal, CallerContext caller, Instant now) {
     }
 
-    private record RoleTrustSource(String ownerAccount, String partition, String sourceArn, String sourceAccount) {
+    private record RoleTrustSource(String ownerAccount, String partition, String sourceArn, String sourceAccount,
+                                   Map<String, List<String>> trustKeys) {
+
+        RoleTrustSource(String ownerAccount, String partition, String sourceArn, String sourceAccount) {
+            this(ownerAccount, partition, sourceArn, sourceAccount, Map.of());
+        }
     }
 
     private <T> T withRoleSession(String service, String roleArn, RoleTrustSource source,
@@ -195,7 +222,7 @@ public class ServiceRoleCallAuthorizer {
                 .filter(found -> IamService.roleArnMatches(roleArn, found)).orElse(null);
         Instant now = clock.instant();
         if (role == null || (service != null && !trust.allowsService(role.getAssumeRolePolicyDocument(),
-                ServicePrincipals.of(service), source.sourceArn(), source.sourceAccount(), now))) {
+                ServicePrincipals.of(service), source.sourceArn(), source.sourceAccount(), source.trustKeys(), now))) {
             return refused;
         }
         String accessKeyId = "ASIA" + randomHex();

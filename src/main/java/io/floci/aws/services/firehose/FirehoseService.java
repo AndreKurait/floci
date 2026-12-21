@@ -54,6 +54,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
@@ -132,6 +133,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     private final FirehoseParquetConverter parquetConverter;
     private final FirehoseLambdaTransformer lambdaTransformer;
     private final FirehoseRedshiftDelivery redshiftDelivery;
+    /** Null where a caller never writes to a customer's bucket under IAM enforcement, as a unit test does. */
+    private final FirehoseDeliveryAccess deliveryAccess;
     private final Executor redshiftDeliveryExecutor;
     // Per stream, the batches staged in S3 whose COPY has not succeeded yet, oldest first. A failed COPY is
     // retried against the object already staged instead of staging the batch again.
@@ -233,14 +236,24 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                 lambdaTransformer, null);
     }
 
-    @Inject
     public FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
                            RegionResolver regionResolver, Clock clock, EmulatorConfig config,
                            FirehoseParquetConverter parquetConverter,
                            FirehoseLambdaTransformer lambdaTransformer,
                            FirehoseRedshiftDelivery redshiftDelivery) {
         this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
-                lambdaTransformer, redshiftDelivery, null);
+                lambdaTransformer, redshiftDelivery, (FirehoseDeliveryAccess) null);
+    }
+
+    @Inject
+    public FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
+                           RegionResolver regionResolver, Clock clock, EmulatorConfig config,
+                           FirehoseParquetConverter parquetConverter,
+                           FirehoseLambdaTransformer lambdaTransformer,
+                           FirehoseRedshiftDelivery redshiftDelivery,
+                           FirehoseDeliveryAccess deliveryAccess) {
+        this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
+                lambdaTransformer, redshiftDelivery, null, newFlushExecutor(), deliveryAccess);
     }
 
     public FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
@@ -250,12 +263,15 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                            FirehoseRedshiftDelivery redshiftDelivery,
                            Executor redshiftDeliveryExecutor) {
         this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
-                lambdaTransformer, redshiftDelivery, redshiftDeliveryExecutor,
-                Executors.newSingleThreadScheduledExecutor(r -> {
-                    Thread t = new Thread(r, "firehose-buffer-flusher");
-                    t.setDaemon(true);
-                    return t;
-                }));
+                lambdaTransformer, redshiftDelivery, redshiftDeliveryExecutor, newFlushExecutor());
+    }
+
+    private static ScheduledExecutorService newFlushExecutor() {
+        return Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "firehose-buffer-flusher");
+            t.setDaemon(true);
+            return t;
+        });
     }
 
     /** Package-private so tests can run the buffer flusher on a scheduler they control. */
@@ -265,7 +281,19 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                     FirehoseLambdaTransformer lambdaTransformer,
                     FirehoseRedshiftDelivery redshiftDelivery,
                     Executor redshiftDeliveryExecutor, ScheduledExecutorService flushExecutor) {
+        this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
+                lambdaTransformer, redshiftDelivery, redshiftDeliveryExecutor, flushExecutor, null);
+    }
+
+    FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
+                    RegionResolver regionResolver, Clock clock, EmulatorConfig config,
+                    FirehoseParquetConverter parquetConverter,
+                    FirehoseLambdaTransformer lambdaTransformer,
+                    FirehoseRedshiftDelivery redshiftDelivery,
+                    Executor redshiftDeliveryExecutor, ScheduledExecutorService flushExecutor,
+                    FirehoseDeliveryAccess deliveryAccess) {
         this.redshiftDelivery = redshiftDelivery;
+        this.deliveryAccess = deliveryAccess;
         this.redshiftDeliveryExecutor = redshiftDeliveryExecutor != null
                 ? redshiftDeliveryExecutor
                 : Executors.newSingleThreadExecutor(r -> {
@@ -1413,6 +1441,9 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                                         stream.getDeliveryStreamARN(),
                                         stream.getDestinations().get(0).getRedshiftDestinationDescription(),
                                         bucket, errorKey))
+                        : destinationGuard(stream, bucket) != null
+                        ? lambdaTransformer.transform(stream, bucket, records, clock.instant(),
+                                destinationGuard(stream, bucket))
                         : lambdaTransformer.transform(stream, bucket, records, clock.instant());
                 LOG.infov("Transformed {0} records from stream {1} ({2} dropped, {3} failed)",
                         records.size(), streamName, transformed.droppedRecords(), transformed.failedRecords());
@@ -1454,6 +1485,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             if (isRedshiftStream(stream) && redshiftDelivery != null) {
                 redshiftDelivery.requireStagingAccess(stream.getAccountId(), stream.getDeliveryStreamARN(),
                         stream.getDestinations().get(0).getRedshiftDestinationDescription(), bucket, key);
+            } else {
+                requireDestinationPut(stream, bucket, key);
             }
             ensureBucket(bucket, stream);
 
@@ -1490,6 +1523,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         for (Partition partition : partitions.values()) {
             String key = S3ObjectKeyResolver.resolveKey(s3, stream.getDeliveryStreamName(),
                     stream.getVersionId(), clock.instant(), compression, partition.partitionKeys());
+            requireDestinationPut(stream, bucket, key);
             putFlushedObject(streamName, bucket, key, compression, partition.records());
         }
     }
@@ -1698,6 +1732,9 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         FirehoseCompression compression = FirehoseCompression.forDelivery(backup.getCompressionFormat());
         String backupKey = S3ObjectKeyResolver.resolveKey(backup, stream.getDeliveryStreamName(),
                 stream.getVersionId(), clock.instant(), compression);
+        if (deliveryAccess != null) {
+            deliveryAccess.requirePut(stream, backup.getRoleArn(), backup.bucketName(), backupKey);
+        }
         ensureBucket(backup.bucketName(), stream);
         s3Service.putObject(backup.bucketName(), backupKey, compression.compress(rawPayload),
                 "application/octet-stream", Map.of(),
@@ -1765,9 +1802,44 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
      * from its ARN; the shared default bucket, used by every stream without one, stays in the default
      * region so the first stream to deliver does not decide it for all the others.
      */
+    /**
+     * Refuses a write of {@code key} to the stream's own S3 destination that its role may not make
+     * ({@link FirehoseDeliveryAccess#requirePut}). Under IAM enforcement a stream with no S3 destination of its own is
+     * refused too: AWS has no such stream, and Floci's default bucket, an ordinary bucket of the account, is no sink
+     * that no role governs.
+     */
+    private void requireDestinationPut(DeliveryStreamDescription stream, String bucket, String key) {
+        Consumer<String> guard = destinationGuard(stream, bucket);
+        if (guard != null) {
+            guard.accept(key);
+        }
+    }
+
+    /** The check of a write to {@code bucket}, the stream's own S3 destination, or null where none applies. */
+    private Consumer<String> destinationGuard(DeliveryStreamDescription stream, String bucket) {
+        S3Destination s3 = stream.s3Destination();
+        if (deliveryAccess == null) {
+            return null;
+        }
+        if (s3 == null || s3.bucketName() == null) {
+            return !deliveryAccess.enforces() ? null : key -> {
+                throw new IllegalStateException("Firehose cannot deliver " + stream.getDeliveryStreamName()
+                        + ": it has no S3 destination with a role to write as");
+            };
+        }
+        if (!s3.bucketName().equals(bucket)) {
+            return null;
+        }
+        return key -> deliveryAccess.requirePut(stream, s3.getRoleArn(), bucket, key);
+    }
+
     private void ensureBucket(String bucket, DeliveryStreamDescription stream) {
         S3Destination s3 = stream.s3Destination();
         boolean ownDestination = s3 != null && s3.bucketName() != null;
+        if (ownDestination && deliveryAccess != null && deliveryAccess.enforces()) {
+            // Firehose writes to a bucket that exists; it creates none for its role.
+            return;
+        }
         String region = ownDestination
                 ? regionResolver.regionOf(stream.getDeliveryStreamARN())
                 : regionResolver.getDefaultRegion();

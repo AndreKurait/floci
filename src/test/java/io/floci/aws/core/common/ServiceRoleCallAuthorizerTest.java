@@ -108,6 +108,65 @@ class ServiceRoleCallAuthorizerTest {
                 new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), evaluator, providers, scpInstance, clock);
     }
 
+    /**
+     * A trust policy conditioned on {@code sts:ExternalId}, as the Firehose developer guide's is, trusts the service
+     * only when its assume request carries that id.
+     */
+    @Test
+    void aTrustConditionOnTheExternalIdHoldsOnlyWhenTheServiceSendsIt() {
+        String stream = "arn:aws:firehose:us-east-1:" + ACCOUNT + ":deliverystream/orders";
+        role.setAssumeRolePolicyDocument("""
+                {"Version":"2012-10-17","Statement":{"Effect":"Allow",
+                "Principal":{"Service":"firehose.amazonaws.com"},"Action":"sts:AssumeRole",
+                "Condition":{"StringEquals":{"sts:ExternalId":"%s"}}}}""".formatted(ACCOUNT));
+        String object = "arn:aws:s3:::orders/2026/12/20/part";
+        // The bucket exists, in the role's account, with no policy of its own: S3 names its owner all the same.
+        when(provider.getResourcePolicies("s3", object))
+                .thenReturn(List.of(new ResourcePolicyProvider.ResourcePolicy(null, ACCOUNT)));
+
+        assertEquals(Decision.ALLOW, authorizer.authorize("firehose", ROLE, "s3:PutObject", object, stream, ACCOUNT,
+                Map.of("sts:ExternalId", List.of(ACCOUNT))));
+        assertEquals(Decision.DENY, authorizer.authorize("firehose", ROLE, "s3:PutObject", object, stream, ACCOUNT,
+                Map.of("sts:ExternalId", List.of(OTHER))));
+        assertEquals(Decision.DENY, authorizer.authorize("firehose", ROLE, "s3:PutObject", object, stream, ACCOUNT));
+        assertTrue(sessions.isEmpty());
+    }
+
+    /**
+     * The role is assumed for the service and the resource the call is for: a trust policy that names another service
+     * principal, or conditions aws:SourceArn on another stream, refuses the write whatever the role's policies allow.
+     */
+    @Test
+    void aTrustPolicyWithoutTheServiceOrForAnotherSourceRefusesTheWrite() {
+        String stream = "arn:aws:firehose:us-east-1:" + ACCOUNT + ":deliverystream/orders";
+        String object = "arn:aws:s3:::orders/2026/12/20/part";
+        when(provider.getResourcePolicies("s3", object))
+                .thenReturn(List.of(new ResourcePolicyProvider.ResourcePolicy(null, ACCOUNT)));
+        Map<String, List<String>> externalId = Map.of("sts:ExternalId", List.of(ACCOUNT));
+
+        role.setAssumeRolePolicyDocument("""
+                {"Version":"2012-10-17","Statement":{"Effect":"Allow",
+                "Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}}""");
+        assertEquals(Decision.DENY, authorizer.authorize("firehose", ROLE, "s3:PutObject", object, stream, ACCOUNT,
+                externalId));
+
+        role.setAssumeRolePolicyDocument("""
+                {"Version":"2012-10-17","Statement":{"Effect":"Allow",
+                "Principal":{"Service":"firehose.amazonaws.com"},"Action":"sts:AssumeRole",
+                "Condition":{"ArnEquals":{"aws:SourceArn":"%s"}}}}""".formatted(stream.replace("orders", "other")));
+        assertEquals(Decision.DENY, authorizer.authorize("firehose", ROLE, "s3:PutObject", object, stream, ACCOUNT,
+                externalId));
+
+        role.setAssumeRolePolicyDocument("""
+                {"Version":"2012-10-17","Statement":{"Effect":"Allow",
+                "Principal":{"Service":"firehose.amazonaws.com"},"Action":"sts:AssumeRole",
+                "Condition":{"ArnEquals":{"aws:SourceArn":"%s"},"StringEquals":{"aws:SourceAccount":"%s"}}}}"""
+                .formatted(stream, ACCOUNT));
+        assertEquals(Decision.ALLOW, authorizer.authorize("firehose", ROLE, "s3:PutObject", object, stream, ACCOUNT,
+                externalId));
+        assertTrue(sessions.isEmpty());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "eu-west-1"})
     void unscopedServiceCallsUseWildcardResourceAndTheRequestedRegion(String region) {

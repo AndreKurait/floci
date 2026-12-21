@@ -353,8 +353,19 @@ public class AssumeRolePolicyEvaluator {
                 IamConditionContextResolver.resourceTagKeys(role.getArn(), role.getTags()), requestTime);
     }
 
-    private boolean allowsService(String trustPolicyDocument, String servicePrincipal, String sourceArn,
-                                  String sourceAccount, Map<String, List<String>> roleTags, Instant requestTime) {
+    /**
+     * As {@link #allowsService(String, String, String, String, Instant)}, with {@code requestKeys} the call also
+     * carries: the role's tags, or a key the service puts in its assume request, such as Firehose's
+     * {@code sts:ExternalId}.
+     */
+    public boolean allowsService(String trustPolicyDocument, String servicePrincipal, String sourceArn,
+                                 String sourceAccount, Map<String, List<String>> requestKeys, Instant requestTime) {
+        return allowsServiceWith(trustPolicyDocument, servicePrincipal, sourceArn, sourceAccount, requestKeys,
+                requestTime);
+    }
+
+    private boolean allowsServiceWith(String trustPolicyDocument, String servicePrincipal, String sourceArn,
+                                      String sourceAccount, Map<String, List<String>> roleTags, Instant requestTime) {
         if (trustPolicyDocument == null || trustPolicyDocument.isBlank()) {
             return false;
         }
