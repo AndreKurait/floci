@@ -101,6 +101,11 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, Set<String>> listAttributes() {
+        return Map.of(TARGET_GROUP, Set.of("LoadBalancerArns"));
+    }
+
+    @Override
     public Set<String> resourceTypes() {
         return Set.of(LOAD_BALANCER, TARGET_GROUP, LISTENER, LISTENER_RULE, LISTENER_CERTIFICATE);
     }
