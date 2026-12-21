@@ -49,6 +49,7 @@ final class SshStdioSocket extends Socket {
     /** What {@code ssh} at {@code LogLevel=VERBOSE} writes once the login succeeded. */
     static final String AUTHENTICATED = "Authenticated to ";
     private static final long CONNECTING_POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
+    private static final long ERROR_OUTPUT_WAIT_MILLIS = 1_000;
 
     private final Process process;
     private final LongSupplier nanoTime;
@@ -57,6 +58,7 @@ final class SshStdioSocket extends Socket {
     private final InputStream input = new QueueInputStream();
     private final OutputStream output;
     private final Thread outputPump;
+    private final Thread errorPump;
     private volatile int soTimeoutMillis;
     private volatile long connectDeadlineNanos;
     private volatile boolean established;
@@ -70,7 +72,7 @@ final class SshStdioSocket extends Socket {
         this.output = new ProcessOutputStream(process.getOutputStream());
         this.connectDeadlineNanos = nanoTime.getAsLong() + TimeUnit.MILLISECONDS.toNanos(DEFAULT_CONNECT_TIMEOUT_MILLIS);
         this.outputPump = Thread.ofVirtual().name("docker-ssh-stdout").start(this::pumpOutput);
-        Thread.ofVirtual().name("docker-ssh-stderr").start(this::pumpErrors);
+        this.errorPump = Thread.ofVirtual().name("docker-ssh-stderr").start(this::pumpErrors);
     }
 
     /** Starts {@code command}, which must relay the daemon's API over its standard input and output. */
@@ -139,6 +141,9 @@ final class SshStdioSocket extends Socket {
             if (!process.waitFor(1, TimeUnit.SECONDS) || process.exitValue() == 0) {
                 return null;
             }
+            // The process has exited, but its last lines of error output may still be on their way to stderr: wait for
+            // them to be read, so the failure says why instead of reporting no error output.
+            errorPump.join(ERROR_OUTPUT_WAIT_MILLIS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
