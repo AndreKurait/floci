@@ -18,7 +18,7 @@ import java.util.Optional;
 @ApplicationScoped
 public class AppIntegrationsStoredResourceArns implements StoredResourceArns {
 
-    private static final String DATA_INTEGRATION = "data-integration";
+    private static final String DATA_INTEGRATION = AppIntegrationsResourceType.DATA_INTEGRATION.stem();
 
     private final AppIntegrationsService appIntegrations;
 

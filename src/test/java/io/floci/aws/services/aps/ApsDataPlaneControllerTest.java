@@ -1,8 +1,13 @@
 package io.floci.aws.services.aps;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ResolvedServiceCatalog;
+import io.floci.aws.core.common.ServiceDescriptor;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
+import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
@@ -12,24 +17,33 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentMatcher;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -58,8 +72,8 @@ class ApsDataPlaneControllerTest {
         PrometheusWorkspace workspace = new PrometheusWorkspace();
         workspace.setWorkspaceId(ID);
         workspace.setArn("arn:aws:aps:" + REGION + ":" + ACCOUNT + ":workspace/" + ID);
-        when(service.describeWorkspace(REGION, ID)).thenReturn(workspace);
-        when(service.describeWorkspace(REGION, "ws-missing")).thenThrow(
+        when(service.servedWorkspace(REGION, ID, false)).thenReturn(workspace);
+        when(service.servedWorkspace(REGION, "ws-missing", false)).thenThrow(
                 new AwsException("ResourceNotFoundException", "Workspace not found: ws-missing", 404));
     }
 
@@ -130,6 +144,97 @@ class ApsDataPlaneControllerTest {
 
         assertEquals(404, response.getStatus());
         verifyNoInteractions(cortex);
+    }
+
+    /**
+     * A request naming another tenant is forwarded as the workspace's all the same: the tenant is the workspace's the
+     * path names, the one IAM authorized the request on, and {@link CortexSidecarClient} sends none of the client's.
+     */
+    @Test
+    void aTenantTheRequestNamesIsNotTheOneItIsForwardedAs() {
+        when(headers.getRequestHeader("X-Scope-OrgID")).thenReturn(List.of("210987654321_ws-other"));
+        when(cortex.forward(any(), anyString(), anyString(), anyString(), any(), any(), any()))
+                .thenReturn(new CortexSidecarClient.Reply(200, Map.of(), InputStream.nullInputStream()));
+
+        controller.get(ID, headers, uri("/api/v1/query", "query=up"));
+
+        verify(cortex).forward(any(), eq(ACCOUNT + "_" + ID), eq("GET"), eq("api/v1/query"), eq("query=up"), any(),
+                isNull());
+    }
+
+    /**
+     * Under IAM enforcement the workspace served is the one the service names for a request IAM may have decided on
+     * another account's workspace ({@link ApsService#servedWorkspace}), and the request goes to that workspace's own
+     * tenant, whatever tenant it names.
+     */
+    @Test
+    void underEnforcementASharedWorkspaceIsServedAsItsOwnAccountsTenant() {
+        String owner = "111111111111";
+        PrometheusWorkspace shared = new PrometheusWorkspace();
+        shared.setWorkspaceId("ws-shared");
+        shared.setArn("arn:aws:aps:" + REGION + ":" + owner + ":workspace/ws-shared");
+        when(service.servedWorkspace(REGION, "ws-shared", true)).thenReturn(shared);
+        when(headers.getRequestHeader("X-Scope-OrgID")).thenReturn(List.of(ACCOUNT + "_ws-shared"));
+        when(cortex.forward(any(), anyString(), anyString(), anyString(), any(), any(), any()))
+                .thenReturn(new CortexSidecarClient.Reply(200, Map.of(), InputStream.nullInputStream()));
+        ApsDataPlaneController enforced = new ApsDataPlaneController(service, new RegionResolver(REGION, ACCOUNT),
+                cortex, ApsPrometheusApis.table(), () -> query, () -> true);
+
+        enforced.get("ws-shared", headers, uri("/api/v1/query", "query=up"));
+
+        verify(cortex).forward(any(), eq(owner + "_ws-shared"), eq("GET"), eq("api/v1/query"), eq("query=up"), any(),
+                isNull());
+        verify(cortex, never()).forward(any(), eq(ACCOUNT + "_ws-shared"), anyString(), anyString(), any(), any(),
+                any());
+    }
+
+    /**
+     * Under IAM enforcement a request this controller serves is authorized as its API's action on the routes of the
+     * route table's {@code aps-prometheus} model alone, which holds each API of the table the controller serves, each
+     * one operation of all the API's routes, under the credential scope the table's requests are signed for.
+     */
+    @Test
+    void theRouteTableAuthorizesEachApiTheControllerServesOnItsRoutes() throws IOException {
+        assertEquals(Optional.of("aps-prometheus"), IamActionRegistry.routeModel(ApsDataPlaneController.class));
+        JsonNode model;
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("aws/rest-routes.json")) {
+            model = JacksonConfig.jsonMapper().readTree(in).path("models").path("aps-prometheus");
+        }
+        assertEquals("aps", model.path("credentialScope").asText());
+        Map<String, Set<String>> served = new TreeMap<>();
+        for (ApsPrometheusApis.Route route : ApsPrometheusApis.table().routes()) {
+            served.computeIfAbsent(route.api(), api -> new TreeSet<>())
+                    .add(route.method() + " " + route.path().replace("{label-name}", "{label_name}"));
+        }
+        Map<String, Set<String>> authorized = new TreeMap<>();
+        for (Map.Entry<String, JsonNode> operation : model.path("operations").properties()) {
+            JsonNode first = operation.getValue();
+            Set<String> routes = authorized.computeIfAbsent(operation.getKey(), api -> new TreeSet<>());
+            routes.add(first.path("method").asText() + " " + first.path("requestUri").asText());
+            for (JsonNode alternative : first.path("alternatives")) {
+                routes.add(alternative.path("method").asText(first.path("method").asText()) + " "
+                        + alternative.path("requestUri").asText());
+            }
+        }
+        assertEquals(served, authorized);
+        assertEquals(16, served.size());
+    }
+
+    /**
+     * The data plane's controller requires AWS credentials as the control plane's does, so IAM enforcement refuses an
+     * unsigned request to either.
+     */
+    @Test
+    void theDataPlaneRequiresCredentialsAsTheControlPlaneDoes() {
+        ResolvedServiceCatalog catalog = new ResolvedServiceCatalog(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
+        ServiceDescriptor aps = catalog.byResourceClass(ApsDataPlaneController.class).orElseThrow();
+
+        assertEquals("aps", aps.externalKey());
+        assertEquals(aps, catalog.byResourceClass(ApsController.class).orElseThrow());
+        assertEquals(Set.of(ApsController.class, ApsDataPlaneController.class), aps.credentialRequiredRestClasses());
+        for (String method : List.of("get", "head", "post", "put", "patch", "delete")) {
+            assertTrue(aps.requiresRestCredentials(ApsDataPlaneController.class, method), method);
+        }
     }
 
     private UriInfo uri(String route, String rawQuery) {

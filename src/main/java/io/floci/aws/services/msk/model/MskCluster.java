@@ -50,7 +50,7 @@ public class MskCluster {
     private int numberOfBrokerNodes;
 
     @JsonProperty("tags")
-    private Map<String, String> tags;
+    private volatile Map<String, String> tags;
 
     @JsonProperty("zookeeperConnectString")
     private String zookeeperConnectString;

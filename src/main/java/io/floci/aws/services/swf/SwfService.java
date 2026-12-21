@@ -6,6 +6,7 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.swf.model.SwfActivityTask;
 import io.floci.aws.services.swf.model.SwfActivityType;
 import io.floci.aws.services.swf.model.SwfConstants;
@@ -17,6 +18,7 @@ import io.floci.aws.services.swf.model.SwfWorkflowExecution;
 import io.floci.aws.services.swf.model.SwfWorkflowType;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -24,6 +26,7 @@ import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -33,7 +36,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Amazon SWF domain logic: registration, the workflow execution state machine, and
@@ -79,6 +84,8 @@ public class SwfService implements Resettable {
     private final Map<String, String> decisionTokens = new ConcurrentHashMap<>();
     private final Map<String, String> activityTokens = new ConcurrentHashMap<>();
     private final Map<String, Object> domainLocks = new ConcurrentHashMap<>();
+    private final Map<PollScope, PollSignal> pollSignals = new ConcurrentHashMap<>();
+    private boolean pollingStopped;
 
     private final RegionResolver regionResolver;
     private final Clock clock;
@@ -103,9 +110,132 @@ public class SwfService implements Resettable {
 
     @Override
     public void clear() {
+        closePolls(false);
         decisionTokens.clear();
         activityTokens.clear();
         domainLocks.clear();
+    }
+
+    @PreDestroy
+    void stopPolling() {
+        closePolls(true);
+    }
+
+    private void closePolls(boolean stopping) {
+        synchronized (pollSignals) {
+            pollingStopped |= stopping;
+            for (PollSignal signal : pollSignals.values()) {
+                synchronized (signal) {
+                    signal.closed = true;
+                    signal.notifyAll();
+                }
+            }
+            pollSignals.clear();
+        }
+    }
+
+    private record PollScope(String accountId, String region, String domain,
+                             String taskList, boolean decision) {}
+
+    private static final class PollSignal {
+        private long version;
+        private boolean closed;
+        private int waiters;
+    }
+
+    private <T> Optional<T> pollForTask(String region, String domain, String taskList,
+                                      boolean decision, Duration timeout, Supplier<Optional<T>> claim) {
+        requireDomain(region, domain);
+        requireName(taskList, "taskList.name");
+        PollScope scope = new PollScope(executionStore.accountId(), region, domain, taskList, decision);
+        PollSignal signal;
+        synchronized (pollSignals) {
+            if (pollingStopped) {
+                return Optional.empty();
+            }
+            signal = pollSignals.computeIfAbsent(scope, ignored -> new PollSignal());
+            signal.waiters++;
+        }
+        try {
+            return awaitTask(timeout, claim, signal);
+        } finally {
+            synchronized (pollSignals) {
+                if (--signal.waiters == 0) {
+                    pollSignals.remove(scope, signal);
+                }
+            }
+        }
+    }
+
+    private <T> Optional<T> awaitTask(Duration timeout, Supplier<Optional<T>> claim, PollSignal signal) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (!Thread.currentThread().isInterrupted()) {
+            long version;
+            synchronized (signal) {
+                if (signal.closed) {
+                    return Optional.empty();
+                }
+                version = signal.version;
+            }
+            // Claiming takes the existing domain lock. Never hold the signal monitor while
+            // claiming, so a producer can persist and notify without a lock-order cycle.
+            Optional<T> task = claim.get();
+            if (task.isPresent()) {
+                return task;
+            }
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                return Optional.empty();
+            }
+            synchronized (signal) {
+                if (signal.closed) {
+                    return Optional.empty();
+                }
+                // A producer that published between the empty scan and this wait changed
+                // the version, so rescan instead of losing its notification.
+                if (version == signal.version) {
+                    try {
+                        TimeUnit.NANOSECONDS.timedWait(signal, remaining);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return Optional.empty();
+                    }
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    private void storeExecution(String key, SwfWorkflowExecution execution) {
+        storeExecutionForAccount(executionStore.accountId(), key, execution);
+    }
+
+    private void storeExecutionForAccount(String accountId, String key, SwfWorkflowExecution execution) {
+        executionStore.putForAccount(accountId, key, execution);
+        if (!execution.isOpen() || pollSignals.isEmpty()) {
+            return;
+        }
+        SwfDecisionTask decision = execution.getDecisionTask();
+        if (decision != null && SwfDecisionTask.STATE_SCHEDULED.equals(decision.getState())) {
+            signalPollers(new PollScope(accountId, execution.getRegion(), execution.getDomain(),
+                    execution.getTaskList(), true));
+        }
+        for (SwfActivityTask activity : execution.getActivities().values()) {
+            if (SwfActivityTask.STATE_SCHEDULED.equals(activity.getState())) {
+                signalPollers(new PollScope(accountId, execution.getRegion(), execution.getDomain(),
+                        activity.getTaskList(), false));
+            }
+        }
+    }
+
+    private void signalPollers(PollScope scope) {
+        PollSignal signal = pollSignals.get(scope);
+        if (signal != null) {
+            synchronized (signal) {
+                signal.version++;
+                signal.notifyAll();
+            }
+        }
     }
 
     // ──────────────────────────────── Domains ────────────────────────────────
@@ -120,20 +250,23 @@ public class SwfService implements Resettable {
         if (tags != null && tags.size() > MAX_TAGS) {
             throw SwfFaults.fault(SwfConstants.TOO_MANY_TAGS, name);
         }
-        if (domainStore.get(domainKey(region, name)).isPresent()) {
-            throw SwfFaults.domainAlreadyExists(name);
-        }
+        // The domain's lock, which its tag writes take too: the check that the name is free and the store are one step.
+        synchronized (domainLock(region, name)) {
+            if (domainStore.get(domainKey(region, name)).isPresent()) {
+                throw SwfFaults.domainAlreadyExists(name);
+            }
 
-        SwfDomain domain = new SwfDomain();
-        domain.setName(name);
-        domain.setDescription(description);
-        domain.setWorkflowExecutionRetentionPeriodInDays(retentionDays);
-        domain.setCreationDate(now());
-        domain.setArn(domainArn(name, region));
-        if (tags != null) {
-            domain.getTags().putAll(tags);
+            SwfDomain domain = new SwfDomain();
+            domain.setName(name);
+            domain.setDescription(description);
+            domain.setWorkflowExecutionRetentionPeriodInDays(retentionDays);
+            domain.setCreationDate(now());
+            domain.setArn(domainArn(name, region));
+            if (tags != null) {
+                domain.getTags().putAll(tags);
+            }
+            domainStore.put(domainKey(region, name), domain);
         }
-        domainStore.put(domainKey(region, name), domain);
         LOG.debugv("Registered SWF domain {0} in {1}", name, region);
     }
 
@@ -162,23 +295,29 @@ public class SwfService implements Resettable {
     }
 
     public void deprecateDomain(String region, String name) {
-        SwfDomain domain = requireDomain(region, name);
-        if (domain.isDeprecated()) {
-            throw SwfFaults.domainDeprecated(name);
+        requireName(name, "domain");
+        synchronized (domainLock(region, name)) {
+            SwfDomain domain = requireDomain(region, name);
+            if (domain.isDeprecated()) {
+                throw SwfFaults.domainDeprecated(name);
+            }
+            domain.setStatus(SwfConstants.STATUS_DEPRECATED);
+            domain.setDeprecationDate(now());
+            domainStore.put(domainKey(region, name), domain);
         }
-        domain.setStatus(SwfConstants.STATUS_DEPRECATED);
-        domain.setDeprecationDate(now());
-        domainStore.put(domainKey(region, name), domain);
     }
 
     public void undeprecateDomain(String region, String name) {
-        SwfDomain domain = requireDomain(region, name);
-        if (!domain.isDeprecated()) {
-            throw SwfFaults.domainAlreadyExists(name);
+        requireName(name, "domain");
+        synchronized (domainLock(region, name)) {
+            SwfDomain domain = requireDomain(region, name);
+            if (!domain.isDeprecated()) {
+                throw SwfFaults.domainAlreadyExists(name);
+            }
+            domain.setStatus(SwfConstants.STATUS_REGISTERED);
+            domain.setDeprecationDate(null);
+            domainStore.put(domainKey(region, name), domain);
         }
-        domain.setStatus(SwfConstants.STATUS_REGISTERED);
-        domain.setDeprecationDate(null);
-        domainStore.put(domainKey(region, name), domain);
     }
 
     // ───────────────────────────── Workflow types ────────────────────────────
@@ -365,7 +504,7 @@ public class SwfService implements Resettable {
             SwfWorkflowExecution execution = buildExecution(request, type);
             appendWorkflowExecutionStarted(execution, request.input(), null);
             scheduleDecisionTask(execution);
-            executionStore.put(executionKey(execution), execution);
+            storeExecution(executionKey(execution), execution);
             LOG.debugv("Started SWF execution {0}/{1} run {2}",
                     execution.getDomain(), execution.getWorkflowId(), execution.getRunId());
             return execution.getRunId();
@@ -516,8 +655,7 @@ public class SwfService implements Resettable {
 
     /**
      * Claims the oldest scheduled decision task on {@code taskList}, or returns empty when
-     * none is available. SWF long-polls for up to 60s; the emulator answers immediately and
-     * lets the caller decide whether to poll again, which keeps request threads free.
+     * none is available. The HTTP handler uses the timed overload for SWF's long poll.
      */
     public Optional<SwfDecisionTask> pollForDecisionTask(String region, String domainName, String taskList, String identity) {
         requireDomain(region, domainName);
@@ -536,6 +674,12 @@ public class SwfService implements Resettable {
             }
         }
         return Optional.empty();
+    }
+
+    public Optional<SwfDecisionTask> pollForDecisionTask(String region, String domainName, String taskList,
+                                                       String identity, Duration timeout) {
+        return pollForTask(region, domainName, taskList, true, timeout,
+                () -> pollForDecisionTask(region, domainName, taskList, identity));
     }
 
     private SwfDecisionTask tryClaimDecisionTask(SwfWorkflowExecution candidate, String taskList, String identity) {
@@ -563,7 +707,7 @@ public class SwfService implements Resettable {
             String token = newTaskToken();
             task.setTaskToken(token);
             decisionTokens.put(token, executionKey(execution));
-            executionStore.put(executionKey(execution), execution);
+            storeExecution(executionKey(execution), execution);
             return task;
         }
     }
@@ -622,7 +766,7 @@ public class SwfService implements Resettable {
                 execution.setDecisionNeeded(false);
                 scheduleDecisionTask(execution);
             }
-            executionStore.put(executionKey(execution), execution);
+            storeExecution(executionKey(execution), execution);
         }
         // Only reached when the batch was applied and stored: anything thrown above leaves
         // `queued` unreferenced, so a failed request cannot invoke a function.
@@ -684,6 +828,13 @@ public class SwfService implements Resettable {
             if (!execution.isOpen()) {
                 LOG.debugv("Dropping {0} decision: execution {1} already closed",
                         decision.type(), execution.getRunId());
+                return;
+            }
+            if (execution.isDecisionNeeded() && SwfConstants.CLOSING_DECISIONS.contains(decision.type())) {
+                appendEvent(execution, decision.type() + "Failed")
+                        .attr("cause", "UNHANDLED_DECISION")
+                        .attr("decisionTaskCompletedEventId", decisionEventId);
+                execution.setDecisionNeeded(true);
                 return;
             }
             applyDecision(execution, decision, queued, decisionEventId);
@@ -833,13 +984,6 @@ public class SwfService implements Resettable {
     }
 
     private void completeWorkflowExecution(SwfWorkflowExecution execution, Decision decision, long decisionEventId) {
-        if (hasOpenWork(execution)) {
-            appendEvent(execution, "CompleteWorkflowExecutionFailed")
-                    .attr("cause", "UNHANDLED_DECISION")
-                    .attr("decisionTaskCompletedEventId", decisionEventId);
-            execution.setDecisionNeeded(true);
-            return;
-        }
         appendEvent(execution, "WorkflowExecutionCompleted")
                 .attr("result", decision.string("result"))
                 .attr("decisionTaskCompletedEventId", decisionEventId);
@@ -847,13 +991,6 @@ public class SwfService implements Resettable {
     }
 
     private void failWorkflowExecution(SwfWorkflowExecution execution, Decision decision, long decisionEventId) {
-        if (hasOpenWork(execution)) {
-            appendEvent(execution, "FailWorkflowExecutionFailed")
-                    .attr("cause", "UNHANDLED_DECISION")
-                    .attr("decisionTaskCompletedEventId", decisionEventId);
-            execution.setDecisionNeeded(true);
-            return;
-        }
         appendEvent(execution, "WorkflowExecutionFailed")
                 .attr("reason", decision.string("reason"))
                 .attr("details", decision.string("details"))
@@ -862,13 +999,6 @@ public class SwfService implements Resettable {
     }
 
     private void cancelWorkflowExecution(SwfWorkflowExecution execution, Decision decision, long decisionEventId) {
-        if (hasOpenWork(execution)) {
-            appendEvent(execution, "CancelWorkflowExecutionFailed")
-                    .attr("cause", "UNHANDLED_DECISION")
-                    .attr("decisionTaskCompletedEventId", decisionEventId);
-            execution.setDecisionNeeded(true);
-            return;
-        }
         appendEvent(execution, "WorkflowExecutionCanceled")
                 .attr("details", decision.string("details"))
                 .attr("decisionTaskCompletedEventId", decisionEventId);
@@ -898,7 +1028,7 @@ public class SwfService implements Resettable {
                 closing.getParentWorkflowId(), closing.getParentRunId());
         executionStore.get(parentKey).ifPresent(parent -> {
             parent.getChildExecutions().put(successor.getWorkflowId(), successor.getRunId());
-            executionStore.put(parentKey, parent);
+            storeExecution(parentKey, parent);
         });
     }
 
@@ -948,7 +1078,7 @@ public class SwfService implements Resettable {
 
         appendWorkflowExecutionStarted(next, decision.string("input"), execution.getRunId());
         scheduleDecisionTask(next);
-        executionStore.put(executionKey(next), next);
+        storeExecution(executionKey(next), next);
     }
 
     private void recordMarker(SwfWorkflowExecution execution, Decision decision, long decisionEventId) {
@@ -1144,7 +1274,7 @@ public class SwfService implements Resettable {
         // The child reports this id back on startedEventId of every
         // ChildWorkflowExecution* event, so it has to be stored before the child is saved.
         child.setParentStartedEventId(childStarted.getEventId());
-        executionStore.put(executionKey(child), child);
+        storeExecution(executionKey(child), child);
     }
 
     /** Maps a DefaultUndefinedFault message onto the matching child-start failure cause. */
@@ -1280,7 +1410,7 @@ public class SwfService implements Resettable {
                     .attr("details", details)
                     .attr("result", result);
             scheduleDecisionTaskIfIdle(execution);
-            executionStore.put(pending.executionKey(), execution);
+            storeExecution(pending.executionKey(), execution);
         }
     }
 
@@ -1305,6 +1435,12 @@ public class SwfService implements Resettable {
             }
         }
         return Optional.empty();
+    }
+
+    public Optional<SwfActivityTask> pollForActivityTask(String region, String domainName, String taskList,
+                                                       String identity, Duration timeout) {
+        return pollForTask(region, domainName, taskList, false, timeout,
+                () -> pollForActivityTask(region, domainName, taskList, identity));
     }
 
     private SwfActivityTask tryClaimActivityTask(SwfWorkflowExecution candidate, String taskList, String identity) {
@@ -1335,7 +1471,7 @@ public class SwfService implements Resettable {
             String token = newTaskToken();
             task.setTaskToken(token);
             activityTokens.put(token, executionKey(execution) + "|" + task.getActivityId());
-            executionStore.put(executionKey(execution), execution);
+            storeExecution(executionKey(execution), execution);
             return task;
         }
     }
@@ -1344,10 +1480,8 @@ public class SwfService implements Resettable {
     public boolean recordActivityTaskHeartbeat(String taskToken, String details) {
         return withActivityToken(taskToken, (execution, task) -> {
             task.setLastHeartbeatTimestamp(now());
-            if (details != null) {
-                task.setControl(details);
-            }
-            executionStore.put(executionKey(execution), execution);
+            task.setHeartbeatDetails(details);
+            storeExecution(executionKey(execution), execution);
             return task.isCancelRequested();
         });
     }
@@ -1393,7 +1527,7 @@ public class SwfService implements Resettable {
         // genuine token whose task has closed (Unknown activity, scheduledEventId = N) from
         // a token that never existed. Reuse is still refused by the isOpen() check there.
         scheduleDecisionTaskIfIdle(execution);
-        executionStore.put(executionKey(execution), execution);
+        storeExecution(executionKey(execution), execution);
     }
 
     private <T> T withActivityToken(String taskToken, ActivityTokenAction<T> action) {
@@ -1453,7 +1587,7 @@ public class SwfService implements Resettable {
                 .attr("externalWorkflowExecution", externalExecution)
                 .attr("externalInitiatedEventId", externalInitiatedEventId);
         scheduleDecisionTaskIfIdle(execution);
-        executionStore.put(executionKey(execution), execution);
+        storeExecution(executionKey(execution), execution);
     }
 
     public void requestCancelWorkflowExecution(String region, String domainName, String workflowId, String runId) {
@@ -1482,7 +1616,7 @@ public class SwfService implements Resettable {
                 .attr("cause", cause);
         execution.setCancelRequested(true);
         scheduleDecisionTaskIfIdle(execution);
-        executionStore.putForAccount(accountId, executionKey(execution), execution);
+        storeExecutionForAccount(accountId, executionKey(execution), execution);
     }
 
     public void terminateWorkflowExecution(String region, String domainName, String workflowId, String runId,
@@ -1513,7 +1647,7 @@ public class SwfService implements Resettable {
                 .attr("childPolicy", childPolicy)
                 .attr("cause", cause);
         closeExecution(execution, SwfConstants.CLOSE_STATUS_TERMINATED, accountId);
-        executionStore.putForAccount(accountId, executionKey(execution), execution);
+        storeExecutionForAccount(accountId, executionKey(execution), execution);
     }
 
     // ──────────────────────────────── Tagging ────────────────────────────────
@@ -1523,22 +1657,32 @@ public class SwfService implements Resettable {
     }
 
     public void tagResource(String resourceArn, Map<String, String> tags) {
-        SwfDomain domain = domainForArn(resourceArn);
-        if (tags != null) {
-            if (domain.getTags().size() + tags.size() > MAX_TAGS) {
-                throw SwfFaults.fault(SwfConstants.TOO_MANY_TAGS, domain.getName());
+        // The domain's lock, which its executions' writes take too; read again under it, so a domain removed or
+        // changed meanwhile is not put back, and a failed store's restore never overwrites a committed change.
+        synchronized (domainLockForArn(resourceArn)) {
+            SwfDomain domain = domainForArn(resourceArn);
+            Map<String, String> previous = domain.getTags();
+            if (tags != null) {
+                if (previous.size() + tags.size() > MAX_TAGS) {
+                    throw SwfFaults.fault(SwfConstants.TOO_MANY_TAGS, domain.getName());
+                }
+                domain.setTags(TagCommits.with(previous, tags));
             }
-            domain.getTags().putAll(tags);
+            TagCommits.put(domainStore, domainKeyForArn(resourceArn), domain, previous, domain::setTags);
         }
-        domainStore.put(domain.getName(), domain);
     }
 
     public void untagResource(String resourceArn, List<String> tagKeys) {
-        SwfDomain domain = domainForArn(resourceArn);
-        if (tagKeys != null) {
-            tagKeys.forEach(domain.getTags()::remove);
+        synchronized (domainLockForArn(resourceArn)) {
+            SwfDomain domain = domainForArn(resourceArn);
+            Map<String, String> previous = domain.getTags();
+            domain.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(domainStore, domainKeyForArn(resourceArn), domain, previous, domain::setTags);
         }
-        domainStore.put(domain.getName(), domain);
+    }
+
+    private Object domainLockForArn(String resourceArn) {
+        return domainLocks.computeIfAbsent(domainKeyForArn(resourceArn), k -> new Object());
     }
 
     /**
@@ -1549,20 +1693,29 @@ public class SwfService implements Resettable {
      * region, and tagging a domain in another region must not resolve to the caller's.
      */
     private SwfDomain domainForArn(String resourceArn) {
-        if (resourceArn == null || resourceArn.isEmpty()) {
-            throw SwfFaults.missingRequired("resourceArn");
-        }
-        int marker = resourceArn.indexOf("/domain/");
-        if (marker < 0) {
-            throw SwfFaults.unknownDomain(resourceArn);
-        }
-        String name = resourceArn.substring(marker + "/domain/".length());
+        return domainStore.get(domainKeyForArn(resourceArn))
+                .orElseThrow(() -> SwfFaults.unknownDomain(domainNameOfArn(resourceArn)));
+    }
+
+    /** The key the domain a resource ARN names is stored at, in the Region the ARN names. */
+    private String domainKeyForArn(String resourceArn) {
+        String name = domainNameOfArn(resourceArn);
         // arn:aws:swf:<region>:<account>:/domain/<name>
         String arnRegion = AwsArnUtils.isArn(resourceArn)
                 ? AwsArnUtils.parse(resourceArn).region()
                 : regionResolver.getDefaultRegion();
-        return domainStore.get(domainKey(arnRegion, name))
-                .orElseThrow(() -> SwfFaults.unknownDomain(name));
+        return domainKey(arnRegion, name);
+    }
+
+    private static String domainNameOfArn(String resourceArn) {
+        if (resourceArn == null || resourceArn.isEmpty()) {
+            throw SwfFaults.missingRequired("resourceArn");
+        }
+        int marker = resourceArn.indexOf(SwfResourceType.DOMAIN.prefix());
+        if (marker < 0) {
+            throw SwfFaults.unknownDomain(resourceArn);
+        }
+        return resourceArn.substring(marker + SwfResourceType.DOMAIN.prefix().length());
     }
 
     // ──────────────────────────────── Timeouts ───────────────────────────────
@@ -1595,7 +1748,7 @@ public class SwfService implements Resettable {
                     scheduleDecisionTaskIfIdle(execution);
                 }
                 if (changed) {
-                    executionStore.putForAccount(accountId, key, execution);
+                    storeExecutionForAccount(accountId, key, execution);
                 }
             }
         }
@@ -1627,6 +1780,7 @@ public class SwfService implements Resettable {
             }
             appendEvent(execution, "ActivityTaskTimedOut")
                     .attr("timeoutType", timeoutType)
+                    .attr("details", task.getHeartbeatDetails())
                     .attr("scheduledEventId", task.getScheduledEventId())
                     .attr("startedEventId", task.getStartedEventId() != null ? task.getStartedEventId() : 0L);
             task.setState(SwfActivityTask.STATE_CLOSED);
@@ -1860,7 +2014,7 @@ public class SwfService implements Resettable {
         }
 
         scheduleDecisionTaskIfIdle(parent);
-        executionStore.putForAccount(accountId, parentKey, parent);
+        storeExecutionForAccount(accountId, parentKey, parent);
     }
 
     private Object lastEventAttribute(SwfWorkflowExecution execution, String eventType, String attribute) {
@@ -1896,25 +2050,6 @@ public class SwfService implements Resettable {
             }
         }
     }
-
-    /**
-     * True when the execution still has activities, timers, or children the decider must
-     * resolve before it may close the execution. SWF rejects a closing decision in that
-     * state with UNHANDLED_DECISION.
-     */
-    private boolean hasOpenWork(SwfWorkflowExecution execution) {
-        if (execution.getActivities().values().stream().anyMatch(SwfActivityTask::isOpen)) {
-            return true;
-        }
-        if (!execution.getTimers().isEmpty()) {
-            return true;
-        }
-        return execution.getChildExecutions().entrySet().stream().anyMatch(entry -> executionStore
-                .get(executionKey(execution.getRegion(), execution.getDomain(), entry.getKey(), entry.getValue()))
-                .filter(SwfWorkflowExecution::isOpen)
-                .isPresent());
-    }
-
 
     public int openActivityCount(SwfWorkflowExecution execution) {
         return (int) execution.getActivities().values().stream().filter(SwfActivityTask::isOpen).count();
@@ -1995,7 +2130,7 @@ public class SwfService implements Resettable {
     }
 
     private String domainArn(String name, String region) {
-        return AwsArnUtils.Arn.of("swf", region, regionResolver.getAccountId(), "/domain/" + name).toString();
+        return AwsArnUtils.Arn.of("swf", region, regionResolver.getAccountId(), SwfResourceType.DOMAIN.resource(name)).toString();
     }
 
     public String domainArnFor(SwfDomain domain, String region) {
