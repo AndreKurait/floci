@@ -31,7 +31,7 @@ public class EmailTemplate {
     private Instant lastUpdatedTimestamp;
 
     @JsonProperty("Tags")
-    private List<Tag> tags = new ArrayList<>();
+    private volatile List<Tag> tags = new ArrayList<>();
 
     public EmailTemplate() {}
 
