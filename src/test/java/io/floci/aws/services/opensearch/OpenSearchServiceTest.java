@@ -3,12 +3,15 @@ package io.floci.aws.services.opensearch;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
+import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.InMemoryStorage;
 import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,15 +24,22 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
+import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -56,6 +66,7 @@ class OpenSearchServiceTest {
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/LambdaRole";
 
     private OpenSearchService service;
+    private EmulatorConfig config;
     private AccountAwareStorageBackend<Domain> domainStore;
     private OpenSearchDomainManager domainManager;
     private EmulatorConfig.OpenSearchServiceConfig osConfig;
@@ -64,7 +75,7 @@ class OpenSearchServiceTest {
     @BeforeEach
     void setUp() {
         domainManager = mock(OpenSearchDomainManager.class);
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
         osConfig = mock(EmulatorConfig.OpenSearchServiceConfig.class);
         when(config.services()).thenReturn(servicesConfig);
@@ -74,7 +85,7 @@ class OpenSearchServiceTest {
         when(osConfig.fineGrainedAccessControl()).thenReturn(fineGrainedAccessControl);
 
         RegionResolver regionResolver = new RegionResolver(US_EAST_1, ACCOUNT);
-        domainStore = AccountAwareStorageBackend.inMemory(ACCOUNT);
+        domainStore = Mockito.spy(AccountAwareStorageBackend.<Domain>inMemory(ACCOUNT));
         service = new OpenSearchService(domainStore, config, regionResolver, domainManager);
     }
 
@@ -178,6 +189,42 @@ class OpenSearchServiceTest {
      */
     @Test
     void concurrentCreatesOfOneNameStartOneContainerAndRefuseTheSecond() throws Exception {
+        CountDownLatch firstStarting = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch secondStarting = new CountDownLatch(1);
+        AtomicInteger starts = new AtomicInteger();
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            if (starts.incrementAndGet() == 1) {
+                firstStarting.countDown();
+                assertTrue(releaseFirst.await(10, TimeUnit.SECONDS), "the test never released the first start");
+            } else {
+                secondStarting.countDown();
+            }
+            return true;
+        });
+
+        CompletableFuture<Domain> first = CompletableFuture.supplyAsync(() -> service.createDomain(
+                "raced-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+        try {
+            assertTrue(firstStarting.await(10, TimeUnit.SECONDS), "the first create never started its container");
+            CompletableFuture<Domain> second = CompletableFuture.supplyAsync(() -> service.createDomain(
+                    "raced-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+            await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1))
+                    .until(() -> secondStarting.getCount() == 0 || second.isDone());
+            releaseFirst.countDown();
+
+            first.get(10, TimeUnit.SECONDS);
+            ExecutionException refused = assertThrows(ExecutionException.class, () -> second.get(10, TimeUnit.SECONDS));
+            AwsException cause = assertInstanceOf(AwsException.class, refused.getCause());
+            assertEquals("ResourceAlreadyExistsException", cause.getErrorCode());
+            assertEquals(1, starts.get());
+        } finally {
+            releaseFirst.countDown();
+        }
+    }
+
+    @Test
+    void duplicateCreateIsRefusedBeforeTheFirstContainerStartReturns() throws Exception {
         CountDownLatch firstStarting = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
         when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
@@ -306,6 +353,80 @@ class OpenSearchServiceTest {
      * before keys named the Region, in place, without migrating it; nothing for an ARN of another account or Region, or
      * of no domain.
      */
+    /** Tags are an authorization input: a store that refuses the write leaves the tags the next reader sees. */
+    /**
+     * A tag write that found the domain before it was deleted must not store it again: the write takes the domain's
+     * lock, reads the stored domain there, and finds none.
+     */
+    @Test
+    void aTagWriteAfterADeleteDoesNotResurrectTheDomain() {
+        when(domainManager.tryStartDomain(any())).thenReturn(false);
+        String arn = service.createDomain("doomed", "OpenSearch_2.11", null, null, Map.of("env", "prod"), US_EAST_1)
+                .getArn();
+        AtomicBoolean deleted = new AtomicBoolean();
+        Mockito.doAnswer(call -> {
+            Object found = call.callRealMethod();
+            if (deleted.compareAndSet(false, true)) {
+                service.deleteDomain("doomed", US_EAST_1);
+            }
+            return found;
+        }).when(domainStore).getForAccountMigratingLegacyKeys(any(), any(), any(), any());
+
+        AwsException gone = assertThrows(AwsException.class, () -> service.addTags(arn, Map.of("extra", "x")));
+
+        assertEquals("ResourceNotFoundException", gone.getErrorCode());
+        assertTrue(service.findDomain("doomed", US_EAST_1).isEmpty());
+        assertTrue(domainStore.scanAllAccounts().isEmpty());
+    }
+
+    /**
+     * Every writer of a stored domain takes the lock the tag writers take, so a tag write parked in the store holds
+     * each of them back and neither write is lost.
+     */
+    @Test
+    void everyDomainWriterWaitsForATagWriteInFlight() throws Exception {
+        waitsForATagWrite(guarded -> guarded.updateDomainConfig("guarded", null, null, null, null,
+                OpenSearchService.DomainOptions.EMPTY, US_EAST_1, false));
+        waitsForATagWrite(guarded -> guarded.upgradeDomain("guarded", "OpenSearch_2.13", US_EAST_1));
+        waitsForATagWrite(OpenSearchService::pollReadiness);
+        assertNull(waitsForATagWrite(guarded -> guarded.deleteDomain("guarded", US_EAST_1)));
+    }
+
+    /**
+     * Parks a tag write of a domain in the store, asserts {@code writer} waits for it, and returns the stored domain
+     * once both are done, null when {@code writer} deleted it.
+     */
+    private Domain waitsForATagWrite(Consumer<OpenSearchService> writer) throws Exception {
+        ParkingStore<Domain> parking = new ParkingStore<>();
+        OpenSearchService guarded = new OpenSearchService(new AccountAwareStorageBackend<>(parking, null, ACCOUNT),
+                config, new RegionResolver(US_EAST_1, ACCOUNT), domainManager);
+        when(domainManager.tryStartDomain(any())).thenReturn(true);
+        when(domainManager.isReady(any())).thenReturn(true);
+        String arn = guarded.createDomain("guarded", "OpenSearch_2.11", null, null, Map.of("owner", "platform"),
+                US_EAST_1).getArn();
+        parking.parkNextWrite();
+        assertOperationWaitsForParkedStore(parking, () -> guarded.addTags(arn, Map.of("env", "dev")),
+                () -> writer.accept(guarded));
+        return guarded.findDomain("guarded", US_EAST_1).orElse(null);
+    }
+
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfADomain() {
+        when(domainManager.tryStartDomain(any())).thenReturn(false);
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        String arn = service.createDomain("tagged", "OpenSearch_2.11", null, null, tags, US_EAST_1).getArn();
+        assertEquals(tags, service.storedTags(arn));
+        Mockito.doThrow(new IllegalStateException("the store refused the write")).when(domainStore)
+                .putForAccount(Mockito.anyString(), Mockito.anyString(), any());
+
+        assertThrows(IllegalStateException.class, () -> service.addTags(arn, Map.of("env", "dev", "extra", "x")));
+        assertEquals(tags, service.storedTags(arn));
+        assertEquals(tags, service.listTags(arn));
+        assertThrows(IllegalStateException.class, () -> service.removeTags(arn, List.of("owner", "env")));
+        assertEquals(tags, service.storedTags(arn));
+        assertEquals(tags, service.listTags(arn));
+    }
+
     @Test
     void storedTagsAreTheTagsOfTheDomainTheArnNamesAndTaggingPutsANewMap() {
         when(domainManager.tryStartDomain(any())).thenReturn(false);
@@ -482,6 +603,44 @@ class OpenSearchServiceTest {
         when(domainManager.isReady(any())).thenReturn(true);
         service.pollReadiness();
         assertFalse(domainStore.getForAccount(ACCOUNT, US_EAST_1 + "::home").orElseThrow().isProcessing());
+    }
+
+    /**
+     * The restore stores the domain as it is stored when it ends, with what the restart set on it: a tag write made
+     * while the container started is kept, on a store that hands out copies, as a persistent one does.
+     */
+    @Test
+    void theRestoreKeepsATagWriteMadeWhileTheContainerStarted() {
+        InMemoryStorage<String, Domain> copying = new InMemoryStorage<>() {
+            @Override
+            public synchronized Optional<Domain> get(String key) {
+                return super.get(key).map(domain -> JacksonConfig.jsonMapper().convertValue(domain, Domain.class));
+            }
+
+            @Override
+            public synchronized List<Domain> scan(Predicate<String> keyFilter) {
+                return super.scan(keyFilter).stream()
+                        .map(domain -> JacksonConfig.jsonMapper().convertValue(domain, Domain.class)).toList();
+            }
+        };
+        AccountAwareStorageBackend<Domain> store = new AccountAwareStorageBackend<>(copying, null, ACCOUNT);
+        OpenSearchService restarted = new OpenSearchService(store, config, new RegionResolver(US_EAST_1, ACCOUNT),
+                domainManager);
+        Domain stored = storedDomain("tagged", ACCOUNT, US_EAST_1);
+        stored.setTags(Map.of("owner", "platform"));
+        store.putForAccount(ACCOUNT, US_EAST_1 + "::tagged", stored);
+        when(domainManager.tryRestartDomain(any())).thenAnswer(start -> {
+            Domain domain = start.getArgument(0);
+            domain.setContainerId("new-container");
+            restarted.addTags(domain.getArn(), Map.of("env", "dev"));
+            return true;
+        });
+
+        restarted.restorePersistedRuntime().join();
+
+        Domain restored = store.getForAccount(ACCOUNT, US_EAST_1 + "::tagged").orElseThrow();
+        assertEquals(Map.of("owner", "platform", "env", "dev"), restored.getTags());
+        assertEquals("new-container", restored.getContainerId());
     }
 
     /** A domain whose container outlived Floci keeps it, and starts none. */

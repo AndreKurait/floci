@@ -59,6 +59,16 @@ class TestStatements:
                                       "AmazonGuardDutyServiceRolePolicy."}],
         }
 
+    def test_a_policy_the_section_gives_a_separate_role_is_not_the_roles(self):
+        [read] = fetch.statements(page(
+            "<h2>Service-linked role permissions for GuardDuty</h2>"
+            "<p>The <code>AWSServiceRoleForAmazonGuardDuty</code> service-linked role trusts the "
+            "<code>guardduty.amazonaws.com</code> service to assume the role.</p>"
+            "<p>This service-linked role is used in the managed policy AmazonGuardDutyServiceRolePolicy.</p>"
+            "<p>For malware scans, GuardDuty uses a separate service-linked role with the managed policy "
+            "AmazonGuardDutyMalwareProtectionServiceRolePolicy.</p>"), POLICIES)
+        assert [policy["policy"] for policy in read["policies"]] == ["AmazonGuardDutyServiceRolePolicy"]
+
     def test_the_following_services_wording_reads_every_principal(self):
         [read] = fetch.statements(page(
             "<p>The AWSServiceRoleForODB service-linked role trusts the following services to assume the role:</p>"
@@ -410,6 +420,27 @@ class TestDocumentationOnly:
         request = urllib.request.Request(GUARDDUTY_URL)
         with pytest.raises(ValueError):
             fetch.DocumentationRedirects().redirect_request(request, None, 301, "Moved", {}, "https://example.com/x")
+
+    def test_a_plain_http_redirect_on_aws_documentation_is_followed_over_https(self):
+        request = urllib.request.Request(GUARDDUTY_URL)
+        moved = fetch.DocumentationRedirects().redirect_request(
+            request, None, 302, "Moved Temporarily", {}, "http://docs.aws.amazon.com/detective/latest/userguide/")
+        assert moved.full_url == "https://docs.aws.amazon.com/detective/latest/userguide/"
+
+    def test_a_plain_http_redirect_off_aws_documentation_is_refused(self):
+        request = urllib.request.Request(GUARDDUTY_URL)
+        with pytest.raises(ValueError):
+            fetch.DocumentationRedirects().redirect_request(request, None, 302, "Moved", {}, "http://example.com/x")
+
+    def test_a_page_redirecting_off_aws_documentation_is_read_as_not_served(self):
+        def fetch_page(url):
+            if url.endswith("retired.html"):
+                raise fetch.LeftDocumentation(f"{url} redirects off AWS's documentation, to https://aws.amazon.com/x/")
+            return "<html>page</html>"
+        pages = fetch.fetch_many([GUARDDUTY_URL, "https://docs.aws.amazon.com/snowball/latest/ug/retired.html"],
+                                 fetch_page)
+        assert pages == {GUARDDUTY_URL: "<html>page</html>",
+                         "https://docs.aws.amazon.com/snowball/latest/ug/retired.html": None}
 
     def test_a_redirect_within_aws_documentation_is_followed(self):
         request = urllib.request.Request(GUARDDUTY_URL)

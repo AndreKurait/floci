@@ -16,7 +16,8 @@ A workspace's **Prometheus-compatible APIs** (remote write, queries, series, lab
 rules, alerts and the Alertmanager v2 API) are served by a real
 [Cortex](https://cortexmetrics.io/) container, the open-source project AWS describes AMP as
 powered by, and Cortex also runs what the workspace holds: its rules are evaluated, its alerts are
-published to Floci's SNS, and its configuration and AMP's quotas are its limits. See
+addressed to Floci's SNS (not delivered yet, see the emulation notes), and its configuration and
+AMP's quotas are its limits. See
 [Prometheus-compatible APIs](#prometheus-compatible-apis) and
 [Workspace contents on Cortex](#workspace-contents-on-cortex).
 
@@ -99,7 +100,9 @@ page and the page of each API it lists (`make aps-prometheus-apis-sync`).
 - The workspace must exist in the caller's account and region; otherwise the answer is
   `ResourceNotFoundException` (404), as for the control plane. A method the API does not list for
   the path is answered with `405 Method Not Allowed` and an `Allow` header. Only the paths above
-  reach Cortex.
+  reach Cortex: the Cortex container Floci starts is on AMP's own
+  [backend network](../configuration/docker.md#backend-networks), which only it and Floci are on, so
+  no workload reaches it past them.
 - Each workspace is its own Cortex tenant, `<accountId>_<workspaceId>`, so workspaces never see
   each other's series. Floci sets the tenant on every request and drops any `X-Scope-OrgID` the
   client sent, along with its credentials.
@@ -115,9 +118,10 @@ page and the page of each API it lists (`make aps-prometheus-apis-sync`).
 The first request to a workspace's Prometheus-compatible APIs, or the first rule groups namespace
 or alert manager definition written, starts one shared
 `quay.io/cortexproject/cortex` container in single-process mode, which every workspace uses.
-Cortex trusts the tenant header it is sent, so its port is published on the host's loopback
-interface only, and clients reach it through Floci. Containers on Floci's Docker network can still
-reach it directly, as they can Floci's other backends. Floci running natively with its Docker
+Cortex trusts the tenant header it is sent, so it joins AMP's own
+[backend network](../configuration/docker.md#backend-networks), which only it and Floci are on, and
+publishes its port on the host's loopback interface only when Floci runs natively; clients reach it
+through Floci. Floci running natively with its Docker
 daemon reached over SSH cannot reach that remote loopback, so it starts no container there and
 answers `InternalServerException`: set `FLOCI_SERVICES_APS_CORTEX_URL` to a Cortex it can reach.
 The container keeps no volume, so
@@ -151,13 +155,36 @@ Cortex for the workspace's tenant, so they run as they do on AMP.
   checked first: SNS (`sns_configs`) is the only receiver, a receiver may not set `api_url` or
   `http_config`, and `sigv4` must give a `region`; anything else is `ValidationException`. As AMP
   sets `api_url` itself, Floci sets it to Floci's own endpoint, and signs the publish as the
-  workspace's account, whatever topic a receiver names, dropping any `role_arn` or `profile`: a
+  workspace's account, whatever topic a receiver names: a
   topic in another account is published to as that account's SNS lets the workspace's account.
   AMP publishes as its service principal, which the topic's access policy allows; Floci has no
   such caller yet, so with `FLOCI_AUTH_VALIDATE_SIGNATURES=true` the publish is refused as signed
   by an unknown key. Cortex then checks the definition as Alertmanager does and refuses it with its
   reason as `ValidationException`. `DescribeAlertManagerDefinition` returns the definition as it
   was sent.
+  **A definition is refused unless Cortex reads it exactly as Floci does and its receivers can only
+  publish to Amazon SNS**, with enforcement on or off (`ValidationException`):
+  the file and its `alertmanager_config` must each be one YAML mapping Floci can read, and a file it
+  cannot read is refused, not passed to Cortex; no tags (such as `!!binary`), merge keys (`<<`),
+  keys that are not text, or a member given twice; the definition has `alertmanager_config` and
+  `template_files` only, the templates named as files are, without a path; `alertmanager_config`
+  has `global`, `route`, `receivers`, `inhibit_rules`, `mute_time_intervals`, `time_intervals` and
+  `templates` only; `templates` names members of `template_files` only; `global` sets only
+  `resolve_timeout`; a receiver has its `name` and `sns_configs` only, and no member anywhere
+  names another integration's configurations (a member ending in `_configs`); an SNS
+  configuration sets only `topic_arn`, `target_arn` or `phone_number`, `sigv4` with its `region`,
+  `subject`, `message`, `attributes` and `send_resolved`; and no transport setting stands at any
+  depth: `http_config`, `proxy_url`, `proxy_from_environment`, `proxy_connect_header`, `no_proxy`,
+  `tls_config`, `oauth2`.
+  The managed Cortex container is on AMP's own
+  [backend network](../configuration/docker.md#backend-networks). Natively, it gets Floci's DNS
+  server and publishes to Floci as every container Floci launches reaches it. With Floci in a
+  container, it gets no resolver of Floci's and publishes to Floci at Floci's own address on that
+  network, which Floci's API answers on only when it listens on every address, as Floci's images
+  do; on host networking, where Floci does not join the network, it publishes as natively. When
+  Floci joins the network but listens on one address only, Cortex's start fails with an error
+  naming `FLOCI_SERVICES_APS_CORTEX_URL`. The definition is written for Cortex once Cortex is
+  ready, so it names the address of the Cortex it is handed to.
   Cortex's ruler sends a firing alert to its Alertmanager when it starts firing and again at most
   once a minute, its default, so an alert that fired before Cortex loaded the definition arrives
   up to a minute later.
@@ -255,6 +282,19 @@ than a threshold, and its resource policy is kept for the accounts and services 
   AWS does not document the log streams AMP writes to, so the streams are Floci's own: the
   workspace ID for logging events, and `<workspaceId>/queries` for queries. A Cortex given by
   `FLOCI_SERVICES_APS_CORTEX_URL` is not Floci's to read, so it sends no events.
+- **With IAM enforcement on, changing a configuration needs the CloudWatch Logs delivery action too.** AWS
+  sends a workspace's logs as a CloudWatch Logs delivery, and its guide lists the delivery permissions to hold
+  "before calling `create-logging-configuration`". So `CreateLoggingConfiguration` and
+  `CreateQueryLoggingConfiguration` also need `logs:CreateLogDelivery`, the two updates
+  `logs:UpdateLogDelivery` and the two deletes `logs:DeleteLogDelivery`, each on `*`, the resource the Service
+  Authorization Reference gives them. A caller without it is refused with `AccessDeniedException` (403) before
+  anything is stored. Not checked: `logs:PutResourcePolicy`, `logs:DescribeResourcePolicies` and
+  `logs:DescribeLogGroups`, which AWS needs to write the log group's delivery policy, a policy Floci does not
+  model, so a log group takes a workspace's events whatever its resource policy says; and `logs:GetLogDelivery`
+  and `logs:ListLogDeliveries`. A describe needs no delivery action.
+- **A line of Cortex's log is sent only as the one workspace it names.** A line that names no tenant, names two,
+  repeats a key or is longer than 64 KiB is dropped unread, and an event carries the fields above and no other
+  field of the line.
 - **The resource policy is stored, not enforced yet.** `PutResourcePolicy` stores the document as
   given under a new `revisionId` and reports it `ACTIVE`. A document that is not a JSON object is
   `ValidationException`: the model has no failed policy status to settle it to. A `revisionId`
@@ -267,10 +307,48 @@ than a threshold, and its resource policy is kept for the accounts and services 
 
 ### IAM
 
-With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the Prometheus-compatible APIs are **not
-checked yet**: their IAM actions (`aps:RemoteWrite`, `aps:QueryMetrics` and the rest) are not in
-the API model Floci generates its route table from, so a request to them is allowed whatever the
-caller's policies say. The workspace check above still applies.
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, each Prometheus-compatible API is authorized
+as its own action, the API's name in the `aps` namespace (`aps:RemoteWrite`, `aps:QueryMetrics`,
+`aps:GetLabels` and the rest), on the ARN of the workspace its path names,
+`arn:aws:aps:<region>:<account>:workspace/<workspaceId>`, as the Service Authorization Reference
+gives them. Floci authorizes each API on the routes of the same table it serves them from, so a
+request is authorized as the API it reaches.
+
+- A permission on the workspace's control plane, `aps:DescribeWorkspace` for example, grants none
+  of the APIs, and an explicit `Deny` of one refuses it whatever else allows it. An
+  `aws:ResourceTag/<key>` condition reads the workspace's tags.
+- A path beneath a workspace that no API is served on is not routed to the APIs, with enforcement
+  on or off: it reaches whatever else takes the path, S3 for example. One sent to the APIs with a
+  method its API does not take, or straight to their internal prefix, is refused, never authorized
+  as `DescribeWorkspace` or `DeleteWorkspace`: with `AccessDeniedException` (403), or with
+  `MethodNotAllowedException` (405) for a method the control plane gives no operation beneath a
+  workspace's path, `POST` among them.
+- The account-root credentials are authorized as for any other action: no identity policy limits
+  them, and the service control policies of their account's organization do.
+- Floci does not model AMP's workspace resource policies (`PutResourcePolicy`), so a workspace's
+  APIs are reached from its own account only: a request naming another account's workspace is
+  answered `ResourceNotFoundException` (404), whatever its caller's policies allow.
+- The tenant a request reaches is the workspace's its path names, the one it was authorized on.
+- The data plane starts the Cortex container on the first request IAM allows.
+- Enforcement covers requests made through Floci only. Cortex trusts the tenant header it is sent, so a process on
+  the Docker host itself can still reach Cortex directly, at its loopback publish when Floci runs natively or at its
+  address on AMP's backend network, and name any tenant. No workload container and no remote client reaches it.
+
+A request reaches the APIs only when it is signed for `aps`, with enforcement on or off; one naming
+no credential is not routed to the data plane.
+
+The control plane's operations are checked as any other service's. `CreateRuleGroupsNamespace`,
+`PutRuleGroupsNamespace`, `CreateAlertManagerDefinition` and `PutAlertManagerDefinition` start the
+Cortex container when none is running, with enforcement on or off. It is on AMP's backend network,
+which only it and Floci are on, so the data plane's checks are not reached around it.
+
+With enforcement on, an **alert manager definition that notifies is refused** with
+`ValidationException`: one in which any mapping has an `sns_configs` member. Cortex's Alertmanager
+would publish its alerts signed as the workspace's account, where
+AMP publishes as its service principal, which the topic's access policy must allow, and Floci does
+not check that policy for the publish yet. A definition stored while enforcement was off is not
+handed to Cortex once it is on: it is reported `CREATION_FAILED` or `UPDATE_FAILED` with that
+reason, and deleted from Cortex. A definition whose receivers have a name alone is accepted.
 
 ## Supported Operations
 

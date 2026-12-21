@@ -12,6 +12,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -42,9 +43,16 @@ import java.util.function.Function;
 public class CortexLogShipper {
 
     static final String QUERY_STREAM_SUFFIX = "/queries";
+    /**
+     * A longer line is dropped unread: Cortex logs a query whole, and its caller chooses its length. An event
+     * made of a line within it is under the 256 KiB CloudWatch Logs takes, at three bytes a character at most.
+     */
+    static final int MAX_LINE_LENGTH = 64 * 1024;
 
     private static final Logger LOG = Logger.getLogger(CortexLogShipper.class);
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    // A line that repeats a key is refused, never read as one of the values it gives the key.
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
     private static final String ACTIVE = "ACTIVE";
     private static final String RANGE_QUERY_PATH = "/api/v1/query_range";
     private static final String INSTANT_QUERY_PATH = "/api/v1/query";
@@ -71,6 +79,9 @@ public class CortexLogShipper {
 
     /** Sends {@code line} on when it is a workspace's event; a line that fails to go is logged and dropped. */
     void ship(String line) {
+        if (line.length() > MAX_LINE_LENGTH) {
+            return;
+        }
         JsonNode entry;
         try {
             entry = JSON.readTree(line);
@@ -103,7 +114,7 @@ public class CortexLogShipper {
     // "Evaluating rule failed, name=<rule>, group=<group>, namespace=<namespace>, err=<error>" at level ERROR, as the
     // user guide's "Troubleshooting Ruler" shows it; Cortex logs it as a warning.
     private void ruleEvaluationFailed(JsonNode entry) {
-        Optional<Tenant> tenant = Tenant.of(text(entry, "user"));
+        Optional<Tenant> tenant = tenant(entry, "user");
         if (tenant.isEmpty()) {
             return;
         }
@@ -127,7 +138,7 @@ public class CortexLogShipper {
         if (!"warn".equals(level) && !"error".equals(level)) {
             return;
         }
-        Optional<Tenant> tenant = Tenant.of(text(entry, "user"));
+        Optional<Tenant> tenant = tenant(entry, "user");
         if (tenant.isEmpty()) {
             return;
         }
@@ -148,7 +159,7 @@ public class CortexLogShipper {
 
     // A rule's query, with the samples the ruler fetched: Cortex's ruler logs no other count of them.
     private void ruleQuery(JsonNode entry) {
-        Optional<Tenant> tenant = Tenant.of(text(entry, "org_id"));
+        Optional<Tenant> tenant = tenant(entry, "org_id");
         if (tenant.isEmpty()) {
             return;
         }
@@ -171,7 +182,7 @@ public class CortexLogShipper {
         if (!range && (path == null || !path.endsWith(INSTANT_QUERY_PATH))) {
             return;
         }
-        Optional<Tenant> tenant = Tenant.of(text(entry, "org_id"));
+        Optional<Tenant> tenant = tenant(entry, "org_id");
         if (tenant.isEmpty()) {
             return;
         }
@@ -273,6 +284,19 @@ public class CortexLogShipper {
         if (value != null && !value.isEmpty()) {
             message.put(name, value);
         }
+    }
+
+    /**
+     * The tenant {@code entry} names in {@code field}; none where its other field of the two Cortex names a
+     * tenant in, {@code user} and {@code org_id}, names another: a line is one tenant's.
+     */
+    private static Optional<Tenant> tenant(JsonNode entry, String field) {
+        String user = text(entry, "user");
+        String organization = text(entry, "org_id");
+        if (user != null && organization != null && !user.equals(organization)) {
+            return Optional.empty();
+        }
+        return Tenant.of(text(entry, field));
     }
 
     private static String text(JsonNode entry, String field) {

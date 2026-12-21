@@ -9,6 +9,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.efs.model.AccessPointDescription;
@@ -55,6 +56,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
@@ -129,7 +131,7 @@ public class EfsService implements Resettable {
         fs.setCreationToken(token);
         fs.setCreationTime(Instant.now().getEpochSecond());
         fs.setLifeCycleState(LifeCycleState.available.name());
-        fs.setFileSystemArn(regionResolver.buildArn("elasticfilesystem", region, "file-system/" + fsId));
+        fs.setFileSystemArn(regionResolver.buildArn("elasticfilesystem", region, EfsResourceType.FILE_SYSTEM.prefix() + fsId));
         fs.setOwnerId(regionResolver.getAccountId());
         fs.setNumberOfMountTargets(0);
         fs.setPerformanceMode(request.getPerformanceMode() != null ? request.getPerformanceMode().name() : "generalPurpose");
@@ -340,48 +342,27 @@ public class EfsService implements Resettable {
 
     public void createTags(String region, String fileSystemId, CreateTagsRequest request) {
         synchronized (lockFor(regionKey(region, fileSystemId))) {
-            FileSystem fs = getFileSystem(region, fileSystemId);
-            List<Tag> existing = fs.getTags();
-            if (request.getTags() != null) {
-                for (Tag newTag : request.getTags()) {
-                    existing.removeIf(t -> t.getKey().equals(newTag.getKey()));
-                    existing.add(newTag);
-                }
-            }
-            fileSystemStore.put(regionKey(region, fileSystemId), fs);
+            retag(region, fileSystemId, current -> TagCommits.withList(current, request.getTags(), Tag::getKey));
         }
     }
 
     public void deleteTags(String region, String fileSystemId, DeleteTagsRequest request) {
         synchronized (lockFor(regionKey(region, fileSystemId))) {
-            FileSystem fs = getFileSystem(region, fileSystemId);
-            if (request.getTagKeys() != null) {
-                fs.getTags().removeIf(t -> request.getTagKeys().contains(t.getKey()));
-            }
-            fileSystemStore.put(regionKey(region, fileSystemId), fs);
+            retag(region, fileSystemId,
+                    current -> TagCommits.withoutList(current, request.getTagKeys(), Tag::getKey));
         }
     }
     
     public void tagResource(String region, TagResourceRequest request) {
         synchronized (lockFor(regionKey(region, request.getResourceId()))) {
-            List<Tag> existing = getResourceTags(region, request.getResourceId());
-            if (request.getTags() != null) {
-                for (Tag newTag : request.getTags()) {
-                    existing.removeIf(t -> t.getKey().equals(newTag.getKey()));
-                    existing.add(newTag);
-                }
-            }
-            saveResourceTags(region, request.getResourceId(), existing);
+            retag(region, request.getResourceId(),
+                    current -> TagCommits.withList(current, request.getTags(), Tag::getKey));
         }
     }
 
     public void untagResource(String region, String resourceId, List<String> tagKeys) {
         synchronized (lockFor(regionKey(region, resourceId))) {
-            List<Tag> existing = getResourceTags(region, resourceId);
-            if (tagKeys != null) {
-                existing.removeIf(t -> tagKeys.contains(t.getKey()));
-            }
-            saveResourceTags(region, resourceId, existing);
+            retag(region, resourceId, current -> TagCommits.withoutList(current, tagKeys, Tag::getKey));
         }
     }
 
@@ -448,16 +429,23 @@ public class EfsService implements Resettable {
         throw EfsException.badRequest("Invalid resource ID: " + resourceId);
     }
 
-    private void saveResourceTags(String region, String resourceId, List<Tag> tags) {
+    /**
+     * Gives the file system or access point the id names the tag list {@code change} makes of its own, stored under the
+     * resource's lock (the caller holds it), and the old list back if the store refuses the write. A mount target has
+     * no tags to change, as before.
+     */
+    private void retag(String region, String resourceId, UnaryOperator<List<Tag>> change) {
+        String key = regionKey(region, resourceId);
+        List<Tag> previous = getResourceTags(region, resourceId);
         if (resourceId.startsWith("fs-")) {
             FileSystem fs = getFileSystem(region, resourceId);
-            fs.setTags(tags);
-            fileSystemStore.put(regionKey(region, resourceId), fs);
+            fs.setTags(change.apply(previous));
+            TagCommits.putList(fileSystemStore, key, fs, previous, fs::setTags);
         } else if (resourceId.startsWith("fsap-")) {
-            AccessPointDescription ap = accessPointStore.get(regionKey(region, resourceId)).orElse(null);
+            AccessPointDescription ap = accessPointStore.get(key).orElse(null);
             if (ap != null) {
-                ap.setTags(tags);
-                accessPointStore.put(regionKey(region, resourceId), ap);
+                ap.setTags(change.apply(previous));
+                TagCommits.putList(accessPointStore, key, ap, previous, ap::setTags);
             }
         }
     }
@@ -655,7 +643,7 @@ public class EfsService implements Resettable {
         
         AccessPointDescription ap = new AccessPointDescription();
         ap.setAccessPointId(apId);
-        ap.setAccessPointArn(regionResolver.buildArn("elasticfilesystem", region, "access-point/" + apId));
+        ap.setAccessPointArn(regionResolver.buildArn("elasticfilesystem", region, EfsResourceType.ACCESS_POINT.resource(apId)));
         ap.setClientToken(token);
         ap.setFileSystemId(request.getFileSystemId());
         ap.setPosixUser(request.getPosixUser());

@@ -1,6 +1,7 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamRouteModel;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -38,12 +39,21 @@ import java.util.function.Supplier;
  * Floci.
  *
  * <p>The tenant is {@code <accountId>_<workspaceId>}, the {@code user} AMP's troubleshooting guide
- * shows a workspace's samples being ingested for.
+ * shows a workspace's samples being ingested for, of the workspace the path names, which is the one IAM authorized the
+ * request on. Nothing the client sends sets it: {@link CortexSidecarClient} forwards only the headers a Prometheus API
+ * reads, never an {@code X-Scope-OrgID} or a credential.
  *
  * <p>The query goes to Cortex as the client sent it, read from the Vert.x request: once the route filter has
  * moved the request, RESTEasy keeps its query decoded, so a {@code %26} or {@code %2B} in a PromQL expression would
  * otherwise reach Cortex as a separator or a space.
+ *
+ * <p>With IAM enforcement on, each request is authorized as the action of its API, {@code aps:QueryMetrics} on the
+ * workspace's ARN, before it reaches this controller: the route table holds the table's routes as the
+ * {@code aps-prometheus} model, and only that model's routes are matched to a request this controller serves
+ * ({@link IamRouteModel}), so a path no API is served on is matched to no operation and refused, never as the control
+ * plane's DescribeWorkspace or DeleteWorkspace on the workspace's own path.
  */
+@IamRouteModel("aps-prometheus")
 @Path(ApsDataPlaneRouteFilter.INTERNAL_PREFIX + "/workspaces/{workspaceId}/{route: .+}")
 public class ApsDataPlaneController {
 

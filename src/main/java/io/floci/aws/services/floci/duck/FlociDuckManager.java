@@ -14,6 +14,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
@@ -24,14 +26,21 @@ import java.util.regex.Pattern;
  * a named container "floci-duck". Subsequent calls return the cached URL immediately.
  *
  * If {@code floci.services.duck.url} is configured, container management is
- * skipped entirely and that URL is used as-is — useful in Docker Compose setups where
+ * skipped entirely and that URL is used as-is, which suits Docker Compose setups where
  * the user runs floci-duck as a separate service.
+ *
+ * <p>The container Floci starts always requires a bearer token on {@code /query} and {@code /execute}: the one
+ * {@code floci.services.duck.token} sets, or else one Floci mints for the process. floci-duck's API is meant for a
+ * trusted service in front of it, and a request can make it run any SQL DuckDB allows before it locks the request
+ * down, with S3 credentials of the request's choosing, so nothing but Floci may call it.
  */
 @ApplicationScoped
 public class FlociDuckManager implements ContainerTeardown {
 
     /** A token an {@code Authorization} header can carry: visible ASCII, at least one character. */
     private static final Pattern BEARER_TOKEN = Pattern.compile("[\\x21-\\x7E]+");
+    /** The bytes of the token Floci mints, read as base64url: 256 bits. */
+    private static final int MINTED_TOKEN_BYTES = 32;
 
     private static final Logger LOG = Logger.getLogger(FlociDuckManager.class);
     private static final String CONTAINER_NAME = "duck";
@@ -43,8 +52,16 @@ public class FlociDuckManager implements ContainerTeardown {
     private final ContainerDetector containerDetector;
     private final EmulatorConfig config;
 
+    /**
+     * The token the container Floci starts requires when {@code floci.services.duck.token} sets none, minted once for
+     * the process: every container this process starts gets it, and a later process starts its own container with a
+     * new one, so a floci-duck an earlier process left answers this one's requests with 401 until it is removed.
+     */
+    private final String processToken;
+
     private volatile String resolvedUrl;
     private volatile String containerId;
+    private volatile boolean warnedOpenUrl;
 
     @Inject
     public FlociDuckManager(ContainerBuilder containerBuilder,
@@ -55,6 +72,13 @@ public class FlociDuckManager implements ContainerTeardown {
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
         this.config = config;
+        this.processToken = mintToken(new SecureRandom());
+    }
+
+    private static String mintToken(SecureRandom random) {
+        byte[] bytes = new byte[MINTED_TOKEN_BYTES];
+        random.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
     /**
@@ -71,6 +95,7 @@ public class FlociDuckManager implements ContainerTeardown {
             if (SidecarHealthHelper.probeHealth(url, HEALTH_PATH)) {
                 resolvedUrl = url;
                 LOG.infov("floci-duck is available at pre-configured URL: {0}", url);
+                warnIfOpen();
                 return true;
             }
         }
@@ -90,6 +115,7 @@ public class FlociDuckManager implements ContainerTeardown {
         if (configured.isPresent() && !configured.get().isBlank()) {
             resolvedUrl = configured.get();
             LOG.infov("Using pre-configured floci-duck URL: {0}", resolvedUrl);
+            warnIfOpen();
             return resolvedUrl;
         }
 
@@ -98,10 +124,11 @@ public class FlociDuckManager implements ContainerTeardown {
     }
 
     /**
-     * The bearer token floci-duck requires on {@code /query} and {@code /execute}, when
-     * {@code floci.services.duck.token} sets one: the managed container gets it as {@code FLOCI_DUCK_TOKEN}, and a
-     * pre-configured floci-duck has to be started with the same value. Empty when unset, which keeps the sidecar's API
-     * open, as before; an empty value counts as unset, since the configuration reads it as absent.
+     * The bearer token floci-duck requires on {@code /query} and {@code /execute}: the one
+     * {@code floci.services.duck.token} sets, which the managed container gets as {@code FLOCI_DUCK_TOKEN} and a
+     * pre-configured floci-duck has to be started with, or else, for the container Floci starts, the one it minted for
+     * the process ({@link #processToken}). Empty only for a pre-configured floci-duck with no token set, whose API is
+     * as open as its operator left it; an empty value counts as unset, since the configuration reads it as absent.
      *
      * <p>A value that is blank or holds a character an HTTP header cannot carry (whitespace, a control or a non-ASCII
      * character) is refused rather than dropped, which would leave the API open, and rather than sent, which would
@@ -113,12 +140,30 @@ public class FlociDuckManager implements ContainerTeardown {
             throw new IllegalStateException("floci.services.duck.token must be printable ASCII with no whitespace;"
                     + " the configured value is not, so floci-duck is not used");
         }
-        return token;
+        if (token.isPresent() || configuredUrl()) {
+            return token;
+        }
+        return Optional.of(processToken);
+    }
+
+    private boolean configuredUrl() {
+        Optional<String> configured = config.services().duck().url();
+        return configured.isPresent() && !configured.get().isBlank();
+    }
+
+    /** Says once that a pre-configured floci-duck is used with no token, which leaves its API open. */
+    private void warnIfOpen() {
+        if (!warnedOpenUrl && config.services().duck().token().isEmpty()) {
+            warnedOpenUrl = true;
+            LOG.warn("floci.services.duck.url is set without floci.services.duck.token: the floci-duck there accepts "
+                    + "SQL from anyone who can reach it; start it with FLOCI_DUCK_TOKEN and set the same value in "
+                    + "floci.services.duck.token");
+        }
     }
 
     private void startContainer() {
         // Refused before anything is touched, so a bad token leaves no container half started.
-        Optional<String> token = token();
+        String token = token().orElseThrow();
         String image = config.services().duck().defaultImage();
         LOG.infov("Starting floci-duck container using image {0}", image);
 
@@ -131,9 +176,9 @@ public class FlociDuckManager implements ContainerTeardown {
                 .withEnv("FLOCI_DUCK_S3_ACCESS_KEY", "test")
                 .withEnv("FLOCI_DUCK_S3_SECRET_KEY", "test")
                 .withEnv("FLOCI_DUCK_S3_REGION", config.defaultRegion());
-        token.ifPresent(value -> builder.withEnv("FLOCI_DUCK_TOKEN", value));
+        builder.withEnv("FLOCI_DUCK_TOKEN", token);
         ContainerSpec spec = builder
-                .withDynamicPort(DUCK_PORT)
+                .withLoopbackPortBinding(DUCK_PORT, 0)
                 .withDockerNetwork(config.docker().network())
                 .withEmbeddedDns()
                 .withHostDockerInternalOnLinux()
