@@ -11,7 +11,11 @@ import io.floci.aws.services.athena.model.QueryExecutionState;
 import io.floci.aws.services.athena.model.ResultConfiguration;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.glue.model.Column;
+import io.floci.aws.services.glue.model.StorageDescriptor;
+import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.s3.S3ConditionKeys;
 import io.floci.aws.services.s3.S3Service;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.AfterEach;
@@ -26,6 +30,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -54,6 +59,8 @@ class AthenaForwardAccessTest {
     private S3Service s3;
     private GlueViewDdlBuilder ddlBuilder;
     private IamEnforcementFilter enforcement;
+    private AthenaIcebergStatements icebergStatements;
+    private GlueService glue;
     private AthenaService service;
 
     @BeforeEach
@@ -63,7 +70,7 @@ class AthenaForwardAccessTest {
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenAnswer(invocation -> AccountAwareStorageBackend.inMemory(ACCOUNT));
-        GlueService glue = mock(GlueService.class);
+        glue = mock(GlueService.class);
         when(glue.getTables(anyString())).thenReturn(List.of());
         s3 = mock(S3Service.class);
         ddlBuilder = mock(GlueViewDdlBuilder.class);
@@ -79,8 +86,9 @@ class AthenaForwardAccessTest {
         when(enforcement.forwardableCaller()).thenReturn(Optional.of(CALLER));
         when(enforcement.forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any()))
                 .thenReturn(SESSION);
+        icebergStatements = mock(AthenaIcebergStatements.class);
         service = new AthenaService(storageFactory, duck, glue, s3, config, vertx, ddlBuilder,
-                new RegionResolver(REGION, ACCOUNT), mock(AthenaIcebergStatements.class), enforcement);
+                new RegionResolver(REGION, ACCOUNT), icebergStatements, enforcement);
     }
 
     @AfterEach
@@ -162,6 +170,62 @@ class AthenaForwardAccessTest {
         verify(duck).query(eq("DESCRIBE SELECT * FROM events"), anyString(), eq(ACCOUNT));
         verify(enforcement, never()).forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any());
         verify(s3).createBucket(eq("athena-results"), any());
+    }
+
+    @Test
+    void aVacuumReadsAndDeletesAsItsCallerUnderEnforcementAndAsTheAccountWithout() {
+        String id = service.startQueryExecution("VACUUM events", "primary", null, null);
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+
+        verify(icebergStatements).vacuum(any(AthenaHiveDdl.TableRef.class), eq("default"),
+                any(AthenaIcebergStatements.CallerAccess.class));
+        verify(icebergStatements, never()).vacuum(any(AthenaHiveDdl.TableRef.class), anyString());
+
+        when(enforcement.enforces()).thenReturn(false);
+        String unchecked = service.startQueryExecution("VACUUM events", "primary", null, null);
+        awaitState(unchecked, QueryExecutionState.SUCCEEDED);
+
+        verify(icebergStatements).vacuum(any(AthenaHiveDdl.TableRef.class), eq("default"));
+    }
+
+    /**
+     * MSCK REPAIR TABLE lists the table's location to find its partitions. Under IAM enforcement it never does so as
+     * the account: unless the caller may list the location there, the repair fails and nothing is listed.
+     */
+    @Test
+    void underEnforcementARepairListsTheLocationOnlyAsTheCaller() {
+        when(glue.getTable("default", "events")).thenReturn(partitionedEvents());
+        when(glue.getPartitions("default", "events")).thenReturn(List.of());
+
+        String id = service.startQueryExecution("MSCK REPAIR TABLE events", "primary", null, null);
+        awaitState(id, QueryExecutionState.FAILED);
+
+        verify(s3, never()).listObjectsWithPrefixes(anyString(), anyString(), any(), anyInt(), any(), any());
+    }
+
+    @Test
+    void aRepairTheCallerMayListListsTheLocationWithTheCallersPrefixCondition() {
+        when(glue.getTable("default", "events")).thenReturn(partitionedEvents());
+        when(glue.getPartitions("default", "events")).thenReturn(List.of());
+        when(s3.listObjectsWithPrefixes(anyString(), anyString(), any(), anyInt(), any(), any()))
+                .thenReturn(new S3Service.ListObjectsResult(List.of(), List.of(), false, null));
+        when(enforcement.allowsForwarded(eq(CALLER), eq("athena.amazonaws.com"), eq("s3:ListBucket"),
+                eq("arn:aws:s3:::data"), eq(S3ConditionKeys.listing("events/")))).thenReturn(true);
+
+        String id = service.startQueryExecution("MSCK REPAIR TABLE events", "primary", null, null);
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+
+        verify(s3).listObjectsWithPrefixes(eq("data"), eq("events/"), any(), anyInt(), any(), any());
+    }
+
+    private static Table partitionedEvents() {
+        Table table = new Table();
+        table.setName("events");
+        StorageDescriptor descriptor = new StorageDescriptor();
+        descriptor.setLocation("s3://data/events/");
+        table.setStorageDescriptor(descriptor);
+        table.setPartitionKeys(List.of(new Column("dt", "string")));
+        return table;
     }
 
     private String reason(String id) {

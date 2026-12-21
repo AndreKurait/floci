@@ -27,6 +27,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -383,6 +384,61 @@ class AthenaIcebergStatementsTest {
     }
 
     /**
+     * Under IAM enforcement VACUUM reads and deletes as its caller: the engine reads the metadata through the caller's
+     * access, never as the account, and a file the caller may not delete stays, as Athena's VACUUM leaves it; a caller
+     * who may not list the table's folder gets nothing deleted.
+     */
+    @Test
+    void vacuumAsItsCallerReadsThroughTheCallersAccessAndDeletesOnlyWhatItMay() throws Exception {
+        glueTable("lake", "events", true);
+        long old = NOW - 10 * DAY;
+        String base = "s3://lake/events/metadata/";
+        ObjectNode metadata = (ObjectNode) mapper.readTree("{\"table-uuid\":\"u\",\"location\":\"s3://lake/events\","
+                + "\"properties\":{},\"snapshots\":[" + snapshot(2, null, NOW) + "],"
+                + "\"refs\":{\"main\":{\"snapshot-id\":2,\"type\":\"branch\"}},\"metadata-log\":[]}");
+        when(catalog.loadTable(":", "lake", "events", null)).thenReturn(loaded(base + "00001-b.metadata.json",
+                metadata));
+        when(s3.getBucketOwnerAccountId("lake")).thenReturn("111122223333");
+        when(s3.listObjectsWithPrefixes(eq("lake"), eq("events/"), isNull(), anyInt(), isNull(), isNull()))
+                .thenReturn(new S3Service.ListObjectsResult(List.of(
+                        object("events/data/orphan-a.parquet", old),
+                        object("events/data/orphan-b.parquet", old)), List.of(), false, null));
+        List<String> reads = new ArrayList<>();
+        Set<String> deletable = Set.of("events/data/orphan-a.parquet");
+        boolean[] mayList = {true};
+        AthenaIcebergStatements.CallerAccess access = new AthenaIcebergStatements.CallerAccess() {
+            @Override
+            public List<Map<String, Object>> query(String sql, String setup, String location) {
+                reads.add(location);
+                return List.of();
+            }
+
+            @Override
+            public boolean mayList(String bucket, String prefix) {
+                return mayList[0];
+            }
+
+            @Override
+            public boolean mayDelete(String bucket, String key) {
+                return deletable.contains(key);
+            }
+        };
+
+        statements.vacuum(new AthenaHiveDdl.TableRef("lake", "events"), "default", access);
+
+        assertEquals(List.of("s3://lake/events"), reads);
+        verify(duck, never()).query(anyString(), anyString(), anyString());
+        verify(s3).deleteObject("lake", "events/data/orphan-a.parquet");
+        verify(s3, never()).deleteObject("lake", "events/data/orphan-b.parquet");
+
+        mayList[0] = false;
+        Mockito.clearInvocations(s3);
+        statements.vacuum(new AthenaHiveDdl.TableRef("lake", "events"), "default", access);
+
+        verify(s3, never()).deleteObject(anyString(), anyString());
+    }
+
+    /**
      * VACUUM has floci-duck read the table's metadata to learn which files it keeps. A metadata location floci-duck
      * may not read fails the VACUUM before floci-duck is asked and before anything is deleted.
      */
@@ -418,6 +474,50 @@ class AthenaIcebergStatementsTest {
 
         verify(s3).deleteObject("ours", "events/data/a.parquet");
         verify(s3, never()).listObjectsWithPrefixes(eq("theirs"), any(), any(), anyInt(), any(), any());
+    }
+
+    /**
+     * A DROP TABLE of an Iceberg table purges its files as its caller under IAM enforcement: a caller who may not list
+     * the table's folder has nothing deleted, and a file the caller may not delete stays.
+     */
+    @Test
+    void aDroppedIcebergTableKeepsTheFilesItsCallerMayNotListOrDelete() {
+        when(s3.getBucketOwnerAccountId("ours")).thenReturn("111122223333");
+        when(s3.listObjectsWithPrefixes(eq("ours"), eq("events/"), isNull(), anyInt(), isNull(), isNull()))
+                .thenReturn(new S3Service.ListObjectsResult(List.of(object("events/data/a.parquet", NOW),
+                        object("events/data/b.parquet", NOW)), List.of(), false, null));
+        List<String> listed = new ArrayList<>();
+        boolean[] mayList = {true};
+        AthenaIcebergStatements.CallerAccess access = new AthenaIcebergStatements.CallerAccess() {
+            @Override
+            public List<Map<String, Object>> query(String sql, String setup, String location) {
+                return List.of();
+            }
+
+            @Override
+            public boolean mayList(String bucket, String prefix) {
+                listed.add(bucket + "/" + prefix);
+                return mayList[0];
+            }
+
+            @Override
+            public boolean mayDelete(String bucket, String key) {
+                return key.equals("events/data/a.parquet");
+            }
+        };
+
+        statements.purge(tableAt("s3://ours/events"), access);
+
+        assertEquals(List.of("ours/events/"), listed);
+        verify(s3).deleteObject("ours", "events/data/a.parquet");
+        verify(s3, never()).deleteObject("ours", "events/data/b.parquet");
+
+        mayList[0] = false;
+        Mockito.clearInvocations(s3);
+        statements.purge(tableAt("s3://ours/events"), access);
+
+        verify(s3, never()).listObjectsWithPrefixes(anyString(), any(), any(), anyInt(), any(), any());
+        verify(s3, never()).deleteObject(anyString(), anyString());
     }
 
     private static Table tableAt(String location) {

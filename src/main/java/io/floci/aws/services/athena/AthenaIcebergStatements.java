@@ -169,10 +169,23 @@ public class AthenaIcebergStatements {
      * as managed; only from a bucket of the calling account.
      */
     void purge(Table table) {
+        purge(table, null);
+    }
+
+    /**
+     * As {@link #purge(Table)}, reaching the files with {@code access}: under IAM enforcement a caller who may not list
+     * the table's folder has nothing deleted, and a file the caller may not delete stays.
+     */
+    void purge(Table table, CallerAccess access) {
         TableLocation location = TableLocation.of(table.getStorageDescriptor() != null
                 ? table.getStorageDescriptor().getLocation() : null);
-        if (location != null && location.ownedBy(s3, regionResolver.getAccountId())) {
-            location.forEachObject(s3, object -> s3.deleteObject(location.bucket(), object.getKey()));
+        if (location != null && location.ownedBy(s3, regionResolver.getAccountId())
+                && (access == null || access.mayList(location.bucket(), location.prefix()))) {
+            location.forEachObject(s3, object -> {
+                if (access == null || access.mayDelete(location.bucket(), object.getKey())) {
+                    s3.deleteObject(location.bucket(), object.getKey());
+                }
+            });
         }
     }
 
@@ -481,7 +494,32 @@ public class AthenaIcebergStatements {
      * calling account; elsewhere they stay, as Athena's VACUUM succeeds without deleting files it may not delete.
      * While one of Floci's own writes to the table runs, the files stay for the next {@code VACUUM}.
      */
+    /**
+     * How a statement Floci runs itself reaches a table's files in S3: the query engine's read of an Iceberg table's
+     * metadata, the listing of the table's location, and the deletes of its files, for {@code VACUUM}, {@code DROP
+     * TABLE} of an Iceberg table and {@code MSCK REPAIR TABLE}. Null for the account, whose reads nothing checks and
+     * whose listings and deletes all go ahead; under IAM enforcement, its caller's, as {@code AthenaService} builds it.
+     */
+    interface CallerAccess {
+        /** The query engine's rows for {@code sql} after {@code setup}, reading the table at {@code location}. */
+        List<Map<String, Object>> query(String sql, String setup, String location);
+
+        /** Whether the caller may list the table's folder at {@code prefix} of {@code bucket}. */
+        boolean mayList(String bucket, String prefix);
+
+        /** Whether the caller may delete {@code key} of {@code bucket}. */
+        boolean mayDelete(String bucket, String key);
+    }
+
     void vacuum(AthenaHiveDdl.TableRef ref, String contextDatabase) {
+        vacuum(ref, contextDatabase, null);
+    }
+
+    /**
+     * As {@link #vacuum(AthenaHiveDdl.TableRef, String)}, reaching the table's files with {@code access}: a file the
+     * caller may not delete stays, as Athena's VACUUM leaves what it may not delete.
+     */
+    void vacuum(AthenaHiveDdl.TableRef ref, String contextDatabase, CallerAccess access) {
         String database = ref.database() != null ? ref.database() : contextDatabase;
         Table table = findTable(database, ref.table());
         if (table == null) {
@@ -519,7 +557,8 @@ public class AthenaIcebergStatements {
             return;
         }
         try {
-            removeUnreferencedFiles(JsonNodes.asText(loaded.path("metadata-location")), metadata, cutoff, metadataFilesToKeep);
+            removeUnreferencedFiles(JsonNodes.asText(loaded.path("metadata-location")), metadata, cutoff,
+                    metadataFilesToKeep, access);
         } finally {
             sweep.unlock();
         }
@@ -595,9 +634,10 @@ public class AthenaIcebergStatements {
      * the files of another engine's write still in flight, as on Athena; Floci's own writes hold the table's lock.
      */
     private void removeUnreferencedFiles(String metadataLocation, JsonNode metadata, long cutoff,
-                                         long metadataFilesToKeep) {
+                                         long metadataFilesToKeep, CallerAccess access) {
         TableLocation location = TableLocation.of(JsonNodes.asText(metadata.path("location")));
-        if (location == null || location.prefix().isEmpty() || !location.ownedBy(s3, regionResolver.getAccountId())) {
+        if (location == null || location.prefix().isEmpty() || !location.ownedBy(s3, regionResolver.getAccountId())
+                || access != null && !access.mayList(location.bucket(), location.prefix())) {
             // Athena's VACUUM expects a table in a folder, not at a bucket's root, and deletes as the caller.
             return;
         }
@@ -619,20 +659,22 @@ public class AthenaIcebergStatements {
         for (String statistics : List.of("statistics", "partition-statistics")) {
             metadata.path(statistics).forEach(file -> addS3Uri(referenced, JsonNodes.asText(file.path("statistics-path"), null)));
         }
-        referenced.addAll(filesOf(metadataLocation, snapshotIds));
+        referenced.addAll(filesOf(metadataLocation, snapshotIds, JsonNodes.asText(metadata.path("location")), access));
         Instant before = Instant.ofEpochMilli(cutoff);
         location.forEachObject(s3, object -> {
             String uri = "s3://" + location.bucket() + "/" + object.getKey();
             boolean expiredVersion = expiredMetadata.contains(uri);
             boolean old = object.getLastModified() != null && object.getLastModified().isBefore(before);
-            if (!referenced.contains(uri) && (expiredVersion || old)) {
+            if (!referenced.contains(uri) && (expiredVersion || old)
+                    && (access == null || access.mayDelete(location.bucket(), object.getKey()))) {
                 s3.deleteObject(location.bucket(), object.getKey());
             }
         });
     }
 
     /** The manifests and data and delete files each snapshot reaches, read by the query engine. */
-    private Set<String> filesOf(String metadataLocation, List<Long> snapshotIds) {
+    private Set<String> filesOf(String metadataLocation, List<Long> snapshotIds, String tableLocation,
+                                CallerAccess access) {
         Set<String> files = new HashSet<>();
         if (snapshotIds.isEmpty()) {
             return files;
@@ -646,8 +688,11 @@ public class AthenaIcebergStatements {
                     .append(DuckLocations.literal(metadataLocation, "", "The Iceberg table's metadata_location"))
                     .append(", snapshot_from_id => ").append(id).append(")");
         }
-        for (Map<String, Object> row : duck.query(sql.toString(), "INSTALL iceberg; LOAD iceberg;\n",
-                regionResolver.getAccountId())) {
+        String setup = "INSTALL iceberg; LOAD iceberg;\n";
+        List<Map<String, Object>> rows = access == null
+                ? duck.query(sql.toString(), setup, regionResolver.getAccountId())
+                : access.query(sql.toString(), setup, tableLocation);
+        for (Map<String, Object> row : rows) {
             addS3Uri(files, row.get("manifest_path"));
             addS3Uri(files, row.get("file_path"));
         }

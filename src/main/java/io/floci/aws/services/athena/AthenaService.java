@@ -39,6 +39,7 @@ import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.s3.S3ConditionKeys;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
@@ -269,7 +270,11 @@ public class AthenaService {
                 if (s3TablesBucket == null) {
                     requireGluePermissions(hiveDdl, database);
                 }
-                List<String> rows = hiveDdlExecutor.execute(hiveDdl, resolvedContext.getCatalog(), database);
+                AthenaIcebergStatements.CallerAccess access = callerAccess(regionResolver.getAccountId(),
+                        iamEnforcementFilter.forwardableCaller());
+                List<String> rows = access == null
+                        ? hiveDdlExecutor.execute(hiveDdl, resolvedContext.getCatalog(), database)
+                        : hiveDdlExecutor.execute(hiveDdl, resolvedContext.getCatalog(), database, access);
                 if (outputLocation != null) {
                     writeSingleColumnResult(id, outputLocation, "partition", rows);
                 }
@@ -324,7 +329,12 @@ public class AthenaService {
                     // leaves an injected partition column unconstrained. It fails the query rather than the
                     // submission, which is what throwing here produces.
                     if (vacuum != null) {
-                        icebergStatements.vacuum(vacuum.ref(), database);
+                        AthenaIcebergStatements.CallerAccess access = callerAccess(accountId, caller);
+                        if (access == null) {
+                            icebergStatements.vacuum(vacuum.ref(), database);
+                        } else {
+                            icebergStatements.vacuum(vacuum.ref(), database, access);
+                        }
                         return null;
                     }
                     // The parameters are bound into the statement, so the Iceberg rewrite and the engine both read
@@ -1728,6 +1738,48 @@ public class AthenaService {
                 CALLED_VIA, readPaths, writePaths, FORWARD_ACCESS_LIFETIME);
         return new QueryCredentials(session.accessKeyId(), session.secretAccessKey(), session.sessionToken(),
                 accountId, iamEnforcementFilter);
+    }
+
+    /**
+     * How a statement Floci runs itself (VACUUM, DROP TABLE of an Iceberg table, MSCK REPAIR TABLE) reaches a table's
+     * files under IAM enforcement: the query engine reads metadata with a forward access session of {@code caller}
+     * reaching the paths the read names and the table's location, a listing needs the caller's {@code s3:ListBucket}
+     * with {@code s3:prefix} the folder listed, and a delete the caller's {@code s3:DeleteObject}, as Athena reaches S3
+     * as its caller. Null with enforcement off, when nothing is checked.
+     */
+    private AthenaIcebergStatements.CallerAccess callerAccess(String accountId, Optional<String> caller) {
+        if (!iamEnforcementFilter.enforces()) {
+            return null;
+        }
+        String callerKey = caller.orElseThrow(() -> new AwsException("AccessDenied",
+                "The query has no caller to read and write Amazon S3 as.", 403));
+        String partition = AwsRegions.partitionFor(regionResolver.getRegion());
+        return new AthenaIcebergStatements.CallerAccess() {
+            @Override
+            public List<Map<String, Object>> query(String sql, String setup, String location) {
+                IamService.ForwardAccessCredentials session = iamEnforcementFilter.forwardAccessSession(accountId,
+                        callerKey, CALLED_VIA, FlociDuckClient.s3Paths(sql, setup, location), List.of(),
+                        FORWARD_ACCESS_LIFETIME);
+                try {
+                    return duckClient.query(sql, setup, session.accessKeyId(), session.secretAccessKey(),
+                            session.sessionToken());
+                } finally {
+                    iamEnforcementFilter.endForwardAccessSession(accountId, session.accessKeyId());
+                }
+            }
+
+            @Override
+            public boolean mayList(String bucket, String prefix) {
+                return iamEnforcementFilter.allowsForwarded(callerKey, CALLED_VIA, "s3:ListBucket",
+                        S3ResourceArns.bucket(partition, bucket), S3ConditionKeys.listing(prefix));
+            }
+
+            @Override
+            public boolean mayDelete(String bucket, String key) {
+                return iamEnforcementFilter.allowsForwarded(callerKey, CALLED_VIA, "s3:DeleteObject",
+                        S3ResourceArns.object(partition, bucket, key));
+            }
+        };
     }
 
     private void ensureOutputBucket(String s3Path) {

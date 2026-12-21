@@ -2078,6 +2078,32 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 lifetime);
     }
 
+    /**
+     * Whether the caller whose key {@link #forwardableCaller} gave may have {@code service} perform {@code action} on
+     * {@code resource} for it later, as {@link #authorizeDelegatedResource} decides a caller's request, with the keys of
+     * a call the service makes for it ({@link #withForwardedCall}): true with IAM enforcement off.
+     */
+    public boolean allowsForwarded(String callerAccessKeyId, String service, String action, String resource) {
+        return allowsForwarded(callerAccessKeyId, service, action, resource, Map.of());
+    }
+
+    /** As {@link #allowsForwarded(String, String, String, String)}, with the keys the request itself offers. */
+    public boolean allowsForwarded(String callerAccessKeyId, String service, String action, String resource,
+                                   Map<String, List<String>> requestConditions) {
+        if (!enforces()) {
+            return true;
+        }
+        if (callerAccessKeyId == null || callerAccessKeyId.isBlank()) {
+            return false;
+        }
+        String scope = catalog.canonicalCredentialScope(action.split(":", 2)[0]);
+        return resolvedAdditionalResourceRefusal(callerAccessKeyId, scope, requestContext.getAccountId(), action,
+                resource, null, null, null, null,
+                conditionContextResolver.withResourceContext(withForwardedCall(requestConditions, service), action,
+                        resource),
+                null, true, false, null).isEmpty();
+    }
+
     /** Ends the forward access session {@code accessKeyId} names, minted in {@code accountId}. */
     public void endForwardAccessSession(String accountId, String accessKeyId) {
         iamService.unregisterSession(accountId, accessKeyId);

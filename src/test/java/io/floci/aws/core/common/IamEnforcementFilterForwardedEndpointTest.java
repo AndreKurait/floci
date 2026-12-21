@@ -23,9 +23,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -36,7 +38,7 @@ import static org.mockito.Mockito.when;
  * no VPC endpoint of the caller's, whatever address it reaches Floci from. So the S3 reads and writes Athena makes for a
  * caller on an EC2 guest behind a gateway endpoint carry no {@code aws:SourceVpce}, {@code aws:SourceVpc} or
  * {@code aws:VpcSourceIp}, no {@code aws:SourceIp}, and {@code aws:ViaAWSService} true, and the endpoint's policy does
- * not decide them. Here
+ * not decide them; nor does it decide the listings and deletes Athena checks for the caller outside its request. Here
  * every S3 request a connection carries is routed through such an endpoint, whose policy refuses every S3 action.
  */
 class IamEnforcementFilterForwardedEndpointTest {
@@ -151,6 +153,23 @@ class IamEnforcementFilterForwardedEndpointTest {
         filterOn(FROM_A_GUEST).filter(own);
 
         verify(own).abortWith(any());
+    }
+
+    /**
+     * The listings and deletes Athena checks for its caller outside the caller's request (MSCK REPAIR, DROP TABLE,
+     * VACUUM) are decided on no connection: through no endpoint, carrying no network keys, whatever request is current.
+     */
+    @Test
+    void aCallCheckedForTheCallerOutsideItsRequestIsMadeThroughNoEndpoint() {
+        when(iamService.isKnownAccessKey(CALLER_KEY)).thenReturn(true);
+        when(iamService.resolveCallerContext(eq(CALLER_KEY), any()))
+                .thenReturn(CallerContext.of(List.of(READS_DATA_THROUGH_SERVICES_ONLY)));
+        IamEnforcementFilter onTheGuest = filterOn(FROM_A_GUEST);
+
+        assertTrue(onTheGuest.allowsForwarded(CALLER_KEY, "athena.amazonaws.com", "s3:ListBucket",
+                "arn:aws:s3:::data", Map.of("s3:prefix", List.of("events/"))));
+        assertTrue(onTheGuest.allowsForwarded(CALLER_KEY, "athena.amazonaws.com", "s3:DeleteObject", OBJECT));
+        verify(requestEndpoints, never()).route(notNull(), anyString(), anyString());
     }
 
     /** A filter whose current request arrived from {@code connection}'s address. */
