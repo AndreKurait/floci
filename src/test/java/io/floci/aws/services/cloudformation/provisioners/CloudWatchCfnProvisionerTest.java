@@ -19,6 +19,7 @@ import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -31,6 +32,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** {@code AWS::CloudWatch::Alarm}. */
@@ -152,6 +154,46 @@ class CloudWatchCfnProvisionerTest {
 
         assertEquals(5, alarm.getEvaluationPeriods());
         assertEquals(2, alarm.getDatapointsToAlarm());
+    }
+
+    @Test
+    void metricQueriesRetainTheirPercentilesAndExpressionsWithoutASingleMetricPeriod() {
+        MetricAlarm alarm = provisionAndCapture("""
+                {"AlarmName": "latency", "Metrics": [
+                  {"Id": "sample", "ReturnData": false, "MetricStat": {
+                    "Metric": {"Namespace": "Example", "MetricName": "Latency"},
+                    "Period": 60, "Stat": "p90"}},
+                  {"Id": "scaled", "Expression": "sample * 2", "ReturnData": true}
+                ]}
+                """);
+        assertNull(alarm.getPeriod());
+        assertEquals(2, alarm.getMetrics().size());
+        assertEquals("p90", alarm.getMetrics().getFirst().metricStat().stat());
+        assertEquals("Example", alarm.getMetrics().getFirst().metricStat().metric().namespace());
+        assertEquals("sample * 2", alarm.getMetrics().getLast().expression());
+        assertTrue(alarm.getMetrics().getLast().returnData());
+    }
+
+    @Test
+    void metricsMustBeAnArrayBeforeCallingTheService() {
+        for (String metricsJson : List.of("{}", "1", "\"invalid\"")) {
+            AwsException refused = assertThrows(AwsException.class, () -> provisionAndCapture(
+                    "{\"AlarmName\": \"latency\", \"Metrics\": " + metricsJson + "}"));
+            assertEquals("ValidationError", refused.getErrorCode());
+            assertTrue(refused.getMessage().startsWith("Property [Metrics] expected type: JSONArray, found: "),
+                    refused.getMessage());
+        }
+        verifyNoInteractions(metrics);
+    }
+
+    /** The service refuses a single-metric member beside Metrics, so the alarm hands it both as set. */
+    @Test
+    void extendedStatisticAndMetricQueriesReachTheServiceAsMembers() {
+        provisionAndCapture("""
+                {"AlarmName": "latency", "ExtendedStatistic": "p90",
+                 "Metrics": [{"Id": "sample", "Expression": "1"}]}
+                """);
+        assertTrue(evaluation().members().containsAll(Set.of("ExtendedStatistic", "Metrics")));
     }
 
     /** ActionsEnabled is true on AWS unless explicitly disabled, so an absent property means true. */

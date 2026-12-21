@@ -350,7 +350,8 @@ class CloudFormationEventsArchiveIntegrationTest {
     }
 
     private static String awaitStatus(String stack, String status) {
-        return await().atMost(Duration.ofSeconds(15)).until(
+        return await().atMost(Duration.ofSeconds(15)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(
                 () -> cfn(stack, "DescribeStacks", null).then().statusCode(200).extract().asString(),
                 body -> status.equals(XmlParser.extractFirst(body, "StackStatus", null)));
     }

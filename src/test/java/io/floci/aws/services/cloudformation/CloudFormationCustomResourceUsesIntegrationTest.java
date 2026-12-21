@@ -2,6 +2,8 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -9,7 +11,10 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
+import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.CfnRequests.physicalIdUnauthenticated;
@@ -18,6 +23,7 @@ import static io.floci.aws.testing.QueryRequests.postUnsignedQuery;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A custom resource keeps the physical id of each resource its definition names, through a
@@ -40,6 +46,11 @@ class CloudFormationCustomResourceUsesIntegrationTest {
     @Inject
     CloudFormationService cloudFormationService;
 
+    @Inject
+    Route53Service route53;
+
+    private CustomResourceProbe probe;
+
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
@@ -47,7 +58,29 @@ class CloudFormationCustomResourceUsesIntegrationTest {
 
     @BeforeEach
     void stubHandler() {
-        CustomResourceProbe.stub(lambdaService, SERVICE_TOKEN, "uses-probe");
+        probe = CustomResourceProbe.stub(lambdaService, SERVICE_TOKEN, "uses-probe");
+    }
+
+    @Test
+    void customResourceReceivesTheHostedZonesAssignedNameServersAsAList() {
+        String stack = "cr-zone-servers-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+                {"Resources":{"Zone":{"Type":"AWS::Route53::HostedZone","Properties":{"Name":"%s.example."}},
+                "Delegation":{"Type":"Custom::Delegation","Properties":{"ServiceToken":"%s",
+                "DelegatedZoneNameServers":{"Fn::GetAtt":["Zone","NameServers"]}}}}}
+                """.formatted(stack, SERVICE_TOKEN);
+        String stackId = createStack(stack, template);
+        try {
+            awaitStatus(stackId, "CREATE_COMPLETE");
+            JsonNode servers = probe.request("Create").path("ResourceProperties").path("DelegatedZoneNameServers");
+            assertTrue(servers.isArray(), servers::toString);
+            List<String> expected = route53.getAssignedNameServers(physicalIdUnauthenticated(stack, "Zone"));
+            assertFalse(expected.isEmpty());
+            assertEquals(expected, servers.valueStream().map(JsonNode::asString).toList());
+        } finally {
+            deleteStack(stack);
+            awaitStatus(stackId, "DELETE_COMPLETE");
+        }
     }
 
     @Test

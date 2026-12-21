@@ -6,11 +6,14 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
+import io.floci.aws.services.ecr.model.RepositoryCreationTemplate.ExclusionFilter;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -70,9 +73,13 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR);
+        // As on CloudFormation (measured): a replaced repository holding images is deleted, images included, when
+        // the resource says EmptyOnDelete, and is otherwise left standing and untracked once the engine's retries
+        // are spent, the update completing all the same.
+        boolean empty = Boolean.parseBoolean(resource.getAttributes().get(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR));
         return ReplacementCleanup.complete(resource, (type, id, region) ->
                 CfnDeletes.safeDelete("ECR repository", id,
-                        () -> ecrService.deleteRepository(id, null, false, region),
+                        () -> ecrService.deleteRepository(id, null, empty, region),
                         "RepositoryNotFoundException"));
     }
 
@@ -100,9 +107,8 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         }
         String name = resource.getPhysicalId();
         String region = snapshot.path("region").asText();
-        // Only a setting the update changed is put back, and mutability last: EcrService.putImageTagMutability
-        // takes MUTABLE and IMMUTABLE alone, so a kept exclusion mode is not written and a refused one
-        // leaves the rest restored.
+        // Only a setting the update changed is put back, and mutability, with its exclusion filters, last: a
+        // refused one leaves the rest restored.
         Repository current = ecrService.describeRepositories(List.of(name), null, region).getFirst();
         boolean scanOnPush = snapshot.path("scanOnPush").asBoolean();
         if (scanOnPush != current.isScanOnPush()) {
@@ -114,8 +120,11 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
                 keys -> ecrService.untagResource(name, null, keys, region),
                 tags -> ecrService.tagResource(name, null, tags, region));
         String mutability = snapshot.path("mutability").asText();
-        if (!mutability.equals(current.getImageTagMutability())) {
-            ecrService.putImageTagMutability(name, null, mutability, region);
+        List<ExclusionFilter> filters = snapshotExclusionFilters(snapshot);
+        List<ExclusionFilter> currentFilters = current.getImageTagMutabilityExclusionFilters() == null
+                ? List.of() : current.getImageTagMutabilityExclusionFilters();
+        if (!mutability.equals(current.getImageTagMutability()) || !filters.equals(currentFilters)) {
+            putImageTagMutability(name, mutability, filters, region);
         }
         resource.getAttributes().put(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR, String.valueOf(snapshot.path("emptyOnDelete").asBoolean()));
         resource.getAttributes().remove(CfnRollback.ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR);
@@ -141,6 +150,7 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         boolean emptyOnDelete = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "EmptyOnDelete"));
 
         String mutability = ctx.resolveOptional(props, "ImageTagMutability");
+        List<ExclusionFilter> exclusionFilters = exclusionFilters(props, ctx);
         Boolean scanOnPush = scanOnPush(props, ctx);
         Map<String, String> tags = parseCfnTags(props != null ? props.get("Tags") : null, ctx);
         String region = ctx.region();
@@ -156,8 +166,8 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         // EncryptionConfiguration is create-only, so it is read only when the repository is created.
         JsonNode encryption = props != null ? props.get("EncryptionConfiguration") : null;
         Repository repo = reusing
-                ? reconcileExisting(r, repoName, mutability, scanOnPush, tags, region)
-                : ecrService.createRepository(repoName, null, mutability, scanOnPush,
+                ? reconcileExisting(r, repoName, mutability, exclusionFilters, scanOnPush, tags, region)
+                : createRepository(repoName, mutability, exclusionFilters, scanOnPush,
                         ctx.resolveOptional(encryption, "EncryptionType"), ctx.resolveOptional(encryption, "KmsKey"),
                         tags, region);
         if (!reusing) {
@@ -178,9 +188,13 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR, String.valueOf(emptyOnDelete));
         r.getAttributes().put("Arn", repo.getRepositoryArn());
         r.getAttributes().put("RepositoryUri", repo.getRepositoryUri());
-        // The repository the prior physical id named is deleted once the update commits, but only
-        // when it is empty, as completeUpdate deletes it. A create under an existing name fails, so
-        // a replacement here is always one this update created.
+        // The repository the prior physical id named is deleted once the update commits: images included when
+        // this resource says EmptyOnDelete, otherwise only when it is empty (completeUpdate; measured on
+        // CloudFormation). Which template's EmptyOnDelete counts, the old one or the new one, was not told apart
+        // by that measurement (both said the same), so the resource as the update left it decides. Rolling back a
+        // failed update deletes the repository that update created, which is never the one that held images, so
+        // that delete does force. A create under an existing name fails, so a replacement here is always one this
+        // update created.
         ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
     }
 
@@ -206,16 +220,21 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    @Override
-    public void delete(String resourceType, String physicalId, String region) {
-        deleteRepository(physicalId, false, region);
-    }
-
-    /** A repository that holds images goes only when the template set {@code EmptyOnDelete}, as on CloudFormation. */
+    /**
+     * A stack delete empties the repository only when the template said {@code EmptyOnDelete: true}; otherwise a
+     * repository that still holds images fails the delete with ECR's {@code RepositoryNotEmptyException}, as
+     * CloudFormation reports it ({@code DELETE_FAILED}), and the repository is left as it was.
+     */
     @Override
     public void delete(StackResource resource, String region) {
         deleteRepository(resource.getPhysicalId(),
                 Boolean.parseBoolean(resource.getAttributes().get(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR)), region);
+    }
+
+    /** The repository a failed update created goes whatever it holds: it is never the one that held images. */
+    @Override
+    public void delete(String resourceType, String physicalId, String region) {
+        deleteRepository(physicalId, true, region);
     }
 
     private void deleteRepository(String repositoryName, boolean force, String region) {
@@ -232,13 +251,19 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
      * previous value". ImageScanningConfiguration is applied only when declared, leaving the
      * stored setting intact if an update drops it.
      */
-    private Repository reconcileExisting(StackResource r, String repoName, String mutability, Boolean scanOnPush,
+    private Repository reconcileExisting(StackResource r, String repoName, String mutability,
+                                         List<ExclusionFilter> exclusionFilters, Boolean scanOnPush,
                                          Map<String, String> tags, String region) {
         Map<String, String> currentTags = ecrService.listTagsForResource(repoName, null, region);
         Repository current = ecrService.describeRepositories(List.of(repoName), null, region).getFirst();
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("region", region);
         snapshot.put("mutability", current.getImageTagMutability());
+        ArrayNode filtersSnapshot = snapshot.putArray("exclusionFilters");
+        if (current.getImageTagMutabilityExclusionFilters() != null) {
+            current.getImageTagMutabilityExclusionFilters().forEach(f -> filtersSnapshot.addObject()
+                    .put("filterType", f.filterType()).put("filter", f.filter()));
+        }
         snapshot.put("scanOnPush", current.isScanOnPush());
         snapshot.put("lifecyclePolicy", current.getLifecyclePolicyText());
         snapshot.put("repositoryPolicy", current.getRepositoryPolicyText());
@@ -254,12 +279,62 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         if (!tags.isEmpty()) {
             ecrService.tagResource(repoName, null, tags, region);
         }
-        Repository repo = ecrService.putImageTagMutability(repoName, null,
-                mutability != null ? mutability : DEFAULT_IMAGE_TAG_MUTABILITY, region);
+        Repository repo = putImageTagMutability(repoName,
+                mutability != null ? mutability : DEFAULT_IMAGE_TAG_MUTABILITY, exclusionFilters, region);
         if (scanOnPush != null) {
             repo = ecrService.putImageScanningConfiguration(repoName, null, scanOnPush, region);
         }
         return repo;
+    }
+
+    /**
+     * {@code ImageTagMutabilityExclusionFilters} as the API takes them, or null when the template declares none. With
+     * {@code MUTABLE} or {@code IMMUTABLE} an update then clears the stored ones, as PutImageTagMutability does; with
+     * an exclusion mode ECR refuses the request, and so does the update (as on CloudFormation, which fails the
+     * resource and rolls the stack back with the repository unchanged).
+     */
+    private static List<ExclusionFilter> exclusionFilters(JsonNode props, ProvisionContext ctx) {
+        if (props == null || !props.has("ImageTagMutabilityExclusionFilters")) {
+            return null;
+        }
+        JsonNode node = ctx.engine().resolveNode(props.get("ImageTagMutabilityExclusionFilters"));
+        if (node == null || node.isNull() || node.isMissingNode() || !node.isArray()) {
+            return null;
+        }
+        List<ExclusionFilter> filters = new ArrayList<>();
+        for (JsonNode item : node) {
+            JsonNode resolved = ctx.engine().resolveNode(item);
+            filters.add(new ExclusionFilter(
+                    ctx.resolveOptional(resolved, "ImageTagMutabilityExclusionFilterType"),
+                    ctx.resolveOptional(resolved, "ImageTagMutabilityExclusionFilterValue")));
+        }
+        return filters.isEmpty() ? null : filters;
+    }
+
+    private static List<ExclusionFilter> snapshotExclusionFilters(JsonNode snapshot) {
+        List<ExclusionFilter> filters = new ArrayList<>();
+        for (JsonNode f : snapshot.path("exclusionFilters")) {
+            filters.add(new ExclusionFilter(f.path("filterType").asText(), f.path("filter").asText()));
+        }
+        return filters;
+    }
+
+    /** The overloads without filters are kept for a repository that has none. */
+    private Repository createRepository(String repoName, String mutability, List<ExclusionFilter> exclusionFilters,
+                                        Boolean scanOnPush, String encryptionType, String kmsKey,
+                                        Map<String, String> tags, String region) {
+        return exclusionFilters == null || exclusionFilters.isEmpty()
+                ? ecrService.createRepository(repoName, null, mutability, scanOnPush, encryptionType, kmsKey, tags,
+                        region)
+                : ecrService.createRepository(repoName, null, mutability, exclusionFilters, scanOnPush, encryptionType,
+                        kmsKey, tags, region);
+    }
+
+    private Repository putImageTagMutability(String repoName, String mutability, List<ExclusionFilter> exclusionFilters,
+                                             String region) {
+        return exclusionFilters == null || exclusionFilters.isEmpty()
+                ? ecrService.putImageTagMutability(repoName, null, mutability, region)
+                : ecrService.putImageTagMutability(repoName, null, mutability, exclusionFilters, region);
     }
 
     /** {@code ImageScanningConfiguration.ScanOnPush}, or null when the template declares none. */

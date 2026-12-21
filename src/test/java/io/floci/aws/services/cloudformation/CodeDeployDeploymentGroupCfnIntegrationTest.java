@@ -8,6 +8,9 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
@@ -18,6 +21,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Provisions {@code AWS::CodeDeploy::DeploymentGroup} through a stack and reads the groups back
@@ -41,25 +45,37 @@ class CodeDeployDeploymentGroupCfnIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
-    @Test
-    void createUpdateRollBackReplaceAndDeleteDeploymentGroups() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void createUpdateRollBackReplaceAndDeleteDeploymentGroups(boolean tagSet) {
+        String full = FULL + (tagSet ? TAG_SET : TAG_FILTERS);
         String app = stack.name() + "-app";
         String named = stack.name() + "-named";
 
-        Stack created = stack.create(template(app, named, FULL, "v1", false));
+        Stack created = stack.create(template(app, named, full, "v1", false));
         assertEquals(named, output(created, "NamedRef"));
         String unnamed = output(created, "UnnamedRef");
         getGroup(app, named).statusCode(200)
             .body("deploymentGroupInfo.deploymentGroupName", equalTo(named))
             .body("deploymentGroupInfo.serviceRoleArn", equalTo(ROLE))
             .body("deploymentGroupInfo.deploymentConfigName", equalTo("CodeDeployDefault.AllAtOnce"))
-            .body("deploymentGroupInfo.ec2TagFilters[0].Key", equalTo("role"))
-            .body("deploymentGroupInfo.ec2TagFilters[0].Type", equalTo("KEY_AND_VALUE"))
-            .body("deploymentGroupInfo.ec2TagSet.ec2TagSetList[0][0].Value", equalTo("web"))
             .body("deploymentGroupInfo.autoRollbackConfiguration.enabled", equalTo(true))
             .body("deploymentGroupInfo.autoRollbackConfiguration.events", contains("DEPLOYMENT_FAILURE"))
             .body("deploymentGroupInfo.deploymentStyle.deploymentType", equalTo("IN_PLACE"))
             .body("deploymentGroupInfo.loadBalancerInfo.targetGroupInfoList[0].name", equalTo("blue"));
+        if (tagSet) {
+            getGroup(app, named).statusCode(200)
+                .body("deploymentGroupInfo.ec2TagFilters", nullValue())
+                .body("deploymentGroupInfo.ec2TagSet.ec2TagSetList[0][0].Key", equalTo("tier"))
+                .body("deploymentGroupInfo.ec2TagSet.ec2TagSetList[0][0].Value", equalTo("web"))
+                .body("deploymentGroupInfo.ec2TagSet.ec2TagSetList[0][0].Type", equalTo("KEY_AND_VALUE"));
+        } else {
+            getGroup(app, named).statusCode(200)
+                .body("deploymentGroupInfo.ec2TagFilters[0].Key", equalTo("role"))
+                .body("deploymentGroupInfo.ec2TagFilters[0].Value", equalTo("web"))
+                .body("deploymentGroupInfo.ec2TagFilters[0].Type", equalTo("KEY_AND_VALUE"))
+                .body("deploymentGroupInfo.ec2TagSet", nullValue());
+        }
         assertStageTag(app, named, "v1");
         codeDeploy("TagResource", "{\"ResourceArn\":\"" + groupArn(app, named)
                 + "\",\"Tags\":[{\"Key\":\"owner\",\"Value\":\"ops\"}]}").statusCode(200);
@@ -72,15 +88,17 @@ class CodeDeployDeploymentGroupCfnIntegrationTest {
         getGroup(app, named).statusCode(200)
             .body("deploymentGroupInfo.deploymentConfigName", equalTo("CodeDeployDefault.OneAtATime"))
             .body("deploymentGroupInfo.ec2TagFilters", nullValue())
+            .body("deploymentGroupInfo.ec2TagSet", nullValue())
             .body("deploymentGroupInfo.autoRollbackConfiguration", nullValue())
             .body("deploymentGroupInfo.loadBalancerInfo", nullValue());
         assertStageTag(app, named, "v2");
         tags(app, named).body("Tags.find { it.Key == 'owner' }.Value", equalTo("ops"));
 
-        stack.update(template(app, named, FULL, "v3", true), "UPDATE_ROLLBACK_COMPLETE");
+        stack.update(template(app, named, full, "v3", true), "UPDATE_ROLLBACK_COMPLETE");
         getGroup(app, named).statusCode(200)
             .body("deploymentGroupInfo.deploymentConfigName", equalTo("CodeDeployDefault.OneAtATime"))
-            .body("deploymentGroupInfo.ec2TagFilters", nullValue());
+            .body("deploymentGroupInfo.ec2TagFilters", nullValue())
+            .body("deploymentGroupInfo.ec2TagSet", nullValue());
         assertStageTag(app, named, "v2");
 
         // DeploymentGroupName is create-only: a new name replaces the group, and the committed
@@ -111,10 +129,35 @@ class CodeDeployDeploymentGroupCfnIntegrationTest {
         getApplication(otherApp).statusCode(400).body("__type", equalTo("ApplicationDoesNotExistException"));
     }
 
+    @Test
+    void mutuallyExclusiveEc2TagSelectorsFailTheUpdateAndRetainTheExistingGroup() {
+        String app = stack.name() + "-app";
+        String named = stack.name() + "-named";
+        stack.create(template(app, named, MINIMAL, "v1", false));
+
+        stack.update(template(app, named, FULL + TAG_FILTERS + TAG_SET, "v2", false), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertTrue(stack.client(CloudFormationClient.builder()).describeStackEvents(request -> request.stackName(stack.name()))
+                .stackEvents().stream().anyMatch(event -> "Named".equals(event.logicalResourceId())
+                        && "UPDATE_FAILED".equals(event.resourceStatusAsString())
+                        && event.resourceStatusReason() != null
+                        && event.resourceStatusReason().contains("Ec2TagFilters and Ec2TagSet cannot be combined")));
+        getGroup(app, named).statusCode(200)
+            .body("deploymentGroupInfo.deploymentConfigName", equalTo("CodeDeployDefault.OneAtATime"))
+            .body("deploymentGroupInfo.ec2TagFilters", nullValue())
+            .body("deploymentGroupInfo.ec2TagSet", nullValue());
+        assertStageTag(app, named, "v1");
+    }
+
+    private static final String TAG_FILTERS = """
+        "Ec2TagFilters": [{"Key": "role", "Value": "web", "Type": "KEY_AND_VALUE"}],
+        """;
+    private static final String TAG_SET = """
+        "Ec2TagSet": {"Ec2TagSetList": [{"Ec2TagGroup": [{"Key": "tier", "Value": "web", "Type": "KEY_AND_VALUE"}]}]},
+        """;
+
     private static final String FULL = """
         "DeploymentConfigName": "CodeDeployDefault.AllAtOnce",
-        "Ec2TagFilters": [{"Key": "role", "Value": "web", "Type": "KEY_AND_VALUE"}],
-        "Ec2TagSet": {"Ec2TagSetList": [{"Ec2TagGroup": [{"Key": "tier", "Value": "web", "Type": "KEY_AND_VALUE"}]}]},
         "AutoRollbackConfiguration": {"Enabled": "true", "Events": ["DEPLOYMENT_FAILURE"]},
         "DeploymentStyle": {"DeploymentType": "IN_PLACE", "DeploymentOption": "WITHOUT_TRAFFIC_CONTROL"},
         "LoadBalancerInfo": {"TargetGroupInfoList": [{"Name": "blue"}]},
