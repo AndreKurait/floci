@@ -1,16 +1,19 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.RunLabelledContainers;
 import io.floci.aws.core.common.docker.SidecarHealthHelper;
 import io.floci.core.docker.ContainerTeardown;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.inject.Named;
 import org.jboss.logging.Logger;
 
 import java.nio.charset.StandardCharsets;
@@ -52,6 +55,8 @@ public class ReposiliteSidecarManager implements ContainerTeardown {
     private final ContainerLifecycleManager lifecycleManager;
     private final EmulatorConfig config;
     private final String managedSecret;
+    private final RunLabelledContainers runContainers;
+    private final BackendNetworks backendNetworks;
 
     private volatile String resolvedUrl;
     private volatile String containerId;
@@ -60,16 +65,26 @@ public class ReposiliteSidecarManager implements ContainerTeardown {
 
     @Inject
     public ReposiliteSidecarManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                                     EmulatorConfig config) {
-        this(containerBuilder, lifecycleManager, config, generateSecret());
+                                     EmulatorConfig config, @Named("codeartifact") RunLabelledContainers runContainers,
+                                     BackendNetworks backendNetworks) {
+        this(containerBuilder, lifecycleManager, config, generateSecret(), runContainers, backendNetworks);
     }
 
     ReposiliteSidecarManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                              EmulatorConfig config, String managedSecret) {
+                              EmulatorConfig config, String managedSecret, BackendNetworks backendNetworks) {
+        this(containerBuilder, lifecycleManager, config, managedSecret,
+                new CodeArtifactContainerRuns(lifecycleManager, config).containers(), backendNetworks);
+    }
+
+    ReposiliteSidecarManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                              EmulatorConfig config, String managedSecret, RunLabelledContainers runContainers,
+                              BackendNetworks backendNetworks) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
         this.managedSecret = managedSecret;
+        this.runContainers = runContainers;
+        this.backendNetworks = backendNetworks;
     }
 
     /**
@@ -142,19 +157,37 @@ public class ReposiliteSidecarManager implements ContainerTeardown {
     }
 
     private void startContainer() {
+        Optional<Integer> memoryMb = config.services().codeartifact().mavenContainerMemoryMb();
+        Optional<Integer> cpuUnits = config.services().codeartifact().mavenContainerCpuUnits();
+        requirePositiveLimit(memoryMb, "maven-container-memory-mb");
+        requirePositiveLimit(cpuUnits, "maven-container-cpu-units");
         String image = config.services().codeartifact().mavenImage();
         LOG.infov("Starting Reposilite sidecar container using image {0}", image);
         String containerName = ContainerStorageHelper.dockerName(config, CONTAINER_NAME);
-        lifecycleManager.removeIfExists(containerName);
+        // Only a container this deployment owns under the fixed name (and its legacy name) is removed: with a
+        // resource namespace that is checked against the container's own namespace label, by its immutable ID.
+        ContainerStorageHelper.removeStaleContainerStrict(config, lifecycleManager, containerName, false);
 
-        ContainerSpec spec = containerBuilder.newContainer(image)
+        // Loopback-only, as Verdaccio, pypiserver and BaGetter are: Reposilite trusts its bootstrap token alone,
+        // so publishing it on every interface would expose its management API to anyone who can reach the host.
+        ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
+                .withLabels(ContainerStorageHelper.resourceIdentityLabels("codeartifact", null, null, null))
+                .withLabels(runContainers.labels())
                 .withEnv("REPOSILITE_OPTS", "--token " + MANAGED_TOKEN_NAME + ":" + managedSecret)
-                .withDynamicPort(REPOSILITE_PORT)
-                .withDockerNetwork(config.docker().network())
+                .withLabels(BackendNetworks.memberLabels("codeartifact"))
+                .withNetworkMode(backendNetworks.network("codeartifact", config.services().codeartifact().dockerNetwork()))
                 .withEmbeddedDns()
-                .withLogRotation()
-                .build();
+                .withLogRotation();
+        // Floci running natively reaches it on the host's loopback; in a container, on CodeArtifact's backend network.
+        if (backendNetworks.exposesOnlyToItsNetwork()) {
+            specBuilder.withExposedPort(REPOSILITE_PORT);
+        } else {
+            specBuilder.withLoopbackPortBinding(REPOSILITE_PORT, 0);
+        }
+        memoryMb.ifPresent(specBuilder::withMemoryMb);
+        cpuUnits.ifPresent(specBuilder::withCpuUnits);
+        ContainerSpec spec = specBuilder.build();
         ContainerInfo info = lifecycleManager.createAndStart(spec);
         EndpointInfo endpoint = info.getEndpoint(REPOSILITE_PORT);
         containerId = info.containerId();
@@ -177,6 +210,12 @@ public class ReposiliteSidecarManager implements ContainerTeardown {
         resolvedUrl = null;
         resolvedTokenName = null;
         resolvedTokenSecret = null;
+    }
+
+    private static void requirePositiveLimit(Optional<Integer> limit, String property) {
+        if (limit.isPresent() && limit.get() <= 0) {
+            throw new IllegalArgumentException("floci.services.codeartifact." + property + " must be positive");
+        }
     }
 
     private static String trimTrailingSlash(String url) {
