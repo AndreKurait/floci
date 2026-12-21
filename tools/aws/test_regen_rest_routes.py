@@ -930,6 +930,88 @@ def test_a_routed_endpoint_no_one_model_serves_or_whose_routes_are_not_its_own_i
         r.build_routed(source, models, Path("/elsewhere/routes.json"))
 
 
+APS_PAGE = "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html"
+
+
+def aps_table(**apis: list[tuple[str, str]]) -> dict:
+    """The Prometheus-compatible APIs' table regen_aps_prometheus_apis.py writes, each API with its routes."""
+    return {"_source": {"page": APS_PAGE}, "signingName": "aps",
+            "apis": [{"name": name, "page": APS_PAGE, "routes": [{"method": method, "path": path}
+                                                                 for method, path in routes]}
+                     for name, routes in apis.items()]}
+
+
+def aps_models() -> dict[str, dict]:
+    """Botocore's AMP model, the control plane's, signed for aps."""
+    return {"amp": signed(model("rest-json", "2020-08-01", DescribeWorkspace=("GET", "/workspaces/{workspaceId}")),
+                          "aps")}
+
+
+def test_the_prometheus_apis_table_is_read_as_each_apis_action_under_the_service_it_is_signed_for():
+    table = aps_table(QueryMetrics=[("GET", "/workspaces/{workspaceId}/api/v1/query"),
+                                    ("POST", "/workspaces/{workspaceId}/api/v1/query_range")],
+                      GetLabels=[("GET", "/workspaces/{workspaceId}/api/v1/label/{label-name}/values")])
+    source = r.aps_routed(table)
+
+    assert source["endpoint"] == {"signingName": "aps", "path": "/workspaces"}
+    # A label's `-` is written as the routes file reads a label, `_`.
+    assert source["authorized"]["rows"] == [
+        {"action": "aps:QueryMetrics", "routes": [{"method": "GET", "path": "/workspaces/{workspaceId}/api/v1/query"},
+                                                 {"method": "POST",
+                                                  "path": "/workspaces/{workspaceId}/api/v1/query_range"}]},
+        {"action": "aps:GetLabels", "routes": [{"method": "GET",
+                                                "path": "/workspaces/{workspaceId}/api/v1/label/{label_name}/values"}]}]
+
+    routed = r.build_routed(source, aps_models(), Path("/elsewhere/aps-prometheus-apis.json"))
+
+    # Served by the model signing for aps, the control plane's; each label follows the same segment in every route of
+    # its action, so it is located by its name alone.
+    assert routed == {
+        "credentialScope": "aps",
+        "documented": {"page": APS_PAGE, "routes": "/elsewhere/aps-prometheus-apis.json"},
+        "operations": {
+            "GetLabels": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/api/v1/label/{label_name}/values",
+                          "located": {"label_name": "{label_name}", "workspaceId": "{workspaceId}"}},
+            "QueryMetrics": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/api/v1/query",
+                             "located": {"workspaceId": "{workspaceId}"},
+                             "alternatives": [{"method": "POST",
+                                               "requestUri": "/workspaces/{workspaceId}/api/v1/query_range",
+                                               "located": {"workspaceId": "{workspaceId}"}}]}},
+    }
+
+
+@pytest.mark.parametrize(("routes", "by_name"), [
+    ([{"path": "/workspaces/{workspaceId}/api/v1/query"}, {"path": "/workspaces/{workspaceId}/api/v1/query_range"}],
+     True),
+    ([{"path": "/agents/{id}/tags"}, {"path": "/sessions/{id}/tags"}], False),
+    ([{"path": "/workspaces/{workspaceId}/a"}, {"path": "/{workspaceId}/b"}], False),
+])
+def test_a_label_is_located_by_its_name_alone_when_it_follows_the_same_segment_in_every_route(routes, by_name):
+    assert r.labels_by_name(routes) is by_name
+
+
+def test_an_apis_label_naming_two_things_by_one_name_is_refused():
+    source = r.aps_routed(aps_table(QueryMetrics=[("GET", "/workspaces/{workspaceId}/api/v1/query"),
+                                                  ("GET", "/workspaces/{workspaceId}/{workspaceId}/query")]))
+    with pytest.raises(SystemExit, match="follows another segment in one than in another"):
+        r.build_routed(source, aps_models(), Path("/elsewhere/aps-prometheus-apis.json"))
+
+
+def test_a_signing_name_no_one_model_signs_for_is_refused():
+    source = r.aps_routed(aps_table(QueryMetrics=[("GET", "/workspaces/{workspaceId}/api/v1/query")]))
+    with pytest.raises(SystemExit, match=r"gives the endpoint 'aps', which botocore models \[\] serve"):
+        r.build_routed(source, bedrock_models(), Path("/elsewhere/aps-prometheus-apis.json"))
+
+
+def test_the_vendored_prometheus_apis_are_read_from_the_table_their_controller_serves():
+    assert r.ROUTED["aps-prometheus"] == r.regen_aps_prometheus_apis.OUTPUT
+    source = r.routed_sources()["aps-prometheus"]
+    table = json.loads(r.regen_aps_prometheus_apis.OUTPUT.read_text(encoding="utf-8"))
+    assert [row["action"] for row in source["authorized"]["rows"]] == ["aps:" + api["name"] for api in table["apis"]]
+    assert sum(len(row["routes"]) for row in source["authorized"]["rows"]) \
+        == sum(len(api["routes"]) for api in table["apis"])
+
+
 def test_a_regeneration_reads_a_routed_endpoint_from_its_vendored_file_and_check_finds_it_stale(tmp_path,
                                                                                                monkeypatch):
     vendored = tmp_path / "bedrock-responses-routes.json"

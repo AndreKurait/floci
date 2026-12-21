@@ -53,12 +53,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(30, len(calls))
+        self.assertEqual(31, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(30, len(calls))
+        self.assertEqual(31, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -75,11 +75,13 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["elasticache-otel-metrics-verify"], calls)
 
-    def test_the_aps_prometheus_apis_check_covers_its_generator(self):
-        # The quota generator reads pages with this generator's helpers, so it is verified with it.
+    def test_the_aps_prometheus_apis_check_covers_its_generator_and_what_reads_it(self):
+        # The REST routes and the request resources IAM authorizes the APIs on are read from the table, and the quota
+        # generator reads pages with this generator's helpers, so each is verified with it.
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_prometheus_apis.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["aps-prometheus-apis-verify", "aps-quotas-verify"], calls)
+        self.assertEqual(["iam-request-resources-verify", "documented-routes-verify", "aps-prometheus-apis-verify",
+                          "aps-quotas-verify"], calls)
 
     def test_the_aps_quotas_check_covers_its_generator(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_quotas.py\n"))
@@ -208,6 +210,20 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assert_covers_every_source_vendored("regen_iam_tag_on_create", "iam-tag-on-create",
                                                  "fetch_tag_member_descriptions")
 
+    def test_the_tagging_api_actions_check_covers_every_source_its_generator_vendors(self):
+        self.assert_covers_every_source_vendored("regen_iam_tagging_api_actions", "iam-tagging-api-actions",
+                                                 "fetch_tagging_api_permissions")
+
+    def test_the_tagging_api_actions_check_covers_the_tables_its_generator_reads(self):
+        """The generator keys on the request resources table, takes API Gateway's methods from the REST routes and
+        cross-checks the tag-on-create table, so a change to one of them selects its check."""
+        for path in ("src/main/resources/aws/iam-request-resources.json", "src/main/resources/aws/rest-routes.json",
+                     "src/main/resources/aws/iam-tag-on-create.json", "tools/aws/regen_iam_authorized_actions.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("iam-tagging-api-actions-verify", calls, path)
+
     def test_legacy_changed_argument_still_selects(self):
         result, calls = self.run_gate("CHANGED=  tools/aws/regen_service_namespaces.py  ")
         self.assertEqual(0, result.returncode, result.stderr)
@@ -315,6 +331,94 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(["scheduler-templated-targets-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class IamDataVerifyManifestTest(unittest.TestCase):
+    def run_gate(self, contents=None, legacy=None, missing=False, fail_target=""):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            calls = root / "calls"
+            stub = root / "verify.py"
+            stub.write_text(
+                "import os, pathlib, sys\n"
+                "with pathlib.Path(os.environ['VERIFY_CALLS']).open('a') as f: "
+                "f.write(sys.argv[-1] + '\\n')\n"
+                "sys.exit(1 if sys.argv[-1] == os.environ['FAIL_TARGET'] else 0)\n"
+            )
+            command = ["make", "--no-print-directory", "iam-data-verify",
+                       "MAKE=python3 " + str(stub)]
+            if contents is not None or missing:
+                manifest = root / "changed paths.txt"
+                if not missing:
+                    manifest.write_text(contents)
+                command.append("CHANGED_FILE=" + str(manifest))
+            if legacy is not None:
+                command.append("CHANGED=" + legacy)
+            environment = dict(os.environ, VERIFY_CALLS=str(calls), FAIL_TARGET=fail_target)
+            result = subprocess.run(command, cwd=ROOT, env=environment,
+                                    capture_output=True, text=True, timeout=30)
+            return result, calls.read_text().splitlines() if calls.exists() else []
+
+    def test_large_manifest_selects_only_covered_verifiers(self):
+        paths = "".join(f"src/main/java/unrelated/package/Service{index}.java\n"
+                        for index in range(12000))
+        result, calls = self.run_gate(paths + "src/main/resources/aws/iam-service-namespaces.json\n")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(["iam-namespaces-verify", "iam-global-condition-keys-verify"], calls)
+
+    def test_empty_manifest_and_default_run_every_verifier(self):
+        default, expected = self.run_gate()
+        empty, actual = self.run_gate("")
+        blank, blank_calls = self.run_gate("\n  \n")
+        self.assertEqual(0, blank.returncode, blank.stdout)
+        self.assertEqual(expected, blank_calls)
+        self.assertEqual(0, default.returncode, default.stdout)
+        self.assertEqual(0, empty.returncode, empty.stdout)
+        self.assertEqual(31, len(expected))
+        self.assertIn("scheduler-templated-targets-verify", expected)
+        self.assertIn("aps-quotas-verify", expected)
+        self.assertIn("aps-prometheus-apis-verify", expected)
+        self.assertIn("iam-tagging-api-actions-verify", expected)
+        self.assertIn("slr-verify", expected)
+        self.assertIn("cloudtrail-s3-data-events-verify", expected)
+        self.assertIn("documented-routes-verify", expected)
+        self.assertEqual(expected, actual)
+
+    def test_missing_manifest_fails_before_skipping_checks(self):
+        result, calls = self.run_gate(missing=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("cannot read changed-file manifest", result.stdout)
+        self.assertEqual([], calls)
+
+    def test_unrelated_paths_do_not_run_verifiers(self):
+        result, calls = self.run_gate("docs/example.md\n")
+        self.assertEqual(0, result.returncode, result.stdout)
+        self.assertEqual([], calls)
+
+    def test_legacy_list_and_manifest_select_the_same_checks(self):
+        paths = ["src/main/resources/aws/iam-service-namespaces.json",
+                 "src/main/resources/aws/iam-action-resources.json"]
+        legacy, expected = self.run_gate(legacy=" ".join(paths))
+        manifest, actual = self.run_gate("\n".join(paths))
+        self.assertEqual(0, legacy.returncode, legacy.stdout)
+        self.assertEqual(0, manifest.returncode, manifest.stdout)
+        self.assertEqual(["iam-namespaces-verify", "iam-action-resources-verify",
+                          "iam-global-condition-keys-verify"], expected)
+        self.assertEqual(expected, actual)
+
+    def test_failure_does_not_hide_later_verifier_results(self):
+        result, calls = self.run_gate("", fail_target="iam-namespaces-verify")
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual(31, len(calls))
+        self.assertIn("aps-quotas-verify", calls)
+        self.assertIn("aps-prometheus-apis-verify", calls)
+        self.assertIn("slr-verify", calls)
+        self.assertIn("cloudtrail-s3-data-events-verify", calls)
+        self.assertIn("documented-routes-verify", calls)
+        self.assertIn("the service namespace list, see its message above", result.stdout)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.TaggingApiActions;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
@@ -7,6 +8,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.io.ByteArrayInputStream;
@@ -20,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -38,6 +41,39 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(new IamAuthorizedActions.PerEntry("secretsmanager:GetSecretValue", "Secret")),
                 IamAuthorizedActions.perEntry("secretsmanager:BatchGetSecretValue"));
         assertEquals(List.of(), IamAuthorizedActions.perEntry("secretsmanager:GetSecretValue"));
+    }
+
+    /**
+     * Each Resource Groups Tagging API write needs, on each resource it names, the tagging permission of the service
+     * that owns it ("you must also have the tagging permission defined by the service that created the resource"),
+     * an action the entry's resource type chooses from a side of the tagging API action table.
+     */
+    @Test
+    void eachTaggingApiWriteNeedsTheOwningServicesActionChosenByEachEntrysType() {
+        assertEquals(List.of(IamAuthorizedActions.PerEntry.byResourceType("tag")),
+                IamAuthorizedActions.perEntry("tag:TagResources"));
+        assertEquals(List.of(IamAuthorizedActions.PerEntry.byResourceType("untag")),
+                IamAuthorizedActions.perEntry("tag:UntagResources"));
+        assertEquals(List.of(), IamAuthorizedActions.perEntry("tag:GetResources"));
+    }
+
+    /** The handler and the role path read a tagging write's sides of the tagging API action table from one place. */
+    @Test
+    void eachTaggingApiWriteChecksTheSideItsPerEntryRowNames() {
+        assertEquals(List.of(TaggingApiActions.Side.TAG), IamAuthorizedActions.taggingSides("tag:TagResources"));
+        assertEquals(List.of(TaggingApiActions.Side.UNTAG), IamAuthorizedActions.taggingSides("tag:UntagResources"));
+        assertEquals(List.of(), IamAuthorizedActions.taggingSides("tag:GetResources"));
+    }
+
+    /** A per-entry action chosen from no side of the tagging API action table, or with an action beside it, fails. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"byResourceType\": \"both\"}",
+            "{\"byResourceType\": \"tag\", \"action\": \"tag:TagResources\"}"})
+    void aMalformedPerEntryChoiceByResourceTypeIsRefused(String entry) {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, ";
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                + "\"perEntry\": {\"tag\": {\"TagResources\": [" + entry + "]}}}")));
     }
 
     @Test
@@ -326,6 +362,21 @@ class IamAuthorizedActionsTest {
         assertFalse(IamAuthorizedActions.needsNoPermission("sts:GetFederationToken"));
         assertFalse(IamAuthorizedActions.needsNoPermission("sts:AssumeRole"));
         assertFalse(IamAuthorizedActions.needsNoPermission(null));
+    }
+
+    /**
+     * No policy decides an action the file names as needing no permission, an explicit deny included, so the file
+     * names these two alone: one a regeneration adds is refused here until it is read and this set changed with it.
+     */
+    @Test
+    void theFileNamesNoOtherActionAsNeedingNoPermission() throws IOException {
+        Set<String> named = new TreeSet<>();
+        try (InputStream in = IamAuthorizedActions.class.getClassLoader()
+                .getResourceAsStream(IamAuthorizedActions.RESOURCE_NAME)) {
+            new ObjectMapper().readTree(in).path("withoutPermissions").properties()
+                    .forEach(action -> named.add(action.getKey()));
+        }
+        assertEquals(Set.of("sts:GetCallerIdentity", "sts:GetSessionToken"), named);
     }
 
     /**

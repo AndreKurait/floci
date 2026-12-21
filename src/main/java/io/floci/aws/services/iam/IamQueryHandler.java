@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
@@ -8,6 +9,7 @@ import io.floci.aws.core.common.AwsQueryController;
 import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.AwsServiceNamespaces;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SignedMarkers;
@@ -1875,7 +1877,7 @@ public class IamQueryHandler {
                 .elem("RoleId", r.getRoleId())
                 .elem("Arn", r.getArn())
                 .elem("CreateDate", isoDate(r.getCreateDate()))
-                .elem("AssumeRolePolicyDocument", r.getAssumeRolePolicyDocument())
+                .elem("AssumeRolePolicyDocument", iamService.renderAssumeRolePolicy(r.getAssumeRolePolicyDocument()))
                 .raw(tagsElement(r.getTags()))
                 .start("InstanceProfileList");
         for (InstanceProfile profile : iamService.listInstanceProfilesForRole(r.getRoleName())) {
@@ -2318,14 +2320,38 @@ public class IamQueryHandler {
     private Response handlePutRolePermissionsBoundary(MultivaluedMap<String, String> params) {
         String roleName = requireParam(params, "RoleName");
         String boundaryArn = requireParam(params, "PermissionsBoundary");
+        refuseLiftingADelegatedCap(roleName);
         iamService.putRolePermissionsBoundary(roleName, boundaryArn);
         return Response.ok(AwsQueryResponse.envelope("PutRolePermissionsBoundary", AwsNamespaces.IAM, "")).build();
     }
 
     private Response handleDeleteRolePermissionsBoundary(MultivaluedMap<String, String> params) {
         String roleName = requireParam(params, "RoleName");
+        refuseLiftingADelegatedCap(roleName);
         iamService.deleteRolePermissionsBoundary(roleName);
         return Response.ok(AwsQueryResponse.envelope("DeleteRolePermissionsBoundary", AwsNamespaces.IAM, "")).build();
+    }
+
+    /**
+     * A delegation's cap stays on the role it capped. The guide says long-term permissions limit
+     * roles "that are created or managed through temporary access", and the boundary is registered
+     * out of band and immutable, so the credentials a delegation issued cannot replace or remove
+     * the boundary it gave a role: that would leave the role outside the cap by the same door it
+     * came through. No source gives a sentence for this refusal, so it is this emulator's own, and
+     * it reaches only a caller holding a delegated session whose registration the role carries.
+     */
+    private void refuseLiftingADelegatedCap(String roleName) {
+        String delegated = iamService.delegatedRoleBoundaryArn(requestContext.getAccessKeyId())
+                .orElse(null);
+        if (delegated == null) {
+            return;
+        }
+        String current = iamService.getValidatedRole(roleName).getPermissionsBoundaryArn();
+        if (delegated.equals(current)) {
+            throw new AwsException("AccessDenied", "The permissions boundary on role " + roleName
+                    + " was set by the delegation these credentials come from and cannot be changed"
+                    + " with them.", 403);
+        }
     }
 
     /**
@@ -2619,7 +2645,8 @@ public class IamQueryHandler {
     private void evaluationResult(XmlBuilder xml, CallerContext caller, SimulatedResourcePolicy resourcePolicy,
                                   String actionName, List<String> resourceArns, Map<String, List<String>> context) {
         List<IamPolicyEvaluator.SimulationReport> reports = resourceArns.stream()
-                .map(resourceArn -> policyEvaluator.simulate(caller, resourcePolicy, actionName, resourceArn, context))
+                .map(resourceArn -> policyEvaluator.simulate(caller, resourcePolicy, actionName, resourceArn,
+                        resourceSimulationContext(context, resourceArn)))
                 .toList();
         IamPolicyEvaluator.SimulationDecision decision = mostRestrictive(
                 reports.stream().map(IamPolicyEvaluator.SimulationReport::decision).toList());
@@ -2655,6 +2682,20 @@ public class IamQueryHandler {
             xml.end("ResourceSpecificResults");
         }
         xml.end("member");
+    }
+
+    private static Map<String, List<String>> resourceSimulationContext(
+            Map<String, List<String>> context, String resourceArn) {
+        Map<String, List<String>> resourceContext = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        context.forEach((key, values) -> {
+            // The ARN alias accepts overrides only in the lowercase aws: namespace.
+            if (!key.equalsIgnoreCase("aws:ARN") || key.startsWith("aws:")) {
+                resourceContext.put(key, values);
+            }
+        });
+        resourceContext.putIfAbsent("aws:ResourceArn", List.of(resourceArn));
+        resourceContext.putIfAbsent("aws:ARN", List.of(resourceArn));
+        return resourceContext;
     }
 
     private static Map<String, IamPolicyEvaluator.SimulationDecision> reportedDecisionDetails(
@@ -3417,7 +3458,7 @@ public class IamQueryHandler {
         return Optional.ofNullable(accessKeyId)
                 .flatMap(iamService::resolveCallerArns)
                 .map(IamService.CallerArns::callerArn)
-                .orElseGet(() -> regionResolver.buildGlobalArn("iam", "root"));
+                .orElseGet(() -> regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix()));
     }
 
     /** An integer member on a delegation operation, refused with the code those operations model. */
@@ -3668,8 +3709,8 @@ public class IamQueryHandler {
      */
     private AccessAdvisorTarget resolveAccessAdvisorTarget(String accountId, String arn) {
         IamArn parsed = requireIamArn(accountId, arn);
-        return switch (parsed.type()) {
-            case "user" -> {
+        return switch (ArnResourcePrefix.forStem(IamResourceType.values(), parsed.type())) {
+            case USER -> {
                 IamUser user = requireMatchingArn(iamService.getUser(parsed.name()).getArn(), arn,
                         iamService.getUser(parsed.name()));
                 // The report lists "every AWS service that the resource could access using
@@ -3683,12 +3724,12 @@ public class IamQueryHandler {
                 documents.addAll(iamService.implicitUserGrants(accountId, arn));
                 yield new AccessAdvisorTarget(documents, List.of(entityOf(user)));
             }
-            case "role" -> {
+            case ROLE -> {
                 IamRole role = requireMatchingArn(iamService.getRole(parsed.name()).getArn(), arn,
                         iamService.getRole(parsed.name()));
                 yield new AccessAdvisorTarget(identityPolicyDocuments(accountId, arn), List.of(entityOf(role)));
             }
-            case "group" -> {
+            case GROUP -> {
                 IamGroup group = requireMatchingArn(iamService.getGroup(parsed.name()).getArn(), arn,
                         iamService.getGroup(parsed.name()));
                 List<ServiceLastAccessedEntity> members = new ArrayList<>();
@@ -3700,7 +3741,7 @@ public class IamQueryHandler {
                 }
                 yield new AccessAdvisorTarget(identityPolicyDocuments(accountId, arn), members);
             }
-            case "policy" -> {
+            case POLICY -> {
                 IamPolicy policy = iamService.getPolicy(arn);
                 IamService.PolicyEntities holders = iamService.listEntitiesForPolicy(arn);
                 // A user reached through an attached group could have used the policy exactly as a
@@ -3725,7 +3766,7 @@ public class IamQueryHandler {
                 yield new AccessAdvisorTarget(List.of(defaultPolicyDocument(policy)),
                         List.copyOf(byArn.values()));
             }
-            default -> throw new AwsException("InvalidInput",
+            case null, default -> throw new AwsException("InvalidInput",
                     "The ARN " + arn + " must identify an IAM user, group, role, or policy.", 400);
         };
     }
@@ -3779,7 +3820,7 @@ public class IamQueryHandler {
             throw new AwsException("NoSuchEntity", "The ARN " + arn + " cannot be found.", 404);
         }
         String resource = parsed.resource();
-        if (awsManaged && !resource.startsWith("policy/")) {
+        if (awsManaged && !resource.startsWith(IamResourceType.POLICY.prefix())) {
             throw new AwsException("InvalidInput", "The ARN " + arn + " is not a valid IAM ARN.", 400);
         }
         int slash = resource.indexOf('/');
@@ -3797,8 +3838,8 @@ public class IamQueryHandler {
      */
     private List<GrantingPolicy> policiesForIdentity(String accountId, String arn) {
         IamArn parsed = requireIamArn(accountId, arn);
-        return switch (parsed.type()) {
-            case "user" -> {
+        return switch (ArnResourcePrefix.forStem(IamResourceType.values(), parsed.type())) {
+            case USER -> {
                 IamUser user = iamService.getUser(parsed.name());
                 requireMatchingArn(user.getArn(), arn, user);
                 List<GrantingPolicy> policies = new ArrayList<>();
@@ -3808,14 +3849,14 @@ public class IamQueryHandler {
                 }
                 yield policies;
             }
-            case "group" -> {
+            case GROUP -> {
                 IamGroup group = iamService.getGroup(parsed.name());
                 requireMatchingArn(group.getArn(), arn, group);
                 List<GrantingPolicy> policies = new ArrayList<>();
                 collectGroupPolicies(group.getGroupName(), policies);
                 yield policies;
             }
-            case "role" -> {
+            case ROLE -> {
                 IamRole role = iamService.getRole(parsed.name());
                 requireMatchingArn(role.getArn(), arn, role);
                 List<GrantingPolicy> policies = new ArrayList<>();
@@ -3828,7 +3869,7 @@ public class IamQueryHandler {
                 }
                 yield policies;
             }
-            default -> throw new AwsException("InvalidInput",
+            case null, default -> throw new AwsException("InvalidInput",
                     "The ARN " + arn + " must identify an IAM user, group, or role.", 400);
         };
     }
@@ -3868,7 +3909,9 @@ public class IamQueryHandler {
 
     /** A managed policy grants through whichever version is current, so only that one is read. */
     private String defaultPolicyDocument(IamPolicy policy) {
-        return iamService.getPolicyVersion(policy.getArn(), policy.getDefaultVersionId()).getDocument();
+        String document = policy.getDefaultDocument();
+        return document != null ? document
+                : iamService.getPolicyVersion(policy.getArn(), policy.getDefaultVersionId()).getDocument();
     }
 
     private String contextKeyNamesXml(List<String> keys) {
@@ -3928,7 +3971,7 @@ public class IamQueryHandler {
                 .elem("Arn", r.getArn())
                 .elem("CreateDate", isoDate(r.getCreateDate()))
                 .elem("MaxSessionDuration", (long) r.getMaxSessionDuration())
-                .elem("AssumeRolePolicyDocument", r.getAssumeRolePolicyDocument())
+                .elem("AssumeRolePolicyDocument", iamService.renderAssumeRolePolicy(r.getAssumeRolePolicyDocument()))
                 .elem("Description", r.getDescription())
                 .raw(detailed ? permissionsBoundaryXml(r.getPermissionsBoundaryArn()) : "")
                 .raw(detailed ? tagsElement(r.getTags()) : "")

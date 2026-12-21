@@ -2995,6 +2995,18 @@
           "type": "Secret"
         }
       ]
+    },
+    "tag": {
+      "TagResources": [
+        {
+          "byResourceType": "tag"
+        }
+      ],
+      "UntagResources": [
+        {
+          "byResourceType": "untag"
+        }
+      ]
     }
   },
   "preconditions": {

@@ -55,6 +55,15 @@ ViaService name: the one each ViaService name of the guide's table starts with, 
 qualifier gives ("ec2.AWS_region.amazonaws.com (EBS only)" is EBS's, whose alias is aws/ebs). A statement holding no
 such value, or one of a name the table does not list, is refused.
 
+`accountStatement` is the other statement of an AWS managed key's policy, on the account, as the EFS user guide gives
+its key's whole policy, its principal the account's root ARN, `${AccountRoot}`:
+
+    { "Sid": "Allow direct access to key metadata to the account", "Effect": "Allow", "Principal": { "AWS":
+    "arn:aws:iam::111122223333:root" }, "Action": [ "kms:Describe*", "kms:Get*", "kms:List*", "kms:RevokeGrant" ],
+    "Resource": "*" }
+
+A statement naming any other principal is refused.
+
 Run from anywhere in the repo:
     python3 tools/aws/regen_kms_shapes.py            # rewrite the vendored file in place
     python3 tools/aws/regen_kms_shapes.py --check    # exit 1 when the vendored file is stale
@@ -96,6 +105,8 @@ SETTABLE_NAME_RE = re.compile(r"you can set only the <code>(\w+)</code> key poli
 MANAGED_VIA_KEY_RE = re.compile(r"^All AWS managed keys use a (?P<key>kms:\w+) condition key\b")
 VIA_NAME_RE = re.compile(r"\b(?P<service>[a-z0-9-]+)\.AWS_region\.amazonaws\.com\b(?: \((?P<only>\w+) only\))?")
 ALIAS_SERVICE = "service-name"
+# The principal the statement on the account names: the account, by its root ARN.
+ACCOUNT_ROOT_RE = re.compile(r"arn:aws:iam::\d{12}:root")
 
 
 def key_identifiers(model: dict, document: dict) -> None:
@@ -272,7 +283,8 @@ def resource_quotas(model: dict, document: dict, quotas: list[dict]) -> None:
 def managed_key_policy(document: dict, vendored: dict) -> None:
     """Adds `managedKeyPolicy` to `document`: the vendored statement of an AWS managed key's policy, the caller's
     account it names `${Account}` and its service's ViaService name `${ViaService}`, the service each ViaService name
-    of the guide's table starts with by the name an alias gives it, and the prefix of an AWS managed key's alias."""
+    of the guide's table starts with by the name an alias gives it, the prefix of an AWS managed key's alias, and the
+    vendored statement on the account, its principal the account's root ARN `${AccountRoot}`."""
     managed = vendored["managedKeys"]
     via_key = MANAGED_VIA_KEY_RE.match(managed["viaServiceSentence"])
     if via_key is None:
@@ -299,7 +311,14 @@ def managed_key_policy(document: dict, vendored: dict) -> None:
     alias = managed["aliasFormat"]
     if not alias.endswith(ALIAS_SERVICE) or alias == ALIAS_SERVICE:
         raise ValueError(f"the vendored alias format {alias!r} holds no prefix before the service's name")
-    document["managedKeyPolicy"] = {"statement": statement, "aliasPrefix": alias.removesuffix(ALIAS_SERVICE),
+    on_account = json.loads(json.dumps(managed["accountStatement"]))
+    principal = on_account.get("Principal")
+    if (not isinstance(principal, dict) or set(principal) != {"AWS"}
+            or not ACCOUNT_ROOT_RE.fullmatch(str(principal["AWS"]))):
+        raise ValueError(f"the vendored AWS managed key's statement on the account names no account: {principal}")
+    principal["AWS"] = "${AccountRoot}"
+    document["managedKeyPolicy"] = {"statement": statement, "accountStatement": on_account,
+                                    "aliasPrefix": alias.removesuffix(ALIAS_SERVICE),
                                     "viaServices": dict(sorted(names.items()))}
 
 
