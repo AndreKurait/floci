@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from regen_request_condition_keys import (OUTPUT, action_keys, carried_member, member_shapes, named_candidates,
+from regen_request_condition_keys import (OUTPUT, action_keys, carried_member, input_members, member_shapes, named_candidates,
                                           named_carried, named_member, request_members, validate)
 
 
@@ -862,6 +862,48 @@ def test_assume_role_reads_its_session_name_external_id_source_identity_and_tran
     assert "sts:AssumeRoleWithWebIdentity" not in document["members"]
     assert "sts:GetCallerIdentity" not in document["actions"]
 
+def test_account_region_conditions_match_all_three_named_operations_only():
+    document = json.loads(OUTPUT.read_text())
+    expected = {"account:" + operation: ["account:TargetRegion"]
+                for operation in ("EnableRegion", "DisableRegion", "GetRegionOptStatus")}
+    assert {action: keys for action, keys in document["actions"].items()
+            if action.startswith("account:")} == expected
+    assert {action: keys for action, keys in document["members"].items()
+            if action.startswith("account:")} == {
+        action: {"account:TargetRegion": ["RegionName"]} for action in expected}
+    assert "account:ListRegions" not in document["actions"]
+    assert "account:ListRegions" not in document["members"]
+
+
+def test_account_condition_members_regenerate_with_the_current_service_schema(monkeypatch):
+    import regen_request_condition_keys as generator
+
+    model = {"metadata": {"protocol": "rest-json"},
+             "operations": {operation: {"input": {"shape": "Input"}}
+                            for operation in ("EnableRegion", "DisableRegion", "GetRegionOptStatus")},
+             "shapes": {"Input": {"type": "structure", "members": {"RegionName": {"shape": "String"}}},
+                        "String": {"type": "string"}}}
+    actions = {"account:" + operation: ["account:TargetRegion"] for operation in model["operations"]}
+    monkeypatch.setattr(generator, "SERVICES", {"account": generator.SERVICES["account"]})
+    monkeypatch.setattr(generator, "resolve_botocore_data", lambda _: (None, "fixture"))
+    monkeypatch.setattr(generator, "_model", lambda data, client: model)
+    sections, provenance = generator._members(actions, None)
+    assert provenance == "fixture"
+    assert sections["members"] == {action: {"account:TargetRegion": ["RegionName"]} for action in actions}
+    assert sections["memberShapes"] == {action: {"RegionName": "String"} for action in actions}
+    assert sections["memberTypes"] == {action: {"RegionName": "string"} for action in actions}
+    assert sections["protocols"] == {action: "rest-json" for action in actions}
+    assert sections["omittedPlaces"] == {}
+
+
+def test_account_condition_member_cannot_silently_drift_to_a_different_field():
+    model = {"metadata": {"protocol": "rest-json"},
+             "operations": {"EnableRegion": {"input": {"shape": "Input"}}},
+             "shapes": {"Input": {"members": {"OtherRegion": {"shape": "String"}}},
+                        "String": {"type": "string"}}}
+    with pytest.raises(ValueError, match="no RegionName member"):
+        request_members("account", model, {"account:EnableRegion": ["account:TargetRegion"]})
+
 
 EVENTS = {"metadata": {"protocol": "json"}, "operations": {
     "PutRule": {"input": {"shape": "PutRuleRequest"}}, "PutTargets": {"input": {"shape": "PutTargetsRequest"}},
@@ -1309,6 +1351,46 @@ def test_a_table_reading_a_key_typed_as_a_boolean_from_another_member_is_refused
                                   "codebuild:UpdateProject codebuild:vpcConfig.vpcId"]
 
 
+def test_sdk_input_members_retain_xml_lists_without_wire_element_names():
+    assert input_members("route53", xml_model(), ROUTE53_ACTIONS) == {
+        "route53:ChangeResourceRecordSets": {
+            "ChangeBatch.Changes.Change.Action": "ChangeBatch.Changes.*.Action",
+            "ChangeBatch.Changes.Change.ResourceRecordSet.Name": "ChangeBatch.Changes.*.ResourceRecordSet.Name",
+            "ChangeBatch.Changes.Change.ResourceRecordSet.Type": "ChangeBatch.Changes.*.ResourceRecordSet.Type"}}
+
+
+def test_sdk_input_members_keep_the_model_name_of_a_path_parameter():
+    assert input_members("eks", EKS, {"eks:DisassociateAccessPolicy": ["eks:policyArn"]}) == {
+        "eks:DisassociateAccessPolicy": {"/policyArn": "policyArn"}}
+
+
+def test_sdk_input_members_keep_the_model_names_of_compound_query_values():
+    model = {"metadata": {"protocol": "rest-xml"},
+             "operations": {"ListHostedZonesByVPC": {"input": {"shape": "Input"}}},
+             "shapes": {"Input": {"members": {
+                 "VPCId": {"shape": "String", "location": "querystring", "locationName": "vpcid"},
+                 "VPCRegion": {"shape": "String", "location": "querystring", "locationName": "vpcregion"}}},
+                 "String": {"type": "string"}}}
+    assert input_members("route53", model, {"route53:ListHostedZonesByVPC": ["route53:VPCs"]}) == {
+        "route53:ListHostedZonesByVPC": {"?vpcid": "VPCId", "?vpcregion": "VPCRegion"}}
+
+
+def test_sdk_input_members_keep_header_names_apart_from_model_members():
+    actions = {"bedrock:InvokeModel": ["bedrock:GuardrailIdentifier"],
+               "bedrock:Converse": ["bedrock:GuardrailIdentifier"]}
+    assert input_members("bedrock", BEDROCK, actions) == {"bedrock:InvokeModel": {
+        "^X-Amzn-Bedrock-GuardrailIdentifier": "guardrailIdentifier",
+        "^X-Amzn-Bedrock-GuardrailVersion": "guardrailVersion"}}
+
+
+def test_the_generated_input_table_also_maps_generically_discovered_headers():
+    document = json.loads(OUTPUT.read_text())
+    assert document["inputMembers"]["bedrock:InvokeModel"] == {
+        "^X-Amzn-Bedrock-GuardrailIdentifier": "guardrailIdentifier",
+        "^X-Amzn-Bedrock-GuardrailVersion": "guardrailVersion",
+        "^X-Amzn-Bedrock-Service-Tier": "serviceTier"}
+
+
 FORMULAS = [{"member": "KeyCreationDate", "used": False, "created": "on or after", "than": "TrackingStartDate"},
             {"member": "TrackingStartDate", "used": False, "created": "before", "than": "TrackingStartDate"},
             {"member": "KeyLastUsage.Timestamp", "used": True}]
@@ -1688,7 +1770,8 @@ def test_a_list_a_single_valued_key_is_read_from_is_read_entry_by_entry(monkeypa
 
 def test_the_vendored_table_checks_each_entry_of_a_list_with_its_own_keys():
     document = json.loads(OUTPUT.read_text())
-    assert document["entryLists"] == {"aws-marketplace:StartChangeSet": "ChangeSet",
+    assert document["entryLists"] == {"acm-pca:BatchCreateCertificateAuthorityReplica": "Replicas",
+                                      "aws-marketplace:StartChangeSet": "ChangeSet",
                                       "bedrock-agentcore:BatchDeleteMemoryRecords": "records",
                                       "ecs:RegisterDaemonTaskDefinition": "containerDefinitions",
                                       "ecs:RegisterTaskDefinition": "containerDefinitions",

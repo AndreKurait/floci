@@ -2,8 +2,10 @@ package io.floci.aws.core.common;
 
 import jakarta.enterprise.context.RequestScoped;
 
-import java.util.function.Supplier;
 
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Supplier;
 /**
  * Holds per-request derived values, account ID, region and partition, extracted from the
  * incoming AWS credential and Authorization header. Populated by
@@ -16,7 +18,25 @@ public class RequestContext {
     private String region;
     private String partition;
     private String accessKeyId;
+    private String signatureVerifiedAccessKeyId;
     private String sessionToken;
+    /** Set only after the native SigV4 header verifier authenticates this request. */
+    private VerifiedRequestCredential verifiedSession;
+    private String verifiedSecret;
+    private String verifiedToken;
+    /** The account of the registered credential an identity lookup was signed with; only the signature filter sets it. */
+    private String verifiedAccountId;
+    private String forwardedVia;
+    private Set<String> servedScopes;
+
+    public String getVerifiedAccountId() {
+        return verifiedAccountId;
+    }
+
+    void setVerifiedAccountId(String accountId) {
+        verifiedAccountId = accountId;
+    }
+
     private Boolean iamGovernanceBypass;
     private String s3VirtualHostBucket;
     /**
@@ -25,6 +45,29 @@ public class RequestContext {
      * authenticates, so the two have to read one answer rather than each take their own.
      */
     private RequestMfaClaim mfaClaim;
+    /** Dispatch must keep the service snapshot that passed this request's permission checks. */
+    private AuthorizedRequestSnapshot authorizedSnapshot;
+
+    /** Authentication provenance, distinct from an account-scoped internal request. */
+    public boolean isSignatureVerifiedFor(String accessKey) {
+        return accessKey != null && accessKey.equals(signatureVerifiedAccessKeyId);
+    }
+
+    /** Only the signature filter in this package records a successful verification. */
+    void recordVerifiedSignature(String accessKey) {
+        signatureVerifiedAccessKeyId = accessKey;
+    }
+
+    public VerifiedRequestCredential getVerifiedSession() {
+        return verifiedSession != null && Objects.equals(verifiedSecret, verifiedSession.getSecretAccessKey())
+                && Objects.equals(verifiedToken, verifiedSession.getSessionToken()) ? verifiedSession : null;
+    }
+
+    public void setVerifiedSession(VerifiedRequestCredential session, String secret, String token) {
+        verifiedSession = session;
+        verifiedSecret = secret;
+        verifiedToken = token;
+    }
     private boolean apiRequest;
 
     public String getAccountId() {
@@ -134,6 +177,14 @@ public class RequestContext {
         this.iamGovernanceBypass = iamGovernanceBypass;
     }
 
+    public AuthorizedRequestSnapshot getAuthorizedSnapshot() {
+        return authorizedSnapshot;
+    }
+
+    public void setAuthorizedSnapshot(AuthorizedRequestSnapshot snapshot) {
+        authorizedSnapshot = snapshot;
+    }
+
     /**
      * The bucket S3VirtualHostFilter routed this request to, or null for a path-style request.
      * Held here because the controller derives response URLs from the routing decision, which
@@ -145,5 +196,32 @@ public class RequestContext {
 
     public void setS3VirtualHostBucket(String s3VirtualHostBucket) {
         this.s3VirtualHostBucket = s3VirtualHostBucket;
+    }
+
+    /**
+     * The service principal this request comes through when it is signed with a forward access session, which
+     * {@code IamEnforcementFilter} sets once it has checked the session's reach, or null for any other request. A
+     * service the request then asks, as S3 asks KMS for an object's key, sees it in {@code aws:CalledVia}.
+     */
+    public String getForwardedVia() {
+        return forwardedVia;
+    }
+
+    public void setForwardedVia(String forwardedVia) {
+        this.forwardedVia = forwardedVia;
+    }
+
+    /**
+     * The services this request is made to, which {@code IamEnforcementFilter} records as the first thing it decides:
+     * its route's, then the one its credential resolves to. A check it makes for an action of another service
+     * travels through no VPC endpoint of that service. Null where the filter did not run, such as work Floci does
+     * off a request, where a check travels through no VPC endpoint at all.
+     */
+    public Set<String> getServedScopes() {
+        return servedScopes;
+    }
+
+    public void setServedScopes(Set<String> servedScopes) {
+        this.servedScopes = servedScopes == null ? null : Set.copyOf(servedScopes);
     }
 }

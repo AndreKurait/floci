@@ -53,7 +53,12 @@ label of its path by the label's name, and the header the page says names the re
 by the header's name. The routes the page gives one shared action, one for each type it acts on (Claude Managed Agents'
 tag routes, `POST /agents/{id}/tags` and the memory stores' and sessions'), are one operation, its first route the
 operation's and the others its alternatives, each locating its labels by the segment before each and the label's name
-(`agents_id`), so that what reads a request's resources tells the routes apart.
+(`agents_id`), so that what reads a request's resources tells the routes apart. Amazon Managed Service for
+Prometheus's Prometheus-compatible APIs are read from the table Floci serves them by, which
+regen_aps_prometheus_apis.py vendors from the user guide's page of each API: each API's routes authorized as the action
+of its name under the service the guide signs them for (`aps:QueryMetrics`), which the Service Reference gives, served
+by the model signing for that service; an action's routes whose each label follows the same segment in every route
+locate it by its name alone.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_rest_routes.py                       # rewrite the vendored file in place
@@ -82,6 +87,7 @@ import fetch_glue_catalog_arns
 import fetch_glue_iceberg_rest_translations
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
+import regen_aps_prometheus_apis
 from regen_partitions import resolve_botocore_data, strip_source
 from regen_query_services import VERSION_MARK, client_of, latest_model_dir, load_model, versioned_models
 
@@ -194,7 +200,10 @@ DOCUMENTED: dict[str, dict] = {
 # Managed Agents API it serves on its bedrock endpoint, whose operations table its fetcher pairs with the actions the
 # Service Authorization Reference names "bedrock:VerbAnthropicNoun", and its tag rows with the shared tagging actions
 # the user guide's security page gives their routes.
+# Amazon Managed Service for Prometheus's Prometheus-compatible APIs are read from the table its controller serves,
+# so that the routes IAM authorizes are the routes Floci serves (`aps_routed`).
 ROUTED: dict[str, Path] = {
+    "aps-prometheus": regen_aps_prometheus_apis.OUTPUT,
     "bedrock-anthropic": fetch_bedrock_managed_agents_routes.OUTPUT,
     "bedrock-runtime-openai": fetch_bedrock_responses_routes.OUTPUT,
 }
@@ -1035,33 +1044,55 @@ def body_members(route: tuple[str, str], lines: list[str], bodied: dict[tuple[st
 def routed_routes(source: dict) -> list[tuple[str, list[dict]]]:
     """Each action the routes of an endpoint `ROUTED` reads are authorized as, from the file its fetcher vendors
     (`source`), with its routes: an authorized route's own, and the routes of a tag row together."""
-    return ([(route["action"], [route]) for route in source["authorized"]["routes"]]
+    return ([(route["action"], [route]) for route in source["authorized"].get("routes", [])]
+            + [(row["action"], row["routes"]) for row in source["authorized"].get("rows", [])]
             + [(row["action"], row["routes"]) for row in source.get("tags", {}).get("rows", [])])
+
+
+def labels_by_name(routes: list[dict]) -> bool:
+    """Whether every label of an action's routes follows the same segment in each route giving it, so that each names
+    one thing whichever route it is of (Amazon Managed Service for Prometheus's `{workspaceId}`, after `workspaces` in
+    each of QueryMetrics' routes)."""
+    before: dict[str, str] = {}
+    for route in routes:
+        segments = route["path"].split("/")
+        for at, segment in enumerate(segments):
+            for label in ROUTED_LABEL_RE.findall(segment):
+                if before.setdefault(label, segments[at - 1] if at else "") != (segments[at - 1] if at else ""):
+                    return False
+    return True
 
 
 def routed_located(source: dict, routes: list[dict]) -> list[dict[str, str]]:
     """Where each of an action's routes (`routed_routes`) locates its members: each label of its path by the label's
-    name, or, of an action of several routes, by the segment before it and its name (`agents_id` for
-    `/agents/{id}/tags`), so that a member each route gives alone tells them apart; and the header the page says names
-    the request's project, if it says one does, by the header's name with each `-` as `_`. A label of several routes
-    no literal segment goes before, or one two of them locate alike, fails the generation."""
+    name, or, of a tag row's several routes, by the segment before it and its name (`agents_id` for
+    `/agents/{id}/tags`), so that a member each route gives alone tells the types they act on apart; and the header
+    the page says names the request's project, if it says one does, by the header's name with each `-` as `_`. A label
+    of a tag row's several routes that no literal segment goes before, or one two of them locate alike, fails the
+    generation, as does a label of another action's several routes that follows another segment in one of them than in
+    another (`labels_by_name`), since it would name two things by one name."""
     header = source.get("project", {}).get("header")
+    tag_row = any(row["routes"] == routes for row in source.get("tags", {}).get("rows", []))
+    if len(routes) > 1 and not tag_row and not labels_by_name(routes):
+        raise SystemExit(f"error: a label of the routes {[route['path'] for route in routes]} of one action follows "
+                         f"another segment in one than in another")
+    apart = len(routes) > 1 and tag_row
     found = []
     for route in routes:
         located = {}
         segments = route["path"].split("/")
         for at, segment in enumerate(segments):
             for label in ROUTED_LABEL_RE.findall(segment):
-                if len(routes) > 1 and (segment != "{" + label + "}" or not at or not segments[at - 1]
-                                        or ROUTED_LABEL_RE.search(segments[at - 1])):
+                if apart and (segment != "{" + label + "}" or not at or not segments[at - 1]
+                              or ROUTED_LABEL_RE.search(segments[at - 1])):
                     raise SystemExit(f"error: the label {{{label}}} of {route['method']} {route['path']}, one of "
                                      f"{len(routes)} routes of one action, follows no literal segment")
-                located[label if len(routes) == 1 else f"{segments[at - 1]}_{label}"] = "{" + label + "}"
+                located[f"{segments[at - 1]}_{label}" if apart else label] = "{" + label + "}"
         if header:
             located[header.replace("-", "_")] = "^" + header
         found.append(dict(sorted(located.items())))
     labelled = [member for located in found for member, where in located.items() if where.startswith("{")]
-    if len(routes) > 1 and len(labelled) != len(set(labelled)):
+    if apart and len(labelled) != len(set(labelled)):
         raise SystemExit(f"error: two of the routes {[route['path'] for route in routes]} of one action locate a "
                          f"label alike")
     return found
@@ -1075,11 +1106,14 @@ def build_routed(source: dict, models: dict[str, dict], where: Path) -> dict:
     another namespace than that scope, an action of two rows, or a route outside the base URL's path fail the
     generation."""
     endpoint = source["endpoint"]
-    prefix = endpoint["endpointPrefix"]
+    # An endpoint the page names by the service its requests are signed for is served by the model signing for it.
+    prefix = endpoint.get("endpointPrefix")
+    signing = endpoint.get("signingName")
     serving = sorted(name for name, model in models.items()
-                     if name == client_of(name) and model["metadata"].get("endpointPrefix") == prefix)
+                     if name == client_of(name) and (model["metadata"].get("endpointPrefix") == prefix
+                                                     if prefix else credential_scope(model) == signing))
     if len(serving) != 1:
-        raise SystemExit(f"error: {where} gives the endpoint prefix {prefix!r}, which botocore "
+        raise SystemExit(f"error: {where} gives the endpoint {prefix or signing!r}, which botocore "
                          f"models {serving} serve, not one")
     scope = credential_scope(models[serving[0]])
     operations: dict[str, dict] = {}
@@ -1104,9 +1138,33 @@ def build_routed(source: dict, models: dict[str, dict], where: Path) -> dict:
     }
 
 
+def aps_routed(table: dict) -> dict:
+    """The Prometheus-compatible APIs' table (regen_aps_prometheus_apis.py's) as an endpoint `ROUTED` reads: each API
+    one action of all its routes, `aps:QueryMetrics` under the service the requests are signed for, on the
+    `/workspaces` path of the endpoint signing for it, each label written as the routes file reads one, its `-` as `_`
+    (`{label-name}` as `{label_name}`)."""
+    signing = table["signingName"]
+    return {
+        "_source": table["_source"],
+        "endpoint": {"signingName": signing, "path": "/workspaces"},
+        "authorized": {"rows": [
+            {"action": f"{signing}:{api['name']}",
+             "routes": [{"method": route["method"],
+                         "path": re.sub(r"\{([A-Za-z][A-Za-z0-9-]*)\}",
+                                        lambda label: "{" + label.group(1).replace("-", "_") + "}", route["path"])}
+                        for route in api["routes"]]}
+            for api in table["apis"]]},
+    }
+
+
+# How an endpoint `ROUTED` reads a file another generator writes in its own shape.
+ROUTED_READ = {"aps-prometheus": aps_routed}
+
+
 def routed_sources() -> dict[str, dict]:
-    """The file each endpoint `ROUTED` reads vendors, by the endpoint."""
-    return {name: json.loads(path.read_text(encoding="utf-8")) for name, path in ROUTED.items()}
+    """The file each endpoint `ROUTED` reads vendors, by the endpoint, read as `ROUTED_READ` reads it."""
+    return {name: ROUTED_READ.get(name, lambda source: source)(json.loads(path.read_text(encoding="utf-8")))
+            for name, path in ROUTED.items()}
 
 
 def carried_documented(current: str) -> dict[str, dict]:
