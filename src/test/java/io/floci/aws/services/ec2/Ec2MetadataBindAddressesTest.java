@@ -129,7 +129,7 @@ class Ec2MetadataBindAddressesTest {
     @Test
     void inAContainerTheDockerHostOverrideIsNotBound() {
         when(detector.isRunningInContainer()).thenReturn(true);
-        when(networks.resolveContainerAddresses()).thenReturn(Map.of("compose_default", "172.18.0.5"));
+        when(networks.resolveListenerAddresses()).thenReturn(Map.of("compose_default", "172.18.0.5"));
         when(config.docker().hostOverride()).thenReturn(Optional.of("192.0.2.20"));
         when(config.security().allowUnsafeNetworkExposure()).thenReturn(true);
 
@@ -142,7 +142,7 @@ class Ec2MetadataBindAddressesTest {
         Map<String, String> joined = new LinkedHashMap<>();
         joined.put("compose_default", "172.18.0.5");
         joined.put("floci-vpc-0a1b", "10.200.0.2");
-        when(networks.resolveContainerAddresses()).thenReturn(joined);
+        when(networks.resolveListenerAddresses()).thenReturn(joined);
 
         Ec2MetadataBindAddresses addresses = addresses("127.0.0.1");
 
@@ -162,7 +162,7 @@ class Ec2MetadataBindAddressesTest {
     void inAContainerAFailedNetworkReadStillGivesTheApiHost() {
         when(detector.isRunningInContainer()).thenReturn(true);
         IllegalStateException unreachable = new IllegalStateException("Docker is unreachable");
-        when(networks.resolveContainerAddresses()).thenThrow(unreachable);
+        when(networks.resolveListenerAddresses()).thenThrow(unreachable);
 
         NetworksUnreadable failed = assertThrows(
                 NetworksUnreadable.class, addresses("[::1]")::resolve);
