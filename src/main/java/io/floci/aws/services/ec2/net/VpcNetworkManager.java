@@ -905,19 +905,11 @@ public class VpcNetworkManager {
         if (!enabled() || containerId == null || address == null) {
             return Optional.empty();
         }
-        VpcBinding vpc = plannedVpc(accountId, region, vpcId);
-        if (vpc == null || vpc.effective == null) {
+        VpcBinding vpc = attachableVpc(accountId, region, vpcId, subnetId, address);
+        if (vpc == null) {
             return Optional.empty();
         }
-        // Only attach an address this manager actually planned. A synthesised address from
-        // Ec2Service's fallback would be outside the network's IPAM pool, and Docker would
-        // reject it, noisily, and after the container is already up.
         SubnetBinding subnet = subnetBinding(accountId, region, subnetId);
-        Optional<Cidr4> parsed = Cidr4.parse(address + "/32");
-        if (subnet == null || subnet.effective == null || parsed.isEmpty()
-                || !subnet.effective.containsAddress(parsed.get().network())) {
-            return Optional.empty();
-        }
         String networkName = materialise(vpc);
         if (networkName == null) {
             return Optional.empty();
@@ -926,6 +918,10 @@ public class VpcNetworkManager {
             if (isolatesAddressSpaces()) {
                 NativeVpcAddressSpace.attach(dockerClient, config, vpc.accountId, vpc.region,
                         networkName, vpc.effective, subnet.effective, containerId, address, ipv6);
+            } else if (createdAt(containerId, networkName, address)) {
+                // Created on the network at this address (prepare): there is nothing to connect.
+                LOG.infov("Container {0} is on VPC network {1} at {2}", containerId, networkName, address);
+                return Optional.of(networkName);
             } else {
                 ContainerNetwork endpoint = ipv6 ? ipv6Endpoint() : new ContainerNetwork();
                 dockerClient.connectToNetworkCmd()
@@ -944,11 +940,7 @@ public class VpcNetworkManager {
             }
             // A lost response can follow a successful attach. Read the endpoint before failing launch.
             try {
-                InspectContainerResponse inspection = dockerClient.inspectContainerCmd(containerId).exec();
-                Map<String, ContainerNetwork> networks = inspection.getNetworkSettings() == null
-                        ? null : inspection.getNetworkSettings().getNetworks();
-                ContainerNetwork endpoint = networks == null ? null : networks.get(networkName);
-                if (endpoint != null && address.equals(endpoint.getIpAddress())) {
+                if (endpointAt(containerId, networkName, address)) {
                     LOG.infov("Confirmed container {0} on VPC network {1} at {2} after an attach error",
                             containerId, networkName, address);
                     return Optional.of(networkName);
@@ -959,6 +951,61 @@ public class VpcNetworkManager {
             throw new IllegalStateException("Cannot confirm container " + containerId
                     + " on VPC network " + networkName + " at " + address, e);
         }
+    }
+
+    /**
+     * The network a container joins at {@code address} through {@link #attach}, made if it is missing and joined by
+     * Floci's own container, for a container to be created on that network at that address instead of being attached
+     * after it starts on another one. Empty where {@code attach} would attach nothing: VPC networks off, isolated
+     * address spaces (their namespace is configured after it starts), an address this manager did not plan, or a
+     * network that cannot be made.
+     */
+    public Optional<String> prepare(String accountId, String region, String vpcId, String subnetId, String address) {
+        if (!enabled() || isolatesAddressSpaces() || address == null) {
+            return Optional.empty();
+        }
+        VpcBinding vpc = attachableVpc(accountId, region, vpcId, subnetId, address);
+        return vpc == null ? Optional.empty() : Optional.ofNullable(materialise(vpc));
+    }
+
+    /**
+     * The VPC whose network takes {@code address}, or null. Only an address this manager actually planned: a
+     * synthesised address from Ec2Service's fallback would be outside the network's IPAM pool, and Docker would
+     * reject it, noisily, and after the container is already up.
+     */
+    private VpcBinding attachableVpc(String accountId, String region, String vpcId, String subnetId, String address) {
+        VpcBinding vpc = plannedVpc(accountId, region, vpcId);
+        if (vpc == null || vpc.effective == null) {
+            return null;
+        }
+        SubnetBinding subnet = subnetBinding(accountId, region, subnetId);
+        Optional<Cidr4> parsed = Cidr4.parse(address + "/32");
+        if (subnet == null || subnet.effective == null || parsed.isEmpty()
+                || !subnet.effective.containsAddress(parsed.get().network())) {
+            return null;
+        }
+        return vpc;
+    }
+
+    /**
+     * {@link #endpointAt}, false when the container can't be read: the connect that follows then answers for it, as
+     * it did before a container could be created on its network.
+     */
+    private boolean createdAt(String containerId, String networkName, String address) {
+        try {
+            return endpointAt(containerId, networkName, address);
+        } catch (RuntimeException unreadable) {
+            return false;
+        }
+    }
+
+    /** Whether {@code containerId}'s endpoint on {@code networkName} holds {@code address}. */
+    private boolean endpointAt(String containerId, String networkName, String address) {
+        InspectContainerResponse inspection = dockerClient.inspectContainerCmd(containerId).exec();
+        Map<String, ContainerNetwork> networks = inspection.getNetworkSettings() == null
+                ? null : inspection.getNetworkSettings().getNetworks();
+        ContainerNetwork endpoint = networks == null ? null : networks.get(networkName);
+        return endpoint != null && address.equals(endpoint.getIpAddress());
     }
 
     /**

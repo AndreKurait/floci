@@ -22,6 +22,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static io.floci.aws.testing.DockerDaemonVersionFixtures.stubDaemonVersion;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -54,7 +55,7 @@ class ContainerBuilderTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ulimits", "httpsFlociEndpoint"})
+    @ValueSource(strings = {"ulimits", "httpsFlociEndpoint", "endpointIpv4Address"})
     void priorCanonicalConstructorsRetainTheirSettings(String absent) throws Exception {
         HealthCheck health = new HealthCheck().withTest(List.of("CMD", "true"));
         ContainerSpec original = new TestFixture().builder.newContainer("alpine")
@@ -62,8 +63,10 @@ class ContainerBuilderTest {
                 .withHealthCheck(health)
                 .withHttpsFlociEndpoint("https://floci:4566")
                 .build();
+        // The constructors from before the endpoint address was added lack it as well.
+        Set<String> omitted = Set.copyOf(List.of(absent, "endpointIpv4Address"));
         List<RecordComponent> components = Arrays.stream(ContainerSpec.class.getRecordComponents())
-                .filter(component -> !component.getName().equals(absent)).toList();
+                .filter(component -> !omitted.contains(component.getName())).toList();
         Class<?>[] types = components.stream().map(RecordComponent::getType).toArray(Class<?>[]::new);
         Object[] values = new Object[components.size()];
         for (int index = 0; index < components.size(); index++) {
@@ -75,6 +78,7 @@ class ContainerBuilderTest {
         assertEquals("ulimits".equals(absent) ? Map.of() : original.ulimits(), restored.ulimits());
         assertEquals("httpsFlociEndpoint".equals(absent) ? null : original.httpsFlociEndpoint(),
                 restored.httpsFlociEndpoint());
+        assertNull(restored.endpointIpv4Address());
     }
 
     @Test

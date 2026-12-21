@@ -61,6 +61,8 @@ import java.util.regex.Pattern;
  *        (null = the image's own)
  * @param httpsFlociEndpoint Floci's base URL over https, which replaces its http form in {@code AWS_ENDPOINT_URL}
  *        and {@code FLOCI_ENDPOINT} when, with TLS on, the container trusts Floci's CA (null = they stay http)
+ * @param endpointIpv4Address The IPv4 address of the container's endpoint on its user-defined network, given
+ *        before the container starts, so it never holds another one there (null = the network's IPAM picks)
  */
 public record ContainerSpec(
         String image,
@@ -98,7 +100,8 @@ public record ContainerSpec(
         List<String> joinedNetworks,
         Map<String, ResourceLimit> ulimits,
         HealthCheck healthCheck,
-        String httpsFlociEndpoint
+        String httpsFlociEndpoint,
+        String endpointIpv4Address
 ) {
     /** Preserves the constructor with resource limits before the process options. */
     public ContainerSpec(
@@ -367,6 +370,9 @@ public record ContainerSpec(
         if (linkLocalIps != null && !linkLocalIps.isEmpty()) {
             requireUserDefinedNetwork(networkMode);
             linkLocalIps.forEach(ContainerSpec::requireLinkLocalIpv4);
+        }
+        if (endpointIpv4Address != null) {
+            requireEndpointAddress(networkMode, endpointIpv4Address);
         }
     }
 
@@ -769,6 +775,24 @@ public record ContainerSpec(
         }
     }
 
+    private static final Pattern DOTTED_IPV4 = Pattern.compile("(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})");
+
+    /** An endpoint address is an IPv4 address on a user-defined network, whose IPAM can give it. */
+    private static void requireEndpointAddress(String networkMode, String ip) {
+        if (!acceptsLinkLocalIps(networkMode)) {
+            throw new IllegalArgumentException("An endpoint address needs a user-defined Docker network, but the "
+                    + "network is '" + networkMode + "'");
+        }
+        Matcher matcher = DOTTED_IPV4.matcher(ip);
+        boolean valid = matcher.matches();
+        for (int group = 1; valid && group <= 4; group++) {
+            valid = Integer.parseInt(matcher.group(group)) <= 255;
+        }
+        if (!valid) {
+            throw new IllegalArgumentException("'" + ip + "' is not an IPv4 address");
+        }
+    }
+
     private static void requireLinkLocalIpv4(String ip) {
         Matcher matcher = ip == null ? null : LINK_LOCAL_IPV4.matcher(ip);
         if (matcher == null || !matcher.matches()
@@ -796,7 +820,8 @@ public record ContainerSpec(
      * Returns true when the configured network must be attached with endpoint settings before start.
      */
     public boolean hasNetworkConfiguration() {
-        return networkMode != null && !networkMode.isBlank() && (hasLinkLocalIps() || hasEndpointSysctls());
+        return networkMode != null && !networkMode.isBlank()
+                && (hasLinkLocalIps() || hasEndpointSysctls() || endpointIpv4Address != null);
     }
 
     public ContainerSpec(String image, String name, List<String> env, List<String> cmd, List<String> entrypoint, Long memoryBytes, Map<Integer, Integer> portBindings, List<Integer> loopbackPortBindings, List<Integer> exposedPorts, String networkMode, List<Mount> mounts, List<Bind> binds, List<VolumesFrom> volumesFrom, List<String> extraHosts, Map<String, String> labels, LogConfig logConfig, boolean privileged, String cgroupnsMode, List<String> dnsServers, String workingDir, String user, List<String> groupAdd, List<DeviceRequest> deviceRequests, Long nanoCpus, Integer cpuShares, boolean readonlyRootfs, List<String> linkLocalIps, Map<Integer, String> portBindingHostIps, boolean init, LinuxOptions linuxOptions, boolean javaTrustStore, String dnsName, List<String> joinedNetworks, Map<String, ResourceLimit> ulimits, HealthCheck healthCheck) {
@@ -805,5 +830,9 @@ public record ContainerSpec(
 
     public ContainerSpec(String image, String name, List<String> env, List<String> cmd, List<String> entrypoint, Long memoryBytes, Map<Integer, Integer> portBindings, List<Integer> loopbackPortBindings, List<Integer> exposedPorts, String networkMode, List<Mount> mounts, List<Bind> binds, List<VolumesFrom> volumesFrom, List<String> extraHosts, Map<String, String> labels, LogConfig logConfig, boolean privileged, String cgroupnsMode, List<String> dnsServers, String workingDir, String user, List<String> groupAdd, List<DeviceRequest> deviceRequests, Long nanoCpus, Integer cpuShares, boolean readonlyRootfs, List<String> linkLocalIps, Map<Integer, String> portBindingHostIps, boolean init, LinuxOptions linuxOptions, boolean javaTrustStore, String dnsName, List<String> joinedNetworks, HealthCheck healthCheck, String httpsFlociEndpoint) {
         this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings, exposedPorts, networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig, privileged, cgroupnsMode, dnsServers, workingDir, user, groupAdd, deviceRequests, nanoCpus, cpuShares, readonlyRootfs, linkLocalIps, portBindingHostIps, init, linuxOptions, javaTrustStore, dnsName, joinedNetworks, Map.of(), healthCheck, httpsFlociEndpoint);
+    }
+
+    public ContainerSpec(String image, String name, List<String> env, List<String> cmd, List<String> entrypoint, Long memoryBytes, Map<Integer, Integer> portBindings, List<Integer> loopbackPortBindings, List<Integer> exposedPorts, String networkMode, List<Mount> mounts, List<Bind> binds, List<VolumesFrom> volumesFrom, List<String> extraHosts, Map<String, String> labels, LogConfig logConfig, boolean privileged, String cgroupnsMode, List<String> dnsServers, String workingDir, String user, List<String> groupAdd, List<DeviceRequest> deviceRequests, Long nanoCpus, Integer cpuShares, boolean readonlyRootfs, List<String> linkLocalIps, Map<Integer, String> portBindingHostIps, boolean init, LinuxOptions linuxOptions, boolean javaTrustStore, String dnsName, List<String> joinedNetworks, Map<String, ResourceLimit> ulimits, HealthCheck healthCheck, String httpsFlociEndpoint) {
+        this(image, name, env, cmd, entrypoint, memoryBytes, portBindings, loopbackPortBindings, exposedPorts, networkMode, mounts, binds, volumesFrom, extraHosts, labels, logConfig, privileged, cgroupnsMode, dnsServers, workingDir, user, groupAdd, deviceRequests, nanoCpus, cpuShares, readonlyRootfs, linkLocalIps, portBindingHostIps, init, linuxOptions, javaTrustStore, dnsName, joinedNetworks, ulimits, healthCheck, httpsFlociEndpoint, null);
     }
 }

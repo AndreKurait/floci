@@ -39,6 +39,16 @@ final class Ec2MetadataNamespace {
      * {@code sshHostPort} of 0 or less publishes no host port for SSH.
      */
     String create(String instanceId, String accountId, String region, int sshHostPort, boolean ipv6) {
+        return create(instanceId, accountId, region, sshHostPort, ipv6, null, null, null);
+    }
+
+    /**
+     * As above, created on {@code network} at {@code address}, with {@code resolver} as its DNS server, when all are
+     * given: an instance's own VPC network, which it is then on alone from the start. Otherwise on the network Floci's
+     * containers share, with Floci's resolver there.
+     */
+    String create(String instanceId, String accountId, String region, int sshHostPort, boolean ipv6,
+                  String network, String address, String resolver) {
         String image = config.services().ec2().metadataHelperImage();
         LocallyBuiltHelperImage.ensureBuilt(dockerClient, containerBuilder, image, DEFAULT_IMAGE,
                 "/docker/network-helper.Dockerfile");
@@ -47,9 +57,13 @@ final class Ec2MetadataNamespace {
             builder.withNetworkSysctl("net.ipv6.conf.all.disable_ipv6", "0")
                     .withNetworkSysctl("net.ipv6.conf.default.disable_ipv6", "0");
         }
-        builder.withName(ContainerStorageHelper.resourceName(config, "ec2-imds", null, instanceId))
-                .withDockerNetwork(Optional.empty())
-                .withEmbeddedDns()
+        builder.withName(ContainerStorageHelper.resourceName(config, "ec2-imds", null, instanceId));
+        if (network != null && address != null) {
+            builder.withDockerNetwork(Optional.of(network)).withEndpointIpv4Address(address).withDnsServer(resolver);
+        } else {
+            builder.withDockerNetwork(Optional.empty());
+        }
+        builder.withEmbeddedDns()
                 .withHostDockerInternalOnLinux()
                 .withEntrypoint(List.of("sh", "-c"))
                 .withCmd(List.of("exec sleep 2147483647"))

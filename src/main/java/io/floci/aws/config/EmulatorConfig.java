@@ -5392,6 +5392,16 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean hotAttachAcrossAddressSpaces();
 
         /**
+         * On Docker Desktop, publish the SSH host port of an instance placed on its own VPC network. Docker Desktop
+         * publishes a port only for a container created on its default bridge, so the instance is then on that
+         * bridge as well, where every container on it, instances of other VPCs included, can reach it. Off by
+         * default: such an instance gets no SSH host port, and stays on its VPC network alone.
+         * Env: {@code FLOCI_SERVICES_EC2_VPC_NETWORKS_DOCKER_DESKTOP_SSH_HOST_PUBLISHING}.
+         */
+        @WithDefault("false")
+        boolean dockerDesktopSshHostPublishing();
+
+        /**
          * Private range that substituted CIDRs are allocated from, used when a declared VPC CIDR
          * is absent, malformed, outside RFC 1918, or already claimed on the Docker daemon. Must
          * itself be RFC 1918. The default sits high in 10/8, away from both Docker's default

@@ -274,6 +274,7 @@ public class ContainerBuilder {
         private final List<String> capAdd = new ArrayList<>();
         private final Map<String, String> networkSysctls = new LinkedHashMap<>();
         private final Map<String, String> endpointSysctls = new LinkedHashMap<>();
+        private String endpointIpv4Address;
         private final List<String> capDrop = new ArrayList<>();
         private final List<Device> devices = new ArrayList<>();
         private Long shmSizeBytes;
@@ -871,6 +872,15 @@ public class ContainerBuilder {
         }
 
         /**
+         * The address the container's endpoint on its user-defined network ({@link #withDockerNetwork}) holds, set
+         * before the container starts, so the container is never on that network at another address.
+         */
+        public Builder withEndpointIpv4Address(String address) {
+            this.endpointIpv4Address = address;
+            return this;
+        }
+
+        /**
          * Adds a capability to the daemon's default set ({@code --cap-add}), named without the
          * {@code CAP_} prefix, or {@code ALL}.
          */
@@ -1066,7 +1076,8 @@ public class ContainerBuilder {
                     List.copyOf(joinedNetworks),
                     Map.copyOf(ulimits),
                     healthCheck,
-                    httpsFlociEndpoint
+                    httpsFlociEndpoint,
+                    endpointIpv4Address
             );
         }
     }

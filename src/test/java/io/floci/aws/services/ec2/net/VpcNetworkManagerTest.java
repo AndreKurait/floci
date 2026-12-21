@@ -1457,11 +1457,51 @@ class VpcNetworkManagerTest {
                 networkName, endpoint));
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);
         when(docker.inspectContainerCmd("instance-1")).thenReturn(inspect);
-        when(inspect.exec()).thenReturn(inspection);
+        // Read once before the connect, not there yet, and again after the connect's lost response, there.
+        InspectContainerResponse before = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(before.getNetworkSettings().getNetworks()).thenReturn(Map.of());
+        when(inspect.exec()).thenReturn(before, inspection);
 
         assertEquals(Optional.of(manager.networkName(REGION, "vpc-1")),
                 manager.attach(REGION, "vpc-1", "subnet-a", "instance-1", address));
         verify(docker.connectToNetworkCmd(), times(1)).exec();
+    }
+
+    /**
+     * A container to be created on its VPC's network at its address: prepare makes the network and gives its name,
+     * connecting nothing, and the attach that follows the create finds the container there and connects nothing.
+     */
+    @Test
+    void aContainerCreatedOnItsNetworkAtItsAddressIsNotConnectedAgain() {
+        manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-a", "10.0.1.0/24");
+        String address = manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-a").orElseThrow();
+        String networkName = manager.networkName(ACCOUNT, REGION, "vpc-1");
+
+        assertEquals(Optional.of(networkName),
+                manager.prepare(ACCOUNT, REGION, "vpc-1", "subnet-a", address));
+        verify(docker.createNetworkCmd()).exec();
+        verify(docker, never()).connectToNetworkCmd();
+
+        ContainerNetwork endpoint = observedEndpoint(address);
+        InspectContainerResponse created = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(created.getNetworkSettings().getNetworks()).thenReturn(Map.of(networkName, endpoint));
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(docker.inspectContainerCmd("instance-1")).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(created);
+
+        assertEquals(Optional.of(networkName), manager.attach(ACCOUNT, REGION, "vpc-1", "subnet-a", "instance-1", address));
+        verify(docker, never()).connectToNetworkCmd();
+    }
+
+    @Test
+    void prepareGivesNoNetworkForAnAddressItDidNotPlan() {
+        manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-a", "10.0.1.0/24");
+
+        assertTrue(manager.prepare(ACCOUNT, REGION, "vpc-1", "subnet-a", "172.31.0.11").isEmpty());
+        assertTrue(manager.prepare(ACCOUNT, REGION, "vpc-1", "subnet-a", null).isEmpty());
+        verify(docker, never()).createNetworkCmd();
     }
 
     @ParameterizedTest
