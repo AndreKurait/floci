@@ -9,6 +9,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.ses.model.ReceiptAction;
@@ -67,7 +68,7 @@ public class SesReceiptRuleService {
     // recipient-count limit (101 recipients are accepted).
     private static final Pattern SNS_TOPIC_ARN = Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":sns:[a-z0-9-]+:\\d{12}:.+$");
     private static final Pattern LAMBDA_FUNCTION_ARN =
-            Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":lambda:[a-z0-9-]+:\\d{12}:function:.+$");
+            Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":lambda:[a-z0-9-]+:\\d{12}:" + LambdaResourceType.FUNCTION.prefix() + ".+$");
     // RFC 5322 ftext: printable US-ASCII excluding the colon. Real SES rejects anything else with
     // "Invalid header name: <name>" (probed 2026-09).
     private static final Pattern HEADER_NAME_CHARS = Pattern.compile("^[\\x21-\\x39\\x3B-\\x7E]+$");
@@ -661,7 +662,7 @@ public class SesReceiptRuleService {
     private boolean sesMayPublish(String topicArn, String ruleSetName, ReceiptRule rule, String region) {
         String account = regionResolver.getAccountId();
         String ruleArn = AwsArnUtils.Arn.of("ses", region, account,
-                "receipt-rule-set/" + ruleSetName + ":receipt-rule/" + rule.getName()).toString();
+                SesResourceType.RECEIPT_RULE_SET.prefix() + ruleSetName + SesResourceType.RECEIPT_RULE.prefix() + rule.getName()).toString();
         List<String> actions = IamAuthorizedActions.grantedTo("ses", "sns");
         return !actions.isEmpty() && actions.stream().allMatch(action ->
                 serviceCallAuthorizer.authorize("ses", action, topicArn, ruleArn, account) == Decision.ALLOW);
