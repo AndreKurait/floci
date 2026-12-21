@@ -40,7 +40,7 @@ public class BackupPlan {
     private List<BackupRule> rules = new ArrayList<>();
 
     @JsonProperty("Tags")
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
 
     public BackupPlan() {}
 

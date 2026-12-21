@@ -28,6 +28,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.StreamSupport;
@@ -37,7 +38,8 @@ public class CloudWatchLogsHandler {
 
     private static final Pattern LOG_GROUP_NAME = Pattern.compile("[._/#A-Za-z0-9-]+");
     private static final Pattern QUERY_LOG_GROUP_ARN_WITH_COLON = Pattern.compile("arn:"
-            + AwsArnUtils.PARTITION_REGEX + ":logs:[a-z0-9-]+:[0-9]{12}:log-group:(" + LOG_GROUP_NAME.pattern() + "):");
+            + AwsArnUtils.PARTITION_REGEX + ":logs:[a-z0-9-]+:[0-9]{12}:"
+            + CloudWatchLogsResourceType.LOG_GROUP.prefix() + "(" + LOG_GROUP_NAME.pattern() + "):");
 
     private final CloudWatchLogsService logsService;
     private final CloudWatchLogsCrossAccountService crossAccountService;
@@ -46,6 +48,11 @@ public class CloudWatchLogsHandler {
     private final CloudWatchLogsDeliveryHandler deliveryHandler;
     private final CloudWatchLogsQueryDefinitionHandler queryDefinitionHandler;
     private final ObjectMapper objectMapper;
+    private final CloudWatchLogsTransformerHandler transformerHandler;
+    private final CloudWatchLogsSubscriptionAdmissionService admission;
+
+    @Inject
+    CloudWatchLogsExportHandler exportHandler;
 
     @Inject
     public CloudWatchLogsHandler(CloudWatchLogsService logsService,
@@ -53,7 +60,8 @@ public class CloudWatchLogsHandler {
                                  CloudWatchLogsMetricFilterService metricFilterService,
                                  CloudWatchLogsDeliveryService deliveryService,
                                  CloudWatchLogsQueryDefinitionService queryDefinitionService,
-                                 ObjectMapper objectMapper) {
+                                 ObjectMapper objectMapper,
+                                 CloudWatchLogsSubscriptionAdmissionService admission) {
         this.logsService = logsService;
         this.crossAccountService = crossAccountService;
         this.metricFilterHandler = new CloudWatchLogsMetricFilterHandler(metricFilterService, objectMapper);
@@ -61,28 +69,38 @@ public class CloudWatchLogsHandler {
         this.deliveryHandler = new CloudWatchLogsDeliveryHandler(deliveryService, objectMapper);
         this.queryDefinitionHandler = new CloudWatchLogsQueryDefinitionHandler(queryDefinitionService, objectMapper);
         this.objectMapper = objectMapper;
+        this.transformerHandler = new CloudWatchLogsTransformerHandler(logsService, objectMapper);
+        this.admission = Objects.requireNonNull(admission);
     }
 
     CloudWatchLogsHandler(CloudWatchLogsService logsService, CloudWatchLogsCrossAccountService crossAccountService,
                           CloudWatchLogsMetricFilterService metricFilterService,
-                          CloudWatchLogsDeliveryService deliveryService, ObjectMapper objectMapper) {
+                          CloudWatchLogsDeliveryService deliveryService, ObjectMapper objectMapper,
+                          CloudWatchLogsSubscriptionAdmissionService admission) {
         this(logsService, crossAccountService, metricFilterService, deliveryService,
                 new CloudWatchLogsQueryDefinitionService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                         logsService.regionResolver(),
-                        Clock.systemUTC()), objectMapper);
+                        Clock.systemUTC()), objectMapper, admission);
     }
 
     /** For unit tests that exercise log groups only: deliveries live in memory. */
     CloudWatchLogsHandler(CloudWatchLogsService logsService, CloudWatchLogsCrossAccountService crossAccountService,
-                          CloudWatchLogsMetricFilterService metricFilterService, ObjectMapper objectMapper) {
+                          CloudWatchLogsMetricFilterService metricFilterService, ObjectMapper objectMapper,
+                          CloudWatchLogsSubscriptionAdmissionService admission) {
         this(logsService, crossAccountService, metricFilterService,
                 new CloudWatchLogsDeliveryService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                         new InMemoryStorage<>(), logsService.regionResolver()),
-                objectMapper);
+                objectMapper, admission);
     }
 
     public Response handle(String action, JsonNode request, String region) {
+        return handle(action, request, region, null);
+    }
+
+    public Response handle(String action, JsonNode request, String region, String authorization) {
         return switch (action) {
+            case "CreateExportTask", "DescribeExportTasks", "CancelExportTask" ->
+                    exportHandler.handle(action, request, region, authorization);
             case "CreateLogGroup" -> handleCreateLogGroup(request, region);
             case "DeleteLogGroup" -> handleDeleteLogGroup(request, region);
             case "DescribeLogGroups" -> handleDescribeLogGroups(request, region);
@@ -92,6 +110,8 @@ public class CloudWatchLogsHandler {
             case "PutLogEvents" -> handlePutLogEvents(request, region);
             case "GetLogEvents" -> handleGetLogEvents(request, region);
             case "FilterLogEvents" -> handleFilterLogEvents(request, region);
+            case "PutTransformer", "GetTransformer", "DeleteTransformer", "TestTransformer" ->
+                    transformerHandler.handle(action, request, region);
             case "PutRetentionPolicy" -> handlePutRetentionPolicy(request, region);
             case "DeleteRetentionPolicy" -> handleDeleteRetentionPolicy(request, region);
             case "PutLogGroupDeletionProtection" -> handlePutLogGroupDeletionProtection(request, region);
@@ -453,6 +473,17 @@ public class CloudWatchLogsHandler {
         return Response.ok(response).build();
     }
 
+    private Response handleDeleteAccountPolicy(JsonNode request, String region) {
+        JsonNode dryRun = request.get("dryRun");
+        if (dryRun != null && !dryRun.isNull()) {
+            throw new AwsException("InvalidParameterException",
+                    "dryRun is valid only for RETENTION_POLICY, which is not supported.", 400);
+        }
+        crossAccountService.deleteAccountPolicy(stringMember(request, "policyName"),
+                stringMember(request, "policyType"), false, region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
     private Response handleDescribeAccountPolicies(JsonNode request, String region) {
         String policyType = JsonNodes.asText(request.path("policyType"), null);
         String policyName = JsonNodes.asText(request.path("policyName"), null);
@@ -462,12 +493,6 @@ public class CloudWatchLogsHandler {
             policies.add(buildAccountPolicy(policy));
         }
         return Response.ok(response).build();
-    }
-
-    private Response handleDeleteAccountPolicy(JsonNode request, String region) {
-        crossAccountService.deleteAccountPolicy(stringMember(request, "policyName"),
-                stringMember(request, "policyType"), request.path("dryRun").asBoolean(false), region);
-        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private ObjectNode buildDestination(LogDestination destination) {
@@ -543,7 +568,7 @@ public class CloudWatchLogsHandler {
         for (LogStream s : result.logStreams()) {
             ObjectNode node = objectMapper.createObjectNode();
             node.put("logStreamName", s.getLogStreamName());
-            node.put("arn", logGroupArn + ":log-stream:" + s.getLogStreamName());
+            node.put("arn", logGroupArn + ":" + CloudWatchLogsResourceType.LOG_STREAM.resource(s.getLogStreamName()));
             node.put("creationTime", s.getCreatedTime());
             node.put("lastIngestionTime", s.getLastIngestionTime());
             node.put("uploadSequenceToken", s.getUploadSequenceToken());
@@ -785,7 +810,7 @@ public class CloudWatchLogsHandler {
         // explicitly rather than letting extractLogGroupNameFromArn (which only recognizes
         // :log-group:) pass it through unchanged and turn it into a misleading
         // ResourceNotFoundException naming a log group the caller never specified.
-        if (!hasName && value.contains(":query-result:")) {
+        if (!hasName && value.contains(":" + CloudWatchLogsResourceType.QUERY_RESULT.prefix())) {
             throw new AwsException("InvalidParameterException",
                     "resourceIdentifier of the query-result form is not supported.", 400);
         }
@@ -899,7 +924,16 @@ public class CloudWatchLogsHandler {
                     "distribution must be Random or ByLogStream.", 400);
         }
 
-        logsService.putSubscriptionFilter(logGroupName, filterName, filterPattern, destinationArn, distribution, region);
+        JsonNode transformed = request.get("applyOnTransformedLogs");
+        if (transformed != null && !transformed.isBoolean()) {
+            throw new AwsException("InvalidParameterException", "applyOnTransformedLogs must be a boolean.", 400);
+        }
+        if (CloudWatchLogsCrossAccountService.isCrossAccountDestinationArn(destinationArn)
+                || AwsArnUtils.isArnFor(destinationArn, "lambda")) {
+            admission.validate(destinationArn, logGroupName, region, logsService.regionResolver().getAccountId());
+        }
+        logsService.putSubscriptionFilter(logGroupName, filterName, filterPattern, destinationArn, distribution,
+                transformed == null ? null : transformed.booleanValue(), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -920,6 +954,9 @@ public class CloudWatchLogsHandler {
             node.put("logGroupName", f.getLogGroupName());
             node.put("filterPattern", f.getFilterPattern());
             node.put("destinationArn", f.getDestinationArn());
+            if (f.getApplyOnTransformedLogs() != null) {
+                node.put("applyOnTransformedLogs", f.getApplyOnTransformedLogs());
+            }
             if (f.getDistribution() != null) {
                 node.put("distribution", f.getDistribution());
             }
@@ -963,15 +1000,17 @@ public class CloudWatchLogsHandler {
     }
 
     private String resolveLogStreamName(String name) {
-        if (name != null && name.contains(":log-stream:")) {
-            return name.substring(name.indexOf(":log-stream:") + ":log-stream:".length());
+        String prefix = ":" + CloudWatchLogsResourceType.LOG_STREAM.prefix();
+        if (name != null && name.contains(prefix)) {
+            return name.substring(name.indexOf(prefix) + prefix.length());
         }
         return name;
     }
 
     static String extractLogGroupNameFromArn(String arn) {
-        if (arn != null && arn.contains(":log-group:")) {
-            String name = arn.substring(arn.indexOf(":log-group:") + ":log-group:".length());
+        String prefix = ":" + CloudWatchLogsResourceType.LOG_GROUP.prefix();
+        if (arn != null && arn.contains(prefix)) {
+            String name = arn.substring(arn.indexOf(prefix) + prefix.length());
             if (name.endsWith(":*")) {
                 name = name.substring(0, name.length() - 2);
             }
