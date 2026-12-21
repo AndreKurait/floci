@@ -34,12 +34,16 @@ import org.mockito.Mockito;
 import org.mockito.stubbing.Answer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -273,7 +277,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterResourceId()).thenReturn("cluster-ABCDEFGHIJKLMNOP");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         StackResource r = provision("Cluster", "AWS::RDS::DBCluster", """
@@ -292,7 +296,7 @@ class RdsCfnProvisionerTest {
         assertEquals("cluster-ABCDEFGHIJKLMNOP", r.getAttributes().get("DBClusterResourceId"));
         verify(rdsService).createDbCluster("mycluster", "aurora-postgresql", "16.3",
                 "admin", "secret", "appdb", false, null, null, null, false, "us-east-1",
-                null, null, null, false, null, null, false, null, false);
+                null, null, null, false, null, null, false, null, false, Map.of());
     }
 
     @Test
@@ -301,7 +305,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         provision("Cluster", "AWS::RDS::DBCluster", """
@@ -319,7 +323,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         provision("Cluster", "AWS::RDS::DBCluster", """
@@ -400,7 +404,7 @@ class RdsCfnProvisionerTest {
         assertEquals("CREATE_FAILED", r.getStatus());
         assertTrue(r.getStatusReason().contains("Aurora"), r.getStatusReason());
         verify(rdsService, never()).createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
-                any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
     }
 
     @Test
@@ -409,7 +413,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         provision("Cluster", "AWS::RDS::DBCluster", """
@@ -418,7 +422,7 @@ class RdsCfnProvisionerTest {
 
         verify(rdsService).createDbCluster("mycluster", "aurora-postgresql", null,
                 null, null, null, false, null, null, null, false, "us-west-2",
-                null, null, null, false, null, null, false, null, false);
+                null, null, null, false, null, null, false, null, false, Map.of());
     }
 
     @Test
@@ -427,7 +431,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         provision("Cluster", "AWS::RDS::DBCluster", """
@@ -437,7 +441,7 @@ class RdsCfnProvisionerTest {
 
         verify(rdsService).createDbCluster("mycluster", "aurora-postgresql", null,
                 null, null, null, false, null, "app-subnets", null, false, "us-east-1",
-                null, null, null, false, null, null, false, null, false);
+                null, null, null, false, null, null, false, null, false, Map.of());
     }
 
     @Test
@@ -448,7 +452,7 @@ class RdsCfnProvisionerTest {
         when(rdsService.requireClusterAvailabilityZones("us-east-1", "app-subnets", null, zones)).thenReturn(zones);
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
         when(rdsService.setClusterAvailabilityZones("us-east-1", "mycluster", zones)).thenReturn(cluster);
 
@@ -459,7 +463,7 @@ class RdsCfnProvisionerTest {
 
         verify(rdsService).createDbCluster("mycluster", "aurora-postgresql", null,
                 null, null, null, false, null, "app-subnets", "us-east-1b", false, "us-east-1",
-                null, null, null, false, null, null, false, null, false);
+                null, null, null, false, null, null, false, null, false, Map.of());
         verify(rdsService).setClusterAvailabilityZones("us-east-1", "mycluster", zones);
     }
 
@@ -469,7 +473,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         provision("Cluster", "AWS::RDS::DBCluster", """
@@ -485,7 +489,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         provision("Cluster", "AWS::RDS::DBCluster", """
@@ -496,7 +500,7 @@ class RdsCfnProvisionerTest {
 
         verify(rdsService).createDbCluster("mycluster", "aurora-postgresql", null,
                 null, null, null, false, null, null, null, false, "us-east-1",
-                0.0, 16.0, 600, false, null, null, false, null, false);
+                0.0, 16.0, 600, false, null, null, false, null, false, Map.of());
     }
 
     @Test
@@ -505,7 +509,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         provision("Cluster", "AWS::RDS::DBCluster", """
@@ -515,7 +519,7 @@ class RdsCfnProvisionerTest {
 
         verify(rdsService).createDbCluster("mycluster", "aurora-postgresql", null,
                 null, null, null, false, null, null, null, false, "us-east-1",
-                null, null, null, false, null, "serverless", true, null, false);
+                null, null, null, false, null, "serverless", true, null, false, Map.of());
     }
 
     @Test
@@ -554,7 +558,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getEndpoint()).thenReturn(new DbEndpoint("mycluster.local", 5432));
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         provision("Cluster", "AWS::RDS::DBCluster", """
@@ -567,7 +571,7 @@ class RdsCfnProvisionerTest {
         verify(rdsService).createDbCluster(eq("mycluster"), eq("aurora-postgresql"), eq("16.3"),
                 eq("resolved-user"), eq("resolved-secret"), eq("appdb"), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(),
-                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
         verify(secretsManagerService, times(2))
                 .getSecretValue("my-secret", null, null, "us-west-2");
     }
@@ -606,7 +610,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         provision("Cluster", "AWS::RDS::DBCluster", """
@@ -619,7 +623,7 @@ class RdsCfnProvisionerTest {
                 eq("mycluster"), eq("aurora-postgresql"), any(), eq("admin"),
                 eq("resolved-secret"), any(), anyBoolean(), any(), any(), any(),
                 anyBoolean(), eq("us-east-1"),
-                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
         verify(secretsManagerService)
                 .getSecretValue("my-secret", null, null, "us-east-1");
     }
@@ -634,7 +638,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         String secretArn =
@@ -649,7 +653,7 @@ class RdsCfnProvisionerTest {
                 eq("mycluster"), eq("aurora-postgresql"), any(), eq("admin"),
                 eq("resolved-secret"), any(), anyBoolean(), any(), any(), any(),
                 anyBoolean(), eq("us-east-1"),
-                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
         verify(secretsManagerService)
                 .getSecretValue(secretArn, null, null, "us-west-2");
     }
@@ -664,7 +668,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         String secretArn =
@@ -679,7 +683,7 @@ class RdsCfnProvisionerTest {
                 eq("mycluster"), eq("aurora-postgresql"), any(), eq("admin"),
                 eq("resolved-secret"), any(), anyBoolean(), any(), any(), any(),
                 anyBoolean(), eq("us-east-1"),
-                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
         verify(secretsManagerService)
                 .getSecretValue(secretArn, null, null, "us-west-2");
     }
@@ -694,7 +698,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         String secretArn =
@@ -709,7 +713,7 @@ class RdsCfnProvisionerTest {
                 eq("mycluster"), eq("aurora-postgresql"), any(), eq("admin"),
                 eq("resolved-secret"), any(), anyBoolean(), any(), any(), any(),
                 anyBoolean(), eq("us-east-1"),
-                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
         verify(secretsManagerService)
                 .getSecretValue(secretArn, null, null, "us-west-2");
     }
@@ -790,7 +794,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getEndpoint()).thenReturn(new DbEndpoint("mycluster.local", 5432));
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         provision("Cluster", "AWS::RDS::DBCluster", """
@@ -804,7 +808,7 @@ class RdsCfnProvisionerTest {
         verify(rdsService).createDbCluster(eq("mycluster"), eq("aurora-postgresql"), eq("16.3"),
                 eq("admin"), eq("resolved-ssm"), eq("appdb"), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(),
-                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
     }
 
     @Test
@@ -816,7 +820,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         StackResource resource = provision("Cluster", "AWS::RDS::DBCluster", """
@@ -829,7 +833,7 @@ class RdsCfnProvisionerTest {
         verify(rdsService).createDbCluster(eq("mycluster"), eq("aurora-postgresql"), any(),
                 eq("resolved-user"), eq("secret"), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), eq("us-east-1"),
-                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
     }
 
     @Test
@@ -841,7 +845,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         StackResource resource = provision("Cluster", "AWS::RDS::DBCluster", """
@@ -854,7 +858,7 @@ class RdsCfnProvisionerTest {
         verify(rdsService).createDbCluster(eq("mycluster"), eq("aurora-postgresql"), any(),
                 eq("admin"), eq("first,second"), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), eq("us-east-1"),
-                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
     }
 
     @Test
@@ -944,7 +948,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         StackResource resource = provision("Cluster", "AWS::RDS::DBCluster", """
@@ -957,7 +961,7 @@ class RdsCfnProvisionerTest {
         verify(rdsService).createDbCluster(eq("mycluster"), eq("aurora-postgresql"), any(),
                 eq("admin"), eq("first-password"), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), eq("us-west-2"),
-                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
         verify(ssmService, never()).getParameter(any(), any());
     }
 
@@ -974,7 +978,7 @@ class RdsCfnProvisionerTest {
         when(cluster.getDbClusterIdentifier()).thenReturn("mycluster");
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         StackResource resource = provision("Cluster", "AWS::RDS::DBCluster", """
@@ -987,7 +991,7 @@ class RdsCfnProvisionerTest {
         verify(rdsService).createDbCluster(eq("mycluster"), eq("aurora-postgresql"), any(),
                 eq("admin"), eq("first-password"), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), eq("us-west-2"),
-                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
         verify(ssmService, never()).getParameter(any(), any());
     }
 
@@ -1260,7 +1264,7 @@ class RdsCfnProvisionerTest {
         DbParameterGroup group = mock(DbParameterGroup.class);
         when(group.getDbParameterGroupName()).thenReturn("my-pg");
         when(group.getDbParameterGroupArn()).thenReturn("arn:aws:rds:us-east-1:000000000000:pg:my-pg");
-        when(rdsService.createDbParameterGroup(any(), any(), any(), any())).thenReturn(group);
+        when(rdsService.createDbParameterGroup(any(), any(), any(), anyMap(), any())).thenReturn(group);
 
         StackResource r = provision("Pg", "AWS::RDS::DBParameterGroup", """
                 {"DBParameterGroupName":"my-pg","Family":"postgres16","Description":"params"}
@@ -1270,7 +1274,35 @@ class RdsCfnProvisionerTest {
         assertEquals("my-pg", r.getAttributes().get("DBParameterGroupName"));
         assertEquals("arn:aws:rds:us-east-1:000000000000:pg:my-pg", r.getAttributes().get("DBParameterGroupArn"));
         verify(rdsService).createDbParameterGroup(
-                "my-pg", "postgres16", "params", "us-east-1");
+                "my-pg", "postgres16", "params", Map.of(), "us-east-1");
+    }
+
+    /**
+     * AWS::RDS::DBParameterGroup and AWS::RDS::DBClusterParameterGroup give the template's Tags to the create, which
+     * stores them with the group's first write, as CreateDBParameterGroup and CreateDBClusterParameterGroup do.
+     */
+    @Test
+    void parameterGroupsAreCreatedWithTheTemplatesTags() {
+        DbParameterGroup group = mock(DbParameterGroup.class);
+        when(group.getDbParameterGroupName()).thenReturn("tagged-pg");
+        when(rdsService.createDbParameterGroup(any(), any(), any(), anyMap(), any())).thenReturn(group);
+        DbClusterParameterGroup clusterGroup = mock(DbClusterParameterGroup.class);
+        when(clusterGroup.getDbClusterParameterGroupName()).thenReturn("tagged-cpg");
+        when(rdsService.createDbClusterParameterGroup(any(), any(), any(), anyMap(), any())).thenReturn(clusterGroup);
+
+        provision("Pg", "AWS::RDS::DBParameterGroup", """
+                {"DBParameterGroupName":"tagged-pg","Family":"postgres16","Description":"params",
+                 "Tags":[{"Key":"team","Value":"data"},{"Key":"env","Value":"dev"}]}
+                """);
+        provision("Cpg", "AWS::RDS::DBClusterParameterGroup", """
+                {"DBClusterParameterGroupName":"tagged-cpg","Family":"aurora-postgresql16","Description":"params",
+                 "Tags":[{"Key":"team","Value":"data"}]}
+                """);
+
+        verify(rdsService).createDbParameterGroup("tagged-pg", "postgres16", "params",
+                Map.of("team", "data", "env", "dev"), "us-east-1");
+        verify(rdsService).createDbClusterParameterGroup("tagged-cpg", "aurora-postgresql16", "params",
+                Map.of("team", "data"), "us-east-1");
     }
 
     @Test
@@ -1580,7 +1612,7 @@ class RdsCfnProvisionerTest {
 
         assertEquals("my-pg", r.getPhysicalId());
         assertEquals("my-pg", r.getAttributes().get("DBParameterGroupName"));
-        verify(rdsService, never()).createDbParameterGroup(any(), any(), any(), any());
+        verify(rdsService, never()).createDbParameterGroup(any(), any(), any(), anyMap(), any());
     }
 
     @Test
@@ -1595,7 +1627,7 @@ class RdsCfnProvisionerTest {
 
         assertEquals("my-cpg", r.getPhysicalId());
         assertEquals("my-cpg", r.getAttributes().get("DBClusterParameterGroupName"));
-        verify(rdsService, never()).createDbClusterParameterGroup(any(), any(), any(), any());
+        verify(rdsService, never()).createDbClusterParameterGroup(any(), any(), any(), anyMap(), any());
     }
 
     @Test
@@ -1677,7 +1709,7 @@ class RdsCfnProvisionerTest {
         assertEquals("mycluster", r.getPhysicalId());
         verify(rdsService, never()).createDbCluster(any(), any(), any(), any(), any(), any(),
                 anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
         verify(rdsService).modifyDbCluster("mycluster", "secret", false,
                 null, null, null, "us-east-1");
     }
@@ -1693,7 +1725,7 @@ class RdsCfnProvisionerTest {
         };
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean())).thenAnswer(echo);
+                anyBoolean(), any(), anyBoolean(), any())).thenAnswer(echo);
     }
 
     /** The unnamed cluster a previous CreateStack left on file under a generated physical id. */
@@ -1730,7 +1762,7 @@ class RdsCfnProvisionerTest {
         assertEquals(replacement, r.getAttributes().get("DBClusterIdentifier"));
         verify(rdsService).createDbCluster(replacement, "aurora-postgresql", null,
                 "admin", "secret", null, false, null, null, null, false, "us-east-1",
-                null, null, null, false, null, "serverless", false, null, false);
+                null, null, null, false, null, "serverless", false, null, false, Map.of());
         verify(rdsService, never()).modifyDbCluster(any(), any(), any(), any(), any(), any(), any());
         verify(rdsService, never()).deleteDbCluster(any(), any());
 
@@ -1743,7 +1775,7 @@ class RdsCfnProvisionerTest {
         InOrder inOrder = inOrder(rdsService);
         inOrder.verify(rdsService).createDbCluster(eq(replacement), any(), any(), any(), any(), any(),
                 anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
         inOrder.verify(rdsService).deleteDbCluster(PRIOR_CLUSTER, "us-east-1");
         verify(rdsService, never()).deleteDbCluster(replacement, "us-east-1");
         provisioner.clearUpdate(r);
@@ -1764,7 +1796,7 @@ class RdsCfnProvisionerTest {
         assertNotEquals(PRIOR_CLUSTER, replacement);
         verify(rdsService).createDbCluster(replacement, "aurora-postgresql", null,
                 null, null, null, false, null, null, null, false, "us-east-1",
-                null, null, null, false, null, null, true, null, false);
+                null, null, null, false, null, null, true, null, false, Map.of());
         verify(rdsService, never()).modifyDbCluster(any(), any(), any(), any(), any(), any(), any());
         assertEquals(PRIOR_CLUSTER, provisioner.updateCleanupPhysicalId(r));
         verify(rdsService, never()).deleteDbCluster(any(), any());
@@ -1906,7 +1938,7 @@ class RdsCfnProvisionerTest {
         priorUnnamedCluster("provisioned", false);
         when(rdsService.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
-                anyBoolean(), any(), anyBoolean()))
+                anyBoolean(), any(), anyBoolean(), any()))
                 .thenThrow(new AwsException("InvalidParameterCombination",
                         "The engine mode serverless is not supported for aurora-postgresql 16.3.", 400));
 
@@ -2101,7 +2133,7 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).modifyDbCluster(any(), any(), any(), any(), any(), any(), any());
         verify(rdsService, never()).createDbCluster(any(), any(), any(), any(), any(), any(),
                 anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
     }
 
     @Test
@@ -2144,7 +2176,7 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).deleteDbCluster(any(), any());
         verify(rdsService, never()).createDbCluster(any(), any(), any(), any(), any(), any(),
                 anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
         verify(rdsService).modifyDbCluster("mycluster", "rotated", false,
                 null, null, null, "us-east-1");
     }
@@ -2221,7 +2253,7 @@ class RdsCfnProvisionerTest {
         assertNotEquals(PRIOR_CLUSTER, replacement);
         verify(rdsService).createDbCluster(replacement, "aurora-postgresql", null, null, null,
                 "reports", false, null, null, null, false, "us-east-1",
-                null, null, null, false, null, null, false, null, false);
+                null, null, null, false, null, null, false, null, false, Map.of());
         verify(rdsService, never()).modifyDbCluster(any(), any(), any(), any(), any(), any(), any());
         verify(rdsService, never()).deleteDbCluster(any(), any());
         assertEquals(PRIOR_CLUSTER, provisioner.updateCleanupPhysicalId(r));
@@ -2290,7 +2322,7 @@ class RdsCfnProvisionerTest {
                 null, null, null, "us-east-1");
         verify(rdsService, times(1)).createDbCluster(any(), any(), any(), any(), any(), any(),
                 anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
         assertEquals(record, r.getAttributes().get(CREATE_ONLY_ATTR));
         assertFalse(r.getAttributes().containsKey(CREATE_ONLY_PRIOR_ATTR));
         assertFalse(provisioner.hasReplacementUpdate(r));
@@ -2390,7 +2422,7 @@ class RdsCfnProvisionerTest {
         verify(rdsService).modifyDbCluster(prior, null, false, null, null, null, "us-east-1");
         verify(rdsService, times(2)).createDbCluster(any(), any(), any(), any(), any(), any(),
                 anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean());
+                anyBoolean(), any(), any(), anyBoolean(), any(), anyBoolean(), any());
     }
 
     @Test
@@ -2428,6 +2460,9 @@ class RdsCfnProvisionerTest {
     private static final String ENCRYPTED_BY_PARAMETER =
             "{\"Engine\":\"postgres\",\"StorageEncrypted\":{\"Ref\":\"Value\"}}";
 
+    /** The tags each {@code createDbInstance} call made by {@link #createInstance} was given, in order. */
+    private final List<Map<String, String>> createdTags = new ArrayList<>();
+
     /** What one {@code createDbInstance} call asked for, of what these tests read. */
     private record CreateRequest(String id, List<String> groups, DbInstanceSettings settings) { }
 
@@ -2453,6 +2488,7 @@ class RdsCfnProvisionerTest {
         stubCreateDbInstance(invocation -> {
             requests.add(new CreateRequest(invocation.getArgument(0), invocation.getArgument(17),
                     invocation.getArgument(21)));
+            createdTags.add(invocation.getArgument(16));
             return dbInstance(invocation.getArgument(0));
         });
         StackResource created = provision("Db", "AWS::RDS::DBInstance", json);
@@ -2759,7 +2795,62 @@ class RdsCfnProvisionerTest {
         previous.setResourceType("AWS::RDS::DBCluster");
         provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
         assertEquals(attempted.getAttributes().get(IN_PLACE_ATTR), previous.getAttributes().get(IN_PLACE_ATTR));
-        assertTrue(previous.getAttributes().get(IN_PLACE_ATTR).contains("\"declared\""));
+        String record = previous.getAttributes().get(IN_PLACE_ATTR);
+        assertFalse(record.contains("\"declared\"") || record.contains("\"rotated\""), record);
+
+        // ContinueUpdateRollback puts the previous password back from what the update holds
+        previous.setPhysicalId("mycluster");
+        doReturn(reconciled).when(rdsService)
+                .modifyDbCluster(eq("mycluster"), any(), any(), any(), any(), any(), any());
+        assertTrue(provisioner.rollbackUpdate(previous));
+        verify(rdsService, times(2)).modifyDbCluster(eq("mycluster"), eq("declared"), any(), any(), any(), any(),
+                any());
+    }
+
+    @Test
+    void aClusterUpdateSavesNeitherPasswordWithTheStackAndItsRollbackPutsThePreviousOneBack() {
+        StackResource r = updateClusterInPlace(mock(DbCluster.class),
+                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"previous-Pw-1\"}",
+                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"current-Pw-2\"}");
+        assertSavedWithoutPasswords(r);
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).modifyDbCluster(eq("mycluster"), eq("previous-Pw-1"), any(), any(), any(), any(),
+                eq("us-east-1"));
+        assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
+        assertSavedWithoutPasswords(r);
+    }
+
+    @Test
+    void aClusterUpdateSavesThePreviousPasswordsReferenceAndARollbackWithoutTheHeldOneResolvesIt() {
+        SecretVersion version = mock(SecretVersion.class);
+        when(version.getSecretString()).thenReturn("{\"password\":\"previous-Pw-1\"}");
+        when(secretsManagerService.getSecretValue(any(), any(), any(), any())).thenReturn(version);
+        String reference = "{{resolve:secretsmanager:old:SecretString:password}}";
+        StackResource r = updateClusterInPlace(mock(DbCluster.class),
+                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"" + reference + "\"}",
+                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"current-Pw-2\"}");
+        assertSavedWithoutPasswords(r);
+        ObjectNode saved = (ObjectNode) mapper.readTree(r.getAttributes().get(IN_PLACE_ATTR));
+        assertEquals(reference, saved.path("passwordReference").asText());
+        // as a record read back after a restart: the password held for the update is gone
+        saved.remove("passwordHeld");
+        r.getAttributes().put(IN_PLACE_ATTR, saved.toString());
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).modifyDbCluster(eq("mycluster"), eq("previous-Pw-1"), any(), any(), any(), any(),
+                eq("us-east-1"));
+    }
+
+    /** What the stack store saves of {@code r} holds neither password the update knew. */
+    private void assertSavedWithoutPasswords(StackResource r) {
+        String saved = mapper.writeValueAsString(r);
+        assertFalse(saved.contains("previous-Pw-1"), saved);
+        assertFalse(saved.contains("current-Pw-2"), saved);
     }
 
     @Test
@@ -3069,5 +3160,453 @@ class RdsCfnProvisionerTest {
                 any(), any(), subnets.capture(), anyList(), anyList(), anyInt(), anyBoolean(), anyMap(), any(),
                 isNull(), isNull());
         assertEquals(List.of("subnet-a", "subnet-b"), subnets.getValue());
+    }
+
+    // ── Tags of AWS::RDS::DBInstance and AWS::RDS::DBCluster ──
+
+    private static final String TAGS_ATTR = "__FlociDbTags";
+    private static final String UNDO_ATTR = "__FlociDbTagsUndo";
+    private static final String DB_ARN = "arn:aws:rds:us-east-1:000000000000:db:tagged";
+    private static final String CLUSTER_ARN = "arn:aws:rds:us-east-1:000000000000:cluster:tagged";
+    private static final String DEV_TAGS = "{\"Engine\":\"postgres\",\"Tags\":["
+            + "{\"Key\":\"env\",\"Value\":\"dev\"},{\"Key\":\"team\",\"Value\":\"a\"}]}";
+    private static final String PROD_TAGS = "{\"Engine\":\"postgres\",\"Tags\":["
+            + "{\"Key\":\"env\",\"Value\":\"prod\"},{\"Key\":\"owner\",\"Value\":\"b\"}]}";
+    private static final String PROD_KEEPING_TEAM = "{\"Engine\":\"postgres\",\"Tags\":["
+            + "{\"Key\":\"env\",\"Value\":\"prod\"},{\"Key\":\"team\",\"Value\":\"a\"}]}";
+    private static final Map<String, String> DEV = Map.of("env", "dev", "team", "a");
+    private static final Map<String, String> PROD = Map.of("env", "prod", "owner", "b");
+    private static final String DEV_RECORD = "{\"env\":\"dev\",\"team\":\"a\"}";
+    private static final String PROD_RECORD = "{\"env\":\"prod\",\"owner\":\"b\"}";
+
+    /** The tags RdsService holds for the resource a test works on, as {@link #holdTags} changes them. */
+    private Map<String, String> stored;
+    /** While set, the stored tags refuse a change, as a store that refuses the write does. */
+    private final AtomicBoolean refuseTagWrites = new AtomicBoolean();
+
+    /**
+     * RdsService holds {@code initial} as the tags of {@code arn} and changes them as {@code replaceTags} does:
+     * the keys it removes go, the ones it sets are set, and the answer is the tags from before.
+     */
+    private void holdTags(String arn, Map<String, String> initial) {
+        stored = new LinkedHashMap<>(initial);
+        when(rdsService.replaceTags(eq(arn), any(), any())).thenAnswer(invocation -> {
+            if (refuseTagWrites.get()) {
+                throw new AwsException("DBInstanceNotFound", "DB instance not found.", 404);
+            }
+            Map<String, String> before = Map.copyOf(stored);
+            Collection<String> removed = invocation.getArgument(2);
+            removed.forEach(stored::remove);
+            stored.putAll(invocation.<Map<String, String>>getArgument(1));
+            return before;
+        });
+    }
+
+    /** The names of the tag writes the provisioner asked RdsService for, in order, whatever the arguments. */
+    private List<String> tagWrites() {
+        return Mockito.mockingDetails(rdsService).getInvocations().stream()
+                .map(invocation -> invocation.getMethod().getName())
+                .filter(name -> name.equals("addTagsToResource") || name.equals("removeTagsFromResource")
+                        || name.equals("replaceTags"))
+                .toList();
+    }
+
+    /** A created instance that RdsService has on file under {@link #DB_ARN}, holding {@code initial}. */
+    private Created createInstanceHolding(String json, Map<String, String> initial) {
+        Created created = createInstance(json);
+        when(created.onFile().getDbInstanceArn()).thenReturn(DB_ARN);
+        holdTags(DB_ARN, initial);
+        return created;
+    }
+
+    @Test
+    void aDbInstanceIsCreatedWithItsTagsAtTheFirstWrite() {
+        Created created = createInstance(DEV_TAGS);
+
+        assertEquals(List.of(DEV), createdTags);
+        assertEquals(List.of(), tagWrites(), "the tags went in with the create, not after it");
+        assertEquals(DEV_RECORD, created.resource().getAttributes().get(TAGS_ATTR));
+    }
+
+    @Test
+    void aDbInstanceWithoutTagsIsCreatedWithAnEmptyMapAndIsNeverTagged() {
+        Created created = createInstance(PLAIN);
+
+        assertEquals(List.of(Map.of()), createdTags);
+        assertEquals(List.of(), tagWrites());
+        assertFalse(created.resource().getAttributes().containsKey(TAGS_ATTR), "nothing was declared to record");
+    }
+
+    @Test
+    void theTagsOfADbInstanceResolveParametersBeforeTheyAreStored() {
+        parameters = Map.of("Env", "staging");
+
+        createInstance("{\"Engine\":\"postgres\",\"Tags\":[{\"Key\":\"env\",\"Value\":{\"Ref\":\"Env\"}}]}");
+
+        assertEquals(List.of(Map.of("env", "staging")), createdTags);
+    }
+
+    @Test
+    void aTagsOnlyUpdateChangesTheTagsInPlaceInOneWriteAndKeepsTheInstance() {
+        Created created = createInstanceHolding(DEV_TAGS, DEV);
+
+        StackResource r = updateInstance(created, PROD_TAGS);
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        assertEquals(created.id(), r.getPhysicalId(), "no replacement");
+        assertEquals(1, createdTags.size(), "no second instance was created");
+        verify(rdsService).replaceTags(DB_ARN, PROD, List.of("team"));
+        assertEquals(List.of("replaceTags"), tagWrites(), "one commit, not an add and a remove");
+        assertEquals(PROD, stored);
+        verify(rdsService, never()).deleteDbInstance(any(), any());
+        verify(rdsService, never()).setDbInstanceVpcSecurityGroups(any(), any(), any());
+        assertEquals(PROD_RECORD, r.getAttributes().get(TAGS_ATTR));
+        assertEquals(DEV_RECORD, r.getAttributes().get(TAGS_ATTR + "Prior"), "kept for a rollback");
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void anUpdateThatLeavesTheTagsAloneWritesNone() {
+        Created created = createInstanceHolding(DEV_TAGS, DEV);
+
+        StackResource r = updateInstance(created, DEV_TAGS);
+
+        assertEquals(List.of(), tagWrites());
+        assertEquals(DEV_RECORD, r.getAttributes().get(TAGS_ATTR));
+        assertFalse(r.getAttributes().containsKey(TAGS_ATTR + "Prior"));
+        assertFalse(r.getAttributes().containsKey(UNDO_ATTR));
+    }
+
+    @Test
+    void aTemplateThatDropsItsTagsRemovesThemAndLeavesOnesAddedOutsideTheStack() {
+        Created created = createInstanceHolding(DEV_TAGS, Map.of("env", "dev", "team", "a", "outside", "x"));
+
+        StackResource r = updateInstance(created, PLAIN);
+
+        verify(rdsService).replaceTags(DB_ARN, Map.of(), List.of("env", "team"));
+        assertEquals(Map.of("outside", "x"), stored);
+        assertEquals("{}", r.getAttributes().get(TAGS_ATTR));
+    }
+
+    @Test
+    void aTagTheUpdateDoesNotChangeIsLeftAsItIsEvenWhenItWasChangedOutsideTheStack() {
+        Created created = createInstanceHolding(DEV_TAGS, Map.of("env", "dev", "team", "hand"));
+
+        updateInstance(created, PROD_KEEPING_TEAM);
+
+        assertEquals(Map.of("env", "prod", "team", "hand"), stored);
+    }
+
+    @Test
+    void aRollbackPutsTheTagsBackAndIsCompleteWhenTheyWereAllTheUpdateChanged() {
+        Created created = createInstanceHolding(DEV_TAGS, DEV);
+        StackResource r = updateInstance(created, PROD_TAGS);
+        assertEquals(PROD, stored);
+        assertTrue(r.getAttributes().containsKey(UNDO_ATTR));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals(DEV, stored);
+        assertEquals(List.of("replaceTags", "replaceTags"), tagWrites(), "the update and its undo, one commit each");
+        assertEquals(DEV_RECORD, r.getAttributes().get(TAGS_ATTR));
+        assertFalse(r.getAttributes().containsKey(TAGS_ATTR + "Prior"));
+        assertFalse(r.getAttributes().containsKey(UNDO_ATTR));
+    }
+
+    @Test
+    void aRollbackLeavesATagAddedOutsideTheStackThatTheUpdateThenDeclaredAsItsOwn() {
+        String declaresTeam = "{\"Engine\":\"postgres\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"a\"}]}";
+        String alsoDeclaresK = "{\"Engine\":\"postgres\",\"Tags\":["
+                + "{\"Key\":\"team\",\"Value\":\"a\"},{\"Key\":\"K\",\"Value\":\"Y\"}]}";
+        Created created = createInstanceHolding(declaresTeam, Map.of("team", "a", "K", "X"));
+        StackResource r = updateInstance(created, alsoDeclaresK);
+        assertEquals(Map.of("team", "a", "K", "Y"), stored);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals(Map.of("team", "a", "K", "X"), stored, "the outside value is back, not removed");
+    }
+
+    @Test
+    void aRollbackPutsBackAnOutsideValueThatChangedBetweenProvisionsAndNotTheOneTheTemplateHeld() {
+        Created created = createInstanceHolding(DEV_TAGS, Map.of("env", "hand", "team", "a"));
+        StackResource r = updateInstance(created, PROD_TAGS);
+        assertEquals(Map.of("env", "prod", "owner", "b"), stored);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals(Map.of("env", "hand", "team", "a"), stored);
+    }
+
+    @Test
+    void aRollbackThatCannotRestoreTheTagsKeepsWhatItOwesAndAnotherTryFinishes() {
+        Created created = createInstanceHolding(DEV_TAGS, DEV);
+        StackResource r = updateInstance(created, PROD_TAGS);
+        refuseTagWrites.set(true);
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals("DBInstanceNotFound", failure.getErrorCode());
+        assertEquals(PROD, stored);
+        assertEquals(PROD_RECORD, r.getAttributes().get(TAGS_ATTR));
+        assertEquals(DEV_RECORD, r.getAttributes().get(TAGS_ATTR + "Prior"), "a retried rollback tries again");
+        assertTrue(r.getAttributes().containsKey(UNDO_ATTR));
+
+        refuseTagWrites.set(false);
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals(DEV, stored);
+        assertEquals(DEV_RECORD, r.getAttributes().get(TAGS_ATTR));
+    }
+
+    @Test
+    void anUpdateThatFailsAfterChangingTheTagsPutsBackWhatEachTagHeld() {
+        String groupsAndDev = "{\"Engine\":\"postgres\",\"VPCSecurityGroups\":[\"sg-first\"],\"Tags\":["
+                + "{\"Key\":\"env\",\"Value\":\"dev\"},{\"Key\":\"team\",\"Value\":\"a\"}]}";
+        String groupsAndProd = "{\"Engine\":\"postgres\",\"VPCSecurityGroups\":[\"sg-second\"],\"Tags\":["
+                + "{\"Key\":\"env\",\"Value\":\"prod\"},{\"Key\":\"owner\",\"Value\":\"b\"}]}";
+        Created created = createInstance(groupsAndDev, "sg-first");
+        when(created.onFile().getDbInstanceArn()).thenReturn(DB_ARN);
+        holdTags(DB_ARN, Map.of("env", "hand", "team", "a", "outside", "x"));
+        doThrow(new AwsException("InvalidParameterValue", "No such group.", 400))
+                .when(rdsService).setDbInstanceVpcSecurityGroups("us-east-1", created.id(), List.of("sg-second"));
+
+        StackResource r = updateInstance(created, groupsAndProd);
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals(List.of("replaceTags", "replaceTags"), tagWrites());
+        assertEquals(Map.of("env", "hand", "team", "a", "outside", "x"), stored);
+    }
+
+    @Test
+    void aReplacementInstanceIsCreatedWithTheNewTagsAndTheDisplacedOneIsNeverRetagged() {
+        Created created = createInstance("{\"Engine\":\"postgres\",\"StorageEncrypted\":true,\"Tags\":["
+                + "{\"Key\":\"env\",\"Value\":\"dev\"},{\"Key\":\"team\",\"Value\":\"a\"}]}");
+
+        StackResource replaced = updateInstance(created, PROD_TAGS);
+
+        assertNotEquals(created.id(), replaced.getPhysicalId());
+        assertEquals(List.of(DEV, PROD), createdTags);
+        assertEquals(List.of(), tagWrites());
+        assertEquals(PROD_RECORD, replaced.getAttributes().get(TAGS_ATTR));
+
+        assertTrue(provisioner.rollbackUpdate(replaced));
+
+        assertEquals(created.id(), replaced.getPhysicalId());
+        assertEquals(List.of(), tagWrites(), "the displaced instance kept its tags, so there is nothing to put back");
+        assertEquals(DEV_RECORD, replaced.getAttributes().get(TAGS_ATTR));
+    }
+
+    @Test
+    void aDbClusterIsCreatedWithItsTagsAtTheFirstWrite() {
+        createDbClusterEchoesRequestedId();
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster", """
+                {"DBClusterIdentifier":"tagged","Engine":"aurora-postgresql","MasterUsername":"admin",
+                 "MasterUserPassword":"secret","Tags":[{"Key":"env","Value":"dev"},{"Key":"team","Value":"a"}]}
+                """);
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(rdsService).createDbCluster("tagged", "aurora-postgresql", null, "admin", "secret", null, false,
+                null, null, null, false, "us-east-1", null, null, null, false, null, null, false, null, false, DEV);
+        assertEquals(List.of(), tagWrites(), "the tags went in with the create, not after it");
+        assertEquals(DEV_RECORD, r.getAttributes().get(TAGS_ATTR));
+    }
+
+    @Test
+    void aDbClusterWithoutTagsIsNeverTagged() {
+        createDbClusterEchoesRequestedId();
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster", """
+                {"DBClusterIdentifier":"tagged","Engine":"aurora-postgresql","MasterUsername":"admin",
+                 "MasterUserPassword":"secret"}
+                """);
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        assertEquals(List.of(), tagWrites());
+        assertFalse(r.getAttributes().containsKey(TAGS_ATTR));
+    }
+
+    /** An UpdateStack of the cluster "tagged", which holds {@code initial} and was last provisioned with DEV. */
+    private StackResource updateTaggedCluster(String json, Map<String, String> initial) {
+        DbCluster existing = mock(DbCluster.class);
+        when(rdsService.getDbCluster("tagged", "us-east-1")).thenReturn(existing);
+        DbCluster reconciled = mock(DbCluster.class);
+        when(reconciled.getDbClusterIdentifier()).thenReturn("tagged");
+        when(reconciled.getDbClusterArn()).thenReturn(CLUSTER_ARN);
+        when(rdsService.modifyDbCluster(eq("tagged"), any(), anyBoolean(),
+                any(), any(), any(), eq("us-east-1"))).thenReturn(reconciled);
+        holdTags(CLUSTER_ARN, initial);
+        return provisionExisting("Cluster", "AWS::RDS::DBCluster", json, "us-east-1", "tagged",
+                Map.of("DBClusterIdentifier", "tagged", TAGS_ATTR, DEV_RECORD));
+    }
+
+    private static final String CLUSTER_PROD = """
+            {"DBClusterIdentifier":"tagged","Engine":"aurora-postgresql","MasterUsername":"admin",
+             "MasterUserPassword":"secret","Tags":[{"Key":"env","Value":"prod"},{"Key":"owner","Value":"b"}]}
+            """;
+
+    @Test
+    void aTagsOnlyUpdateChangesADbClusterTagsInPlaceInOneWriteAndKeepsTheCluster() {
+        StackResource r = updateTaggedCluster(CLUSTER_PROD, DEV);
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        assertEquals("tagged", r.getPhysicalId(), "no replacement");
+        verify(rdsService).replaceTags(CLUSTER_ARN, PROD, List.of("team"));
+        assertEquals(List.of("replaceTags"), tagWrites());
+        assertEquals(PROD, stored);
+        verify(rdsService, never()).deleteDbCluster(any(), any());
+        assertEquals(PROD_RECORD, r.getAttributes().get(TAGS_ATTR));
+        assertEquals(DEV_RECORD, r.getAttributes().get(TAGS_ATTR + "Prior"), "kept for a rollback");
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void aRollbackPutsADbClusterTagsBackAsTheyWere() {
+        StackResource r = updateTaggedCluster(CLUSTER_PROD, Map.of("env", "hand", "team", "a", "outside", "x"));
+        assertEquals(Map.of("env", "prod", "owner", "b", "outside", "x"), stored);
+
+        // The tags were all the update changed, so the rollback is complete.
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals(Map.of("env", "hand", "team", "a", "outside", "x"), stored);
+        assertEquals(DEV_RECORD, r.getAttributes().get(TAGS_ATTR));
+        assertFalse(r.getAttributes().containsKey(TAGS_ATTR + "Prior"));
+        assertFalse(r.getAttributes().containsKey(UNDO_ATTR));
+    }
+
+    @Test
+    void aCommittedUpdateDropsWhatARollbackWouldHavePutBack() {
+        Created created = createInstanceHolding(DEV_TAGS, DEV);
+        StackResource r = updateInstance(created, PROD_TAGS);
+        assertTrue(r.getAttributes().containsKey(TAGS_ATTR + "Prior"));
+        assertTrue(r.getAttributes().containsKey(UNDO_ATTR));
+
+        provisioner.completeUpdate(r);
+
+        assertFalse(r.getAttributes().containsKey(TAGS_ATTR + "Prior"));
+        assertFalse(r.getAttributes().containsKey(UNDO_ATTR));
+        assertEquals(PROD_RECORD, r.getAttributes().get(TAGS_ATTR));
+    }
+
+    // ── In-place rollback of AWS::RDS::DBCluster ──
+
+    private static final String CLUSTER_PLAIN = """
+            {"DBClusterIdentifier":"tagged","Engine":"aurora-postgresql","MasterUsername":"admin",
+             "MasterUserPassword":"secret"}
+            """;
+
+    /**
+     * An UpdateStack of the cluster "tagged" to {@code json}. RdsService has it with the settings {@code before} gives
+     * when the update starts and, when the update ends, those {@code after} then changes.
+     */
+    private StackResource updateCluster(String json, Consumer<DbCluster> before, Consumer<DbCluster> after) {
+        DbCluster atStart = mock(DbCluster.class);
+        before.accept(atStart);
+        DbCluster atEnd = mock(DbCluster.class);
+        before.accept(atEnd);
+        after.accept(atEnd);
+        when(rdsService.getDbCluster("tagged", "us-east-1")).thenReturn(atStart, atEnd);
+        DbCluster modified = mock(DbCluster.class);
+        before.accept(modified);
+        when(modified.getDbClusterIdentifier()).thenReturn("tagged");
+        when(modified.getDbClusterArn()).thenReturn(CLUSTER_ARN);
+        when(rdsService.modifyDbCluster(eq("tagged"), any(), anyBoolean(),
+                any(), any(), any(), eq("us-east-1"))).thenReturn(modified);
+        return provisionExisting("Cluster", "AWS::RDS::DBCluster", json, "us-east-1", "tagged",
+                Map.of("DBClusterIdentifier", "tagged"));
+    }
+
+    @Test
+    void aRollbackOfAClusterUpdateThatChangedNothingIsComplete() {
+        StackResource r = updateCluster(CLUSTER_PLAIN, cluster -> { }, cluster -> { });
+        Mockito.clearInvocations(rdsService);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService, times(1)).setDbClusterRequestSettings(any(), any(), any(), any(), any());
+        assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
+    }
+
+    @Test
+    void aRollbackOfAClusterUpdateThatOnlyChangedItsGroupsPutsThemBackAndIsComplete() {
+        StackResource r = updateCluster("""
+                {"DBClusterIdentifier":"tagged","Engine":"aurora-postgresql","MasterUsername":"admin",
+                 "MasterUserPassword":"secret","VpcSecurityGroupIds":["sg-second"]}
+                """, cluster -> when(cluster.getVpcSecurityGroupIds()).thenReturn(List.of("sg-first")), cluster -> { });
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).setDbClusterRequestSettings("tagged", "us-east-1", List.of("sg-first"), null, null);
+        assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
+    }
+
+    @Test
+    void aClusterRollbackThatCannotPutTheGroupsBackFailsAndKeepsWhatItOwes() {
+        StackResource r = updateCluster("""
+                {"DBClusterIdentifier":"tagged","Engine":"aurora-postgresql","MasterUsername":"admin",
+                 "MasterUserPassword":"secret","VpcSecurityGroupIds":["sg-second"]}
+                """, cluster -> when(cluster.getVpcSecurityGroupIds()).thenReturn(List.of("sg-first")), cluster -> { });
+        doThrow(new AwsException("DBClusterNotFoundFault", "DB cluster not found.", 404))
+                .when(rdsService).setDbClusterRequestSettings("tagged", "us-east-1", List.of("sg-first"), null, null);
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals("DBClusterNotFoundFault", failure.getErrorCode());
+        assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR), "a retried rollback tries again");
+    }
+
+    // ── What a committed update leaves for a later rollback ──
+
+    @Test
+    void aCommittedInstanceUpdateLeavesNothingForALaterRollbackToRestore() {
+        Created created = createInstanceHolding(DEV_TAGS, DEV);
+        StackResource r = updateInstance(created, PROD_TAGS);
+        assertTrue(r.getAttributes().containsKey(UNDO_ATTR));
+        assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR));
+
+        provisioner.completeUpdate(r);
+        Mockito.clearInvocations(rdsService);
+        provisioner.rollbackUpdate(r);
+
+        assertFalse(r.getAttributes().containsKey(UNDO_ATTR));
+        assertFalse(r.getAttributes().containsKey(TAGS_ATTR + "Prior"));
+        assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
+        assertEquals(List.of(), tagWrites(), "the old tags are not put back by a rollback of some later update");
+        verify(rdsService, never()).setDbInstanceVpcSecurityGroups(any(), any(), any());
+        assertEquals(PROD, stored);
+    }
+
+    @Test
+    void aCommittedClusterUpdateLeavesNothingForALaterRollbackToRestore() {
+        StackResource r = updateTaggedCluster(CLUSTER_PROD, DEV);
+        assertTrue(r.getAttributes().containsKey(UNDO_ATTR));
+        assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR));
+
+        provisioner.completeUpdate(r);
+        Mockito.clearInvocations(rdsService);
+        provisioner.rollbackUpdate(r);
+
+        assertFalse(r.getAttributes().containsKey(UNDO_ATTR));
+        assertFalse(r.getAttributes().containsKey(TAGS_ATTR + "Prior"));
+        assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
+        assertEquals(List.of(), tagWrites(), "the old tags are not put back by a rollback of some later update");
+        verify(rdsService, never()).setDbClusterRequestSettings(any(), any(), any(), any(), any());
+        assertEquals(PROD, stored);
+    }
+
+    @Test
+    void aCommittedClusterGroupChangeIsNotUndoneByALaterRollback() {
+        StackResource r = updateCluster("""
+                {"DBClusterIdentifier":"tagged","Engine":"aurora-postgresql","MasterUsername":"admin",
+                 "MasterUserPassword":"secret","VpcSecurityGroupIds":["sg-second"]}
+                """, cluster -> when(cluster.getVpcSecurityGroupIds()).thenReturn(List.of("sg-first")), cluster -> { });
+        assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR));
+
+        provisioner.completeUpdate(r);
+        Mockito.clearInvocations(rdsService);
+        provisioner.rollbackUpdate(r);
+
+        assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
+        verify(rdsService, never()).setDbClusterRequestSettings(any(), any(), any(), any(), any());
     }
 }

@@ -16,6 +16,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +33,7 @@ import java.util.function.UnaryOperator;
 public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::CodeDeploy::DeploymentGroup";
+    private static final String APPLICATION_ATTR = CfnRollback.USES_ATTR_PREFIX + "CodeDeployApplication";
     private static final int NAME_MAX_LENGTH = 100;
     /** The application of every group this resource created, by group name: a delete needs both. */
     static final String APPLICATIONS_ATTR = "__FlociCodeDeployGroupApplications";
@@ -69,10 +71,17 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
     private static final Set<String> INTEGER_MEMBERS = Set.of("WaitTimeInMinutes", "TerminationWaitTimeInMinutes");
 
     private final CodeDeployService codeDeployService;
+    private final CodeDeployCfnProvisioner legacyGroups;
+
+    public CodeDeployDeploymentGroupCfnProvisioner(CodeDeployService codeDeployService) {
+        this(codeDeployService, new CodeDeployCfnProvisioner(codeDeployService));
+    }
 
     @Inject
-    public CodeDeployDeploymentGroupCfnProvisioner(CodeDeployService codeDeployService) {
+    public CodeDeployDeploymentGroupCfnProvisioner(CodeDeployService codeDeployService,
+                                                  CodeDeployCfnProvisioner legacyGroups) {
         this.codeDeployService = codeDeployService;
+        this.legacyGroups = legacyGroups;
     }
 
     @Override
@@ -93,19 +102,35 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
+        resource.getAttributes().remove(CfnRollback.CODEDEPLOY_UPDATE_SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, deleter(resource));
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
+        resource.getAttributes().remove(CfnRollback.CODEDEPLOY_UPDATE_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
+        Set<String> retained = new HashSet<>(ReplacementCleanup.owedPhysicalIds(resource));
+        retained.add(resource.getPhysicalId());
+        Map<String, String> applications = applications(resource);
+        applications.keySet().retainAll(retained);
+        resource.getAttributes().put(APPLICATIONS_ATTR, MAPPER.writeValueAsString(applications));
     }
 
     /** Keeps the snapshot of an in-place undo that failed, for ContinueUpdateRollback to retry. */
     @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT_ATTR);
+        String legacySnapshot = attempted.getAttributes().get(CfnRollback.CODEDEPLOY_UPDATE_SNAPSHOT_ATTR);
+        if (legacySnapshot != null && attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)) {
+            previous.getAttributes().put(CfnRollback.CODEDEPLOY_UPDATE_SNAPSHOT_ATTR, legacySnapshot);
+        }
+        Map<String, String> applications = applications(previous);
+        applications.putAll(applications(attempted));
+        if (!applications.isEmpty()) {
+            previous.getAttributes().put(APPLICATIONS_ATTR, MAPPER.writeValueAsString(applications));
+        }
     }
 
     /**
@@ -115,6 +140,9 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (resource.getAttributes().containsKey(CfnRollback.CODEDEPLOY_UPDATE_SNAPSHOT_ATTR)) {
+            return legacyGroups.rollbackUpdate(resource);
+        }
         if (ReplacementCleanup.rollback(resource, deleter(resource))) {
             return true;
         }
@@ -131,15 +159,33 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
     @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
+        resource.getAttributes().remove(CfnRollback.CODEDEPLOY_UPDATE_SNAPSHOT_ATTR);
         if (ctx.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(resource);
         }
         Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
         JsonNode resolved = props == null ? MAPPER.createObjectNode() : ctx.engine().resolveNodeOmittingNoValue(props);
+        for (String unsupported : List.of("Deployment", "Ec2DeploymentOptions")) {
+            if (resolved.hasNonNull(unsupported)) {
+                throw new AwsException("ValidationError", unsupported
+                        + " requires deployment execution that this CloudFormation handler does not support", 400);
+            }
+        }
+        for (List<String> pair : List.of(List.of("Ec2TagFilters", "Ec2TagSet"),
+                List.of("OnPremisesInstanceTagFilters", "OnPremisesTagSet"))) {
+            if (resolved.hasNonNull(pair.get(0)) && resolved.hasNonNull(pair.get(1))) {
+                throw new AwsException("ValidationError", pair.get(0) + " and " + pair.get(1)
+                        + " cannot be combined", 400);
+            }
+        }
         String application = required(resolved, "ApplicationName");
         String serviceRole = required(resolved, "ServiceRoleArn");
         String configName = ctx.resolveOptionalWritten(resolved, "DeploymentConfigName");
         String explicitName = ctx.resolveOptionalWritten(resolved, "DeploymentGroupName");
+        if (explicitName != null && !explicitName.matches("[A-Za-z0-9+=,.@_-]{1,100}")) {
+            throw new AwsException("ValidationError",
+                    "DeploymentGroupName must be a valid CodeDeploy name of 1 to 100 characters", 400);
+        }
         Map<String, Object> fields = fields(resolved);
         Map<String, String> tags = ctx.resolveTags(resolved, "Tags");
 
@@ -166,6 +212,7 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
         applications.put(name, application);
         resource.getAttributes().put(APPLICATIONS_ATTR, MAPPER.writeValueAsString(applications));
         resource.setPhysicalId(name);
+        resource.getAttributes().put(APPLICATION_ATTR, application);
         if (stub) {
             // The type has no Arn attribute; a rollback puts the stub's back from the cleanup record.
             resource.getAttributes().remove("Arn");

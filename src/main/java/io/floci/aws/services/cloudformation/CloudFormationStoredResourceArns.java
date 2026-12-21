@@ -1,11 +1,13 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -25,6 +27,10 @@ public class CloudFormationStoredResourceArns implements StoredResourceArns {
         this.stackSets = stackSets;
     }
 
+    public CloudFormationStoredResourceArns(CloudFormationService stacks) {
+        this(stacks, null);
+    }
+
     @Override
     public String namespace() {
         return "cloudformation";
@@ -35,16 +41,23 @@ public class CloudFormationStoredResourceArns implements StoredResourceArns {
         if (names.size() != 1) {
             return Optional.empty();
         }
-        return switch (type) {
-            case "stack" -> stacks.stackArn(names.getFirst(), region);
-            case "stackset" -> stackSets.stackSetArn(names.getFirst(), region);
-            default -> Optional.empty();
+        return switch (ArnResourcePrefix.forStem(
+                CloudFormationResourceType.values(), Objects.requireNonNull(type))) {
+            case STACK -> stacks.stackArn(names.getFirst(), region);
+            case STACK_SET -> stackSets == null ? Optional.empty() : stackSets.stackSetArn(names.getFirst(), region);
+            case null, default -> Optional.empty();
         };
     }
 
     /** The tags of the stack, stack set or change set {@code arn} names, which a resource-tag condition reads. */
     @Override
     public Map<String, String> storedTags(String arn) {
-        return arn.contains(":stackset/") ? stackSets.storedTags(arn) : stacks.storedTags(arn);
+        return arn.contains((":" + CloudFormationResourceType.STACK_SET.prefix()))
+                ? (stackSets == null ? Map.of() : stackSets.storedTags(arn)) : stacks.storedTags(arn);
+    }
+
+    @Override
+    public List<String> through(String member, String value, String region) {
+        return "ChangeSetName".equals(member) ? stacks.changeSetStackArn(value, region).stream().toList() : List.of();
     }
 }
