@@ -47,8 +47,10 @@ public class RegistryHttpClient {
     public RegistryHttpClient(String baseUrl, String authorization) {
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         this.authorization = authorization;
+        // Never following a redirect, so no response can send the credential to a host request(URI) would refuse.
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
     }
 
@@ -57,13 +59,31 @@ public class RegistryHttpClient {
         return Optional.ofNullable(authorization);
     }
 
-    /** A request to {@code uri}, carrying the registry's credential when it has one. */
-    private HttpRequest.Builder request(URI uri) {
+    /**
+     * A request to {@code uri}, carrying the registry's credential when it has one. Only a URI of this client's own
+     * registry is asked, by scheme, host and port: one a registry reply names elsewhere, an upload's
+     * {@code Location} or a catalog page's {@code Link}, is refused, so the credential never leaves for another host.
+     */
+    private HttpRequest.Builder request(URI uri) throws IOException {
+        URI registry = URI.create(baseUrl);
+        if (!registry.getScheme().equalsIgnoreCase(uri.getScheme())
+                || !registry.getHost().equalsIgnoreCase(String.valueOf(uri.getHost()))
+                || port(registry) != port(uri)) {
+            throw new IOException("Refusing a registry request to " + uri.getScheme() + "://" + uri.getHost() + ":"
+                    + port(uri) + ", which is not the registry at " + baseUrl);
+        }
         HttpRequest.Builder builder = HttpRequest.newBuilder(uri);
         if (authorization != null) {
             builder.header("Authorization", authorization);
         }
         return builder;
+    }
+
+    private static int port(URI uri) {
+        if (uri.getPort() >= 0) {
+            return uri.getPort();
+        }
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
     }
 
     /**

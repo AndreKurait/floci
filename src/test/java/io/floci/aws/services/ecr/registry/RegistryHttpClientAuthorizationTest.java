@@ -5,6 +5,8 @@ import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
@@ -110,6 +112,56 @@ class RegistryHttpClientAuthorizationTest {
 
         assertTrue(client.ping(), "it does take the credential");
         assertThrows(IllegalStateException.class, () -> client.ready(Duration.ofSeconds(1)));
+    }
+
+    /**
+     * An upload session or catalog page the registry names on another host is refused, not asked with the
+     * credential, and a redirect there is not followed: the other host hears nothing.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void theCredentialNeverGoesToAnotherHostARegistryReplyNames() throws Exception {
+        HttpServer other = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.2"), 0), 0);
+        List<String> heard = new CopyOnWriteArrayList<>();
+        other.createContext("/", exchange -> {
+            heard.add(exchange.getRequestMethod() + " " + exchange.getRequestURI().getPath());
+            exchange.sendResponseHeaders(202, -1);
+            exchange.close();
+        });
+        other.start();
+        try {
+            String elsewhere = "http://127.0.0.2:" + other.getAddress().getPort();
+            registry.removeContext("/");
+            registry.createContext("/", exchange -> {
+                String path = exchange.getRequestURI().getPath();
+                if (path.endsWith("/blobs/uploads/")) {
+                    exchange.getResponseHeaders().add("Location", elsewhere + "/v2/repo/blobs/uploads/s1");
+                    exchange.sendResponseHeaders(202, -1);
+                } else if (path.endsWith("/_catalog")) {
+                    exchange.getResponseHeaders().add("Link", "<" + elsewhere + "/v2/_catalog?last=a&n=1>; rel=\"next\"");
+                    byte[] body = "{\"repositories\":[\"a\"]}".getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                } else {
+                    exchange.getResponseHeaders().add("Location", elsewhere + path);
+                    exchange.sendResponseHeaders(307, -1);
+                }
+                exchange.close();
+            });
+            RegistryHttpClient client = new RegistryHttpClient(baseUrl(), "Basic ZmxvY2k6YmFja2luZw==");
+
+            String location = client.startUpload("repo");
+            assertTrue(location.startsWith(elsewhere), location);
+            assertThrows(IOException.class, () -> client.patchUpload(location, new byte[] {1}, 0));
+            assertThrows(IOException.class, () -> client.finishUpload(location, "sha256:" + "a".repeat(64)));
+            client.cancelUpload(location);
+            assertThrows(IOException.class, client::catalogStrict);
+            assertThrows(IOException.class, () -> client.listTagsStrict("repo"));
+
+            assertEquals(List.of(), heard);
+        } finally {
+            other.stop(0);
+        }
     }
 
     private String baseUrl() {
