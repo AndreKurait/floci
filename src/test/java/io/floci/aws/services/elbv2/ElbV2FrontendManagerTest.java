@@ -138,7 +138,19 @@ class ElbV2FrontendManagerTest {
         assertEquals(List.of("10.0.1.10"), manager.addresses(balancer, owner));
     }
 
+    @Test
+    void publicNetworkBalancerWithoutAPublishedListenerHasNoDnsAddress() {
+        when(routing.publicFrontendTransport(ACCOUNT, REGION, "eni-owned")).thenReturn(Optional.of("240.0.0.2"));
+        balancer.setSecurityGroups(List.of("sg-owned"));
+        prepare("internet-facing", "network");
+        assertTrue(manager.addresses(balancer, null).isEmpty());
+    }
+
     private void prepare(String scheme) {
+        prepare(scheme, "application");
+    }
+
+    private void prepare(String scheme, String type) {
         when(config.services().ec2().vpcNetworks().enabled()).thenReturn(true);
         when(config.services().ec2().awsFaithfulPrivateIp()).thenReturn(true);
         when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
@@ -149,7 +161,7 @@ class ElbV2FrontendManagerTest {
                 + ":loadbalancer/app/owned/1");
         balancer.setRegion(REGION);
         balancer.setVpcId("vpc-owned");
-        balancer.setType("application");
+        balancer.setType(type);
         balancer.setScheme(scheme);
         NetworkInterface eni = new NetworkInterface();
         eni.setNetworkInterfaceId("eni-owned");

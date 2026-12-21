@@ -65,7 +65,7 @@ public class ElbV2FrontendManager {
         String account = AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId();
         Node node = new Node(account, balancer.getRegion(), balancer.getVpcId(), balancer.getLoadBalancerArn(),
                 attachment, eni.getPrivateIpAddress(), eni.getSubnetId(),
-                "internet-facing".equals(balancer.getScheme()));
+                "internet-facing".equals(balancer.getScheme()), ElbV2VpcNetworkManager.publicNetworkFrontend(balancer));
         if (nodes.putIfAbsent(attachment.eniId(), node) != null) {
             throw new IllegalStateException("An ALB frontend already owns this interface");
         }
@@ -81,7 +81,7 @@ public class ElbV2FrontendManager {
     synchronized void preparePrivateLink(String account, String region, String vpc, String balancer,
                                          NetworkInterface eni, Attachment attachment) {
         Node node = new Node(account, region, vpc, balancer, attachment, eni.getPrivateIpAddress(),
-                eni.getSubnetId(), false);
+                eni.getSubnetId(), false, false);
         if (nodes.putIfAbsent(eni.getNetworkInterfaceId(), node) != null) {
             throw new IllegalStateException("PrivateLink interface already has a frontend");
         }
@@ -211,7 +211,8 @@ public class ElbV2FrontendManager {
                         }, LinkedHashMap::new));
                 long expected = requested.values().stream()
                         .filter(listener -> listener.balancer().equals(node.balancer)).count();
-                boolean complete = !usesSharedListener(node.balancer) && selected.size() == expected;
+                boolean complete = !usesSharedListener(node.balancer) && selected.size() == expected
+                        && (!node.requiresListener || !selected.isEmpty());
                 if (!complete) {
                     selected.clear();
                 }
@@ -459,6 +460,7 @@ public class ElbV2FrontendManager {
         final String privateAddress;
         final String subnetId;
         final boolean publicFacing;
+        final boolean requiresListener;
         final Set<Integer> running = new LinkedHashSet<>();
         String publicTransport;
         String publicAddress;
@@ -469,7 +471,7 @@ public class ElbV2FrontendManager {
         volatile boolean ready;
 
         Node(String account, String region, String vpc, String balancer, Attachment attachment,
-             String privateAddress, String subnetId, boolean publicFacing) {
+             String privateAddress, String subnetId, boolean publicFacing, boolean requiresListener) {
             this.account = account;
             this.region = region;
             this.vpc = vpc;
@@ -478,6 +480,7 @@ public class ElbV2FrontendManager {
             this.privateAddress = privateAddress;
             this.subnetId = subnetId;
             this.publicFacing = publicFacing;
+            this.requiresListener = requiresListener;
         }
 
         Set<String> addresses() {

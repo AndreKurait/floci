@@ -352,7 +352,7 @@ types remain control-plane only.
 | `HTTP` | Parses and forwards HTTP requests; supports WebSocket upgrades. | `instance` resolves an EC2 private address; `ip` uses the registered address. The target-group protocol selects HTTP or HTTPS to the backend. `lambda` invokes the registered function with an ALB event. |
 | `HTTPS` | Terminates TLS with an ACM or IAM certificate, then handles HTTP as above. | Same targets and backend protocol selection as HTTP. |
 | `TCP` | Relays bytes bidirectionally without HTTP parsing or TLS termination (enabling TLS pass-through to the target). Requires a dedicated local port on Floci's address. | `instance` resolves an EC2 private address; `ip` uses the registered address. Selected round-robin per connection. |
-| `TLS` | Stored; certificate references are checked, but only `HTTPS` enables TLS on the local socket. TLS termination for NLB `TLS` listeners is unsupported (use a `TCP` listener for TLS pass-through). | No NLB TLS backend transport is implemented. |
+| `TLS` | A network load balancer terminates TLS with its listener certificate on its own VPC nodes or on a protected internet-facing frontend with configured security groups. | The decrypted stream reaches its TCP target. A Route 53 alias for the protected frontend returns its own address only after the listener is ready. |
 | `UDP`, `TCP_UDP` | Stored declarations do not create UDP sockets or UDP forwarding. | Datagram targets are unsupported. |
 | Gateway `GENEVE` | Portless control-plane metadata only. | No GENEVE packet forwarding. |
 
@@ -483,8 +483,7 @@ Differences from AWS:
 - The bucket's Region is not checked.
 - At most 100,000 entries of one load balancer wait for the next delivery: later ones are dropped,
   with a warning in Floci's log, until it runs.
-- Network Load Balancers write access logs only for TLS listeners, which Floci does not terminate,
-  so they deliver none. Their attributes are checked and get the test file as an Application Load
+- Floci does not deliver Network Load Balancer TLS access logs. Their attributes are checked and get the test file as an Application Load
   Balancer's do. Connection logs (`connection_logs.s3.*`) are stored but not delivered.
 
 ## ARN Format
