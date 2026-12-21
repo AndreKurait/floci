@@ -17,6 +17,7 @@ import io.floci.aws.services.s3.model.S3Object;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
+import org.mockito.Mockito;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -24,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -253,6 +255,58 @@ class ExternalTableMaterializerTest {
                 && !sql.contains("/**")), isNull(), anyString(), eq(ACCOUNT));
     }
 
+    /**
+     * httpfs reads what follows a {@code ?} in an {@code s3://} path as S3 settings, so a listed object whose key S3
+     * allows but floci-duck would not read as that object fails the read instead of reaching floci-duck.
+     */
+    @Test
+    void aListedObjectFlociDuckWouldNotReadAsThatObjectIsNeverSentToIt() {
+        for (String key : List.of("events/p1.csv?s3_region=us-west-2", "events/p1.csv#x", "events/a\nb.csv")) {
+            when(glue.getTable("lake", "events")).thenReturn(csvTable());
+            when(s3.listObjectsWithPrefixes(eq("bucket"), eq("events/"), eq(""), eq(1000), any(), any()))
+                    .thenReturn(new S3Service.ListObjectsResult(List.of(
+                            new S3Object("bucket", key, new byte[]{1}, "text/csv", "etag1")), List.of(), false, null));
+
+            assertThrows(RuntimeException.class,
+                    () -> materializer.ensureCurrent(backend, session(false), BINDING, "events"), key);
+        }
+        assertThat(duckReadsAndQueries(), equalTo(List.of()));
+    }
+
+    /** The reads and queries this test's materializer sent floci-duck, by method name. */
+    private List<String> duckReadsAndQueries() {
+        return Mockito.mockingDetails(duck).getInvocations().stream().map(call -> call.getMethod().getName())
+                .filter(name -> name.equals("execute") || name.equals("query")).toList();
+    }
+
+    /**
+     * An Iceberg metadata location floci-duck may not read is never sent to it, even where S3 holds an object under
+     * that key, as it may for a key with a {@code ?}: the table is not materialized and no SQL floci-duck gets names
+     * the location.
+     */
+    @Test
+    void anIcebergMetadataLocationThatIsNotS3IsNeverSentToFlociDuck() {
+        for (String location : List.of("https://example.com/events/metadata/v1.json",
+                "s3://bucket/events/metadata/v1.json?s3_region=us-west-2", "s3://bucket/events/metadata/v1.json#x")) {
+            when(glue.getTable("lake", "events")).thenReturn(icebergTable(location));
+
+            assertThrows(RuntimeException.class,
+                    () -> materializer.ensureCurrent(backend, session(false), BINDING, "events"), location);
+        }
+        assertThat(duckReadsAndQueries().stream().filter(name -> name.equals("execute")).toList(), equalTo(List.of()));
+        assertThat(duckSqlNaming("example.com"), equalTo(List.of()));
+        assertThat(duckSqlNaming("s3_region"), equalTo(List.of()));
+        assertThat(duckSqlNaming("v1.json#x"), equalTo(List.of()));
+    }
+
+    /** The SQL this test's materializer sent floci-duck that names {@code fragment}. */
+    private List<String> duckSqlNaming(String fragment) {
+        return Mockito.mockingDetails(duck).getInvocations().stream()
+                .flatMap(call -> Arrays.stream(call.getArguments()))
+                .filter(argument -> argument instanceof String text && text.contains(fragment))
+                .map(String.class::cast).toList();
+    }
+
     @Test
     void deniesIcebergDataFilesReferencedByManifestBeforeScanningThem() {
         Table table = icebergTable("s3://bucket/events/metadata/v[1].json");
@@ -305,6 +359,72 @@ class ExternalTableMaterializerTest {
         verify(iam).registerScratchResource(startsWith("ASIA"),
                 startsWith("arn:aws:s3:::floci-internal-redshift-spectrum-scratch/spectrum-"));
         verify(iam).clearScratchResource(startsWith("ASIA"));
+    }
+
+    /**
+     * IAM enforcement decides DuckDB's S3 requests even with S3's own {@code enforce-auth} off, so the transfer signs
+     * as the cluster role's session, never as the account.
+     */
+    @Test
+    void underIamEnforcementAloneTheTransferSignsAsTheRoleSession() {
+        when(glue.getTable("lake", "events")).thenReturn(csvTable());
+        iamEnforcementWithoutS3EnforceAuth();
+        when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":"*"}
+                ]}""")));
+
+        assertThat(materializer.ensureCurrent(backend, session(false), BINDING, "events"),
+                equalTo(ExternalTableMaterializer.Outcome.LOADED));
+
+        verify(duck).execute(argThat(sql -> sql.contains("LIMIT 1001")), isNull(), anyString(),
+                startsWith("ASIA"), anyString(), notNull());
+        verify(duck, never()).execute(anyString(), any(), anyString(), anyString());
+        verify(iam).registerScratchResource(startsWith("ASIA"),
+                startsWith("arn:aws:s3:::floci-internal-redshift-spectrum-scratch/spectrum-"));
+        verify(iam).clearScratchResource(startsWith("ASIA"));
+        verify(iam).unregisterSession(eq(ACCOUNT), startsWith("ASIA"));
+    }
+
+    @Test
+    void underIamEnforcementAloneTheIcebergMetadataScanSignsAsTheRoleSession() {
+        when(glue.getTable("lake", "events")).thenReturn(icebergTable("s3://bucket/events/metadata/v1.json"));
+        iamEnforcementWithoutS3EnforceAuth();
+        when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":"*"}
+                ]}""")));
+
+        materializer.ensureCurrent(backend, session(false), BINDING, "events");
+
+        verify(duck).query(argThat(sql -> sql.contains("read_avro(")), any(), startsWith("ASIA"), anyString(),
+                notNull());
+        verify(duck, never()).query(anyString(), any(), anyString());
+        verify(iam).unregisterSession(eq(ACCOUNT), startsWith("ASIA"));
+    }
+
+    @Test
+    void underIamEnforcementAloneARoleWithoutGetObjectIsRefusedBeforeDuckDbReads() {
+        when(glue.getTable("lake", "events")).thenReturn(csvTable());
+        iamEnforcementWithoutS3EnforceAuth();
+        when(iam.resolvePrincipalContext(BINDING.iamRoleArn())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:ListBucket","Resource":"*"}
+                ]}""")));
+
+        SpectrumSqlException exception = assertThrows(SpectrumSqlException.class,
+                () -> materializer.ensureCurrent(backend, session(false), BINDING, "events"));
+
+        assertThat(exception.sqlState(), equalTo("42501"));
+        verify(duck, never()).execute(anyString(), any(), anyString(), anyString());
+        verify(duck, never()).execute(anyString(), any(), anyString(), anyString(), anyString(), anyString());
+        verify(iam).unregisterSession(eq(ACCOUNT), startsWith("ASIA"));
+    }
+
+    private void iamEnforcementWithoutS3EnforceAuth() {
+        when(s3.isAuthEnforced()).thenReturn(false);
+        when(s3.checksAccess()).thenReturn(true);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
     }
 
     @Test

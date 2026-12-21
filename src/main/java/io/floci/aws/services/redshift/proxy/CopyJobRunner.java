@@ -46,7 +46,8 @@ final class CopyJobRunner {
         if (!(parsed instanceof CopyStatementParser.S3CopyFrom copy)) {
             throw new S3TransferException("0A000", "Unsupported COPY options in job " + name, null);
         }
-        RedshiftRoleAccess.RoleSession session = RedshiftRoleAccess.resolveRoleSession(copy.iamRoleArn(), iam, account, roles);
+        RedshiftRoleAccess.RoleSession session = RedshiftRoleAccess.resolveBackendRoleSession(copy.iamRoleArn(), iam, account,
+                roles);
         try {
             RedshiftRoleAccess.authorizeRoleList(s3, iam, session, copy.iamRoleArn(), copy.bucket(), copy.keyOrPrefix());
             String caller = backend.query("SELECT current_user").getFirst().getFirst();

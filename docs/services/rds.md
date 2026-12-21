@@ -1,5 +1,7 @@
 # RDS
 
+Set `floci.services.rds.proxy-bind-address` (`FLOCI_SERVICES_RDS_PROXY_BIND_ADDRESS`) to select a local address for database TCP listeners. Unset, the listeners are no wider than Floci's own API: every address when `QUARKUS_HTTP_HOST` is a wildcard, as in the Docker images, and otherwise `127.0.0.1`, the API's host and the `docker0` bridge address, where the containers Floci starts reach them. An address outside loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE`. This is independent of the advertised `endpoint-host` and HTTP bind settings. An address that cannot be resolved or bound fails proxy startup.
+
 **Protocol:** Query (XML) for management API + PostgreSQL / MySQL / SQL Server wire protocol for data plane
 **Management Endpoint:** `POST http://localhost:4566/`
 **Data Endpoint:** `localhost:<proxy-port>` (TCP)
@@ -990,7 +992,7 @@ Known gaps, all deliberate:
 ## Pagination
 
 `DescribeDBInstances`, `DescribeDBClusters`, `DescribeDBSubnetGroups`,
-`DescribeDBParameterGroups`, `DescribeDBParameters`,
+`DescribeDBParameterGroups`, `DescribeDBClusterParameterGroups`, `DescribeDBParameters`,
 `DescribeDBClusterParameters`, `DescribeOrderableDBInstanceOptions` and `DescribeOptionGroups`
 return all matching results without a `Marker`. These handlers do not yet split results by
 `MaxRecords` or resume from `Marker`. An absent marker ends pagination, including for an empty
@@ -1286,6 +1288,14 @@ source, keeps the replica as `retained`; a stop with nothing replicating to the 
 Parquet, laid out as RDS lays it out, so a reader written against RDS exports (OpenSearch Data
 Prepper's `rds` source, Athena, Glue) reads Floci's. `ExportTaskIdentifier`, `SourceArn`,
 `S3BucketName`, `IamRoleArn` and `KmsKeyId` are required, `S3Prefix` and `ExportOnly` are optional.
+
+With [IAM enforcement](iam.md) on, the export is written as the task's `IamRoleArn`, as on RDS: the role must trust
+`export.rds.amazonaws.com`, with a trust policy condition on `aws:SourceArn` matched against the snapshot exported and
+`aws:SourceAccount` against its account, and its policies, the account's SCPs and the bucket's policy must allow
+`s3:PutObject` on each object of the export. A refused write fails the task with a `FailureCause` naming the role, the
+action and the object. `floci-duck` converts each table with a short-lived session that reaches only that table's
+objects in the staging bucket. With enforcement off, no role is checked. Not changed yet, as a follow-up: the export's
+`KmsKeyId` is not used as the role, so its `kms:` permissions are not checked.
 
 A task reports `STARTING` while the snapshot is restored, `IN_PROGRESS` with a `PercentProgress`
 while its tables are written, then `COMPLETE` or `FAILED` with a `FailureCause`. `CancelExportTask`
@@ -1814,3 +1824,10 @@ legacy records; named lookups use direct account-scoped keys, and generated
 proxy identities only search their owning account. Create-time request tags
 remain separate from existing-resource tags. Resource types without modeled
 storage retain the generated wildcard fallback when no stored identity exists.
+
+## Multi-AZ subnet changes
+
+Moving a standalone Multi-AZ instance to another DB subnet group requires the group to contain
+the primary zone and at least one other zone. Editing an in-use subnet group keeps every primary
+zone and updates standby placement within the remaining zones. A rejected placement change leaves
+the subnet group and instance settings unchanged. Single-AZ instances can still use one-zone groups.
