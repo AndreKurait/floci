@@ -365,6 +365,36 @@ class Ec2CreateFleetIamIntegrationTest {
         }
     }
 
+    /**
+     * A launch's volumes are checked as {@code ec2:RunInstances} on the keys that action's volume row lists, which name
+     * no {@code ec2:KmsKeyId}: only {@code ec2:CreateFleet}'s row lists it. So a Deny on a 20 GiB volume with no key
+     * refuses a fleet whose template's 20 GiB volume has one, and a Deny on the key being present does not.
+     */
+    @Test
+    void aFleetsLaunchedVolumesAreCheckedOnTheKeysOfRunInstances() throws Exception {
+        String subnet = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
+        String denied = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateFleet",
+                "ec2:RunInstances"],"Resource":"*"},{"Effect":"Deny","Action":"ec2:RunInstances","Resource":"%s",
+                "Condition":{"NumericEquals":{"ec2:VolumeSize":"20"},"Null":{"ec2:KmsKeyId":"%s"}}}]}
+                """;
+        String withoutKey = denied.formatted(PREFIX + "volume/*", "true");
+        String withKey = denied.formatted(PREFIX + "volume/*", "false");
+        try (Ec2Client admin = admin()) {
+            String template = admin.createLaunchTemplate(r -> r.launchTemplateName("fleet-iam-" + UUID.randomUUID())
+                    .launchTemplateData(d -> d.imageId(IMAGE).instanceType("t3.micro").blockDeviceMappings(m -> m
+                            .deviceName("/dev/sdf").ebs(e -> e.volumeSize(20).encrypted(true)
+                                    .kmsKeyId("arn:aws:kms:us-east-1:" + ACCOUNT + ":key/fleet-key")))))
+                    .launchTemplate().launchTemplateId();
+            try {
+                assertEquals("UnauthorizedOperation", fleet(withoutKey, template, override(subnet).build()));
+                assertEquals("DryRunOperation", fleet(withKey, template, override(subnet).build()));
+            } finally {
+                admin.deleteLaunchTemplate(r -> r.launchTemplateId(template));
+            }
+        }
+    }
+
     /** Each instance a fleet launches is checked on the zone each launch places it in. */
     @Test
     void aFleetsInstancesAreCheckedOnTheZoneEachLaunchPlacesThemIn() throws Exception {
