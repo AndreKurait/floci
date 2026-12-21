@@ -33,6 +33,7 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManager;
+import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 import java.io.IOException;
 import java.io.InputStream;
@@ -42,6 +43,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
@@ -195,6 +197,63 @@ class ElbV2DedicatedListenerSocketTest {
     }
 
     @Test
+    void tlsNodesSharingACertificateAndPortForwardToTheirOwnTcpGroups() throws Exception {
+        when(plane.config.services().elbv2().addressesInVpc()).thenReturn(true);
+        String host = "router.example.test";
+        CertificateGenerator.GeneratedCertificate pair = certificate(host);
+        CertificateMaterial shared = material("shared", pair);
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(shared.arn())))
+                .thenReturn(shared);
+        KeyStore roots = KeyStore.getInstance(KeyStore.getDefaultType());
+        roots.load(null, null);
+        roots.setCertificateEntry("listener", Pem.parseCertificate(pair.certificatePem()));
+        TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        trust.init(roots);
+        SSLContext tls = SSLContext.getInstance("TLS");
+        tls.init(null, trust.getTrustManagers(), null);
+
+        Listener first = listener("first", "TLS");
+        Listener second = listener("second", "TLS");
+        for (Listener listener : List.of(first, second)) {
+            listener.setDefaultCertificate(shared.arn());
+            String name = listener == first ? "first" : "second";
+            TargetGroup group = targetGroup(name, target(name));
+            TargetDescription healthy = group.getTargets().getFirst();
+            when(plane.healthChecker.isHealthy(group.getTargetGroupArn(), healthy, healthy.getPort())).thenReturn(true);
+            TargetDescription unhealthy = new TargetDescription();
+            unhealthy.setId("127.0.0.1");
+            unhealthy.setPort(target("unhealthy"));
+            group.setTargets(List.of(unhealthy, healthy));
+            publishRuntime(plane, listener, REGION, null, List.of(forward(listener, group)));
+        }
+
+        Listener application = listener("web", "HTTPS");
+        application.setDefaultCertificate(shared.arn());
+        publishRuntime(plane, application, REGION, null, List.of(fixedResponse(application, "web")));
+
+        for (Listener listener : List.of(first, second, application)) {
+            int port = plane.dedicatedPort(listener.getListenerArn(), candidate -> false);
+            assertTrue(port > 0);
+            try (Socket raw = new Socket(InetAddress.getLoopbackAddress(), port);
+                 SSLSocket socket = (SSLSocket) tls.getSocketFactory().createSocket(raw, host, port, true)) {
+                SSLParameters parameters = socket.getSSLParameters();
+                parameters.setEndpointIdentificationAlgorithm("HTTPS");
+                socket.setSSLParameters(parameters);
+                socket.setSoTimeout(5000);
+                socket.startHandshake();
+                if (listener == application) {
+                    socket.getOutputStream().write(("GET / HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n")
+                            .getBytes(StandardCharsets.US_ASCII));
+                    assertTrue(new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8).endsWith("web"));
+                } else {
+                    assertEquals(listener == first ? "first" : "second",
+                            new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+                }
+            }
+        }
+    }
+
+    @Test
     void anHttpsListenersOwnSocketServesItsCertificateAndTheNextOneItIsGiven() throws Exception {
         CertificateGenerator.GeneratedCertificate first = certificate("first.example.test");
         CertificateGenerator.GeneratedCertificate second = certificate("second.example.test");
@@ -280,13 +339,14 @@ class ElbV2DedicatedListenerSocketTest {
     }
 
     private Listener listener(String name, String protocol) {
-        String lbArn = "arn:aws:elasticloadbalancing:us-east-1:" + ACCOUNT + ":loadbalancer/net/" + name + "/1";
+        String family = "TLS".equals(protocol) || "TCP".equals(protocol) ? "net" : "app";
+        String lbArn = "arn:aws:elasticloadbalancing:us-east-1:" + ACCOUNT + ":loadbalancer/" + family + "/" + name + "/1";
         LoadBalancer lb = new LoadBalancer();
         lb.setLoadBalancerArn(lbArn);
         lb.setDnsName(name + "-1.elb.localhost.floci.io");
         when(plane.elbV2Service.getLoadBalancer(REGION, lbArn)).thenReturn(lb);
         Listener listener = new Listener();
-        listener.setListenerArn("arn:aws:elasticloadbalancing:us-east-1:" + ACCOUNT + ":listener/net/" + name
+        listener.setListenerArn("arn:aws:elasticloadbalancing:us-east-1:" + ACCOUNT + ":listener/" + family + "/" + name
                 + "/1/" + name);
         listener.setLoadBalancerArn(lbArn);
         listener.setPort(sharedPort);
