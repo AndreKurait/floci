@@ -11,8 +11,11 @@ import com.github.dockerjava.api.model.ContainerPort;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -39,18 +42,24 @@ import org.jboss.logging.Logger;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -69,6 +78,18 @@ import java.util.regex.Pattern;
  * and the port from {@link #advertisedPort()}, which inspects Floci's own container only
  * when Floci runs in one and falls back to the configured port. Only
  * {@link #ensureStarted()} manages the registry container.
+ *
+ * <p>Only Floci dials the registry: every client, the Docker daemon's pulls for Lambda, ECS and EMR Serverless and an
+ * EKS node's containerd mirror included, reaches Floci's own port, where {@link EcrRegistryDataPlane} checks the
+ * request before it forwards it. So the registry joins ECR's own backend network ({@link BackendNetworks}), which
+ * only it and Floci are on, never the network workloads share, where a container could otherwise push to it past
+ * every check. With Floci in a container it publishes no port; natively Floci reaches it through a loopback publish.
+ * {@code floci.services.ecr.docker-network} puts it on another network instead.
+ *
+ * <p>The registry also takes only Floci's requests: it runs its own htpasswd authentication, with a password this
+ * process mints when it starts and holds only in memory. Only its bcrypt hash leaves the process, copied into the
+ * registry container before the registry reads it; a registry an earlier process left running is given the new hash
+ * and restarted before it is adopted. A registry that cannot be given it is not used.
  */
 @ApplicationScoped
 public class EcrRegistryManager implements ShutdownHook {
@@ -76,6 +97,11 @@ public class EcrRegistryManager implements ShutdownHook {
     private static final Logger LOG = Logger.getLogger(EcrRegistryManager.class);
     private static final int CONTAINER_INTERNAL_PORT = 5000;
     private static final int REPOSITORY_DELETION_TIMEOUT_SECONDS = 10;
+    private static final int REPOSITORY_DELETION_KILL_GRACE_SECONDS = 1;
+    private static final Duration REGISTRY_STARTUP_TIMEOUT = Duration.ofSeconds(10);
+    private static final String NAMED_VOLUME = "ecr-registry-data";
+    /** The service whose backend network the registry joins. */
+    static final String SERVICE = "ecr";
     /** The registry user Floci authenticates as. */
     static final String REGISTRY_USER = "floci";
     /**
@@ -89,8 +115,7 @@ public class EcrRegistryManager implements ShutdownHook {
      * would make any harder to guess.
      */
     private static final int HTPASSWD_BCRYPT_COST = 4;
-    private static final int REPOSITORY_DELETION_KILL_GRACE_SECONDS = 1;
-    private static final String NAMED_VOLUME = "ecr-registry-data";
+    private static final long NANO_CPUS_PER_CPU = 1_000_000_000L;
     private static final String REPOSITORIES_PATH = "/var/lib/registry/docker/registry/v2/repositories/";
     private static final Pattern REVISION_LINK = Pattern.compile(".*/_manifests/revisions/sha256/([a-f0-9]{64})/link");
     private static final int GC_KILL_GRACE_SECONDS = 2;
@@ -101,10 +126,18 @@ public class EcrRegistryManager implements ShutdownHook {
      * {@code <account>.dkr.ecr.<region>.<dnsSuffix>/<repo>[:tag]}.
      */
     private static final Pattern AWS_ECR_URI = Pattern.compile(
-            "^([0-9]{12})\\.dkr\\.ecr\\.([a-z0-9-]+)\\." + AwsPartitions.dnsSuffixRegex() + "/(.+)$");
+            "^([0-9]{12})\\.dkr\\.ecr\\.([a-z0-9-]+)\\." + AwsPartitions.dnsSuffixRegex() + "(?::443)?/(.+)$");
 
-    /** The host and port of a {@code repositoryUri} Floci's ECR hands out. */
-    private static final String FLOCI_REGISTRY_HOST = "localhost(?:\\.floci\\.io)?:[0-9]+";
+    /**
+     * The suffix of an account's registry host Floci's ECR serves, {@code <account>.dkr.ecr.<region>.localhost[.floci.io]}
+     * with or without a port, as {@code EcrRegistryDataPlane}'s {@code ECR_HOST} accepts it.
+     */
+    private static final String FLOCI_REGISTRY_HOST = "localhost(?:\\.floci\\.io)?(?::[0-9]+)?";
+    /** A loopback registry host and port: {@code localhost[.floci.io]}, 127.0.0.0/8 or {@code [::1]}. */
+    private static final String LOOPBACK_REGISTRY_HOST =
+            "(?:localhost(?:\\.floci\\.io)?|127(?:\\.[0-9]{1,3}){3}|\\[::1\\]):[0-9]+";
+    /** A path-style reference on any host, {@code <host>/<account>/<region>/<repo>}; see {@link #servedRegistryHosts}. */
+    private static final Pattern PATH_STYLE_IMAGE = Pattern.compile("^([^/]+)/([0-9]{12})/([a-z0-9-]+)/(.+)$");
 
     /**
      * The Region of an image in an ECR repository: in {@code <account>.dkr.ecr.<region>.<dnsSuffix>/<repo>}, AWS's
@@ -113,13 +146,13 @@ public class EcrRegistryManager implements ShutdownHook {
      * Floci's in the path style.
      */
     private static final Pattern ECR_IMAGE_REGION = Pattern.compile("^(?:[0-9]{12}\\.dkr\\.ecr\\.([a-z0-9-]+)\\.(?:"
-            + AwsPartitions.dnsSuffixRegex() + "|" + FLOCI_REGISTRY_HOST + ")"
-            + "|" + FLOCI_REGISTRY_HOST + "/[0-9]{12}/([a-z0-9-]+))/.+$");
+            + AwsPartitions.dnsSuffixRegex() + "(?::443)?|" + FLOCI_REGISTRY_HOST + ")"
+            + "|" + LOOPBACK_REGISTRY_HOST + "/[0-9]{12}/([a-z0-9-]+))/.+$");
 
     /** The account, Region and path of an image in an ECR repository, in {@link #ECR_IMAGE_REGION}'s forms. */
     private static final Pattern ECR_IMAGE_PARTS = Pattern.compile("^(?:([0-9]{12})\\.dkr\\.ecr\\.([a-z0-9-]+)\\.(?:"
-            + AwsPartitions.dnsSuffixRegex() + "|" + FLOCI_REGISTRY_HOST + ")"
-            + "|" + FLOCI_REGISTRY_HOST + "/([0-9]{12})/([a-z0-9-]+))/(.+)$");
+            + AwsPartitions.dnsSuffixRegex() + "(?::443)?|" + FLOCI_REGISTRY_HOST + ")"
+            + "|" + LOOPBACK_REGISTRY_HOST + "/([0-9]{12})/([a-z0-9-]+))/(.+)$");
 
     /**
      * The container name actually in use. Differs from {@link #registryContainerName()} only when
@@ -135,6 +168,9 @@ public class EcrRegistryManager implements ShutdownHook {
     private final PortAllocator portAllocator;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
+    private final BackendNetworks backendNetworks;
+    /** Whether the warning that the configured network is shared has been logged, once a process. */
+    private boolean warnedSharedNetwork;
     /** The registry's credential, as the {@code Authorization} value of a request: minted once, held only here. */
     private final String registryAuthorization;
     /** The registry's htpasswd entry for that credential: its bcrypt hash, never the password. */
@@ -154,6 +190,14 @@ public class EcrRegistryManager implements ShutdownHook {
     private volatile String activeGcExecId;
     /** host:port Docker reports for the running registry; null until one is started or adopted. */
     private volatile String registryAddress;
+    private final Object clientLock = new Object();
+    /**
+     * The client {@link #httpClient()} hands out, and the endpoint and registry container it is bound to; guarded by
+     * clientLock.
+     */
+    private RegistryHttpClient client;
+    private String clientBaseUrl;
+    private String clientContainerId;
     private volatile boolean unavailableLogged;
     private volatile int hostPort;
     private volatile String containerId;
@@ -170,9 +214,10 @@ public class EcrRegistryManager implements ShutdownHook {
                               CurrentContainerNetworkResolver currentContainerNetworkResolver,
                               PortAllocator portAllocator,
                               EmulatorConfig config,
-                              RegionResolver regionResolver) {
+                              RegionResolver regionResolver,
+                              BackendNetworks backendNetworks) {
         this(containerBuilder, lifecycleManager, logStreamer, containerDetector,
-                currentContainerNetworkResolver, portAllocator, config, regionResolver,
+                currentContainerNetworkResolver, portAllocator, config, regionResolver, backendNetworks,
                 Clock.systemUTC(), Thread::sleep);
     }
 
@@ -184,6 +229,7 @@ public class EcrRegistryManager implements ShutdownHook {
                        PortAllocator portAllocator,
                        EmulatorConfig config,
                        RegionResolver regionResolver,
+                       BackendNetworks backendNetworks,
                        Clock clock,
                        Sleeper sleeper) {
         this.containerBuilder = containerBuilder;
@@ -194,6 +240,7 @@ public class EcrRegistryManager implements ShutdownHook {
         this.portAllocator = portAllocator;
         this.config = config;
         this.regionResolver = regionResolver;
+        this.backendNetworks = backendNetworks;
         // Seeded at run time, never in a native image's heap.
         SecureRandom random = new SecureRandom();
         byte[] secretBytes = new byte[32];
@@ -245,7 +292,7 @@ public class EcrRegistryManager implements ShutdownHook {
         if (!m.matches()) {
             return image;
         }
-        if (config.services().ecr().preferLocalImages()) {
+        if (config.services().ecr().preferLocalImages() && !config.services().iam().enforcementEnabled()) {
             String resolved = containerBuilder.resolveImage(image);
             if (isPresentOnDaemon(resolved)) {
                 LOG.infov("Using locally present image {0} as-is (not rewriting to the emulated ECR registry)", resolved);
@@ -275,15 +322,123 @@ public class EcrRegistryManager implements ShutdownHook {
     }
 
     /**
-     * The ECR repository an image URI names, in any of the forms {@link #imageRegion} reads, and the tag or digest it
-     * asks for, its tag {@code latest} where it names neither; empty for an image outside ECR.
+     * The repository, tag and digest named by an AWS-shaped or emulator ECR image reference.
      */
     public static Optional<EcrImage> ecrImage(String image) {
-        Matcher m = image != null ? ECR_IMAGE_PARTS.matcher(image) : null;
+        Matcher m = image != null ? ECR_IMAGE_PARTS.matcher(canonicalReference(image)) : null;
         if (m == null || !m.matches()) {
             return Optional.empty();
         }
-        String path = m.group(5);
+        return Optional.of(ecrImage(m.group(1) != null ? m.group(1) : m.group(3),
+                m.group(2) != null ? m.group(2) : m.group(4), m.group(5)));
+    }
+
+    /**
+     * {@link #ecrImage(String)}, plus the path-style references on a host Floci itself serves
+     * ({@link #servedRegistryHosts}): its base URL, advertised hostname or Docker host override, under which the
+     * registry data plane serves the same repositories. A path-style reference on any other host stays outside ECR, so
+     * a pull of a third-party image is never handed an ECR pull lease.
+     */
+    public static Optional<EcrImage> ecrImage(String image, EmulatorConfig config) {
+        Optional<EcrImage> known = ecrImage(image);
+        if (known.isPresent() || image == null) {
+            return known;
+        }
+        Matcher path = PATH_STYLE_IMAGE.matcher(image);
+        if (!path.matches() || !servedRegistryHosts(config).contains(canonicalAuthority(path.group(1)))) {
+            return Optional.empty();
+        }
+        return Optional.of(ecrImage(path.group(2), path.group(3), path.group(4)));
+    }
+
+    /** {@link #imageRegion(String)}, plus {@link #ecrImage(String, EmulatorConfig)}'s served path-style hosts. */
+    public static Optional<String> imageRegion(String image, EmulatorConfig config) {
+        Optional<String> known = imageRegion(image);
+        return known.isPresent() ? known : ecrImage(image, config).map(EcrImage::region);
+    }
+
+    /**
+     * The {@code host:port} names Floci serves its registry under besides loopback: the base URL's host with its own
+     * port and with {@code floci.port}, and {@code floci.hostname} and the effective Docker host override with
+     * {@code floci.port}. Lower case, IPv6 literals bracketed.
+     */
+    static Set<String> servedRegistryHosts(EmulatorConfig config) {
+        Set<String> hosts = new HashSet<>();
+        if (config == null) {
+            return hosts;
+        }
+        int port = config.port();
+        String baseUrl = config.baseUrl();
+        if (baseUrl != null && !baseUrl.isBlank()) {
+            try {
+                URI uri = URI.create(baseUrl.trim());
+                if (uri.getHost() != null) {
+                    int basePort = uri.getPort() >= 0 ? uri.getPort()
+                            : "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+                    hosts.add(authority(uri.getHost(), basePort));
+                    hosts.add(authority(uri.getHost(), port));
+                }
+            } catch (IllegalArgumentException malformed) {
+                LOG.debugv("floci.base-url {0} names no registry host: {1}", baseUrl, malformed.getMessage());
+            }
+        }
+        Optional<String> hostname = config.hostname();
+        if (hostname != null) {
+            hostname.filter(name -> !name.isBlank()).ifPresent(name -> hosts.add(authority(name.trim(), port)));
+        }
+        Optional<String> override = config.docker().hostOverride();
+        if (override != null) {
+            override.filter(name -> !name.isBlank()).ifPresent(name -> hosts.add(authority(name.trim(), port)));
+        }
+        return hosts;
+    }
+
+    private static String authority(String host, int port) {
+        String name = host.toLowerCase(Locale.ROOT);
+        if (name.contains(":") && !name.startsWith("[")) {
+            name = "[" + name + "]";
+        }
+        return canonicalAuthority(name + ":" + port);
+    }
+
+    /**
+     * The reference with its registry host in the one spelling the matchers know, so a host Docker accepts in another
+     * spelling (upper case, a trailing dot, a long IPv6 loopback) is classified as the host it names.
+     */
+    private static String canonicalReference(String image) {
+        int slash = image.indexOf('/');
+        return slash <= 0 ? image : canonicalAuthority(image.substring(0, slash)) + image.substring(slash);
+    }
+
+    /**
+     * A registry host and optional port in lower case, without a trailing dot on the name, and with any spelling of
+     * the IPv6 loopback as {@code [::1]}.
+     */
+    static String canonicalAuthority(String authority) {
+        String lower = authority.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("[")) {
+            int close = lower.indexOf(']');
+            if (close < 0) {
+                return lower;
+            }
+            String inner = lower.substring(1, close);
+            String rest = lower.substring(close + 1);
+            // Only a bracketed IPv6 literal (it holds a colon) is parsed, and never as a name, so no spelling of a
+            // registry host makes Floci resolve it. Loopback is the data plane's own predicate.
+            if (inner.indexOf(':') >= 0 && inner.matches("[0-9a-f:.]+")
+                    && NetworkExposureGuard.isLoopback("[" + inner + "]")) {
+                return "[::1]" + rest;
+            }
+            return "[" + inner + "]" + rest;
+        }
+        int colon = lower.lastIndexOf(':');
+        String host = colon > 0 ? lower.substring(0, colon) : lower;
+        String port = colon > 0 ? lower.substring(colon) : "";
+        return (host.endsWith(".") ? host.substring(0, host.length() - 1) : host) + port;
+    }
+
+    private static EcrImage ecrImage(String registryId, String region, String reference) {
+        String path = reference;
         String digest = null;
         int at = path.indexOf('@');
         if (at >= 0) {
@@ -296,20 +451,15 @@ public class EcrRegistryManager implements ShutdownHook {
             tag = path.substring(colon + 1);
             path = path.substring(0, colon);
         }
-        return Optional.of(new EcrImage(m.group(1) != null ? m.group(1) : m.group(3),
-                m.group(2) != null ? m.group(2) : m.group(4), path, digest == null && tag == null ? "latest" : tag,
-                digest));
+        return new EcrImage(registryId, region, path, digest == null && tag == null ? "latest" : tag, digest);
     }
 
     /** An image in an ECR repository: its registry, Region and repository, and the tag or the digest asked for. */
     public record EcrImage(String registryId, String region, String repository, String tag, String digest) {}
 
-    /**
-     * The Region of the ECR repository an image URI names, AWS-shaped or one Floci's ECR hands out; empty for an
-     * image outside ECR.
-     */
+    /** The Region of an AWS-shaped or emulator ECR reference, empty for an image outside ECR. */
     public static Optional<String> imageRegion(String image) {
-        Matcher m = image != null ? ECR_IMAGE_REGION.matcher(image) : null;
+        Matcher m = image != null ? ECR_IMAGE_REGION.matcher(canonicalReference(image)) : null;
         if (m == null || !m.matches()) {
             return Optional.empty();
         }
@@ -348,6 +498,9 @@ public class EcrRegistryManager implements ShutdownHook {
 
     /** Returns the docker-pullable repository URI for the given account/region/name. */
     public String getRepositoryUri(String accountId, String region, String repoName) {
+        if (config.services().ecr().nativeUri()) {
+            return nativeRegistryHost(accountId, region) + "/" + repoName;
+        }
         return repositoryUri(accountId, region, repoName, tlsUriEnabled() ? "localhost.floci.io" : "localhost");
     }
 
@@ -358,6 +511,10 @@ public class EcrRegistryManager implements ShutdownHook {
             return domain + ":" + port + "/" + accountId + "/" + region + "/" + repoName;
         }
         return accountId + ".dkr.ecr." + region + "." + domain + ":" + port + "/" + repoName;
+    }
+
+    private static String nativeRegistryHost(String accountId, String region) {
+        return accountId + ".dkr.ecr." + region + "." + AwsRegions.dnsSuffixFor(region);
     }
 
     private boolean tlsUriEnabled() {
@@ -385,16 +542,24 @@ public class EcrRegistryManager implements ShutdownHook {
      * the two must name the same host.
      */
     public String getProxyEndpoint() {
+        return getProxyEndpoint(regionResolver.getAccountId(), regionResolver.getRegion());
+    }
+
+    public String getProxyEndpoint(String accountId, String region) {
+        if (config.services().ecr().nativeUri()) {
+            return "https://" + nativeRegistryHost(accountId, region);
+        }
         if (tlsUriEnabled()) {
             String host = "path".equalsIgnoreCase(config.services().ecr().uriStyle())
                     ? "localhost.floci.io"
-                    : regionResolver.getAccountId() + ".dkr.ecr."
-                            + regionResolver.getRegion() + ".localhost.floci.io";
+                    : accountId + ".dkr.ecr."
+                            + region + ".localhost.floci.io";
             return "https://" + host + ":" + advertisedPort();
         }
         String scheme = config.services().ecr().tlsEnabled() ? "https" : "http";
-        return scheme + "://" + regionResolver.getAccountId() + ".dkr.ecr."
-                + regionResolver.getRegion() + ".localhost:" + advertisedPort();
+        String host = "path".equalsIgnoreCase(config.services().ecr().uriStyle())
+                ? "localhost" : accountId + ".dkr.ecr." + region + ".localhost";
+        return scheme + "://" + host + ":" + advertisedPort();
     }
 
     /**
@@ -429,16 +594,36 @@ public class EcrRegistryManager implements ShutdownHook {
         return "http://" + name + ":" + CONTAINER_INTERNAL_PORT;
     }
 
-    /** Returns a {@link RegistryHttpClient} bound to the current registry endpoint. */
+    /**
+     * Returns the {@link RegistryHttpClient} bound to the current registry endpoint: one client while the endpoint
+     * and the registry container stay the same, so its connections are pooled and reused, and a new one when either
+     * changes. A client per call left one idle keep-alive connection behind for every request, dozens within a second
+     * of a push, each with its own selector thread until it was collected. Keying on the container as well matters
+     * when a registry is replaced at the same address (a reused Docker address, or the same host port): the old
+     * client's pooled connections lead to the removed container, and the JDK retries only idempotent requests on a
+     * reset connection, so a DELETE or PUT on one would fail.
+     */
     public RegistryHttpClient httpClient() {
+        String baseUrl;
         if (containerDetector.isRunningInContainer()) {
             // Not the container name: deleting the last repository replaces the container, and a
             // name lookup Floci cached for the old one keeps answering with its address.
             String address = registryAddress;
-            return new RegistryHttpClient(address != null ? "http://" + address : internalEndpoint(),
-                    registryAuthorization);
+            baseUrl = address != null ? "http://" + address : internalEndpoint();
+        } else {
+            baseUrl = "http://localhost:" + effectivePort();
         }
-        return new RegistryHttpClient("http://localhost:" + effectivePort(), registryAuthorization);
+        String container = containerId;
+        synchronized (clientLock) {
+            if (client == null || !baseUrl.equals(clientBaseUrl) || !Objects.equals(container, clientContainerId)) {
+                // A client for an endpoint or container that changed is left to finish its in-flight requests and be
+                // collected.
+                client = new RegistryHttpClient(baseUrl, registryAuthorization);
+                clientBaseUrl = baseUrl;
+                clientContainerId = container;
+            }
+            return client;
+        }
     }
 
     /**
@@ -509,7 +694,7 @@ public class EcrRegistryManager implements ShutdownHook {
 
     /**
      * Lazily starts (or reuses) the {@code registry:2} container. Idempotent and
-     * thread-safe. Throws if Docker is unreachable.
+     * thread-safe. Throws if Docker is unreachable or the registry does not become ready.
      */
     public void ensureStarted() {
         if (!config.services().ecr().enabled()) {
@@ -529,6 +714,11 @@ public class EcrRegistryManager implements ShutdownHook {
         if (!config.services().ecr().enabled()) {
             throw new IllegalStateException("ECR is disabled, the backing registry is not started");
         }
+        // Before anything that can stop or replace a registry container.
+        Optional<Integer> memoryMb = config.services().ecr().registryMemoryMb();
+        Optional<Integer> cpuUnits = config.services().ecr().registryCpuUnits();
+        requirePositiveLimit(memoryMb, "registry-memory-mb");
+        requirePositiveLimit(cpuUnits, "registry-cpu-units");
         if (started) {
             ContainerPresence presence = lifecycleManager.presenceOf(containerId);
             if (presence == ContainerPresence.RUNNING || presence == ContainerPresence.UNKNOWN) {
@@ -564,17 +754,26 @@ public class EcrRegistryManager implements ShutdownHook {
             adoptedName = legacyRegistryContainerName();
             existing = lifecycleManager.findByName(adoptedName);
         }
+        // The network is only named here, never made: a survivor still on a backend network made for the other mode
+        // (internal in a container, a bridge with a publish natively) is removed below before the network is made
+        // again for this one, which BackendNetworks does only once nothing else is on it.
+        String expectedNetwork = registryNetworkName();
         if (existing.isPresent()) {
-            if (!hasLoopbackBinding(existing.get())) {
-                LOG.infov("Recreating ECR backing registry {0} with a loopback-only port binding", adoptedName);
+            if (!hasThisModesPorts(existing.get())) {
+                LOG.infov(backendNetworks.exposesOnlyToItsNetwork()
+                        ? "Recreating ECR backing registry {0} without a host port binding"
+                        : "Recreating ECR backing registry {0} with a loopback-only port binding", adoptedName);
             } else if (!runsInit(existing.get())) {
                 LOG.infov("Recreating ECR backing registry {0} with an init process", adoptedName);
             } else if (!authenticates(existing.get())) {
                 LOG.infov("Recreating ECR backing registry {0} with authentication", adoptedName);
-            } else if (!onAnotherNetwork(existing.get())) {
+            } else if (!carriesConfiguredLimits(existing.get(), memoryMb, cpuUnits)) {
+                LOG.infov("Recreating ECR backing registry {0} with the configured resource limits", adoptedName);
+            } else if (!ContainerNetworks.onAnotherNetwork(existing.get(), expectedNetwork)) {
                 this.activeContainerName = adoptedName;
+                String network = registryNetwork();
                 renewCredential(existing.get().getId());
-                adoptExisting(existing.get());
+                adoptExisting(existing.get(), network);
                 completeStartup();
                 return;
             }
@@ -582,23 +781,34 @@ public class EcrRegistryManager implements ShutdownHook {
             lifecycleManager.stopAndRemove(existing.get().getId(), null);
         }
         this.activeContainerName = name;
+        String network = registryNetwork();
 
         try {
-            this.hostPort = portAllocator.allocateAndStart(
-                    config.services().ecr().registryBasePort(),
-                    config.services().ecr().registryMaxPort(),
-                    port -> {
-                        ContainerInfo info = lifecycleManager.createAndStart(registryContainerSpec(name, port),
-                                this::installCredential);
-                        this.containerId = info.containerId();
-                        rememberRegistryAddress(info);
-                        return port;
-                    });
-            this.started = true;
-            LOG.infov("Started ECR backing registry {0} on host port {1}", name, String.valueOf(hostPort));
-
-            // Attach log streaming (new feature)
+            if (backendNetworks.exposesOnlyToItsNetwork()) {
+                // No host port: Floci reaches the registry at its address on the network.
+                ContainerInfo info = lifecycleManager.createAndStart(registryContainerSpec(name, network, 0),
+                        this::installCredential);
+                this.containerId = info.containerId();
+                rememberRegistryAddress(info);
+            } else {
+                this.hostPort = portAllocator.allocateAndStart(
+                        config.services().ecr().registryBasePort(),
+                        config.services().ecr().registryMaxPort(),
+                        port -> {
+                            ContainerInfo info = lifecycleManager.createAndStart(
+                                    registryContainerSpec(name, network, port), this::installCredential);
+                            this.containerId = info.containerId();
+                            rememberRegistryAddress(info);
+                            return port;
+                        });
+            }
             attachLogStream(false);
+            this.started = true;
+            if (backendNetworks.exposesOnlyToItsNetwork()) {
+                LOG.infov("Started ECR backing registry {0} on Docker network {1}", name, network);
+            } else {
+                LOG.infov("Started ECR backing registry {0} on host port {1}", name, String.valueOf(hostPort));
+            }
         } catch (Exception e) {
             throw new RuntimeException("Failed to start ECR backing registry container: " + e.getMessage(), e);
         }
@@ -606,16 +816,12 @@ public class EcrRegistryManager implements ShutdownHook {
     }
 
     private void completeStartup() {
-        // Ready only once the registry takes Floci's own credential and refuses a request without it: one that refuses
-        // the credential would refuse every request, and one that answers without it would serve its storage to anyone
-        // on its network, so that one is not used at all.
-        RegistryHttpClient client = httpClient();
-        SidecarHealthHelper.waitForHealth(client.baseUrl(), client::ready);
+        awaitRegistryReady();
         runReconcileOnce();
         this.ready = true;
     }
 
-    private ContainerSpec registryContainerSpec(String name, int port) {
+    private ContainerSpec registryContainerSpec(String name, String network, int port) {
         List<String> env = new ArrayList<>(List.of(
                 "REGISTRY_STORAGE_DELETE_ENABLED=true",
                 "REGISTRY_HTTP_ADDR=0.0.0.0:" + CONTAINER_INTERNAL_PORT,
@@ -626,19 +832,67 @@ public class EcrRegistryManager implements ShutdownHook {
                 "REGISTRY_AUTH_HTPASSWD_REALM=floci-ecr-backing-registry",
                 "REGISTRY_AUTH_HTPASSWD_PATH=" + HTPASSWD_DIRECTORY + "/" + HTPASSWD_FILE
         ));
+        Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
+                "ecr", null, regionResolver.getAccountId(), regionResolver.getDefaultRegion()));
+        labels.putAll(BackendNetworks.memberLabels(SERVICE));
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(config.services().ecr().registryImage())
                 .withName(name)
                 .withEnv(env)
-                .withLoopbackPortBinding(CONTAINER_INTERNAL_PORT, port)
                 // The registry binary as PID 1 never reaps the commands execInRegistry leaves to it.
                 .withInit()
-                .withDockerNetwork(resolveRegistryDockerNetwork())
+                .withNetworkMode(network)
                 .withLogRotation()
                 .withPushedLogs()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "ecr", null, regionResolver.getAccountId(), regionResolver.getDefaultRegion()));
+                .withLabels(labels);
+        // Floci running natively reaches it on the host's loopback; in a container, on its network.
+        if (backendNetworks.exposesOnlyToItsNetwork()) {
+            specBuilder.withExposedPort(CONTAINER_INTERNAL_PORT);
+        } else {
+            specBuilder.withLoopbackPortBinding(CONTAINER_INTERNAL_PORT, port);
+        }
+        config.services().ecr().registryMemoryMb().ifPresent(specBuilder::withMemoryMb);
+        config.services().ecr().registryCpuUnits().ifPresent(specBuilder::withCpuUnits);
         addPersistenceMounts(specBuilder, env);
         return specBuilder.build();
+    }
+
+    private static void requirePositiveLimit(Optional<Integer> limit, String property) {
+        if (limit.isPresent() && limit.get() <= 0) {
+            throw new IllegalArgumentException("floci.services.ecr." + property + " must be positive");
+        }
+    }
+
+    /**
+     * Whether a surviving registry already runs under the configured limits. With none configured any
+     * survivor qualifies, as before limits existed; one configured limit is compared on its own.
+     * Recreating keeps the data: it lives in the named volume or bind mount, never in the container.
+     */
+    private boolean carriesConfiguredLimits(Container survivor, Optional<Integer> memoryMb,
+                                            Optional<Integer> cpuUnits) {
+        if (memoryMb.isEmpty() && cpuUnits.isEmpty()) {
+            return true;
+        }
+        HostConfig hostConfig = lifecycleManager.getDockerClient()
+                .inspectContainerCmd(survivor.getId()).exec().getHostConfig();
+        if (hostConfig == null) {
+            return false;
+        }
+        if (memoryMb.isPresent() && !Long.valueOf(memoryMb.get() * 1024L * 1024L).equals(hostConfig.getMemory())) {
+            return false;
+        }
+        if (cpuUnits.isEmpty()) {
+            return true;
+        }
+        long requested = cpuUnits.get() * NANO_CPUS_PER_CPU / 1024L;
+        Long survivorNanoCpus = hostConfig.getNanoCPUs();
+        Optional<Long> created = lifecycleManager.createdNanoCpus(requested);
+        if (created.isEmpty()) {
+            // The daemon's CPU count is unknown for now: only a survivor that is unbounded or above the configured
+            // quota provably differs; one at or below it may be the clamped quota, so it is kept.
+            LOG.debugv("Docker daemon CPU count unavailable; comparing the ECR registry CPU quota without the clamp");
+            return survivorNanoCpus != null && survivorNanoCpus > 0 && survivorNanoCpus <= requested;
+        }
+        return created.get().equals(survivorNanoCpus);
     }
 
     private String registryContainerName() {
@@ -666,7 +920,7 @@ public class EcrRegistryManager implements ShutdownHook {
     private void addPersistenceMounts(ContainerBuilder.Builder specBuilder, List<String> env) {
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
             String volumeName = registryVolumeName();
-            lifecycleManager.ensureVolume(volumeName);
+            lifecycleManager.ensureOwnedVolume(volumeName, Map.of());
             specBuilder.withNamedVolume(volumeName, "/var/lib/registry");
             return;
         }
@@ -710,15 +964,29 @@ public class EcrRegistryManager implements ShutdownHook {
         }
     }
 
-    private Optional<String> resolveRegistryDockerNetwork() {
-        Optional<String> configured = config.services().ecr().dockerNetwork();
-        if (configured.isPresent() && !configured.get().isBlank()) {
-            return configured;
+    /** The network {@code floci.services.ecr.docker-network} names, or else the opted-in docker network. */
+    private Optional<String> configuredNetwork() {
+        return backendNetworks.pinnedNetwork(config.services().ecr().dockerNetwork().map(String::strip));
+    }
+
+    /** The name of the network the registry joins, made or not. */
+    private String registryNetworkName() {
+        return configuredNetwork().orElseGet(() -> backendNetworks.networkName(SERVICE));
+    }
+
+    /**
+     * The network the registry joins: ECR's backend network, made if missing and joined by Floci's own container when
+     * Floci runs in one, or the network {@code floci.services.ecr.docker-network} names.
+     */
+    private String registryNetwork() {
+        Optional<String> configured = configuredNetwork();
+        if (configured.isPresent() && !warnedSharedNetwork) {
+            warnedSharedNetwork = true;
+            LOG.warnv("The pinned Docker network (floci.services.ecr.docker-network, or floci.docker.network with "
+                    + "floci.docker.backends-on-docker-network) puts the ECR backing registry on Docker network {0}, "
+                    + "beside every other container there, which can reach it past ECR's own checks", configured.get());
         }
-        if (containerDetector.isRunningInContainer()) {
-            return currentContainerNetworkResolver.resolveNetworkName();
-        }
-        return Optional.empty();
+        return backendNetworks.network(SERVICE, configured);
     }
 
     private void runReconcileOnce() {
@@ -733,6 +1001,33 @@ public class EcrRegistryManager implements ShutdownHook {
             reconciled = true;
         } catch (Exception e) {
             LOG.warnv("ECR reconcile-on-startup failed: {0}", e.getMessage());
+        }
+    }
+
+    private void awaitRegistryReady() {
+        RegistryHttpClient registry = httpClient();
+        long deadline = System.nanoTime() + REGISTRY_STARTUP_TIMEOUT.toNanos();
+        while (true) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new IllegalStateException("Interrupted while waiting for the ECR backing registry");
+            }
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                throw new IllegalStateException("ECR backing registry did not become ready within "
+                        + REGISTRY_STARTUP_TIMEOUT.toSeconds() + " seconds");
+            }
+            // Ready once it takes Floci's credential and refuses a request without it; one that answers without it
+            // ends the wait at once and is not used.
+            if (registry.ready(Duration.ofNanos(Math.min(remaining, TimeUnit.SECONDS.toNanos(1))))) {
+                return;
+            }
+            try {
+                TimeUnit.NANOSECONDS.sleep(Math.min(TimeUnit.MILLISECONDS.toNanos(200),
+                        Math.max(0, deadline - System.nanoTime())));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while waiting for the ECR backing registry", e);
+            }
         }
     }
 
@@ -1007,7 +1302,7 @@ public class EcrRegistryManager implements ShutdownHook {
     }
 
     private void stopRegistry() {
-        if (!started || containerId == null) {
+        if (containerId == null) {
             return;
         }
         lifecycleManager.stopAndRemove(containerId, logStream);
@@ -1027,7 +1322,7 @@ public class EcrRegistryManager implements ShutdownHook {
         if (!shouldPruneStorage() || !ContainerStorageHelper.isNamedVolumeMode(config)) {
             return;
         }
-        ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, registryVolumeName());
+        ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, registryVolumeName());
     }
 
     private boolean shouldPruneStorage() {
@@ -1043,45 +1338,37 @@ public class EcrRegistryManager implements ShutdownHook {
         return REPOSITORIES_PATH + repository;
     }
 
-    private void adoptExisting(Container existing) {
+    private void adoptExisting(Container existing, String network) {
         this.containerId = existing.getId();
         try {
             ContainerInfo info = lifecycleManager.adopt(containerId, List.of(CONTAINER_INTERNAL_PORT),
-                    containerBuilder.resolveDockerNetwork(resolveRegistryDockerNetwork()));
+                    Optional.of(network));
             rememberRegistryAddress(info);
             // The control plane reaches the backing registry through this published loopback
             // binding when Floci runs on the host. In Docker, httpClient() uses the in-network address.
             OptionalInt published = info.publishedHostPort(CONTAINER_INTERNAL_PORT);
             if (published.isPresent()) {
                 this.hostPort = published.getAsInt();
-            } else {
+            } else if (!backendNetworks.exposesOnlyToItsNetwork()) {
                 LOG.warnv("Adopted ECR registry container {0} has no published binding for port {1}; keeping configured port {2}",
                         containerId, String.valueOf(CONTAINER_INTERNAL_PORT), String.valueOf(hostPort));
             }
+            attachLogStream(true);
             this.started = true;
             LOG.infov("Adopted existing ECR registry container {0} on host port {1}",
                     containerId, String.valueOf(hostPort));
-
-            // Attach log streaming to adopted container
-            attachLogStream(true);
         } catch (Exception e) {
+            closeLogStream();
             LOG.warnv("Failed to adopt existing ECR registry container: {0}", e.getMessage());
-            this.containerId = null;
-            this.registryAddress = null;
             this.started = false;
             this.ready = false;
+            throw new RuntimeException("Failed to adopt existing ECR registry container: " + e.getMessage(), e);
         }
     }
 
     private void rememberRegistryAddress(ContainerInfo info) {
         EndpointInfo endpoint = info.getEndpoint(CONTAINER_INTERNAL_PORT);
         this.registryAddress = endpoint != null ? endpoint.toString() : null;
-    }
-
-    // Floci in a container reaches the registry over the Docker network; on the host it uses the loopback port.
-    private boolean onAnotherNetwork(Container survivor) {
-        return containerDetector.isRunningInContainer() && ContainerNetworks.onAnotherNetwork(
-                survivor, containerBuilder.resolveDockerNetwork(resolveRegistryDockerNetwork()).orElse(null));
     }
 
     /**
@@ -1145,6 +1432,28 @@ public class EcrRegistryManager implements ShutdownHook {
         HostConfig hostConfig = lifecycleManager.getDockerClient()
                 .inspectContainerCmd(container.getId()).exec().getHostConfig();
         return hostConfig != null && Boolean.TRUE.equals(hostConfig.getInit());
+    }
+
+    /**
+     * Whether a surviving registry's port is set up as this mode sets it: published on the host's loopback only when
+     * Floci runs natively, and published nowhere when Floci runs in a container and reaches it on its network.
+     */
+    private boolean hasThisModesPorts(Container container) {
+        return backendNetworks.exposesOnlyToItsNetwork() ? !publishesItsPort(container) : hasLoopbackBinding(container);
+    }
+
+    private static boolean publishesItsPort(Container container) {
+        ContainerPort[] ports = container.getPorts();
+        if (ports == null) {
+            return false;
+        }
+        for (ContainerPort port : ports) {
+            if (port.getPrivatePort() != null && port.getPrivatePort() == CONTAINER_INTERNAL_PORT
+                    && port.getPublicPort() != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean hasLoopbackBinding(Container container) {
@@ -1245,6 +1554,6 @@ public class EcrRegistryManager implements ShutdownHook {
     }
 
     public boolean isStarted() {
-        return started;
+        return ready;
     }
 }
