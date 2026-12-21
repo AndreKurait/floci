@@ -1,11 +1,17 @@
 package io.floci.aws.services.lambda.runtime;
 
+import io.floci.aws.services.lambda.TimelineInvocationTimer;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.PendingInvocation;
 import io.floci.aws.services.lambda.model.ResponseStreamListener;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TestTime;
+import io.floci.aws.testutil.RefusingListenerAddresses;
 import io.vertx.core.Context;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
+import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.RoutingContext;
 import org.junit.jupiter.api.AfterEach;
@@ -36,16 +42,23 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -53,6 +66,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
 
 @ResourceLock(ParallelLocks.PORTS)
 class RuntimeApiServerTest {
@@ -61,6 +79,233 @@ class RuntimeApiServerTest {
     private RuntimeApiServer server;
     private int port;
     private HttpClient httpClient;
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    @Timeout(15)
+    void explicitBindHostRestrictsListenerToSelectedAddress() throws Exception {
+        int selectedPort = findFreePort();
+        RuntimeApiServer selected = new RuntimeApiServer(vertx, selectedPort, "127.0.0.1");
+        try {
+            selected.start().get(5, TimeUnit.SECONDS);
+            HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
+                    .uri(URI.create("http://127.0.0.1:" + selectedPort + "/unknown"))
+                    .timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(404, response.statusCode());
+            try (Socket otherAddress = new Socket()) {
+                assertThrows(IOException.class, () -> otherAddress.connect(
+                        new InetSocketAddress("127.0.0.2", selectedPort), 1000));
+            }
+        } finally {
+            selected.stop().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    void factoryUsesConfiguredBindHostAndReleasesPort() throws Exception {
+        int selectedPort = findFreePort();
+        RuntimeApiPortAllocator ports = new RuntimeApiPortAllocator(selectedPort, selectedPort);
+        RuntimeApiServerFactory factory = new RuntimeApiServerFactory(vertx, ports, "127.0.0.1");
+        RuntimeApiServer selected = factory.create();
+        try (Socket client = new Socket()) {
+            client.connect(new InetSocketAddress("127.0.0.1", selectedPort), 1000);
+            assertTrue(client.isConnected());
+        } finally {
+            RuntimeApiServerFactory.stopBeforeRelease(selected);
+            factory.release(selected);
+        }
+        assertEquals(selectedPort, ports.allocate());
+        ports.release(selectedPort);
+    }
+
+    /** Built outside CDI, a factory's servers are on loopback, never every address as they were. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    @Timeout(15)
+    void aFactoryBuiltOutsideCdiListensOnLoopbackOnly() throws Exception {
+        int selectedPort = findFreePort();
+        RuntimeApiPortAllocator ports = new RuntimeApiPortAllocator(selectedPort, selectedPort);
+        RuntimeApiServerFactory factory = new RuntimeApiServerFactory(vertx, ports);
+        RuntimeApiServer selected = factory.create();
+        try {
+            assertTrue(accepts("127.0.0.1", selectedPort));
+            assertFalse(accepts("127.0.0.2", selectedPort), "another address of this host must not reach it");
+        } finally {
+            RuntimeApiServerFactory.stopBeforeRelease(selected);
+            factory.release(selected);
+        }
+    }
+
+    /** A bind that throws rather than failing its future leaves none of the others listening, and fails the start. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    @Timeout(15)
+    void aBindThatThrowsOnALaterAddressClosesTheOthersAndFailsTheStart() throws Exception {
+        int selectedPort = findFreePort();
+        Vertx failing = spy(vertx);
+        AtomicInteger created = new AtomicInteger();
+        doAnswer(invocation -> {
+            if (created.incrementAndGet() == 1) {
+                return invocation.callRealMethod();
+            }
+            HttpServer throwing = mock(HttpServer.class);
+            when(throwing.requestHandler(any())).thenThrow(new IllegalStateException("cannot listen"));
+            when(throwing.close()).thenReturn(Future.succeededFuture());
+            return throwing;
+        }).when(failing).createHttpServer(any(HttpServerOptions.class));
+        RuntimeApiServer selected = new RuntimeApiServer(failing, selectedPort, List.of("127.0.0.1", "127.0.0.2"));
+
+        CompletableFuture<Void> start = assertDoesNotThrow(selected::start);
+
+        assertThrows(ExecutionException.class, () -> start.get(5, TimeUnit.SECONDS));
+        awaitRefused("127.0.0.1", selectedPort);
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    @Timeout(15)
+    void aServerListensOnEveryAddressItIsGivenAndClosesThemAll() throws Exception {
+        int selectedPort = findFreePort();
+        RuntimeApiServer selected = new RuntimeApiServer(vertx, selectedPort, List.of("127.0.0.1", "127.0.0.2"));
+        selected.start().get(5, TimeUnit.SECONDS);
+        try {
+            for (String address : List.of("127.0.0.1", "127.0.0.2")) {
+                HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
+                        .uri(URI.create("http://" + address + ":" + selectedPort + "/unknown"))
+                        .timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.ofString());
+                assertEquals(404, response.statusCode(), address);
+            }
+            assertFalse(accepts("127.0.0.3", selectedPort));
+        } finally {
+            selected.stop().get(5, TimeUnit.SECONDS);
+        }
+        // A closed listener's socket can outlive its close by a moment, as under load: wait for each address to refuse.
+        awaitRefused("127.0.0.1", selectedPort);
+        awaitRefused("127.0.0.2", selectedPort);
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    @Timeout(15)
+    void aServerClosesARequestItsAdmissionRefuses() throws Exception {
+        int selectedPort = findFreePort();
+        RuntimeApiServer selected = new RuntimeApiServer(vertx, selectedPort,
+                List.of(RefusingListenerAddresses.OPEN, RefusingListenerAddresses.BRIDGE), new RefusingListenerAddresses());
+        selected.start().get(5, TimeUnit.SECONDS);
+        try {
+            assertEquals(404, httpClient.send(HttpRequest.newBuilder()
+                    .uri(URI.create("http://127.0.0.1:" + selectedPort + "/unknown"))
+                    .timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+            assertThrows(IOException.class, () -> httpClient.send(HttpRequest.newBuilder()
+                    .uri(URI.create("http://127.0.0.2:" + selectedPort + "/2018-06-01/runtime/invocation/next"))
+                    .timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.ofString()));
+        } finally {
+            selected.stop().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void awaitRefused(String address, int port) throws InterruptedException {
+        for (int attempt = 0; attempt < 100 && accepts(address, port); attempt++) {
+            Thread.sleep(50);
+        }
+        assertFalse(accepts(address, port), address + ":" + port + " still accepts once the server stopped");
+    }
+
+    private static boolean accepts(String address, int port) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(address, port), 1000);
+            return true;
+        } catch (IOException refused) {
+            return false;
+        }
+    }
+
+    @Test
+    void invalidBindHostDoesNotAllocatePort() throws Exception {
+        int selectedPort = findFreePort();
+        RuntimeApiPortAllocator ports = new RuntimeApiPortAllocator(selectedPort, selectedPort);
+        assertThrows(IllegalArgumentException.class,
+                () -> new RuntimeApiServerFactory(vertx, ports, " "));
+        assertThrows(IllegalArgumentException.class,
+                () -> new RuntimeApiServer(vertx, selectedPort, (String) null));
+        assertEquals(selectedPort, ports.allocate());
+        ports.release(selectedPort);
+    }
+
+    @Test
+    @Timeout(15)
+    void boundListenerSignalsStartupBeforeItsLogSinkReturns() throws Exception {
+        int freshPort = findFreePort();
+        RuntimeApiServer freshServer = new RuntimeApiServer(vertx, freshPort);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Logger logger = Logger.getLogger(RuntimeApiServer.class.getName());
+        Level previousLevel = logger.getLevel();
+        Handler blocker = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                Object[] parameters = record.getParameters();
+                if (!"RuntimeApiServer started on port {0}".equals(record.getMessage())
+                        || parameters == null || parameters.length == 0
+                        || !String.valueOf(freshPort).equals(parameters[0])) {
+                    return;
+                }
+                entered.countDown();
+                try {
+                    if (!release.await(10, TimeUnit.SECONDS)) {
+                        throw new AssertionError("startup log sink was not released");
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(interrupted);
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        logger.setLevel(Level.INFO);
+        logger.addHandler(blocker);
+        try {
+            CompletableFuture<Void> started = freshServer.start();
+            assertTrue(entered.await(5, TimeUnit.SECONDS), "startup logging was not reached");
+            started.get(5, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            try {
+                freshServer.stop().get(5, TimeUnit.SECONDS);
+            } finally {
+                logger.removeHandler(blocker);
+                logger.setLevel(previousLevel);
+            }
+        }
+    }
+
+    @Test
+    void runtimeFailureNotifiesEarlyAndLateListenersOnlyOnce() {
+        AtomicInteger calls = new AtomicInteger();
+        server.onRuntimeFailure(calls::incrementAndGet);
+        server.handleRuntimeProcessExited(1);
+        server.handleRuntimeProcessExited(2);
+        assertEquals(1, calls.get());
+        server.onRuntimeFailure(calls::incrementAndGet);
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    void intentionalShutdownDoesNotSignalRuntimeFailure() {
+        AtomicInteger calls = new AtomicInteger();
+        server.onRuntimeFailure(calls::incrementAndGet);
+        server.quiesce();
+        server.handleRuntimeProcessExited(0);
+        assertEquals(0, calls.get());
+    }
 
     @BeforeEach
     void setUp() throws Exception {
@@ -195,14 +440,16 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(10)
     void nextEndpoint_startsDeadlineWhenInvocationIsDispatched() throws Exception {
-        long queuedDeadline = System.currentTimeMillis() + 1_000;
+        TestTime time = TestTime.create();
+        Duration handlerTimeout = Duration.ofSeconds(1);
         PendingInvocation invocation = new PendingInvocation(
-                "req-deadline", "{}".getBytes(), queuedDeadline,
+                "req-deadline", "{}".getBytes(), time.currentTimeMillis() + handlerTimeout.toMillis(),
                 "arn:aws:lambda:us-east-1:000000000000:function:test",
-                new CompletableFuture<>());
+                new CompletableFuture<>(), new TimelineInvocationTimer(time));
         server.enqueue(invocation);
 
-        Thread.sleep(300);
+        // The invocation waits in the queue before a runtime asks for it
+        time.advance(Duration.ofMillis(300));
         HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
                         .uri(URI.create("http://localhost:" + port
                                 + "/2018-06-01/runtime/invocation/next"))
@@ -211,7 +458,7 @@ class RuntimeApiServerTest {
 
         long advertisedDeadline = Long.parseLong(response.headers()
                 .firstValue("Lambda-Runtime-Deadline-Ms").orElseThrow());
-        assertTrue(advertisedDeadline >= queuedDeadline + 200,
+        assertEquals(time.currentTimeMillis() + handlerTimeout.toMillis(), advertisedDeadline,
                 "queueing and cold-start time must not consume the handler timeout");
     }
 
@@ -668,6 +915,8 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(15)
     void initErrorEndpoint_failsThePendingInvocationAndCondemnsTheEnvironment() throws Exception {
+        AtomicInteger failures = new AtomicInteger();
+        server.onRuntimeFailure(failures::incrementAndGet);
         CompletableFuture<InvokeResult> resultFuture = new CompletableFuture<>();
         PendingInvocation invocation = new PendingInvocation(
                 "req-init-error", "{}".getBytes(), System.currentTimeMillis() + 60_000,
@@ -685,6 +934,7 @@ class RuntimeApiServerTest {
                         .build(),
                 HttpResponse.BodyHandlers.ofString());
         assertEquals(202, initErrorResponse.statusCode());
+        assertEquals(1, failures.get());
 
         InvokeResult result = resultFuture.get(2, TimeUnit.SECONDS);
         assertEquals("Unhandled", result.getFunctionError());
@@ -971,8 +1221,11 @@ class RuntimeApiServerTest {
         }
         quiesceDone.get(5, TimeUnit.SECONDS);
 
+        // Closing the server ends the parked request, so what the poller received over the whole
+        // life of its connection is known without waiting to see whether something still arrives
+        server.close().get(5, TimeUnit.SECONDS);
         try {
-            HttpResponse<String> response = parkedResponse.get(2, TimeUnit.SECONDS);
+            HttpResponse<String> response = parkedResponse.get(5, TimeUnit.SECONDS);
             assertFalse(response.statusCode() == 200
                     && "req-latch-enqueue".equals(response.headers()
                             .firstValue("Lambda-Runtime-Aws-Request-Id").orElse("")),
@@ -980,7 +1233,7 @@ class RuntimeApiServerTest {
                             + "would cause silent discard of /response. Got "
                             + response.statusCode());
         } catch (Exception expected) {
-            // socket close from tearDown — expected shape.
+            // the closed server dropped the parked connection, which is the expected shape
         }
         InvokeResult result = invocation.getResultFuture().get(2, TimeUnit.SECONDS);
         assertEquals("Unhandled", result.getFunctionError());
@@ -1047,8 +1300,11 @@ class RuntimeApiServerTest {
         }
         quiesceDone.get(5, TimeUnit.SECONDS);
 
+        // Closing the server ends the parked request, so what the poller received over the whole
+        // life of its connection is known without waiting to see whether something still arrives
+        server.close().get(5, TimeUnit.SECONDS);
         try {
-            HttpResponse<String> response = nextResponse.get(2, TimeUnit.SECONDS);
+            HttpResponse<String> response = nextResponse.get(5, TimeUnit.SECONDS);
             assertFalse(response.statusCode() == 200
                     && "req-latch-nextpath".equals(response.headers()
                             .firstValue("Lambda-Runtime-Aws-Request-Id").orElse("")),
@@ -1056,7 +1312,7 @@ class RuntimeApiServerTest {
                             + "would cause silent discard of /response. Got "
                             + response.statusCode());
         } catch (Exception expected) {
-            // socket close from tearDown — expected shape.
+            // the closed server dropped the parked connection, which is the expected shape
         }
         InvokeResult result = invocation.getResultFuture().get(2, TimeUnit.SECONDS);
         assertEquals("Unhandled", result.getFunctionError());
@@ -1099,6 +1355,7 @@ class RuntimeApiServerTest {
 
         Context dispatchContext = dispatchObserved.get(5, TimeUnit.SECONDS);
         await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(10))
+                .pollDelay(Duration.ZERO)
                 .until(() -> server.pendingQueueSize() == 1 && server.inFlightSize() == 0);
         CompletableFuture<Void> dispatchReturned = new CompletableFuture<>();
         dispatchContext.runOnContext(ignored -> dispatchReturned.complete(null));
@@ -1146,6 +1403,7 @@ class RuntimeApiServerTest {
         server.enqueue(invocation);
 
         await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(10))
+                .pollDelay(Duration.ZERO)
                 .until(() -> server.pendingQueueSize() == 1 && server.inFlightSize() == 0);
 
         assertEquals(1, server.pendingQueueSize(),
@@ -1875,6 +2133,8 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(10)
     void extensionInitError_returns202AndUnregistersExtension() throws Exception {
+        AtomicInteger failures = new AtomicInteger();
+        server.onRuntimeFailure(failures::incrementAndGet);
         String extensionId = registerExtension("failing-extension", "INVOKE");
 
         HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
@@ -1887,6 +2147,7 @@ class RuntimeApiServerTest {
                 HttpResponse.BodyHandlers.ofString());
 
         assertEquals(202, response.statusCode());
+        assertEquals(1, failures.get());
         assertEquals("OK", new JsonObject(response.body()).getString("status"));
 
         // The unregistered extension is no longer a valid target for /event/next.
@@ -1900,6 +2161,20 @@ class RuntimeApiServerTest {
         // Both init/error and exit/error are fatal to the execution environment in real AWS, so
         // the server is marked faulted for WarmPool to retire the container rather than reuse it.
         assertTrue(server.isFaulted(), "init/error must condemn the execution environment");
+    }
+
+    @Test
+    @Timeout(30)
+    void extensionShutdownSnapshotIncludesOnlySubscribedNamesAndIsIndependent() throws Exception {
+        registerExtension("invoke-only", "INVOKE");
+        registerExtension("none");
+        registerExtension("shutdown", "SHUTDOWN");
+        Map<String, Boolean> snapshot = server.extensionShutdownSubscriptions();
+        assertEquals(Map.of("invoke-only", false, "none", false, "shutdown", true), snapshot);
+
+        registerExtension("invoke-only", "SHUTDOWN");
+        assertFalse(snapshot.get("invoke-only"), "Existing snapshots must not change during registration");
+        assertTrue(server.extensionShutdownSubscriptions().get("invoke-only"));
     }
 
     @Test
@@ -1941,7 +2216,9 @@ class RuntimeApiServerTest {
 
         String first = registerExtension("first-extension", "INVOKE");
         String second = registerExtension("second-extension", "INVOKE");
-        Thread.sleep(200);
+        // Both registrations have been answered and neither extension has polled: a wait that
+        // cannot block reports the barrier as closed, so the waiter above cannot have got through
+        assertFalse(server.awaitExtensionsReady(0), "registering alone must not open the barrier");
         assertFalse(awaited.isDone(), "registering alone must not open the barrier");
 
         pollExtensionEventNext(first);
@@ -1973,7 +2250,10 @@ class RuntimeApiServerTest {
             }
         });
 
-        Thread.sleep(700);
+        // The registration has been answered and the extension has not polled: a wait that
+        // cannot block reports the barrier as closed, so the waiter above cannot have got through
+        assertFalse(server.awaitExtensionsReady(0),
+                "a registered-but-not-yet-polling extension must keep the barrier closed");
         assertFalse(awaited.isDone(),
                 "a registered-but-not-yet-polling extension must keep the barrier closed");
 
@@ -2557,6 +2837,7 @@ class RuntimeApiServerTest {
             }
 
             await().alias("all concurrent runtime pollers parked").atMost(Duration.ofSeconds(5))
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                     .until(() -> servers.stream().allMatch(s -> s.waitingContextsSize() == 1));
             for (CompletableFuture<HttpResponse<String>> f : pending) {
                 assertFalse(f.isDone(), "all pollers should be parked, none held on a blocking thread");
@@ -2623,6 +2904,7 @@ class RuntimeApiServerTest {
                         .GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         await().alias("extension poll reached the server").atMost(Duration.ofSeconds(5))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                 .until(() -> server.isExtensionParked(extensionId) || pending.isDone());
         return pending;
     }

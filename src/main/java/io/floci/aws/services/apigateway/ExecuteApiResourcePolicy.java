@@ -11,6 +11,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -52,6 +54,26 @@ public class ExecuteApiResourcePolicy {
      * signature covers. A failure inside Floci is thrown rather than taken for a refusal.
      */
     public String refusal(String methodArn, String verifiedCaller) {
+        return refusal(methodArn, verifiedCaller, Map.of());
+    }
+
+    public String refusal(String methodArn, String verifiedCaller, String sourceIp) {
+        Map<String, List<String>> conditions = sourceIp == null ? Map.of()
+                : Map.of("aws:SourceIp", List.of(sourceIp));
+        return refusal(methodArn, verifiedCaller, conditions);
+    }
+
+    /** Adds the secure-transport fact observed by the entry point, rather than a request header. */
+    public String refusal(String methodArn, String verifiedCaller, String sourceIp, boolean secureTransport) {
+        Map<String, List<String>> conditions = new HashMap<>();
+        if (sourceIp != null) {
+            conditions.put("aws:SourceIp", List.of(sourceIp));
+        }
+        conditions.put("aws:SecureTransport", List.of(Boolean.toString(secureTransport)));
+        return refusal(methodArn, verifiedCaller, conditions);
+    }
+
+    private String refusal(String methodArn, String verifiedCaller, Map<String, List<String>> conditions) {
         if (!iamEnforcement.enforces()) {
             return null;
         }
@@ -61,7 +83,7 @@ public class ExecuteApiResourcePolicy {
             return null;
         }
         if (verifiedCaller == null) {
-            ResourcePolicyDecision decision = iamEnforcement.anonymousCallerDecision(INVOKE, methodArn, Map.of());
+            ResourcePolicyDecision decision = iamEnforcement.anonymousCallerDecision(INVOKE, methodArn, conditions);
             if (decision == ResourcePolicyDecision.ALLOW) {
                 return null;
             }
@@ -71,7 +93,7 @@ public class ExecuteApiResourcePolicy {
         }
         Optional<CallerRefusal> refused;
         try {
-            refused = iamEnforcement.signedCallerRefusal(verifiedCaller, INVOKE, methodArn, Map.of());
+            refused = iamEnforcement.signedCallerRefusal(verifiedCaller, INVOKE, methodArn, conditions);
         } catch (AwsException e) {
             if (e.getHttpStatus() >= 500) {
                 throw e;
