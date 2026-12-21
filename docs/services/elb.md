@@ -112,6 +112,11 @@ policy requires a trusted client certificate, these listeners retain the socket
 peer identity and ignore forwarding claims. This does not change TLS certificates
 or the ALB's append/preserve/remove attribute. Shared-port TLS routing retains its existing listener selection rules.
 
+A Network Load Balancer's TLS listener is served on the load balancer's own frontends, as an interface endpoint of a
+PrivateLink endpoint service backed by the load balancer reaches it: TLS ends at the listener with its default
+certificate and the decrypted stream is forwarded to a target. Floci's own address serves no TLS listener, so one on a port
+such as `443` takes no port there.
+
 HTTPS listeners require a default certificate. Supply one when creating a listener or changing an HTTP listener to HTTPS; an omitted certificate list on an existing HTTPS listener keeps its default.
 
 Listener responses carry the listener's default certificate in `Certificates`, and omit the
