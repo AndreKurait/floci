@@ -1,6 +1,7 @@
 package io.floci.aws.services.verifiedpermissions;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.FlociSidecarManager;
@@ -10,22 +11,33 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.Optional;
 
-/** The Cedar 4 sidecar used by Amazon Verified Permissions: the {@code floci/floci-sidecar-cedar} image. */
+/**
+ * The Cedar 4 sidecar used by Amazon Verified Permissions: the {@code floci/floci-sidecar-cedar} image.
+ *
+ * <p>It answers whoever reaches it, so its port never leaves the host: Floci running natively reaches it on the
+ * host's loopback, and Floci in a container on the Docker network they share, where the port is exposed and published
+ * nowhere.
+ */
 @ApplicationScoped
 public class CedarSidecarManager extends FlociSidecarManager {
     static final String IMAGE_ENV = "FLOCI_SERVICES_VERIFIEDPERMISSIONS_CEDAR_IMAGE";
     static final String URL_ENV = "FLOCI_SERVICES_VERIFIEDPERMISSIONS_CEDAR_URL";
     static final Sidecar SIDECAR = new Sidecar("cedar", "Cedar", 8180, IMAGE_ENV, URL_ENV);
 
+    private final ContainerLifecycleManager lifecycleManager;
     private final EmulatorConfig config;
+    private final BackendNetworks backendNetworks;
 
     @Inject
     public CedarSidecarManager(ContainerBuilder containerBuilder,
                                ContainerLifecycleManager lifecycleManager,
                                EmulatorConfig config,
-                               ObjectMapper objectMapper) {
+                               ObjectMapper objectMapper,
+                               BackendNetworks backendNetworks) {
         super(SIDECAR, containerBuilder, lifecycleManager, config, objectMapper);
+        this.lifecycleManager = lifecycleManager;
         this.config = config;
+        this.backendNetworks = backendNetworks;
     }
 
     @Override
@@ -36,5 +48,25 @@ public class CedarSidecarManager extends FlociSidecarManager {
     @Override
     protected Optional<String> configuredUrl() {
         return config.services().verifiedpermissions().cedarUrl();
+    }
+
+    /** Floci running natively with its Docker daemon reached over SSH cannot reach a remote host's loopback. */
+    @Override
+    protected void beforeStart() {
+        if (lifecycleManager.loopbackPortsOutOfReach()) {
+            throw new IllegalStateException("The Cedar sidecar's port is published on the Docker host's loopback"
+                    + " only, which Floci, running natively with its Docker daemon reached over SSH, cannot reach;"
+                    + " set " + URL_ENV + " to a sidecar Floci can reach");
+        }
+    }
+
+    /** Floci's shared Docker network, as the base places a sidecar, with the port on loopback or on no host address. */
+    @Override
+    protected ContainerBuilder.Builder place(ContainerBuilder.Builder container, int port) {
+        container.withDockerNetwork(config.docker().network());
+        if (backendNetworks.exposesOnlyToItsNetwork()) {
+            return container.withExposedPort(port);
+        }
+        return container.withLoopbackPortBinding(port, 0);
     }
 }
