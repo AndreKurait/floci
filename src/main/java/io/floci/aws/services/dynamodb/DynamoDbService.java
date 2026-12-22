@@ -218,8 +218,21 @@ public class DynamoDbService {
     /** Runs a table state transition once its window is over. */
     @FunctionalInterface
     interface WindowTimer {
+        /**
+         * Ends each window on a virtual thread. A thread inherits the class loader of the thread that starts it, and
+         * this one is started by the JDK's shared delay thread, which keeps the loader of the first application that
+         * used it. Each runs with this application's loader instead, which is a different one once Quarkus has
+         * restarted the application in the same JVM.
+         */
+        Executor WINDOW_THREADS = task -> {
+            ClassLoader application = DynamoDbService.class.getClassLoader();
+            Thread.ofVirtual().start(() -> {
+                Thread.currentThread().setContextClassLoader(application);
+                task.run();
+            });
+        };
         WindowTimer DELAYED = (delayMs, task) -> CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS,
-                command -> Thread.ofVirtual().start(command)).execute(task);
+                WINDOW_THREADS).execute(task);
 
         void schedule(long delayMs, Runnable task);
     }
