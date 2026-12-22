@@ -70,7 +70,6 @@ class Ec2PrivateAddressPacketIntegrationTest {
     }
 
     @Inject Ec2Service service;
-    @Inject SecurityGroupFirewallManager firewall;
     @Inject DockerClient docker;
     @Inject EmulatorConfig config;
     @InjectMock AmiImageResolver images;
@@ -140,12 +139,14 @@ class Ec2PrivateAddressPacketIntegrationTest {
         String callerGuest = localInstance(caller).getDockerContainerId();
         String privateAddress = sdk.describeInstances(request -> request.instanceIds(target)).reservations()
                 .getFirst().instances().getFirst().privateIpAddress();
-        String transportAddress = transportAddress(networkNamespace(targetGuest));
+        InspectContainerResponse targetNamespace = networkNamespace(targetGuest);
         assertEquals("10.87.1.10", privateAddress);
-        assertNotEquals(privateAddress, transportAddress);
+        // The namespace is on its VPC network alone, at the advertised private address, as an instance's ENI is:
+        // it has no address on a network Floci's other containers share.
+        assertEquals(privateAddress, namespaceAddress(targetNamespace));
+        assertEquals(1, targetNamespace.getNetworkSettings().getNetworks().size(),
+                targetNamespace.getNetworkSettings().getNetworks().keySet().toString());
         await().atMost(Duration.ofSeconds(30)).until(() -> fetch(targetGuest, "127.0.0.1").code() == 0);
-        assertEquals(marker, fetch(callerGuest, transportAddress).output().trim(),
-                "The listener and the declared security-group permission must work before the private-IP probe");
 
         CommandResult allowed = fetch(callerGuest, privateAddress);
         assertEquals(0, allowed.code(),
@@ -165,27 +166,13 @@ class Ec2PrivateAddressPacketIntegrationTest {
         sdk.startInstances(request -> request.instanceIds(caller));
         await().atMost(Duration.ofSeconds(60)).until(() -> state(sdk, caller) == InstanceStateName.RUNNING);
         assertEquals(marker, fetch(callerGuest, privateAddress).output().trim());
-        assertEquals(marker, fetch(callerGuest, transportAddress).output().trim());
 
         sdk.modifyInstanceAttribute(request -> request.instanceId(caller).groups(otherGroup));
         assertNotEquals(0, fetch(callerGuest, privateAddress).code());
-        assertNotEquals(0, fetch(callerGuest, transportAddress).code());
         sdk.modifyInstanceAttribute(request -> request.instanceId(caller).groups(group));
         assertEquals(marker, fetch(callerGuest, privateAddress).output().trim());
-        assertEquals(marker, fetch(callerGuest, transportAddress).output().trim());
-
-        InspectContainerResponse callerNetwork = networkNamespace(callerGuest);
-        String callerTransport = transportAddress(callerNetwork);
-        String vpcNetwork = callerNetwork.getNetworkSettings().getNetworks().values().stream()
-                .filter(network -> "10.87.1.11".equals(network.getIpAddress()))
-                .findFirst().orElseThrow().getNetworkID();
-        docker.disconnectFromNetworkCmd().withContainerId(callerNetwork.getId()).withNetworkId(vpcNetwork).exec();
-        await().atMost(Duration.ofSeconds(10)).until(() -> firewall.vpcForClient(callerTransport).isEmpty()
-                && firewall.vpcForClient("10.87.1.11").isEmpty());
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
-                assertNotEquals(0, fetch(callerGuest, transportAddress).code(),
-                        "Losing the VPC interface must also withdraw permissions from the surviving bridge"));
-        assertEquals(marker, fetch(targetGuest, "127.0.0.1").output().trim());
+        // The caller, too, is on its VPC network alone, at its private address.
+        assertEquals("10.87.1.11", namespaceAddress(networkNamespace(callerGuest)));
     }
 
     private String launch(Ec2Client sdk, String subnet, String group, String address, String userData) {
@@ -204,7 +191,8 @@ class Ec2PrivateAddressPacketIntegrationTest {
         return service.describeInstances("us-east-1", List.of(id), Map.of()).getFirst().getInstances().getFirst();
     }
 
-    private String transportAddress(InspectContainerResponse namespace) {
+    /** The namespace's address on the network it was created on. */
+    private String namespaceAddress(InspectContainerResponse namespace) {
         String mode = namespace.getHostConfig().getNetworkMode();
         String network = docker.inspectNetworkCmd().withNetworkId("default".equals(mode) ? "bridge" : mode)
                 .exec().getName();
