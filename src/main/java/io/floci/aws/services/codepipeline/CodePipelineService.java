@@ -11,6 +11,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.ZipEntryStreams;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.codebuild.CodeBuildService;
 import io.floci.aws.services.codebuild.model.Build;
 import io.floci.aws.services.codedeploy.CodeDeployService;
@@ -82,9 +83,9 @@ public class CodePipelineService implements StoredResourceArns {
     private static final Logger LOG = Logger.getLogger(CodePipelineService.class);
     private static final String DEFAULT_EXECUTION_MODE = "SUPERSEDED";
     /** What a custom action type's ARN resource starts with, its Owner/Category/Provider/Version following. */
-    private static final String ACTION_TYPE_RESOURCE = "actiontype:";
+    private static final String ACTION_TYPE_RESOURCE = CodePipelineResourceType.ACTION_TYPE.prefix();
     /** What a webhook's ARN resource starts with, its name following. */
-    private static final String WEBHOOK_RESOURCE = "webhook:";
+    private static final String WEBHOOK_RESOURCE = CodePipelineResourceType.WEBHOOK.prefix();
     private static final String DEFAULT_PIPELINE_TYPE = "V1";
     private static final int MAX_ACTIVE_EXECUTIONS = 50;
     private static final long DEFAULT_WORKER_POLL_INTERVAL_MS = 100L;
@@ -121,7 +122,7 @@ public class CodePipelineService implements StoredResourceArns {
     private final S3Service s3Service;
     private final CodePipelineEventPublisher eventPublisher;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
-    private final ScheduledExecutorService sourcePoller = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledExecutorService sourcePoller;
     private final KeyedLockPool pipelineLocks = new KeyedLockPool();
     private final KeyedLockPool sourcePollLocks = new KeyedLockPool();
     private static final String MANUAL_TRIGGER_DETAIL = "manual";
@@ -139,6 +140,7 @@ public class CodePipelineService implements StoredResourceArns {
     // Package-private so tests can assert the resolved intervals instead of timing schedules and sleeps.
     final long sourcePollIntervalMs;
     final long workerPollIntervalMs;
+    private final Sleeper workerSleeper;
     // Test hooks, set only through the package-private constructor: a shortened wait, and a probe
     // for the gap before the override timeout cleanup.
     private final long runFinishWaitNanos;
@@ -147,10 +149,10 @@ public class CodePipelineService implements StoredResourceArns {
     /** Internal override type: a rollback pins a GitHub source action to the target's commit. */
     private static final String GITHUB_COMMIT_ID = "GITHUB_COMMIT_ID";
 
-    private static final long DEFAULT_RUN_FINISH_WAIT_NANOS = TimeUnit.SECONDS.toNanos(5);
+    static final long DEFAULT_RUN_FINISH_WAIT_NANOS = TimeUnit.SECONDS.toNanos(5);
 
     /** Matches the {@code source-poll-interval-ms} default in application.yml. */
-    private static final long DEFAULT_SOURCE_POLL_INTERVAL_MS = 500L;
+    static final long DEFAULT_SOURCE_POLL_INTERVAL_MS = 500L;
 
     /**
      * Package-private constructor for the tests that build the service without CDI. The source
@@ -206,12 +208,36 @@ public class CodePipelineService implements StoredResourceArns {
         return fallback;
     }
 
-    @SuppressWarnings("unchecked")
     CodePipelineService(StorageFactory storageFactory, ObjectMapper mapper,
                         CodeBuildService codeBuildService, CodeDeployService codeDeployService,
                         LambdaService lambdaService, S3Service s3Service,
                         CodePipelineEventPublisher eventPublisher, long sourcePollIntervalMs, long workerPollIntervalMs,
                         long runFinishWaitNanos, Runnable beforeOverrideTimeoutCleanup) {
+        this(storageFactory, mapper, codeBuildService, codeDeployService, lambdaService, s3Service,
+                eventPublisher, sourcePollIntervalMs, workerPollIntervalMs, runFinishWaitNanos,
+                beforeOverrideTimeoutCleanup, Executors.newSingleThreadScheduledExecutor());
+    }
+
+    /** Package-private so tests can run the S3 source poller on a scheduler they control. */
+    CodePipelineService(StorageFactory storageFactory, ObjectMapper mapper,
+                        CodeBuildService codeBuildService, CodeDeployService codeDeployService,
+                        LambdaService lambdaService, S3Service s3Service,
+                        CodePipelineEventPublisher eventPublisher, long sourcePollIntervalMs, long workerPollIntervalMs,
+                        long runFinishWaitNanos, Runnable beforeOverrideTimeoutCleanup,
+                        ScheduledExecutorService sourcePoller) {
+        this(storageFactory, mapper, codeBuildService, codeDeployService, lambdaService, s3Service,
+                eventPublisher, sourcePollIntervalMs, workerPollIntervalMs, runFinishWaitNanos,
+                beforeOverrideTimeoutCleanup, sourcePoller, TimeUnit.MILLISECONDS::sleep);
+    }
+
+    /** Package-private so tests can also control the pause between two checks of an external action. */
+    @SuppressWarnings("unchecked")
+    CodePipelineService(StorageFactory storageFactory, ObjectMapper mapper,
+                        CodeBuildService codeBuildService, CodeDeployService codeDeployService,
+                        LambdaService lambdaService, S3Service s3Service,
+                        CodePipelineEventPublisher eventPublisher, long sourcePollIntervalMs, long workerPollIntervalMs,
+                        long runFinishWaitNanos, Runnable beforeOverrideTimeoutCleanup,
+                        ScheduledExecutorService sourcePoller, Sleeper workerSleeper) {
         this.pipelineStore = storageFactory.create(
                 "codepipeline", "codepipeline-pipelines.json", new TypeReference<Map<String, CodePipelinePipeline>>() {});
         this.executionStore = storageFactory.create(
@@ -230,6 +256,14 @@ public class CodePipelineService implements StoredResourceArns {
                 DEFAULT_WORKER_POLL_INTERVAL_MS);
         this.runFinishWaitNanos = runFinishWaitNanos;
         this.beforeOverrideTimeoutCleanup = beforeOverrideTimeoutCleanup;
+        this.sourcePoller = sourcePoller;
+        this.workerSleeper = workerSleeper;
+    }
+
+    /** The pause an action worker takes between two checks of the build, deployment or job it waits for. */
+    @FunctionalInterface
+    interface Sleeper {
+        void sleepMillis(long millis) throws InterruptedException;
     }
 
     public JsonNode handle(String action, JsonNode request, String region, String account) {
@@ -654,12 +688,15 @@ public class CodePipelineService implements StoredResourceArns {
     private ObjectNode stopPipelineExecution(JsonNode request, String region, String account) {
         CodePipelineExecution execution = requireExecution(
                 account, region, text(request, "pipelineName"), text(request, "pipelineExecutionId"));
+        // One transition under the monitor the run takes for its own: a run answers the stop signal
+        // with Stopped, or ends on its own with Failed or Succeeded, and leaves. Written around
+        // either, this Stopping would replace a terminal status with one no run is left to finish.
         synchronized (execution) {
             if (isTerminal(execution.getStatus())) {
                 throw new AwsException("PipelineExecutionNotStoppableException",
                         "Pipeline execution is already in a terminal state", 400);
             }
-            execution.setAbandon(JsonNodes.asBoolean(request.path("abandon"), false));
+            execution.setAbandon(execution.isAbandon() || JsonNodes.asBoolean(request.path("abandon"), false));
             execution.setStatus("Stopping");
             execution.setStatusSummary(JsonNodes.asText(request.path("reason"), "Stop requested."));
             execution.setLastUpdateTime(now());
@@ -671,6 +708,7 @@ public class CodePipelineService implements StoredResourceArns {
                         .filter(a -> "InProgress".equals(a.getStatus()))
                         .forEach(a -> {
                             a.setStatus("Abandoned");
+                            a.setSummary("Action abandoned.");
                             a.setLastUpdateTime(now());
                         });
             }
@@ -801,16 +839,20 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private ObjectNode setStageTransition(JsonNode request, String region, String account, boolean enabled) {
-        CodePipelinePipeline pipeline = requirePipeline(account, region, text(request, "pipelineName"));
+        String pipelineName = text(request, "pipelineName");
         String stageName = text(request, "stageName");
-        requireStage(pipeline, stageName);
-        TransitionState transition = pipeline.getTransitions().computeIfAbsent(stageName, ignored -> enabledTransition());
-        transition.setEnabled(enabled);
-        transition.setReason(enabled ? null : JsonNodes.asText(request.path("reason"), "Disabled"));
-        transition.setLastChangedAt(now());
-        transition.setLastChangedBy(account);
-        pipeline.setUpdated(now());
-        putPipeline(pipeline);
+        // Under the pipeline's lock, the one its tag writes take, on the pipeline as it is stored there.
+        sourcePollLocks.withLock(pipelineLockKey(account, region, pipelineName), () -> {
+            CodePipelinePipeline pipeline = requirePipeline(account, region, pipelineName);
+            requireStage(pipeline, stageName);
+            TransitionState transition = pipeline.getTransitions().computeIfAbsent(stageName, ignored -> enabledTransition());
+            transition.setEnabled(enabled);
+            transition.setReason(enabled ? null : JsonNodes.asText(request.path("reason"), "Disabled"));
+            transition.setLastChangedAt(now());
+            transition.setLastChangedBy(account);
+            pipeline.setUpdated(now());
+            putPipeline(pipeline);
+        });
         return mapper.createObjectNode();
     }
 
@@ -1477,18 +1519,18 @@ public class CodePipelineService implements StoredResourceArns {
         if (request.path("tags").isArray() && !request.path("tags").isEmpty()) {
             item.set("tags", request.path("tags").deepCopy());
         }
-        storeItem(account, region, "webhook", name, "DEREGISTERED", item);
+        storeItem(account, region, CodePipelineResourceType.WEBHOOK.stem(), name, "DEREGISTERED", item);
         return mapper.createObjectNode().set("webhook", item);
     }
 
     private ObjectNode deleteWebhook(JsonNode request, String region, String account) {
         String name = text(request, "name");
-        itemStore.deleteForAccount(account, itemKey(region, "webhook", name));
+        itemStore.deleteForAccount(account, itemKey(region, CodePipelineResourceType.WEBHOOK.stem(), name));
         return mapper.createObjectNode();
     }
 
     private ObjectNode listWebhooks(JsonNode request, String region, String account) {
-        List<CodePipelineStoredItem> webhooks = items(account, region, "webhook");
+        List<CodePipelineStoredItem> webhooks = items(account, region, CodePipelineResourceType.WEBHOOK.stem());
         Page page = page(request, webhooks.size(), 100);
         ObjectNode response = mapper.createObjectNode();
         ArrayNode list = response.putArray("webhooks");
@@ -1499,7 +1541,7 @@ public class CodePipelineService implements StoredResourceArns {
 
     private ObjectNode setWebhookRegistration(JsonNode request, String region, String account, boolean registered) {
         CodePipelineStoredItem webhook = requireItem(
-                account, region, "webhook", text(request, "webhookName"), "WebhookNotFoundException");
+                account, region, CodePipelineResourceType.WEBHOOK.stem(), text(request, "webhookName"), "WebhookNotFoundException");
         webhook.setStatus(registered ? "REGISTERED" : "DEREGISTERED");
         webhook.setUpdated(now());
         putItem(webhook);
@@ -1544,16 +1586,18 @@ public class CodePipelineService implements StoredResourceArns {
                 CodePipelineStoredItem item = itemStore.getForAccount(account, key)
                         .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                                 "Resource not found: " + arn, 400));
-                item.setTags(update.apply(new LinkedHashMap<>(item.getTags())));
-                putItem(item);
+                Map<String, String> previous = item.getTags();
+                item.setTags(update.apply(new LinkedHashMap<>(previous)));
+                TagCommits.commit(() -> putItem(item), previous, item::setTags);
             });
             return;
         }
         String name = requirePipelineByArn(account, region, arn).getName();
         sourcePollLocks.withLock(pipelineLockKey(account, region, name), () -> {
             CodePipelinePipeline pipeline = requirePipelineByArn(account, region, arn);
-            pipeline.setTags(update.apply(new LinkedHashMap<>(pipeline.getTags())));
-            putPipeline(pipeline);
+            Map<String, String> previous = pipeline.getTags();
+            pipeline.setTags(update.apply(new LinkedHashMap<>(previous)));
+            TagCommits.commit(() -> putPipeline(pipeline), previous, pipeline::setTags);
         });
     }
 
@@ -1596,7 +1640,7 @@ public class CodePipelineService implements StoredResourceArns {
                     .orElse(Map.of());
         } else if (resource.startsWith(WEBHOOK_RESOURCE)) {
             tags = AccountAwareStorageBackend.readInAccount(itemStore, account,
-                            itemKey(parsed.region(), "webhook", resource.substring(WEBHOOK_RESOURCE.length())))
+                            itemKey(parsed.region(), CodePipelineResourceType.WEBHOOK.stem(), resource.substring(WEBHOOK_RESOURCE.length())))
                     .map(CodePipelineStoredItem::getData)
                     .filter(data -> arn.equals(JsonNodes.asText(data.path("arn"), null)))
                     .map(data -> webhookTags(data.path("tags")))
@@ -2108,26 +2152,41 @@ public class CodePipelineService implements StoredResourceArns {
         }
         eventPublisher.actionStateChange(execution, state, "STARTED");
         try {
-            executeProvider(pipeline, execution, action, state);
-            if ("InProgress".equals(state.getStatus())) {
-                state.setStatus("Succeeded");
+            // A stop may have abandoned the action since admission. Best effort: one can still
+            // arrive between this check and the provider call.
+            if (isInProgress(execution, state)) {
+                executeProvider(pipeline, execution, action, state);
             }
-            if (state.getSummary() == null) {
-                state.setSummary("Action completed.");
+            synchronized (execution) {
+                if ("InProgress".equals(state.getStatus())) {
+                    state.setStatus("Succeeded");
+                }
+                if (state.getSummary() == null) {
+                    state.setSummary("Action completed.");
+                }
             }
         } catch (Exception e) {
-            state.setStatus("Failed");
-            state.setSummary(e.getMessage());
-            state.setErrorDetails(Map.of(
-                    "code", e instanceof AwsException aws ? aws.getErrorCode() : "ActionExecutionFailed",
-                    "message", Objects.toString(e.getMessage(), "Action failed")));
+            boolean stopRequestedAtFailure = execution.isStopRequested();
             synchronized (execution) {
-                execution.setStatus("Failed");
-                execution.setStatusSummary("Action " + state.getActionName() + " failed: " + state.getSummary());
+                if (!"Abandoned".equals(state.getStatus())) {
+                    state.setStatus("Failed");
+                    state.setSummary(e.getMessage());
+                    state.setErrorDetails(Map.of(
+                            "code", e instanceof AwsException aws ? aws.getErrorCode() : "ActionExecutionFailed",
+                            "message", Objects.toString(e.getMessage(), "Action failed")));
+                    if (!stopRequestedAtFailure) {
+                        execution.setStatus("Failed");
+                        execution.setStatusSummary("Action " + state.getActionName() + " failed: " + state.getSummary());
+                    }
+                }
             }
         } finally {
-            state.setLastUpdateTime(now());
-            putExecution(execution);
+            synchronized (execution) {
+                if (!"Abandoned".equals(state.getStatus())) {
+                    state.setLastUpdateTime(now());
+                }
+                putExecution(execution);
+            }
             String terminalState = switch (state.getStatus()) {
                 case "Succeeded" -> "SUCCEEDED";
                 case "Failed" -> "FAILED";
@@ -2137,6 +2196,12 @@ public class CodePipelineService implements StoredResourceArns {
             if (terminalState != null) {
                 eventPublisher.actionStateChange(execution, state, terminalState);
             }
+        }
+    }
+
+    private static boolean isInProgress(CodePipelineExecution execution, ActionExecution state) {
+        synchronized (execution) {
+            return "InProgress".equals(state.getStatus());
         }
     }
 
@@ -2475,7 +2540,7 @@ public class CodePipelineService implements StoredResourceArns {
             if (abandonExternalActionIfRequested(execution, state)) {
                 return;
             }
-            TimeUnit.MILLISECONDS.sleep(workerPollIntervalMs);
+            workerSleeper.sleepMillis(workerPollIntervalMs);
             build = codeBuildService.getBuild(execution.getRegion(), execution.getAccountId(), build.getId());
         }
         if (abandonExternalActionIfRequested(execution, state)) {
@@ -2508,7 +2573,7 @@ public class CodePipelineService implements StoredResourceArns {
             if (abandonExternalActionIfRequested(execution, state)) {
                 return;
             }
-            TimeUnit.MILLISECONDS.sleep(workerPollIntervalMs);
+            workerSleeper.sleepMillis(workerPollIntervalMs);
             deployment = codeDeployService.getDeployment(execution.getRegion(), deploymentId);
         }
         if (abandonExternalActionIfRequested(execution, state)) {
@@ -2524,23 +2589,33 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private boolean abandonExternalActionIfRequested(CodePipelineExecution execution, ActionExecution state) {
-        if (!execution.isStopRequested() || !execution.isAbandon()) {
-            return false;
+        synchronized (execution) {
+            if (!execution.isStopRequested() || !execution.isAbandon()) {
+                return false;
+            }
+            state.setStatus("Abandoned");
+            state.setSummary("Action abandoned.");
+            return true;
         }
-        state.setStatus("Abandoned");
-        state.setSummary("Action abandoned.");
-        return true;
     }
 
     private boolean recordExternalActionFailureWhileStopping(CodePipelineExecution execution,
                                                               ActionExecution state, String message) {
-        if (!execution.isStopRequested()) {
-            return false;
+        synchronized (execution) {
+            if ("Abandoned".equals(state.getStatus())) {
+                return true;
+            }
+            if (!execution.isStopRequested()) {
+                return false;
+            }
+            if (abandonExternalActionIfRequested(execution, state)) {
+                return true;
+            }
+            state.setStatus("Failed");
+            state.setSummary(message);
+            state.setErrorDetails(Map.of("code", "ActionExecutionFailed", "message", message));
+            return true;
         }
-        state.setStatus("Failed");
-        state.setSummary(message);
-        state.setErrorDetails(Map.of("code", "ActionExecutionFailed", "message", message));
-        return true;
     }
 
     private void executeLambda(CodePipelineExecution execution, JsonNode action, ActionExecution state) {
@@ -2567,9 +2642,14 @@ public class CodePipelineService implements StoredResourceArns {
 
     private void waitForApproval(CodePipelineExecution execution, JsonNode action,
                                  ActionExecution state) throws InterruptedException {
-        state.setToken(UUID.randomUUID().toString());
-        state.setSummary("Waiting for approval.");
-        putExecution(execution);
+        synchronized (execution) {
+            if (!"InProgress".equals(state.getStatus())) {
+                return;
+            }
+            state.setToken(UUID.randomUUID().toString());
+            state.setSummary("Waiting for approval.");
+            putExecution(execution);
+        }
         String notificationArn = JsonNodes.asText(action.path("configuration").path("NotificationArn"), null);
         if (notificationArn != null && !notificationArn.isBlank()) {
             eventPublisher.approvalNeeded(execution, state, notificationArn,
@@ -2577,11 +2657,13 @@ public class CodePipelineService implements StoredResourceArns {
                     JsonNodes.asText(action.path("configuration").path("ExternalEntityLink"), null),
                     now() + TimeUnit.DAYS.toSeconds(7));
         }
-        while ("InProgress".equals(state.getStatus()) && !execution.isStopRequested()) {
-            TimeUnit.MILLISECONDS.sleep(workerPollIntervalMs);
+        while (!execution.isStopRequested() && "InProgress".equals(state.getStatus())) {
+            workerSleeper.sleepMillis(workerPollIntervalMs);
         }
-        if (execution.isStopRequested()) {
-            state.setStatus(execution.isAbandon() ? "Abandoned" : "Stopped");
+        synchronized (execution) {
+            if (execution.isStopRequested() && !"Abandoned".equals(state.getStatus())) {
+                state.setStatus(execution.isAbandon() ? "Abandoned" : "Stopped");
+            }
         }
         if ("Failed".equals(state.getStatus())) {
             throw new AwsException("ActionExecutionFailed", state.getSummary(), 400);
@@ -2624,15 +2706,12 @@ public class CodePipelineService implements StoredResourceArns {
             }
             if ("Failed".equals(current.getStatus())) {
                 String message = JsonNodes.asText(current.getData().path("result").path("failureDetails").path("message"), "Custom action failed");
-                if (execution.isStopRequested()) {
-                    state.setStatus("Failed");
-                    state.setSummary(message);
-                    state.setErrorDetails(Map.of("code", "ActionExecutionFailed", "message", message));
+                if (recordExternalActionFailureWhileStopping(execution, state, message)) {
                     return;
                 }
                 throw new AwsException("ActionExecutionFailed", message, 400);
             }
-            TimeUnit.MILLISECONDS.sleep(workerPollIntervalMs);
+            workerSleeper.sleepMillis(workerPollIntervalMs);
         }
         state.setStatus("Abandoned");
         state.setSummary("Action abandoned.");
@@ -2694,7 +2773,7 @@ public class CodePipelineService implements StoredResourceArns {
             if (enabled) {
                 return;
             }
-            TimeUnit.MILLISECONDS.sleep(workerPollIntervalMs);
+            workerSleeper.sleepMillis(workerPollIntervalMs);
             pipeline = requirePipeline(execution.getAccountId(), execution.getRegion(), execution.getPipelineName());
         }
     }

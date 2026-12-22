@@ -16,7 +16,7 @@ public class CodeArtifactDomain {
     private String arn;
     private String encryptionKey;
     private long createdTime;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private String policyDocument;
     private String policyRevision;
 

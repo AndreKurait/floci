@@ -21,12 +21,13 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
-import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -203,10 +204,16 @@ class CodePipelineEventsIntegrationTest {
             .extract().path("pipelineExecutionId");
 
         String queueUrl = sqsService.getQueueUrl("cp-approval-it-q", REGION);
-        List<Message> notifications = await("approval notification on " + queueUrl).atMost(Duration.ofSeconds(10))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(100))
-                .until(() -> sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION), batch -> !batch.isEmpty());
-        JsonNode envelope = mapper.readTree(notifications.getLast().getBody());
+        JsonNode envelope = await("an approval notification on the topic").atMost(Duration.ofSeconds(10))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> {
+                    JsonNode received = null;
+                    for (Message message : sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION)) {
+                        received = mapper.readTree(message.getBody());
+                    }
+                    return received;
+                }, Objects::nonNull);
+        assertNotNull(envelope, "No approval notification reached the topic");
         String subject = envelope.path("Subject").asString();
         assertEquals(100, subject.length());
         assertTrue(subject.startsWith("APPROVAL NEEDED: AWS CodePipeline approval-it-"));
@@ -237,21 +244,19 @@ class CodePipelineEventsIntegrationTest {
             .statusCode(200);
     }
 
-    private JsonNode awaitEvent(String detailType, String state) {
+    private JsonNode awaitEvent(String detailType, String state) throws Exception {
         String queueUrl = sqsService.getQueueUrl("cp-events-it", REGION);
-        return await(detailType + " event with state " + state).atMost(Duration.ofSeconds(10))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(100))
-                .until(() -> receiveEvent(queueUrl, detailType, state), notNullValue());
-    }
-
-    private JsonNode receiveEvent(String queueUrl, String detailType, String state) {
-        for (Message message : sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION)) {
-            JsonNode event = mapper.readTree(message.getBody());
-            if (detailType.equals(event.path("detail-type").asString())
-                    && state.equals(event.path("detail").path("state").asString())) {
-                return event;
-            }
-        }
-        return null;
+        return await("a " + detailType + " event with state " + state + " on the queue")
+                .atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> {
+                    for (Message message : sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION)) {
+                        JsonNode event = mapper.readTree(message.getBody());
+                        if (detailType.equals(event.path("detail-type").asString())
+                                && state.equals(event.path("detail").path("state").asString())) {
+                            return event;
+                        }
+                    }
+                    return null;
+                }, Objects::nonNull);
     }
 }

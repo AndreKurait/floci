@@ -3,6 +3,7 @@
 Floci implements the CodeBuild API — stored-state management plus real build execution inside Docker containers.
 
 **Protocol:** JSON 1.1 — `POST /` with `X-Amz-Target: CodeBuild_20161006.<Action>`
+**Smithy RPC v2 CBOR:** `POST /service/CodeBuild_20161006/operation/<Action>` with `smithy-protocol: rpc-v2-cbor`, which the service model lists first
 
 **ARN formats:**
 
@@ -88,6 +89,16 @@ How the session reaches the build depends on the Docker network the build joins,
 A build whose project's role does not exist in its account fails in `PROVISIONING`, before its first command, with `CLIENT_ERROR` and the message CodeBuild gives, `CodeBuild is not authorized to perform: sts:AssumeRole on <role ARN>`. A build on a user-defined network whose endpoint cannot be served, as where the Docker runtime does not honour link-local addresses, is handed its session as the three keys instead, with a warning. A variable of any of these names that the project, the buildspec or `StartBuild` sets still reaches the build.
 
 Unlike CodeBuild, Floci does not evaluate the role's trust policy: a role that does not trust `codebuild.amazonaws.com` is still assumed.
+
+## Image pulls under IAM enforcement
+
+With IAM enforcement on, a build whose image is in a private ECR repository pulls it as the build's
+`imagePullCredentialsType` says. `CODEBUILD`, the default, pulls as CodeBuild's own service principal: the repository
+policy must allow `codebuild.amazonaws.com` (with the project's ARN as `aws:SourceArn` if it conditions on it)
+`ecr:GetDownloadUrlForLayer`, `ecr:BatchGetImage` and `ecr:BatchCheckLayerAvailability`. `SERVICE_ROLE` pulls with
+the project's `serviceRole`, as it was when the build started and which must trust `codebuild.amazonaws.com` and hold those permissions and
+`ecr:GetAuthorizationToken`, as the repository policy requires. A build whose pull is not allowed, or whose repository or image
+is missing, ends `FAILED`, its `PROVISIONING` phase failing with a `CLIENT_ERROR` that carries the reason, and its image is not taken from the local image cache. Images outside ECR are unaffected.
 
 ## Buildspec Support
 

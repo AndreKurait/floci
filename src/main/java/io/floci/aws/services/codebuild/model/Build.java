@@ -30,6 +30,7 @@ public class Build {
     private Integer queuedTimeoutInMinutes;
     private String encryptionKey;
     private Map<String, Object> vpcConfig;
+    private String serviceRole;
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
@@ -84,6 +85,10 @@ public class Build {
 
     public String getEncryptionKey() { return encryptionKey; }
     public void setEncryptionKey(String encryptionKey) { this.encryptionKey = encryptionKey; }
+
+    /** The project's service role as the build was started, which a later UpdateProject does not change. */
+    public String getServiceRole() { return serviceRole; }
+    public void setServiceRole(String serviceRole) { this.serviceRole = serviceRole; }
 
     public Map<String, Object> getVpcConfig() { return vpcConfig; }
     public void setVpcConfig(Map<String, Object> vpcConfig) { this.vpcConfig = vpcConfig; }

@@ -6,13 +6,23 @@ import com.github.dockerjava.api.command.StopContainerCmd;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -20,6 +30,8 @@ import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -30,8 +42,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -188,7 +206,7 @@ class ReposiliteSidecarManagerTest {
         when(docker.removeContainerCmd("retained-reposilite")).thenReturn(remove);
         when(remove.withForce(true)).thenReturn(remove);
         ReposiliteSidecarManager manager = new ReposiliteSidecarManager(
-                containerBuilder, lifecycle, config, "unused-managed-secret");
+                containerBuilder, lifecycle, config, "unused-managed-secret", mock(BackendNetworks.class));
         setField(manager, "containerId", "retained-reposilite");
         setField(manager, "resolvedUrl", "http://127.0.0.1:1");
         IllegalStateException failure = new IllegalStateException("cleanup failed");
@@ -219,8 +237,132 @@ class ReposiliteSidecarManagerTest {
         verifyNoInteractions(lifecycleManager, containerBuilder);
     }
 
+    /**
+     * The managed Reposilite container is published on loopback only, as Verdaccio, pypiserver and BaGetter are: it
+     * trusts its own bootstrap token alone, so an every-interface binding would expose it to anyone who can reach
+     * the host. It carries the CodeArtifact service, owner and run labels, so its deployment can be told from another's.
+     */
+    @Test
+    void managedContainerIsLoopbackOnlyAndCarriesServiceOwnerAndRunLabels() {
+        EmulatorConfig deepConfig = managedConfig("reposilite-ns");
+        when(lifecycleManager.createAndStart(any(ContainerSpec.class))).thenThrow(new IllegalStateException("no Docker"));
+        ReposiliteSidecarManager manager = realManager(deepConfig);
+
+        assertThrows(IllegalStateException.class, manager::ensureReady);
+
+        ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).createAndStart(spec.capture());
+        assertEquals(List.of(8080), spec.getValue().loopbackPortBindings());
+        Map<String, String> labels = spec.getValue().labels();
+        assertEquals("codeartifact", labels.get(ContainerStorageHelper.SERVICE_LABEL));
+        assertEquals(ContainerStorageHelper.ownerIdentity(deepConfig), labels.get(ContainerStorageHelper.OWNER_LABEL));
+        assertTrue(labels.containsKey("io.floci.codeartifact.run"), labels.toString());
+    }
+
+    /**
+     * Reposilite joins CodeArtifact's backend network, or the network its docker-network key names, as the network's
+     * member, chosen only once a stale container under the fixed name is gone.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"", "ops-network"})
+    void managedContainerJoinsCodeArtifactsBackendNetworkUnlessTheKeyNamesAnother(String configured) {
+        Optional<String> key = configured.isEmpty() ? Optional.empty() : Optional.of(configured);
+        String expected = configured.isEmpty() ? "floci-aws-reposilite-ns-backend-codeartifact" : configured;
+        EmulatorConfig deepConfig = managedConfig("reposilite-ns");
+        when(deepConfig.services().codeartifact().dockerNetwork()).thenReturn(key);
+        when(lifecycleManager.createAndStart(any(ContainerSpec.class))).thenThrow(new IllegalStateException("no Docker"));
+        BackendNetworks networks = mock(BackendNetworks.class);
+        when(networks.network("codeartifact", key)).thenReturn(expected);
+        ContainerBuilder realBuilder = new ContainerBuilder(
+                deepConfig, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class));
+        ReposiliteSidecarManager manager = new ReposiliteSidecarManager(realBuilder, lifecycleManager, deepConfig,
+                "unused-managed-secret", networks);
+
+        assertThrows(IllegalStateException.class, manager::ensureReady);
+
+        ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
+        InOrder order = inOrder(lifecycleManager, networks);
+        order.verify(lifecycleManager)
+                .removeIfOwnedExistsStrict("floci-aws-reposilite-ns-reposilite", false, "reposilite-ns");
+        order.verify(networks).network("codeartifact", key);
+        order.verify(lifecycleManager).createAndStart(spec.capture());
+        assertEquals(expected, spec.getValue().networkMode());
+        assertEquals("codeartifact", spec.getValue().labels().get(BackendNetworks.MEMBER_LABEL));
+    }
+
+    /** The stale container under the fixed name is removed only after its namespace ownership is confirmed. */
+    @Test
+    void staleContainerIsRemovedOnlyWhenOwned() {
+        EmulatorConfig deepConfig = managedConfig("reposilite-ns");
+        when(lifecycleManager.createAndStart(any(ContainerSpec.class))).thenThrow(new IllegalStateException("no Docker"));
+        ReposiliteSidecarManager manager = realManager(deepConfig);
+
+        assertThrows(IllegalStateException.class, manager::ensureReady);
+
+        verify(lifecycleManager).removeIfOwnedExistsStrict("floci-aws-reposilite-ns-reposilite", false, "reposilite-ns");
+        verify(lifecycleManager, never()).removeIfExists(anyString());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), anyBoolean());
+    }
+
+    /** The managed container carries a memory and CPU bound only when one is configured, as the per-repository ones do. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void managedContainerCarriesOnlyConfiguredLimits(boolean bounded) {
+        EmulatorConfig deepConfig = managedConfig("reposilite-ns");
+        when(deepConfig.services().codeartifact().mavenContainerMemoryMb())
+                .thenReturn(bounded ? Optional.of(512) : Optional.empty());
+        when(deepConfig.services().codeartifact().mavenContainerCpuUnits())
+                .thenReturn(bounded ? Optional.of(512) : Optional.empty());
+        when(lifecycleManager.createAndStart(any(ContainerSpec.class))).thenThrow(new IllegalStateException("no Docker"));
+        ReposiliteSidecarManager manager = realManager(deepConfig);
+
+        assertThrows(IllegalStateException.class, manager::ensureReady);
+
+        ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).createAndStart(spec.capture());
+        assertEquals(bounded ? Long.valueOf(512L * 1024 * 1024) : null, spec.getValue().memoryBytes());
+        assertEquals(bounded ? Long.valueOf(500_000_000L) : null, spec.getValue().nanoCpus());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"maven-container-memory-mb,0", "maven-container-memory-mb,-1",
+            "maven-container-cpu-units,0", "maven-container-cpu-units,-1"})
+    void invalidLimitCannotRemoveTheStaleContainerOrCreateOne(String property, int limit) {
+        EmulatorConfig deepConfig = managedConfig("reposilite-ns");
+        when(deepConfig.services().codeartifact().mavenContainerMemoryMb())
+                .thenReturn(property.endsWith("memory-mb") ? Optional.of(limit) : Optional.empty());
+        when(deepConfig.services().codeartifact().mavenContainerCpuUnits())
+                .thenReturn(property.endsWith("cpu-units") ? Optional.of(limit) : Optional.empty());
+        ReposiliteSidecarManager manager = realManager(deepConfig);
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, manager::ensureReady);
+
+        assertTrue(failure.getMessage().contains("floci.services.codeartifact." + property));
+        verifyNoInteractions(lifecycleManager);
+    }
+
+    private EmulatorConfig managedConfig(String namespace) {
+        EmulatorConfig deepConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(deepConfig.services().codeartifact().mavenUrl()).thenReturn(Optional.empty());
+        when(deepConfig.services().codeartifact().mavenImage()).thenReturn("dzikoysk/reposilite:3.6.3");
+        when(deepConfig.docker().network()).thenReturn(Optional.empty());
+        when(deepConfig.docker().resourceNamespace()).thenReturn(Optional.of(namespace));
+        when(deepConfig.docker().logMaxSize()).thenReturn("10m");
+        when(deepConfig.docker().logMaxFile()).thenReturn("3");
+        when(deepConfig.port()).thenReturn(4566);
+        return deepConfig;
+    }
+
+    private ReposiliteSidecarManager realManager(EmulatorConfig deepConfig) {
+        ContainerBuilder realBuilder = new ContainerBuilder(
+                deepConfig, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class));
+        return new ReposiliteSidecarManager(realBuilder, lifecycleManager, deepConfig, "unused-managed-secret",
+                mock(BackendNetworks.class));
+    }
+
     private ReposiliteSidecarManager manager() {
-        return new ReposiliteSidecarManager(containerBuilder, lifecycleManager, config, "unused-managed-secret");
+        return new ReposiliteSidecarManager(containerBuilder, lifecycleManager, config, "unused-managed-secret",
+                mock(BackendNetworks.class));
     }
 
     private static EmulatorConfig config(EmulatorConfig.CodeArtifactServiceConfig codeArtifact) {
