@@ -97,13 +97,14 @@ class ApsAnomalyDetectorDockerNightlyIntegrationTest {
     @Order(3)
     void theEvaluationsSeriesAreQueriedUnderTheDetectorsAlias() {
         for (String output : List.of("score", "upper_band", "lower_band", "value")) {
-            given().header("Authorization", APS)
+            // An instant query without a time sees only samples written before the current second began.
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> given().header("Authorization", APS)
                     .queryParam("query", "anomaly_detector:" + output + "{alias=\"" + ALIAS + "\"}")
                     .when().get("/workspaces/" + workspace + "/api/v1/query")
                     .then().statusCode(200)
                     .body("status", equalTo("success"))
                     .body("data.result", hasSize(1))
-                    .body("data.result[0].metric.team", equalTo("nightly"));
+                    .body("data.result[0].metric.team", equalTo("nightly")));
         }
     }
 
