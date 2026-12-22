@@ -3,6 +3,7 @@ package io.floci.aws.services.redshiftdata;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshift.spectrum.BackendSql;
 import io.floci.aws.services.redshift.spectrum.SpectrumQueryPreparation;
 import io.floci.aws.services.redshift.spectrum.SpectrumReadException;
@@ -31,6 +32,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.TestCallers.SIGNER;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -71,8 +73,7 @@ class RedshiftDataServiceTest {
         RedshiftDataResourceResolver.DatabaseTarget target = new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "127.0.0.1", 5439, "dev", "admin", "x",
                 new SpectrumSession("000000000000", "000000000000:wh", "dev", List.of(), false));
-        when(resolver.resolve(any(), any())).thenReturn(target);
-        when(resolver.resolve(any(), any(), any())).thenReturn(target);
+        when(resolver.resolve(any(), any(), any(), any())).thenReturn(target);
 
         factory = mock(RedshiftDataConnectionFactory.class);
         when(factory.open(any())).thenAnswer(inv -> JdbcConnections.open(jdbcUrl, "sa", ""));
@@ -103,10 +104,11 @@ class RedshiftDataServiceTest {
 
     @Test
     void redshiftTableDdlIsRewrittenThroughTheDataApi() {
-        String id = service.executeStatement(req("CREATE TABLE events (id int) DISTSTYLE ALL"), REGION)
+        String id = service.executeStatement(req("CREATE TABLE events (id int) DISTSTYLE ALL"), REGION, SIGNER)
                 .path("Id").asString();
         assertEquals("FINISHED", service.describeStatement(idOf(id)).path("Status").asString());
-        String queryId = service.executeStatement(req("SELECT count(*) FROM events"), REGION).path("Id").asString();
+        String queryId = service.executeStatement(req("SELECT count(*) FROM events"), REGION, SIGNER).path("Id")
+                .asString();
         assertEquals("FINISHED", service.describeStatement(idOf(queryId)).path("Status").asString());
         assertEquals(0, service.getStatementResult(idOf(queryId)).path("Records").get(0).get(0)
                 .path("longValue").asLong());
@@ -120,7 +122,7 @@ class RedshiftDataServiceTest {
             statement.execute("INSERT INTO pg_catalog.sys_copy_job VALUES (1, 'saved_job')");
         }
         for (String sql : List.of("COPY JOB LIST", "COPY JOB SHOW saved_job")) {
-            String id = service.executeStatement(req(sql), REGION).path("Id").asString();
+            String id = service.executeStatement(req(sql), REGION, SIGNER).path("Id").asString();
             assertEquals("FINISHED", service.describeStatement(idOf(id)).path("Status").asString());
             ObjectNode result = service.getStatementResult(idOf(id));
             assertEquals("saved_job", result.path("Records").get(0).get(1).path("stringValue").asString());
@@ -135,17 +137,17 @@ class RedshiftDataServiceTest {
 
         service.executeStatement(req("SELECT 1"), REGION, role);
         service.batchExecuteStatement(batch, REGION, role);
-        service.executeStatement(req("SELECT 1"), REGION);
+        service.executeStatement(req("SELECT 1"), REGION, SIGNER);
 
-        verify(resolver, times(2)).resolve(any(), eq(REGION), eq(role));
-        verify(resolver).resolve(any(), eq(REGION), isNull());
+        verify(resolver, times(2)).resolve(any(), eq(REGION), eq(role), eq(Caller.role(role)));
+        verify(resolver).resolve(any(), eq(REGION), isNull(), eq(SIGNER));
     }
 
     @Test
     void rolledBackBatchDoesNotExposeChildResults() {
         ObjectNode request = req("unused");
         request.putArray("Sqls").add("SELECT 1").add("SELECT * FROM nonexistent_batch_table");
-        String id = service.batchExecuteStatement(request, REGION).path("Id").asString();
+        String id = service.batchExecuteStatement(request, REGION, SIGNER).path("Id").asString();
         assertEquals("FAILED", service.describeStatement(idOf(id)).path("Status").asString());
         assertThrows(AwsException.class, () -> service.getStatementResult(idOf(id + ":1")));
     }
@@ -163,7 +165,7 @@ class RedshiftDataServiceTest {
         });
         ObjectNode request = req(sql);
         request.remove("WaitTimeSeconds");
-        String id = service.executeStatement(request, REGION).path("Id").asString();
+        String id = service.executeStatement(request, REGION, SIGNER).path("Id").asString();
         assertTrue(writing.await(5, TimeUnit.SECONDS));
         try {
             assertFalse(service.cancelStatement(idOf(id)).path("Status").asBoolean(),
@@ -179,7 +181,7 @@ class RedshiftDataServiceTest {
     void preparationFailureIsStoredAsFailedStatement() {
         doThrow(new SpectrumReadException("42501", "S3 access denied")).when(preparation)
                 .prepare(eq("SELECT * FROM lake.events"), any(), any());
-        ObjectNode executed = service.executeStatement(req("SELECT * FROM lake.events"), REGION);
+        ObjectNode executed = service.executeStatement(req("SELECT * FROM lake.events"), REGION, SIGNER);
         ObjectNode described = service.describeStatement(idOf(executed.path("Id").asString()));
         assertEquals("FAILED", described.path("Status").asString());
         assertEquals("S3 access denied", described.path("Error").asString());
@@ -201,8 +203,8 @@ class RedshiftDataServiceTest {
             });
         }
 
-        String finished = service.executeStatement(req(succeeds), REGION).path("Id").asString();
-        String failed = service.executeStatement(req(fails), REGION).path("Id").asString();
+        String finished = service.executeStatement(req(succeeds), REGION, SIGNER).path("Id").asString();
+        String failed = service.executeStatement(req(fails), REGION, SIGNER).path("Id").asString();
 
         assertEquals("FINISHED", service.describeStatement(idOf(finished)).path("Status").asString());
         assertEquals("FAILED", service.describeStatement(idOf(failed)).path("Status").asString());
@@ -220,7 +222,7 @@ class RedshiftDataServiceTest {
     void batchPreparationUsesTransactionContext() {
         ObjectNode request = req("unused");
         request.putArray("Sqls").add("SELECT 1");
-        service.batchExecuteStatement(request, REGION);
+        service.batchExecuteStatement(request, REGION, SIGNER);
         verify(preparation).prepare(eq("SELECT 1"), argThat(SpectrumSession::inTransaction), any());
     }
 
@@ -231,7 +233,7 @@ class RedshiftDataServiceTest {
         request.put("WorkgroupName", "wg-1");
         request.put("Database", "dev");
 
-        ObjectNode executed = service.executeStatement(request, REGION);
+        ObjectNode executed = service.executeStatement(request, REGION, SIGNER);
 
         assertEquals("wg-1", executed.get("WorkgroupName").asString());
         assertFalse(executed.has("ClusterIdentifier"),
@@ -243,7 +245,7 @@ class RedshiftDataServiceTest {
 
     @Test
     void aClusterStatementKeepsItsNullWorkgroupName() {
-        ObjectNode executed = service.executeStatement(req("select 1"), REGION);
+        ObjectNode executed = service.executeStatement(req("select 1"), REGION, SIGNER);
 
         assertEquals("wh", executed.get("ClusterIdentifier").asString());
         assertTrue(executed.get("WorkgroupName").isNull());
@@ -259,7 +261,7 @@ class RedshiftDataServiceTest {
         request.put("WorkgroupName", "wg-1");
         request.put("Database", "dev");
 
-        ObjectNode executed = service.batchExecuteStatement(request, REGION);
+        ObjectNode executed = service.batchExecuteStatement(request, REGION, SIGNER);
 
         ObjectNode described = service.describeStatement(idOf(executed.get("Id").asString()));
         assertEquals("wg-1", described.get("WorkgroupName").asString());
@@ -293,15 +295,15 @@ class RedshiftDataServiceTest {
 
     @Test
     void executeStoresFinishedResultAndDescribeReportsIt() {
-        String createId = service.executeStatement(req("create table t (id int, name varchar(20))"), REGION)
+        String createId = service.executeStatement(req("create table t (id int, name varchar(20))"), REGION, SIGNER)
                 .get("Id").asString();
         ObjectNode createDescribe = service.describeStatement(idOf(createId));
         assertEquals("FINISHED", createDescribe.get("Status").asString());
         assertFalse(createDescribe.get("HasResultSet").asBoolean());
 
-        service.executeStatement(req("insert into t values (1, 'a'), (2, 'b')"), REGION);
+        service.executeStatement(req("insert into t values (1, 'a'), (2, 'b')"), REGION, SIGNER);
 
-        String selectId = service.executeStatement(req("select id, name from t order by id"), REGION)
+        String selectId = service.executeStatement(req("select id, name from t order by id"), REGION, SIGNER)
                 .get("Id").asString();
         ObjectNode selectDescribe = service.describeStatement(idOf(selectId));
         assertEquals("FINISHED", selectDescribe.get("Status").asString());
@@ -317,7 +319,7 @@ class RedshiftDataServiceTest {
 
     @Test
     void executionErrorIsStoredAsFailedButExecuteStillReturnsAnId() {
-        ObjectNode response = service.executeStatement(req("select * from does_not_exist"), REGION);
+        ObjectNode response = service.executeStatement(req("select * from does_not_exist"), REGION, SIGNER);
         String id = response.get("Id").asString();
         ObjectNode describe = service.describeStatement(idOf(id));
         assertEquals("FAILED", describe.get("Status").asString());
@@ -326,8 +328,8 @@ class RedshiftDataServiceTest {
 
     @Test
     void getStatementResultOnUpdateStatementIsRejected() {
-        service.executeStatement(req("create table u (id int)"), REGION);
-        String id = service.executeStatement(req("insert into u values (1)"), REGION).get("Id").asString();
+        service.executeStatement(req("create table u (id int)"), REGION, SIGNER);
+        String id = service.executeStatement(req("insert into u values (1)"), REGION, SIGNER).get("Id").asString();
         AwsException e = assertThrows(AwsException.class, () -> service.getStatementResult(idOf(id)));
         assertEquals("ValidationException", e.getErrorCode());
     }
@@ -340,11 +342,11 @@ class RedshiftDataServiceTest {
 
     @Test
     void parameterisedSelectBindsValues() {
-        service.executeStatement(req("create table p (id int)"), REGION);
-        service.executeStatement(req("insert into p values (1), (2), (3)"), REGION);
+        service.executeStatement(req("create table p (id int)"), REGION, SIGNER);
+        service.executeStatement(req("insert into p values (1), (2), (3)"), REGION, SIGNER);
         ObjectNode r = req("select id from p where id = :id");
         r.putArray("Parameters").addObject().put("name", "id").put("value", "2");
-        String id = service.executeStatement(r, REGION).get("Id").asString();
+        String id = service.executeStatement(r, REGION, SIGNER).get("Id").asString();
         ObjectNode result = service.getStatementResult(idOf(id));
         assertEquals(1, result.get("Records").size());
         assertEquals(2L, result.get("Records").get(0).get(0).get("longValue").asLong());
@@ -353,7 +355,7 @@ class RedshiftDataServiceTest {
     @Test
     void rejectsMultiStatementSql() {
         AwsException e = assertThrows(AwsException.class,
-                () -> service.executeStatement(req("select 1; select 2"), REGION));
+                () -> service.executeStatement(req("select 1; select 2"), REGION, SIGNER));
         assertEquals("ValidationException", e.getErrorCode());
     }
 
@@ -371,7 +373,8 @@ class RedshiftDataServiceTest {
 
     @Test
     void batchBindsSharedParametersAndReportsOriginalValues() {
-        service.executeStatement(req("CREATE TABLE batch_parameters(id integer, payload varchar(100))"), REGION);
+        service.executeStatement(req("CREATE TABLE batch_parameters(id integer, payload varchar(100))"), REGION,
+                SIGNER);
         ObjectNode request = batchReq("INSERT INTO batch_parameters VALUES (:id, :value)",
                 "UPDATE batch_parameters SET payload = :updated WHERE id = :id",
                 "SELECT payload FROM batch_parameters WHERE id = :id OR id = :id");
@@ -380,7 +383,7 @@ class RedshiftDataServiceTest {
         parameters.addObject().put("name", "value").put("value", "first");
         parameters.addObject().put("name", "updated").put("value", "Robert'); DROP TABLE batch_parameters; --");
 
-        String id = service.batchExecuteStatement(request, REGION).path("Id").asString();
+        String id = service.batchExecuteStatement(request, REGION, SIGNER).path("Id").asString();
 
         ObjectNode description = service.describeStatement(idOf(id));
         assertEquals("FINISHED", description.path("Status").asString(), description.toString());
@@ -393,30 +396,32 @@ class RedshiftDataServiceTest {
 
     @Test
     void batchParametersBindAcrossCommandsAndSavepointsInOneEntry() {
-        service.executeStatement(req("CREATE TABLE batch_savepoint (id INT)"), REGION);
+        service.executeStatement(req("CREATE TABLE batch_savepoint (id INT)"), REGION, SIGNER);
         ObjectNode request = batchReq("INSERT INTO batch_savepoint VALUES (:id); SAVEPOINT s; "
                         + "INSERT INTO batch_savepoint VALUES (:discarded); ROLLBACK TO SAVEPOINT s; COMMIT",
                 "SELECT id FROM batch_savepoint WHERE id = :id");
         request.putArray("Parameters").addObject().put("name", "id").put("value", "42");
         request.withArray("Parameters").addObject().put("name", "discarded").put("value", "99");
 
-        String id = service.batchExecuteStatement(request, REGION).path("Id").asString();
+        String id = service.batchExecuteStatement(request, REGION, SIGNER).path("Id").asString();
 
         ObjectNode description = service.describeStatement(idOf(id));
         assertEquals("FINISHED", description.path("Status").asString(), description.toString());
         assertEquals(42, service.getStatementResult(idOf(id)).path("Records").get(0).get(0).path("longValue").asInt());
-        String count = service.executeStatement(req("SELECT COUNT(*) FROM batch_savepoint"), REGION).path("Id").asString();
+        String count = service.executeStatement(req("SELECT COUNT(*) FROM batch_savepoint"), REGION, SIGNER).path("Id")
+                .asString();
         assertEquals(1, service.getStatementResult(idOf(count)).path("Records").get(0).get(0).path("longValue").asInt());
     }
 
     @Test
     void batchParametersRollBackEarlierWritesWhenALaterStatementFails() {
-        service.executeStatement(req("CREATE TABLE batch_rollback(id integer)"), REGION);
+        service.executeStatement(req("CREATE TABLE batch_rollback(id integer)"), REGION, SIGNER);
         ObjectNode request = batchReq("INSERT INTO batch_rollback VALUES (:id)", "INSERT INTO nonexistent VALUES (:id)");
         request.putArray("Parameters").addObject().put("name", "id").put("value", "42");
-        String id = service.batchExecuteStatement(request, REGION).path("Id").asString();
+        String id = service.batchExecuteStatement(request, REGION, SIGNER).path("Id").asString();
         assertEquals("FAILED", service.describeStatement(idOf(id)).path("Status").asString());
-        String count = service.executeStatement(req("SELECT COUNT(*) FROM batch_rollback"), REGION).path("Id").asString();
+        String count = service.executeStatement(req("SELECT COUNT(*) FROM batch_rollback"), REGION, SIGNER).path("Id")
+                .asString();
         assertEquals(0, service.getStatementResult(idOf(count)).path("Records").get(0).get(0).path("longValue").asInt());
     }
 
@@ -430,7 +435,8 @@ class RedshiftDataServiceTest {
     void invalidBatchParameterObjectsAreRejectedBeforeExecution(String json) throws Exception {
         ObjectNode request = batchReq("SELECT 1", "SELECT :id");
         request.set("Parameters", om.readTree(json));
-        AwsException error = assertThrows(AwsException.class, () -> service.batchExecuteStatement(request, REGION));
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.batchExecuteStatement(request, REGION, SIGNER));
         assertEquals("ValidationException", error.getErrorCode());
         verifyNoInteractions(factory);
     }
@@ -438,7 +444,7 @@ class RedshiftDataServiceTest {
     @Test
     void missingBatchParameterIsRejectedBeforeAnyStatementRuns() {
         AwsException error = assertThrows(AwsException.class,
-                () -> service.batchExecuteStatement(batchReq("SELECT 1", "SELECT :missing"), REGION));
+                () -> service.batchExecuteStatement(batchReq("SELECT 1", "SELECT :missing"), REGION, SIGNER));
         assertEquals("ValidationException", error.getErrorCode());
         verifyNoInteractions(factory);
     }
@@ -447,21 +453,23 @@ class RedshiftDataServiceTest {
     void parameterMentionedOnlyInLiteralsAndCommentsIsUnused() {
         ObjectNode request = batchReq("SELECT ':unused' /* :unused */ -- :unused\n", "SELECT $tag$:unused$tag$");
         request.putArray("Parameters").addObject().put("name", "unused").put("value", "42");
-        AwsException error = assertThrows(AwsException.class, () -> service.batchExecuteStatement(request, REGION));
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.batchExecuteStatement(request, REGION, SIGNER));
         assertEquals("ValidationException", error.getErrorCode());
         verifyNoInteractions(factory);
     }
 
     @Test
     void batchAcceptsNumericParameterNamesAndDoesNotReexecuteClientTokenRetries() {
-        service.executeStatement(req("CREATE TABLE numeric_batch(id integer)"), REGION);
+        service.executeStatement(req("CREATE TABLE numeric_batch(id integer)"), REGION, SIGNER);
         ObjectNode request = batchReq("INSERT INTO numeric_batch VALUES (:1)", "SELECT id FROM numeric_batch WHERE id = :1");
         request.put("ClientToken", "numeric-batch");
         request.putArray("Parameters").addObject().put("name", "1").put("value", "42");
-        String id = service.batchExecuteStatement(request, REGION).path("Id").asString();
+        String id = service.batchExecuteStatement(request, REGION, SIGNER).path("Id").asString();
         assertEquals("FINISHED", service.describeStatement(idOf(id)).path("Status").asString());
-        assertEquals(id, service.batchExecuteStatement(request, REGION).path("Id").asString());
-        String count = service.executeStatement(req("SELECT COUNT(*) FROM numeric_batch"), REGION).path("Id").asString();
+        assertEquals(id, service.batchExecuteStatement(request, REGION, SIGNER).path("Id").asString());
+        String count = service.executeStatement(req("SELECT COUNT(*) FROM numeric_batch"), REGION, SIGNER).path("Id")
+                .asString();
         assertEquals(1, service.getStatementResult(idOf(count)).path("Records").get(0).get(0).path("longValue").asInt());
     }
 
@@ -470,7 +478,7 @@ class RedshiftDataServiceTest {
         String id = service.batchExecuteStatement(batchReq(
                 "create table b (id int)",
                 "insert into b values (1), (2)",
-                "select count(*) as c from b"), REGION).get("Id").asString();
+                "select count(*) as c from b"), REGION, SIGNER).get("Id").asString();
 
         ObjectNode describe = service.describeStatement(idOf(id));
         assertEquals("FINISHED", describe.get("Status").asString());
@@ -486,7 +494,7 @@ class RedshiftDataServiceTest {
         String id = service.batchExecuteStatement(batchReq(
                 "create table r1 (id int)",
                 "insert into r1 values (1)",
-                "insert into r1 (nope) values (2)"), REGION).get("Id").asString();
+                "insert into r1 (nope) values (2)"), REGION, SIGNER).get("Id").asString();
 
         ObjectNode describe = service.describeStatement(idOf(id));
         assertEquals("FAILED", describe.get("Status").asString());
@@ -497,10 +505,10 @@ class RedshiftDataServiceTest {
     void listStatementsIsNewestFirstAndFiltersByName() {
         ObjectNode a = req("select 1");
         a.put("StatementName", "alpha");
-        service.executeStatement(a, REGION);
+        service.executeStatement(a, REGION, SIGNER);
         ObjectNode b = req("select 2");
         b.put("StatementName", "beta");
-        service.executeStatement(b, REGION);
+        service.executeStatement(b, REGION, SIGNER);
 
         ObjectNode all = service.listStatements(om.createObjectNode());
         assertTrue(all.get("Statements").size() >= 2);
@@ -512,8 +520,8 @@ class RedshiftDataServiceTest {
 
     @Test
     void cancelOnFinishedStatementIsRejectedWithoutChangingIt() {
-        service.executeStatement(req("create table cf (id int)"), REGION);
-        String id = service.executeStatement(req("select id from cf"), REGION).get("Id").asString();
+        service.executeStatement(req("create table cf (id int)"), REGION, SIGNER);
+        String id = service.executeStatement(req("select id from cf"), REGION, SIGNER).get("Id").asString();
         AwsException rejected = assertThrows(AwsException.class, () -> service.cancelStatement(idOf(id)));
         assertEquals("ValidationException", rejected.getErrorCode());
         assertEquals("Could not cancel a query that is already in FINISHED state with ID: " + id, rejected.getMessage());
@@ -536,17 +544,17 @@ class RedshiftDataServiceTest {
 
     @Test
     void listTablesAndDescribeTableReadInformationSchema() {
-        service.executeStatement(req("create table cat (id int not null, name varchar(30))"), REGION);
+        service.executeStatement(req("create table cat (id int not null, name varchar(30))"), REGION, SIGNER);
 
         ObjectNode listReq = targetReq();
         listReq.put("TablePattern", "cat");
-        ObjectNode tables = service.listTables(listReq, REGION);
+        ObjectNode tables = service.listTables(listReq, REGION, SIGNER);
         assertTrue(tables.get("Tables").findValuesAsString("name").stream()
                 .anyMatch(n -> n.equalsIgnoreCase("cat")));
 
         ObjectNode descReq = targetReq();
         descReq.put("Table", "cat");
-        ObjectNode described = service.describeTable(descReq, REGION);
+        ObjectNode described = service.describeTable(descReq, REGION, SIGNER);
         assertEquals("cat", described.get("TableName").asString());
         assertEquals(2, described.get("ColumnList").size());
         assertTrue(described.get("ColumnList").get(0).has("typeName"));
@@ -555,22 +563,22 @@ class RedshiftDataServiceTest {
 
     @Test
     void listSchemasReturnsSchemata() {
-        ObjectNode schemas = service.listSchemas(targetReq(), REGION);
+        ObjectNode schemas = service.listSchemas(targetReq(), REGION, SIGNER);
         assertTrue(schemas.get("Schemas").size() >= 1);
     }
 
     @Test
     void singleStatementWithATrailingCommentContainingASemicolonIsAllowed() {
-        String id = service.executeStatement(req("select 1 as one -- pick; the; first\n"), REGION)
+        String id = service.executeStatement(req("select 1 as one -- pick; the; first\n"), REGION, SIGNER)
                 .get("Id").asString();
         assertEquals("FINISHED", service.describeStatement(idOf(id)).get("Status").asString());
     }
 
     @Test
     void getStatementResultV2ReturnsTypedRecordsByDefault() {
-        service.executeStatement(req("create table v2 (id int, name varchar(20))"), REGION);
-        service.executeStatement(req("insert into v2 values (1, 'a')"), REGION);
-        String id = service.executeStatement(req("select id, name from v2 order by id"), REGION)
+        service.executeStatement(req("create table v2 (id int, name varchar(20))"), REGION, SIGNER);
+        service.executeStatement(req("insert into v2 values (1, 'a')"), REGION, SIGNER);
+        String id = service.executeStatement(req("select id, name from v2 order by id"), REGION, SIGNER)
                 .get("Id").asString();
 
         ObjectNode result = service.getStatementResultV2(idOf(id));
@@ -582,11 +590,11 @@ class RedshiftDataServiceTest {
 
     @Test
     void getStatementResultV2CsvFormatQuotesEmbeddedDelimiters() {
-        service.executeStatement(req("create table v2csv (v varchar(20))"), REGION);
-        service.executeStatement(req("insert into v2csv values ('a,b')"), REGION);
+        service.executeStatement(req("create table v2csv (v varchar(20))"), REGION, SIGNER);
+        service.executeStatement(req("insert into v2csv values ('a,b')"), REGION, SIGNER);
         ObjectNode r = req("select v from v2csv");
         r.put("ResultFormat", "CSV");
-        String id = service.executeStatement(r, REGION).get("Id").asString();
+        String id = service.executeStatement(r, REGION, SIGNER).get("Id").asString();
 
         ObjectNode result = service.getStatementResultV2(idOf(id));
         assertEquals("CSV", result.get("ResultFormat").asString());
@@ -595,9 +603,9 @@ class RedshiftDataServiceTest {
 
     @Test
     void malformedNextTokenIsRejected() {
-        service.executeStatement(req("create table tok (id int)"), REGION);
-        service.executeStatement(req("insert into tok values (1)"), REGION);
-        String id = service.executeStatement(req("select id from tok"), REGION).get("Id").asString();
+        service.executeStatement(req("create table tok (id int)"), REGION, SIGNER);
+        service.executeStatement(req("insert into tok values (1)"), REGION, SIGNER);
+        String id = service.executeStatement(req("select id from tok"), REGION, SIGNER).get("Id").asString();
         ObjectNode r = idOf(id);
         r.put("NextToken", "not-base64!!");
         AwsException e = assertThrows(AwsException.class, () -> service.getStatementResult(r));
@@ -606,7 +614,7 @@ class RedshiftDataServiceTest {
 
     @Test
     void cancelOnFailedStatementIsRejectedAndLeavesItFailed() {
-        String id = service.executeStatement(req("select * from missing_table"), REGION).get("Id").asString();
+        String id = service.executeStatement(req("select * from missing_table"), REGION, SIGNER).get("Id").asString();
         assertEquals("FAILED", service.describeStatement(idOf(id)).get("Status").asString());
         AwsException rejected = assertThrows(AwsException.class, () -> service.cancelStatement(idOf(id)));
         assertEquals("Could not cancel a query that is already in FAILED state with ID: " + id, rejected.getMessage());
@@ -615,8 +623,8 @@ class RedshiftDataServiceTest {
 
     @Test
     void listStatementsWithZeroMaxResultsDoesNotEmitANonTerminatingToken() {
-        service.executeStatement(req("select 1"), REGION);
-        service.executeStatement(req("select 2"), REGION);
+        service.executeStatement(req("select 1"), REGION, SIGNER);
+        service.executeStatement(req("select 2"), REGION, SIGNER);
         ObjectNode result = service.listStatements(om.createObjectNode().put("MaxResults", 0));
         assertEquals(2, result.get("Statements").size());
         assertFalse(result.has("NextToken"));
@@ -634,7 +642,7 @@ class RedshiftDataServiceTest {
         ObjectNode request = req("select CAST(:value AS INTEGER) + 1 as res");
         ArrayNode params = request.putArray("Parameters");
         params.addObject().put("name", "value").put("value", "41");
-        String id = service.executeStatement(request, REGION).get("Id").asString();
+        String id = service.executeStatement(request, REGION, SIGNER).get("Id").asString();
 
         ObjectNode described = service.describeStatement(idOf(id));
         assertEquals("FINISHED", described.get("Status").asString());
@@ -662,12 +670,12 @@ class RedshiftDataServiceTest {
 
     @Test
     void describeTableMatchesTheExactNameNotAPattern() {
-        service.executeStatement(req("create table a_b (x int)"), REGION);
-        service.executeStatement(req("create table axb (y int, z int)"), REGION);
+        service.executeStatement(req("create table a_b (x int)"), REGION, SIGNER);
+        service.executeStatement(req("create table axb (y int, z int)"), REGION, SIGNER);
 
         ObjectNode descReq = targetReq();
         descReq.put("Table", "a_b");
-        ObjectNode described = service.describeTable(descReq, REGION);
+        ObjectNode described = service.describeTable(descReq, REGION, SIGNER);
         assertEquals(1, described.get("ColumnList").size());
         assertEquals("x", described.get("ColumnList").get(0).get("name").asString().toLowerCase());
     }

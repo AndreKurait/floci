@@ -1,12 +1,14 @@
 package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.redshift.RedshiftCredentialBroker;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizers;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -16,6 +18,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
+import static io.floci.aws.testing.TestCallers.SIGNER;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -46,7 +49,8 @@ class RedshiftDataResourceResolverTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT);
         when(regionResolver.getDefaultRegion()).thenReturn(REGION);
-        return new RedshiftDataResourceResolver(redshift, secrets, mapper, broker, regionResolver, serverless);
+        return new RedshiftDataResourceResolver(redshift, secrets, mapper, broker, regionResolver, serverless,
+                SecretKeyAuthorizers.unchecked(secrets), mock(IamEnforcementFilter.class));
     }
 
     @Test
@@ -58,10 +62,10 @@ class RedshiftDataResourceResolverTest {
         ObjectNode request = mapper.createObjectNode().put("ClusterIdentifier", "wh")
                 .put("DbUser", "admin").put("Database", "dev").put("Sql", "COPY JOB RUN ingest");
         RedshiftDataResourceResolver resolver = resolver(redshift, mock(SecretsManagerService.class));
-        assertEquals(5439, resolver.resolve(request, REGION).port());
+        assertEquals(5439, resolver.resolve(request, REGION, null, SIGNER).port());
         request.remove("Sql");
         request.putArray("Sqls").add("SELECT 1").add("COPY JOB RUN ingest");
-        assertEquals(5439, resolver.resolve(request, REGION).port());
+        assertEquals(5439, resolver.resolve(request, REGION, null, SIGNER).port());
     }
 
     @Test
@@ -75,7 +79,7 @@ class RedshiftDataResourceResolverTest {
         req.put("Database", "dev");
 
         RedshiftDataResourceResolver.DatabaseTarget target =
-                resolver(redshift, mock(SecretsManagerService.class)).resolve(req, REGION);
+                resolver(redshift, mock(SecretsManagerService.class)).resolve(req, REGION, null, SIGNER);
 
         assertEquals("127.0.0.1", target.host());
         assertEquals(55432, target.port());
@@ -98,7 +102,7 @@ class RedshiftDataResourceResolverTest {
         sessionReq.put("SessionKeepAliveSeconds", 60);
 
         RedshiftDataResourceResolver.DatabaseTarget sessionTarget =
-                resolver(redshift, mock(SecretsManagerService.class)).resolve(sessionReq, REGION);
+                resolver(redshift, mock(SecretsManagerService.class)).resolve(sessionReq, REGION, null, SIGNER);
 
         assertEquals("127.0.0.1", sessionTarget.host());
         assertEquals(5439, sessionTarget.port());
@@ -110,7 +114,7 @@ class RedshiftDataResourceResolverTest {
         copyReq.put("Sql", "COPY tbl FROM 's3://bucket/key' IAM_ROLE 'arn:aws:iam::000000000000:role/Role'");
 
         RedshiftDataResourceResolver.DatabaseTarget copyTarget =
-                resolver(redshift, mock(SecretsManagerService.class)).resolve(copyReq, REGION);
+                resolver(redshift, mock(SecretsManagerService.class)).resolve(copyReq, REGION, null, SIGNER);
 
         assertEquals("127.0.0.1", copyTarget.host());
         assertEquals(5439, copyTarget.port());
@@ -122,7 +126,7 @@ class RedshiftDataResourceResolverTest {
         commentedCopy.put("Sql", "/* leading comment */ COPY tbl FROM 's3://bucket/key' IAM_ROLE 'arn:aws:iam::000000000000:role/Role'");
 
         RedshiftDataResourceResolver.DatabaseTarget commentedTarget =
-                resolver(redshift, mock(SecretsManagerService.class)).resolve(commentedCopy, REGION);
+                resolver(redshift, mock(SecretsManagerService.class)).resolve(commentedCopy, REGION, null, SIGNER);
 
         assertEquals("127.0.0.1", commentedTarget.host());
         assertEquals(5439, commentedTarget.port());
@@ -142,7 +146,7 @@ class RedshiftDataResourceResolverTest {
         req.put("Sql", "SELECT 1");
 
         RedshiftDataResourceResolver.DatabaseTarget target =
-                resolver(redshift, mock(SecretsManagerService.class)).resolve(req, REGION);
+                resolver(redshift, mock(SecretsManagerService.class)).resolve(req, REGION, null, SIGNER);
 
         assertEquals(c.getContainerHost(), target.host());
         assertEquals(c.getContainerPort(), target.port());
@@ -158,7 +162,7 @@ class RedshiftDataResourceResolverTest {
         req.put("Database", "dev");
 
         RedshiftDataResourceResolver.DatabaseTarget target =
-                resolver(redshift, mock(SecretsManagerService.class)).resolve(req, REGION);
+                resolver(redshift, mock(SecretsManagerService.class)).resolve(req, REGION, null, SIGNER);
 
         assertEquals("arn:aws:redshift:us-east-1:" + ACCOUNT + ":cluster:wh", target.arn());
     }
@@ -170,7 +174,7 @@ class RedshiftDataResourceResolverTest {
         ObjectNode request = mapper.createObjectNode().put("ClusterIdentifier", "wh")
                 .put("Database", "dev").put("DbUser", "admin");
         RedshiftDataResourceResolver.DatabaseTarget target =
-                resolver(redshift, mock(SecretsManagerService.class)).resolve(request, "us-west-2");
+                resolver(redshift, mock(SecretsManagerService.class)).resolve(request, "us-west-2", null, SIGNER);
         assertEquals("arn:aws:redshift:us-west-2:acc:cluster:wh", target.arn());
     }
 
@@ -189,7 +193,8 @@ class RedshiftDataResourceResolverTest {
         req.put("Database", "analytics");
 
         RedshiftDataResourceResolver.DatabaseTarget target =
-                resolver(mock(RedshiftService.class), mock(SecretsManagerService.class)).resolve(req, REGION);
+                resolver(mock(RedshiftService.class), mock(SecretsManagerService.class))
+                        .resolve(req, REGION, null, SIGNER);
 
         assertEquals("arn:aws:redshift-serverless:us-east-1:" + ACCOUNT + ":workgroup/wg-id", target.arn());
         assertEquals("127.0.0.1", target.host());
@@ -206,7 +211,7 @@ class RedshiftDataResourceResolverTest {
     @Test
     void aWorkgroupWithASecretConnectsWithTheSecretsCredentials() {
         when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(workgroupTarget());
-        SecretsManagerService secrets = mock(SecretsManagerService.class);
+        SecretsManagerService secrets = SecretKeyAuthorizers.describedSecrets();
         String secretArn = "arn:aws:secretsmanager:us-east-1:" + ACCOUNT + ":secret:wg-creds";
         SecretVersion version = new SecretVersion();
         version.setSecretString("{\"username\":\"root\",\"password\":\"Secret123\"}");
@@ -217,7 +222,7 @@ class RedshiftDataResourceResolverTest {
         req.put("SecretArn", secretArn);
 
         RedshiftDataResourceResolver.DatabaseTarget target =
-                resolver(mock(RedshiftService.class), secrets).resolve(req, REGION);
+                resolver(mock(RedshiftService.class), secrets).resolve(req, REGION, null, SIGNER);
 
         assertEquals("root", target.user());
         assertEquals("Secret123", target.password());
@@ -232,7 +237,7 @@ class RedshiftDataResourceResolverTest {
                 "127.0.0.1", 55433, "analytics", "root", "Secret123", "renamed_admin",
                 List.of("arn:aws:iam::" + ACCOUNT + ":role/Spectrum"), secretArn);
         when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(renamedTarget);
-        SecretsManagerService secrets = mock(SecretsManagerService.class);
+        SecretsManagerService secrets = SecretKeyAuthorizers.describedSecrets();
         SecretVersion version = new SecretVersion();
         version.setSecretString("{\"username\":\"renamed_admin\",\"password\":\"Secret123\"}");
         when(secrets.getSecretValue(eq(secretArn), any(), any(), eq(REGION))).thenReturn(version);
@@ -242,7 +247,7 @@ class RedshiftDataResourceResolverTest {
         req.put("SecretArn", secretArn);
 
         RedshiftDataResourceResolver.DatabaseTarget target =
-                resolver(mock(RedshiftService.class), secrets).resolve(req, REGION);
+                resolver(mock(RedshiftService.class), secrets).resolve(req, REGION, null, SIGNER);
 
         assertEquals("root", target.user());
         assertEquals("Secret123", target.password());
@@ -260,7 +265,7 @@ class RedshiftDataResourceResolverTest {
                 "127.0.0.1", 55433, "analytics", "root", "Secret123", "renamed_admin",
                 List.of("arn:aws:iam::" + ACCOUNT + ":role/Spectrum"), fullSecretArn);
         when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(renamedTarget);
-        SecretsManagerService secrets = mock(SecretsManagerService.class);
+        SecretsManagerService secrets = SecretKeyAuthorizers.describedSecrets();
         SecretVersion version = new SecretVersion();
         version.setSecretString("{\"username\":\"renamed_admin\",\"password\":\"Secret123\"}");
         when(secrets.getSecretValue(eq(partialSecretArn), any(), any(), eq(REGION))).thenReturn(version);
@@ -273,7 +278,7 @@ class RedshiftDataResourceResolverTest {
         req.put("SecretArn", partialSecretArn);
 
         RedshiftDataResourceResolver.DatabaseTarget target =
-                resolver(mock(RedshiftService.class), secrets).resolve(req, REGION);
+                resolver(mock(RedshiftService.class), secrets).resolve(req, REGION, null, SIGNER);
 
         assertEquals("root", target.user());
         assertEquals("Secret123", target.password());
@@ -288,7 +293,7 @@ class RedshiftDataResourceResolverTest {
                 "127.0.0.1", 55433, "analytics", "root", "Secret123", "report_reader",
                 List.of("arn:aws:iam::" + ACCOUNT + ":role/Spectrum"), managedSecretArn);
         when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(renamedTarget);
-        SecretsManagerService secrets = mock(SecretsManagerService.class);
+        SecretsManagerService secrets = SecretKeyAuthorizers.describedSecrets();
         SecretVersion version = new SecretVersion();
         version.setSecretString("{\"username\":\"report_reader\",\"password\":\"ReaderPass123\"}");
         when(secrets.getSecretValue(eq(callerSecretArn), any(), any(), eq(REGION))).thenReturn(version);
@@ -298,7 +303,7 @@ class RedshiftDataResourceResolverTest {
         req.put("SecretArn", callerSecretArn);
 
         RedshiftDataResourceResolver.DatabaseTarget target =
-                resolver(mock(RedshiftService.class), secrets).resolve(req, REGION);
+                resolver(mock(RedshiftService.class), secrets).resolve(req, REGION, null, SIGNER);
 
         assertEquals("report_reader", target.user());
         assertEquals("ReaderPass123", target.password());
@@ -314,14 +319,15 @@ class RedshiftDataResourceResolverTest {
         both.put("WorkgroupName", "wg-1");
         both.put("ClusterIdentifier", "wh");
         both.put("Database", "analytics");
-        assertEquals("ValidationException", assertThrows(AwsException.class, () -> resolver.resolve(both, REGION))
+        assertEquals("ValidationException",
+                assertThrows(AwsException.class, () -> resolver.resolve(both, REGION, null, SIGNER))
                 .getErrorCode());
 
         ObjectNode wrongDatabase = mapper.createObjectNode();
         wrongDatabase.put("WorkgroupName", "wg-1");
         wrongDatabase.put("Database", "dev");
         assertEquals("ValidationException", assertThrows(AwsException.class,
-                () -> resolver.resolve(wrongDatabase, REGION)).getErrorCode());
+                () -> resolver.resolve(wrongDatabase, REGION, null, SIGNER)).getErrorCode());
     }
 
     @Test
@@ -333,13 +339,13 @@ class RedshiftDataResourceResolverTest {
         ObjectNode noDatabase = mapper.createObjectNode();
         noDatabase.put("WorkgroupName", "wg-1");
         assertEquals("ValidationException", assertThrows(AwsException.class,
-                () -> resolver.resolve(noDatabase, REGION)).getErrorCode());
+                () -> resolver.resolve(noDatabase, REGION, null, SIGNER)).getErrorCode());
 
         ObjectNode absent = mapper.createObjectNode();
         absent.put("WorkgroupName", "absent-wg");
         absent.put("Database", "dev");
         assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
-                () -> resolver.resolve(absent, REGION)).getErrorCode());
+                () -> resolver.resolve(absent, REGION, null, SIGNER)).getErrorCode());
     }
 
     @Test
@@ -352,7 +358,7 @@ class RedshiftDataResourceResolverTest {
         req.put("DbUser", "admin");
         req.put("Database", "dev");
         AwsException e = assertThrows(AwsException.class,
-                () -> resolver(redshift, mock(SecretsManagerService.class)).resolve(req, REGION));
+                () -> resolver(redshift, mock(SecretsManagerService.class)).resolve(req, REGION, null, SIGNER));
         assertEquals("ValidationException", e.getErrorCode());
     }
 
@@ -365,7 +371,7 @@ class RedshiftDataResourceResolverTest {
         req.put("DbUser", "analyst");
         req.put("Database", "dev");
         AwsException e = assertThrows(AwsException.class,
-                () -> resolver(redshift, mock(SecretsManagerService.class)).resolve(req, REGION));
+                () -> resolver(redshift, mock(SecretsManagerService.class)).resolve(req, REGION, null, SIGNER));
         assertEquals("ValidationException", e.getErrorCode());
     }
 
@@ -381,7 +387,7 @@ class RedshiftDataResourceResolverTest {
         req.put("Database", "dev");
 
         RedshiftDataResourceResolver.DatabaseTarget target =
-                resolver(redshift, mock(SecretsManagerService.class)).resolve(req, REGION);
+                resolver(redshift, mock(SecretsManagerService.class)).resolve(req, REGION, null, SIGNER);
 
         assertEquals("admin", target.user());
         assertEquals("analyst", target.auditUser());
@@ -392,7 +398,7 @@ class RedshiftDataResourceResolverTest {
     void resolvesSecretArn() {
         RedshiftService redshift = mock(RedshiftService.class);
         when(redshift.describeClusters("wh")).thenReturn(List.of(cluster()));
-        SecretsManagerService secrets = mock(SecretsManagerService.class);
+        SecretsManagerService secrets = SecretKeyAuthorizers.describedSecrets();
         SecretVersion secret = new SecretVersion();
         secret.setSecretString("{\"username\":\"svc\",\"password\":\"p4ss\"}");
         when(secrets.getSecretValue(eq("arn:aws:secretsmanager:us-east-1:000000000000:secret:wh-creds"), any(), any(), eq(REGION)))
@@ -403,7 +409,8 @@ class RedshiftDataResourceResolverTest {
         req.put("ClusterIdentifier", "wh");
         req.put("Database", "dev");
 
-        RedshiftDataResourceResolver.DatabaseTarget target = resolver(redshift, secrets).resolve(req, REGION);
+        RedshiftDataResourceResolver.DatabaseTarget target = resolver(redshift, secrets)
+                .resolve(req, REGION, null, SIGNER);
         assertEquals("svc", target.user());
         assertEquals("p4ss", target.password());
     }
@@ -415,7 +422,8 @@ class RedshiftDataResourceResolverTest {
         req.put("ClusterIdentifier", "wh");
         req.put("Database", "dev");
         AwsException e = assertThrows(AwsException.class,
-                () -> resolver(mock(RedshiftService.class), mock(SecretsManagerService.class)).resolve(req, REGION));
+                () -> resolver(mock(RedshiftService.class), mock(SecretsManagerService.class))
+                        .resolve(req, REGION, null, SIGNER));
         assertEquals("ValidationException", e.getErrorCode());
     }
 
@@ -431,7 +439,7 @@ class RedshiftDataResourceResolverTest {
         req.put("DbUser", "admin");
         req.put("Database", "dev");
         AwsException e = assertThrows(AwsException.class,
-                () -> resolver(redshift, mock(SecretsManagerService.class)).resolve(req, REGION));
+                () -> resolver(redshift, mock(SecretsManagerService.class)).resolve(req, REGION, null, SIGNER));
         assertEquals("ValidationException", e.getErrorCode());
     }
 }

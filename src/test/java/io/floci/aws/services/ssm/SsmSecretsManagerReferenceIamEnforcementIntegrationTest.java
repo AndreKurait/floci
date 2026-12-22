@@ -113,6 +113,35 @@ class SsmSecretsManagerReferenceIamEnforcementIntegrationTest {
             .body("Parameters[0].Value", equalTo("secret-value"));
     }
 
+    /** Reading a secret on a customer managed key through a reference takes the key as reading it directly does. */
+    @Test
+    void aCallerTheSecretsKeyRefusesIsRefusedTheReference() {
+        String key = json(ACCOUNT_ID, "kms", "TrentService.CreateKey", "{}").statusCode(200)
+                .extract().path("KeyMetadata.Arn");
+        String secret = "ref-key-" + UUID.randomUUID();
+        json(ACCOUNT_ID, "secretsmanager", "secretsmanager.CreateSecret", "{\"Name\": \"" + secret
+                + "\", \"KmsKeyId\": \"" + key + "\", \"SecretString\": \"secret-value\"}").statusCode(200);
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["ssm:*","secretsmanager:*","kms:*"],"Resource":"*"},
+                  {"Effect":"%s","Action":"kms:Decrypt","Resource":"%s"}
+                ]}""";
+        String denied = createUserWithPolicy("ref-key-denied", policy.formatted("Deny", key));
+        String allowed = createUserWithPolicy("ref-key-allowed", policy.formatted("Allow", key));
+
+        for (String name : List.of(PREFIX + secret, PREFIX + secret + ":AWSCURRENT")) {
+            ssm(denied, "GetParameter", "{\"Name\": \"" + name + "\", \"WithDecryption\": true}")
+                .statusCode(400)
+                .body("message", equalTo(DEPENDENCY_FAILED));
+            ssm(denied, "GetParameters", "{\"Names\": [\"" + name + "\"], \"WithDecryption\": true}")
+                .statusCode(400)
+                .body("message", equalTo(DEPENDENCY_FAILED));
+            ssm(allowed, "GetParameter", "{\"Name\": \"" + name + "\", \"WithDecryption\": true}")
+                .statusCode(200)
+                .body("Parameter.Value", equalTo("secret-value"));
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({"GetParameter,false", "GetParameters,false", "GetParameter,true", "GetParameters,true"})
     void queryReferenceReadsRetainTheCallersSecretPermission(String action, boolean blankHeader) {

@@ -43,6 +43,7 @@ import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.eventbridge.EventBridgeHandler;
 import io.floci.aws.services.eventbridge.EventBridgeInvoker;
 import io.floci.aws.services.eventbridge.EventBridgeInvoker.ConnectionHttpParameters;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaExecutorService;
@@ -2020,13 +2021,15 @@ public class AslExecutor {
         // AWS SDK service integrations: Redshift Data API (provisioned clusters and Serverless workgroups)
         if (integration.isSdkService("redshiftdata") && integration.suffix().isEmpty()) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkRedshiftData(integration, input, region);
+            return invokeAwsSdkRedshiftData(integration, input, region,
+                    Caller.role(credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn));
         }
 
         // AWS SDK service integration: RDS Data API ExecuteStatement
         if (integration.isSdkService("rdsdata")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkRdsData(integration, input, region);
+            return invokeAwsSdkRdsData(integration, input, region,
+                    Caller.role(credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn));
         }
 
         // SQS optimized integration
@@ -3341,7 +3344,8 @@ public class AslExecutor {
      * the response needs no re-casing. Only the timestamps differ: the wire carries epoch seconds where
      * the {@code aws-sdk:} integration renders the SDK's ISO-8601 {@code Instant}.
      */
-    private JsonNode invokeAwsSdkRedshiftData(StatesIntegration integration, JsonNode input, String region) {
+    private JsonNode invokeAwsSdkRedshiftData(StatesIntegration integration, JsonNode input, String region,
+                                              Caller caller) {
         if (!serviceRegistry.isServiceEnabled("redshift-data")) {
             throw new FailStateException(sdkExceptionName("RedshiftData", "ServiceNotAvailableException"),
                     "Service redshift-data is not enabled.");
@@ -3353,7 +3357,7 @@ public class AslExecutor {
         JsonNode request = input != null ? input : objectMapper.createObjectNode();
         Response response;
         try {
-            response = redshiftDataHandler.handle(capitalizeFirst(integration.api()), request, region);
+            response = redshiftDataHandler.handle(capitalizeFirst(integration.api()), request, region, caller);
         } catch (AwsException e) {
             throw new FailStateException(sdkExceptionName("RedshiftData", e.getErrorCode()), e.getMessage());
         }
@@ -3386,14 +3390,14 @@ public class AslExecutor {
         }
     }
 
-    private JsonNode invokeAwsSdkRdsData(StatesIntegration integration, JsonNode input, String region) {
+    private JsonNode invokeAwsSdkRdsData(StatesIntegration integration, JsonNode input, String region, Caller caller) {
         if (!"executeStatement".equals(integration.api())) {
             throw new FailStateException("States.TaskFailed",
                     "Unsupported resource: " + integration.withoutSuffix());
         }
         try {
             JsonNode request = recaseKeys(objectMapper, input, false);
-            JsonNode response = rdsDataService.executeStatement(request, region);
+            JsonNode response = rdsDataService.executeStatement(request, region, caller);
             return recaseKeys(objectMapper, response, true);
         } catch (AwsException e) {
             throw new FailStateException(sdkExceptionName("RdsData", e.getErrorCode()), e.getMessage());

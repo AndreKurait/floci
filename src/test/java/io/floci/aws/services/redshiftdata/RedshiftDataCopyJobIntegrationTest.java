@@ -20,6 +20,7 @@ import java.sql.Statement;
 import java.time.Clock;
 import java.util.List;
 
+import static io.floci.aws.testing.TestCallers.SIGNER;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -76,7 +77,7 @@ class RedshiftDataCopyJobIntegrationTest {
         }
 
         RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "127.0.0.1", 5439, "dev",
                 RedshiftTestCluster.MASTER_USER, "x",
                 new SpectrumSession("000000000000", "000000000000:wh", "dev", List.of(), false)));
@@ -89,26 +90,27 @@ class RedshiftDataCopyJobIntegrationTest {
 
         String copy = "COPY public.events FROM 's3://bucket/prefix' IAM_ROLE 'load-role' JOB CREATE data_api_job";
         for (String sql : List.of(copy, "COPY JOB SHOW data_api_job", "COPY JOB ALTER data_api_job AUTO OFF")) {
-            String id = service.executeStatement(req(sql), REGION).path("Id").asString();
+            String id = service.executeStatement(req(sql), REGION, SIGNER).path("Id").asString();
             ObjectNode description = service.describeStatement(idOf(id));
             assertEquals("FINISHED", description.path("Status").asString(), description.toString());
         }
         ObjectNode request = req("unused");
         request.putArray("Sqls").add("COPY JOB DROP data_api_job");
-        String batchId = service.batchExecuteStatement(request, REGION).path("Id").asString();
+        String batchId = service.batchExecuteStatement(request, REGION, SIGNER).path("Id").asString();
         ObjectNode batch = service.describeStatement(idOf(batchId));
         assertEquals("FAILED", batch.path("Status").asString());
         assertTrue(batch.path("Error").asString().contains("transaction block"), batch.toString());
 
         ObjectNode begin = req("BEGIN").put("SessionKeepAliveSeconds", 60);
-        String sessionId = service.executeStatement(begin, REGION).path("SessionId").asString();
-        String dropId = service.executeStatement(req("COPY JOB DROP data_api_job").put("SessionId", sessionId), REGION)
+        String sessionId = service.executeStatement(begin, REGION, SIGNER).path("SessionId").asString();
+        String dropId = service.executeStatement(req("COPY JOB DROP data_api_job").put("SessionId", sessionId), REGION,
+                SIGNER)
                 .path("Id").asString();
         ObjectNode drop = service.describeStatement(idOf(dropId));
         assertEquals("FAILED", drop.path("Status").asString());
         assertTrue(drop.path("Error").asString().contains("transaction block"), drop.toString());
-        service.executeStatement(req("ROLLBACK").put("SessionId", sessionId), REGION);
-        String id = service.executeStatement(req("COPY JOB DROP data_api_job"), REGION).path("Id").asString();
+        service.executeStatement(req("ROLLBACK").put("SessionId", sessionId), REGION, SIGNER);
+        String id = service.executeStatement(req("COPY JOB DROP data_api_job"), REGION, SIGNER).path("Id").asString();
         assertEquals("FINISHED", service.describeStatement(idOf(id)).path("Status").asString());
     }
 }

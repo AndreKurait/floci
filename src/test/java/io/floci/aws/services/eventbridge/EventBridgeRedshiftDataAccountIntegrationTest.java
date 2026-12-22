@@ -56,12 +56,12 @@ class EventBridgeRedshiftDataAccountIntegrationTest {
         String previousAccount = regionResolver.getAccountId();
         AtomicReference<String> executionAccount = new AtomicReference<>();
         if (batch) {
-            when(redshiftDataService.batchExecuteStatement(any(), any(), any())).thenAnswer(invocation -> {
+            when(redshiftDataService.batchExecuteStatement(any(), any(), any(String.class))).thenAnswer(invocation -> {
                 executionAccount.set(regionResolver.getAccountId());
                 return JsonNodeFactory.instance.objectNode();
             });
         } else {
-            when(redshiftDataService.executeStatement(any(), any(), any())).thenAnswer(invocation -> {
+            when(redshiftDataService.executeStatement(any(), any(), any(String.class))).thenAnswer(invocation -> {
                 executionAccount.set(regionResolver.getAccountId());
                 return JsonNodeFactory.instance.objectNode();
             });

@@ -25,6 +25,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.TestCallers.SIGNER;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -85,7 +86,7 @@ class RedshiftDataListSessionsServiceTest {
 
             fixture.clock.advance(Duration.ofSeconds(10));
             fixture.service.executeStatement(fixture.json().put("SessionId", id).put("Sql", "SELECT 2")
-                    .put("SessionKeepAliveSeconds", 0).put("WaitTimeSeconds", 5), "us-east-1");
+                    .put("SessionKeepAliveSeconds", 0).put("WaitTimeSeconds", 5), "us-east-1", SIGNER);
             assertTrue(fixture.list().path("Sessions").isEmpty());
             JsonNode closed = fixture.list(fixture.json().put("Status", "CLOSED")).path("Sessions").get(0);
             assertEquals(id, closed.path("SessionId").asString());
@@ -110,7 +111,7 @@ class RedshiftDataListSessionsServiceTest {
             });
             ObjectNode request = fixture.request("warehouse");
             request.remove("WaitTimeSeconds");
-            ObjectNode response = fixture.service.executeStatement(request, "us-east-1");
+            ObjectNode response = fixture.service.executeStatement(request, "us-east-1", SIGNER);
             try {
                 assertTrue(started.await(5, TimeUnit.SECONDS));
                 JsonNode busy = fixture.list(fixture.json().put("Status", "BUSY")).path("Sessions").get(0);
@@ -149,7 +150,7 @@ class RedshiftDataListSessionsServiceTest {
             ObjectNode workgroup = fixture.request("unused");
             workgroup.remove("ClusterIdentifier");
             workgroup.put("WorkgroupName", "analytics");
-            fixture.service.executeStatement(workgroup, "us-east-1");
+            fixture.service.executeStatement(workgroup, "us-east-1", SIGNER);
             ObjectNode filter = fixture.json().put("ClusterIdentifier", "warehouse").put("Database", "dev")
                     .put("MaxResults", 1);
             ObjectNode page = fixture.list(filter);
@@ -203,7 +204,7 @@ class RedshiftDataListSessionsServiceTest {
             ObjectNode request = fixture.request("unused");
             request.remove("ClusterIdentifier");
             request.put("WorkgroupName", arn);
-            String id = fixture.service.executeStatement(request, "us-east-1").path("SessionId").asString();
+            String id = fixture.service.executeStatement(request, "us-east-1", SIGNER).path("SessionId").asString();
             assertEquals(id, fixture.list(fixture.json().put("WorkgroupName", "analytics"))
                     .path("Sessions").get(0).path("SessionId").asString());
             RedshiftDataSessions.Reservation foreign = fixture.sessions.reserve(new RedshiftDataSessions.Scope(
@@ -251,7 +252,7 @@ class RedshiftDataListSessionsServiceTest {
             Driver.load();
             context.setAccessKeyId("owner");
             RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-            when(resolver.resolve(any(), any(), any())).thenAnswer(invocation -> {
+            when(resolver.resolve(any(), any(), any(), any())).thenAnswer(invocation -> {
                 JsonNode request = invocation.getArgument(0);
                 String region = invocation.getArgument(1);
                 boolean serverless = request.has("WorkgroupName");
@@ -277,7 +278,7 @@ class RedshiftDataListSessionsServiceTest {
         }
 
         private String create(String cluster) {
-            return service.executeStatement(request(cluster), "us-east-1").path("SessionId").asString();
+            return service.executeStatement(request(cluster), "us-east-1", SIGNER).path("SessionId").asString();
         }
 
         private ObjectNode list() {
@@ -289,7 +290,8 @@ class RedshiftDataListSessionsServiceTest {
         }
 
         private ObjectNode list(ObjectNode request, String region) {
-            return (ObjectNode) new RedshiftDataJsonHandler(service).handle("ListSessions", request, region).getEntity();
+            return (ObjectNode) new RedshiftDataJsonHandler(service).handle("ListSessions", request, region, SIGNER)
+                    .getEntity();
         }
 
         @Override

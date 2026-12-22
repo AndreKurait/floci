@@ -17,6 +17,7 @@ import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.redshift.spectrum.FederatedTargetResolver.ResolvedBackend;
 import io.floci.aws.services.secretsmanager.RoleSecretReader;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizers;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -77,7 +78,8 @@ class FederatedTargetResolverTest {
         when(rdsService.listDbClusters(isNull(), eq(REGION))).thenReturn(List.of());
 
         resolver = new FederatedTargetResolver(new RdsEndpointLocator(rdsService), backendGate, endpointResolver,
-                new RoleSecretReader(secretsManager, authorizer, JacksonConfig.jsonMapper()), REGION, (String url, Properties props) -> {
+                new RoleSecretReader(secretsManager, authorizer, JacksonConfig.jsonMapper(),
+                        SecretKeyAuthorizers.unchecked(secretsManager)), REGION, (String url, Properties props) -> {
                     openedUrl.set(url);
                     openedProps.set(props);
                     return mock(Connection.class);

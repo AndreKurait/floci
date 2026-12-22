@@ -828,6 +828,8 @@ guide says "If you reference a Secrets Manager secret in a Parameter Store param
 don't have permission to access that secret, then the reference fails", and the Amazon ECS
 developer guide lists `secretsmanager:GetSecretValue` as "Required if [...] your Systems Manager
 Parameter Store parameter is referencing a Secrets Manager secret".
+A secret encrypted with a customer managed key also needs `kms:Decrypt` on that key, as
+[reading the secret itself](secrets-manager.md#the-secrets-kms-key) does, refused the same way.
 `tools/aws/fetch_ssm_secret_references.py` vendors both pages, with the reserved path and the
 two operations that read a reference, and the IAM tables take the check from them.
 

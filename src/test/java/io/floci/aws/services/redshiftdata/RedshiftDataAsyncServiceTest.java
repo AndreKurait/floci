@@ -18,6 +18,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.TestCallers.SIGNER;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -29,7 +30,7 @@ class RedshiftDataAsyncServiceTest {
     void cancellationDuringBindingDoesNotStartJdbcQuery() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "localhost", 5439, "dev", "admin", "password"));
         RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         Connection connection = mock(Connection.class);
@@ -48,7 +49,7 @@ class RedshiftDataAsyncServiceTest {
                     new RedshiftDataStatementStore(24, Clock.systemUTC()), mapper, null, executor, null);
             ObjectNode request = mapper.createObjectNode().put("Sql", "SELECT pg_sleep(:seconds)");
             request.putArray("Parameters").addObject().put("name", "seconds").put("value", "20");
-            String id = service.executeStatement(request, "us-east-1").path("Id").asString();
+            String id = service.executeStatement(request, "us-east-1", SIGNER).path("Id").asString();
             assertTrue(binding.await(5, TimeUnit.SECONDS));
             try {
                 assertTrue(service.cancelStatement(mapper.createObjectNode().put("Id", id)).path("Status").asBoolean());
@@ -67,7 +68,7 @@ class RedshiftDataAsyncServiceTest {
     void batchEmitsOnlyParentEventAndFalseOrOmittedWithEventEmitsNone() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "localhost", 5439, "dev", "admin", "password"));
         RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         Driver.load();
@@ -79,15 +80,16 @@ class RedshiftDataAsyncServiceTest {
             RedshiftDataService service = new RedshiftDataService(resolver, factory, store, mapper, null, executor, publisher);
             ObjectNode request = mapper.createObjectNode().put("WithEvent", true).put("WaitTimeSeconds", 5);
             request.putArray("Sqls").add("SELECT 1").add("SELECT 2");
-            String id = service.batchExecuteStatement(request, "us-east-1").path("Id").asString();
+            String id = service.batchExecuteStatement(request, "us-east-1", SIGNER).path("Id").asString();
             assertEquals(RedshiftDataStatementStore.Status.FINISHED, store.getForAccount("000000000000", id).status,
                     () -> store.getForAccount("000000000000", id).error);
             await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(5)).untilAsserted(() -> verify(publisher).publish(argThat(statement ->
                     id.equals(statement.id) && statement.status == RedshiftDataStatementStore.Status.FINISHED)));
             assertEquals(RedshiftDataStatementStore.Status.FINISHED, store.getForAccount("000000000000", id).status);
-            service.executeStatement(mapper.createObjectNode().put("Sql", "SELECT 3").put("WaitTimeSeconds", 5), "us-east-1");
+            service.executeStatement(mapper.createObjectNode().put("Sql", "SELECT 3").put("WaitTimeSeconds", 5),
+                    "us-east-1", SIGNER);
             service.executeStatement(mapper.createObjectNode().put("Sql", "SELECT 4").put("WaitTimeSeconds", 5)
-                    .put("WithEvent", false), "us-east-1");
+                    .put("WithEvent", false), "us-east-1", SIGNER);
             executor.close();
             verify(publisher, times(1)).publish(any());
         }
@@ -97,7 +99,7 @@ class RedshiftDataAsyncServiceTest {
     void queuedCancellationPublishesOneAbortedEventAfterTerminalStorage() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws-cn:redshift:cn-north-1:111111111111:cluster:wh", "localhost", 5439, "dev", "admin", "password"));
         RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         RedshiftDataEventPublisher publisher = mock(RedshiftDataEventPublisher.class);
@@ -146,7 +148,7 @@ class RedshiftDataAsyncServiceTest {
     void returnsIdBeforeDatabaseConnectionCompletes() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "localhost", 5439, "dev", "admin", "password"));
         RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         CountDownLatch started = new CountDownLatch(1);
@@ -160,7 +162,7 @@ class RedshiftDataAsyncServiceTest {
             RedshiftDataService service = new RedshiftDataService(resolver, factory,
                     new RedshiftDataStatementStore(24, Clock.systemUTC()), mapper, null, executor, null);
             ObjectNode request = mapper.createObjectNode().put("Sql", "select 1").put("ClusterIdentifier", "wh");
-            ObjectNode response = service.executeStatement(request, "us-east-1");
+            ObjectNode response = service.executeStatement(request, "us-east-1", SIGNER);
             assertTrue(started.await(5, TimeUnit.SECONDS));
             ObjectNode id = mapper.createObjectNode().put("Id", response.path("Id").asString());
             assertEquals("STARTED", service.describeStatement(id).path("Status").asString());
@@ -181,7 +183,7 @@ class RedshiftDataAsyncServiceTest {
             RedshiftDataService service = new RedshiftDataService(resolver, mock(RedshiftDataConnectionFactory.class),
                     new RedshiftDataStatementStore(24, Clock.systemUTC()), mapper, null, executor, null);
             ObjectNode request = mapper.createObjectNode().put("Sql", "select 1").put("WaitTimeSeconds", 31);
-            assertThrows(AwsException.class, () -> service.executeStatement(request, "us-east-1"));
+            assertThrows(AwsException.class, () -> service.executeStatement(request, "us-east-1", SIGNER));
             verifyNoInteractions(resolver);
         }
     }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -10,6 +11,7 @@ import io.floci.aws.services.redshift.RedshiftIamDbUserResolver;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
+import io.floci.aws.services.secretsmanager.SecretKeyAuthorizers;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +22,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.List;
 import java.util.Optional;
 
+import static io.floci.aws.testing.TestCallers.SIGNER;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -45,7 +48,7 @@ class RedshiftDataResourceResolverIdentityTest {
     @BeforeEach
     void setUp() {
         redshiftService = mock(RedshiftService.class);
-        secretsManagerService = mock(SecretsManagerService.class);
+        secretsManagerService = SecretKeyAuthorizers.describedSecrets();
         credentialBroker = new RedshiftCredentialBroker();
         regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("000000000000");
@@ -57,7 +60,8 @@ class RedshiftDataResourceResolverIdentityTest {
         resolver = new RedshiftDataResourceResolver(
                 redshiftService, secretsManagerService, MAPPER,
                 credentialBroker, regionResolver, serverlessService,
-                iamDbUserResolver, requestContext);
+                iamDbUserResolver, requestContext, SecretKeyAuthorizers.unchecked(secretsManagerService),
+                mock(IamEnforcementFilter.class));
     }
 
     @Test
@@ -71,7 +75,7 @@ class RedshiftDataResourceResolverIdentityTest {
                 .put("Database", "dev")
                 .put("DbUser", "IAM:analyst");
 
-        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(req, "us-east-1");
+        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(req, "us-east-1", null, SIGNER);
         assertNotNull(target.dbIdentity());
         assertEquals("analyst", target.dbIdentity().role());
         assertFalse(target.dbIdentity().autoCreate());
@@ -90,7 +94,7 @@ class RedshiftDataResourceResolverIdentityTest {
                 .put("ClusterIdentifier", "c1")
                 .put("Database", "dev")
                 .put("DbUser", "IAMA:alice");
-        RedshiftDataResourceResolver.DatabaseTarget autoTarget = resolver.resolve(autoReq, "us-east-1");
+        RedshiftDataResourceResolver.DatabaseTarget autoTarget = resolver.resolve(autoReq, "us-east-1", null, SIGNER);
         assertNotNull(autoTarget.dbIdentity());
         assertEquals("alice", autoTarget.dbIdentity().role());
         assertTrue(autoTarget.dbIdentity().autoCreate());
@@ -100,7 +104,7 @@ class RedshiftDataResourceResolverIdentityTest {
                 .put("ClusterIdentifier", "c1")
                 .put("Database", "dev")
                 .put("DbUser", "IAMR:MyRole");
-        RedshiftDataResourceResolver.DatabaseTarget iamTarget = resolver.resolve(iamReq, "us-east-1");
+        RedshiftDataResourceResolver.DatabaseTarget iamTarget = resolver.resolve(iamReq, "us-east-1", null, SIGNER);
         assertNotNull(iamTarget.dbIdentity());
         assertEquals("IAMR:MyRole", iamTarget.dbIdentity().role());
         assertTrue(iamTarget.dbIdentity().autoCreate());
@@ -119,7 +123,7 @@ class RedshiftDataResourceResolverIdentityTest {
         ObjectNode iamReq = MAPPER.createObjectNode()
                 .put("WorkgroupName", "wg1")
                 .put("Database", "dev");
-        RedshiftDataResourceResolver.DatabaseTarget iamTarget = resolver.resolve(iamReq, "us-east-1");
+        RedshiftDataResourceResolver.DatabaseTarget iamTarget = resolver.resolve(iamReq, "us-east-1", null, SIGNER);
         assertNotNull(iamTarget.dbIdentity());
         assertEquals("IAMR:MyRole", iamTarget.dbIdentity().role());
         assertTrue(iamTarget.dbIdentity().autoCreate());
@@ -135,7 +139,8 @@ class RedshiftDataResourceResolverIdentityTest {
                 .put("WorkgroupName", "wg1")
                 .put("Database", "dev")
                 .put("SecretArn", "arn:aws:secretsmanager:us-east-1:000000000000:secret:my-secret");
-        RedshiftDataResourceResolver.DatabaseTarget secretTarget = resolver.resolve(secretReq, "us-east-1");
+        RedshiftDataResourceResolver.DatabaseTarget secretTarget = resolver.resolve(secretReq, "us-east-1", null,
+                SIGNER);
         assertNull(secretTarget.dbIdentity());
     }
 
@@ -145,8 +150,9 @@ class RedshiftDataResourceResolverIdentityTest {
         RedshiftDataResourceResolver identities = withCallerIdentities();
         ObjectNode req = MAPPER.createObjectNode().put("WorkgroupName", "wg1").put("Database", "dev");
 
-        assertEquals("IAMR:PutEventsCaller", identities.resolve(req, "us-east-1").dbIdentity().role());
-        RedshiftDataResourceResolver.DatabaseTarget asTarget = identities.resolve(req, "us-east-1", TARGET_ROLE);
+        assertEquals("IAMR:PutEventsCaller", identities.resolve(req, "us-east-1", null, SIGNER).dbIdentity().role());
+        RedshiftDataResourceResolver.DatabaseTarget asTarget = identities.resolve(req, "us-east-1", TARGET_ROLE,
+                SIGNER);
         assertEquals("IAMR:TargetRole", asTarget.dbIdentity().role());
         assertTrue(asTarget.dbIdentity().autoCreate());
         assertEquals("IAMR:TargetRole", asTarget.auditUser());
@@ -158,7 +164,7 @@ class RedshiftDataResourceResolverIdentityTest {
         RedshiftDataResourceResolver identities = withCallerIdentities();
         ObjectNode req = MAPPER.createObjectNode().put("ClusterIdentifier", "c1").put("Database", "dev");
 
-        RedshiftDataResourceResolver.DatabaseTarget signed = identities.resolve(req, "us-east-1");
+        RedshiftDataResourceResolver.DatabaseTarget signed = identities.resolve(req, "us-east-1", null, SIGNER);
         assertEquals("arn:aws:redshift:us-east-1:000000000000:cluster:c1", signed.arn());
         assertEquals("IAMR:PutEventsCaller", signed.dbIdentity().role());
         assertTrue(signed.dbIdentity().autoCreate());
@@ -168,7 +174,8 @@ class RedshiftDataResourceResolverIdentityTest {
         assertEquals("admin", signed.user());
         assertEquals("000000000000:c1", signed.backendKey());
 
-        RedshiftDataResourceResolver.DatabaseTarget asTarget = identities.resolve(req, "us-east-1", TARGET_ROLE);
+        RedshiftDataResourceResolver.DatabaseTarget asTarget = identities.resolve(req, "us-east-1", TARGET_ROLE,
+                SIGNER);
         assertEquals("IAMR:TargetRole", asTarget.dbIdentity().role());
         assertEquals("IAMR:TargetRole", asTarget.auditUser());
     }
@@ -180,7 +187,7 @@ class RedshiftDataResourceResolverIdentityTest {
                 .put("ClusterIdentifier", "c1").put("Database", "dev").put("DbUser", "admin");
 
         RedshiftDataResourceResolver.DatabaseTarget target = withCallerIdentities().resolve(req, "us-east-1",
-                TARGET_ROLE);
+                TARGET_ROLE, SIGNER);
 
         assertNull(target.dbIdentity());
         assertEquals("admin", target.user());
@@ -193,7 +200,8 @@ class RedshiftDataResourceResolverIdentityTest {
                 .thenReturn(Optional.of("arn:aws:sts::000000000000:assumed-role/PutEventsCaller/s1"));
         return new RedshiftDataResourceResolver(redshiftService, secretsManagerService, MAPPER, credentialBroker,
                 regionResolver, serverlessService,
-                new RedshiftIamDbUserResolver(iamService, mock(AccountResolver.class)), requestContext);
+                new RedshiftIamDbUserResolver(iamService, mock(AccountResolver.class)), requestContext,
+                SecretKeyAuthorizers.unchecked(secretsManagerService), mock(IamEnforcementFilter.class));
     }
 
     private static RedshiftServerlessService.WorkgroupTarget workgroup() {
