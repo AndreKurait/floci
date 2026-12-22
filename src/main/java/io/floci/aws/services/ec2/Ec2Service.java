@@ -23864,7 +23864,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .anyMatch(a -> matchesValue(values, a.getState()));
                 case "attachment.delete-on-termination" -> vol.getAttachments().stream()
                         .anyMatch(a -> matchesValue(values, String.valueOf(a.isDeleteOnTermination())));
-                default -> true;
+                case "attachment.attach-time" -> vol.getAttachments().stream()
+                        .anyMatch(a -> a.getAttachTime() != null
+                                && matchesValue(values, ISO_FMT.format(a.getAttachTime())));
+                case "snapshot-id" -> vol.getSnapshotId() != null && matchesValue(values, vol.getSnapshotId());
+                case "size" -> matchesValue(values, String.valueOf(vol.getSize()));
+                case "create-time" -> vol.getCreateTime() != null
+                        && matchesValue(values, ISO_FMT.format(vol.getCreateTime()));
+                // DescribeVolumes answers false for a volume that was never enabled for Multi-Attach.
+                case "multi-attach-enabled" -> matchesValue(values,
+                        String.valueOf(Boolean.TRUE.equals(vol.getMultiAttachEnabled())));
+                case "availability-zone-id" -> matchesValue(values,
+                        AvailabilityZoneIds.forZoneName(region, vol.getAvailabilityZone()));
+                // No volume here comes from a snapshot with fast snapshot restore, which is not implemented, or
+                // is managed by an AWS service, which a caller cannot create.
+                case "fast-restored", "operator.managed" -> matchesValue(values, "false");
+                // operator.principal is only valid for a managed volume, so it matches none, as does a name
+                // DescribeVolumes does not document.
+                default -> false;
             };
         }
         if (resource instanceof VolumeModification mod) {
@@ -23877,6 +23894,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "original-size" -> matchesValue(values, mod.getOriginalSize() != null ? String.valueOf(mod.getOriginalSize()) : null);
                 case "original-volume-type" -> matchesValue(values, mod.getOriginalVolumeType());
                 case "original-iops" -> matchesValue(values, mod.getOriginalIops() != null ? String.valueOf(mod.getOriginalIops()) : null);
+                case "originalMultiAttachEnabled" -> mod.getOriginalMultiAttachEnabled() != null
+                        && matchesValue(values, String.valueOf(mod.getOriginalMultiAttachEnabled()));
+                case "targetMultiAttachEnabled" -> mod.getTargetMultiAttachEnabled() != null
+                        && matchesValue(values, String.valueOf(mod.getTargetMultiAttachEnabled()));
+                case "start-time" -> mod.getStartTime() != null
+                        && matchesValue(values, ISO_FMT.format(mod.getStartTime()));
                 default -> true;
             };
         }
