@@ -247,6 +247,21 @@ class EcrStorageIsolationTest {
 
     @ParameterizedTest
     @MethodSource("sameScopeScenes")
+    void aRepositoryIsNotCreatedWhileTheRegistryCannotSayWhereAnOlderBareRepositoryKeepsItsImages(Scene scene) {
+        service.createRepository(scene.ownerStorage(), scene.callerRegistryId(), null, null, null, null, null,
+                scene.callerRegion());
+        when(registryManager.httpClient()).thenReturn(RegistryHttpClient.withoutCredential("http://127.0.0.1:1"));
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createRepository(APP,
+                scene.callerRegistryId(), null, null, null, null, null, scene.callerRegion()));
+
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals(List.of(scene.ownerStorage()),
+                names(service.describeRepositories(null, scene.callerRegistryId(), scene.callerRegion())));
+    }
+
+    @ParameterizedTest
+    @MethodSource("sameScopeScenes")
     void aRepositoryIsCreatedWhenTheRepositoryNamedLikeItsStorageKeepsItsImagesElsewhere(Scene scene) {
         service.createRepository(scene.ownerStorage(), scene.callerRegistryId(), null, null, null, null, null,
                 scene.callerRegion());

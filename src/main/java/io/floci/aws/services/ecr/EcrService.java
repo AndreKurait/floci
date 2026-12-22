@@ -3144,8 +3144,9 @@ public class EcrService implements ResourceProvider, Resettable {
     /**
      * Whether the repository keeps its images in the storage its own name spells, as one from before storage was
      * namespaced does: by the registry name stored for it, or, with none stored, by the registry holding that bare
-     * name and no namespaced one. A repository of that name made since has its namespaced storage, and a registry
-     * that cannot be read holds nothing the repository could be found by.
+     * name and no namespaced one. A repository of that name made since has its namespaced storage. A registry that
+     * cannot be read cannot say, and the repository would find its bare name again once it can, so it counts as
+     * using it.
      */
     private boolean usesStorageNamedLikeItself(Repository repo, String region) {
         String stored = repo.getRegistryRepositoryName();
@@ -3158,7 +3159,7 @@ public class EcrService implements ResourceProvider, Resettable {
         } catch (Exception e) {
             LOG.debugv("Could not read the registry catalog to tell where {0} keeps its images: {1}",
                     repo.getRepositoryName(), e.getMessage());
-            return false;
+            return true;
         }
     }
 
