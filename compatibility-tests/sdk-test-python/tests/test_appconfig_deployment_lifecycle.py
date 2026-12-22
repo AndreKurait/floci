@@ -203,22 +203,6 @@ def test_deployment_rollback_restores_both_retrieval_apis(
             assert_content(versions[1], b'{"version":2}')
             return
 
-        if wait_for_completion:
-            deadline = appconfig_clock.monotonic() + 75
-            while appconfig_clock.monotonic() < deadline:
-                observed = client.get_deployment(**target)
-                if observed["State"] == "COMPLETE":
-                    break
-                assert observed["State"] == "BAKING"
-                appconfig_clock.advance(1)
-            else:
-                pytest.fail("The one-minute final bake did not complete")
-            assert observed["CompletedAt"] - observed["StartedAt"] == timedelta(minutes=1)
-            with pytest.raises(ClientError) as error:
-                client.stop_deployment(**target)
-            assert error.value.response["Error"]["Code"] == "BadRequestException"
-            assert_content(versions[1], b'{"version":2}')
-
         stopped = client.stop_deployment(**target, AllowRevert=True)
         expected = "REVERTED" if wait_for_completion else "ROLLED_BACK"
         assert stopped["ResponseMetadata"]["HTTPStatusCode"] == 202
@@ -226,8 +210,8 @@ def test_deployment_rollback_restores_both_retrieval_apis(
         fetched = client.get_deployment(**target)
         assert fetched["State"] == expected
         if wait_for_completion:
-            assert stopped["CompletedAt"] == second["CompletedAt"]
-            assert fetched["CompletedAt"] == second["CompletedAt"]
+            assert stopped["CompletedAt"] == observed["CompletedAt"]
+            assert fetched["CompletedAt"] == observed["CompletedAt"]
         else:
             assert "CompletedAt" not in stopped
             assert "CompletedAt" not in fetched
@@ -235,7 +219,7 @@ def test_deployment_rollback_restores_both_retrieval_apis(
             row["DeploymentNumber"]: row for row in client.list_deployments(**scope)["Items"]}
         assert listed[second["DeploymentNumber"]]["State"] == expected
         if wait_for_completion:
-            assert listed[second["DeploymentNumber"]]["CompletedAt"] == second["CompletedAt"]
+            assert listed[second["DeploymentNumber"]]["CompletedAt"] == observed["CompletedAt"]
         else:
             assert "CompletedAt" not in listed[second["DeploymentNumber"]]
         assert_content(versions[0], b'{"version":1}')

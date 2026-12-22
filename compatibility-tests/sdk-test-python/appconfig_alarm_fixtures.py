@@ -72,11 +72,12 @@ def _assert_rollback(scope, deployment, state):
         ApplicationId=scope["app"], EnvironmentId=scope["env"],
         DeploymentNumber=deployment["DeploymentNumber"])
     assert result["State"] == "ROLLED_BACK"
-    events = result["EventLog"]
-    assert [event["EventType"] for event in events][-2:] == ["ROLLBACK_STARTED", "ROLLBACK_COMPLETED"]
-    assert all(event["TriggeredBy"] == "CLOUDWATCH_ALARM" for event in events[-2:])
+    # GetDeployment lists the event log newest first.
+    events = result["EventLog"][:2]
+    assert [event["EventType"] for event in events] == ["ROLLBACK_COMPLETED", "ROLLBACK_STARTED"]
+    assert all(event["TriggeredBy"] == "CLOUDWATCH_ALARM" for event in events)
     assert all(scope["monitor_arn"] in event["Description"] and state in event["Description"]
-               for event in events[-2:])
+               for event in events)
 
 
 @pytest.fixture
