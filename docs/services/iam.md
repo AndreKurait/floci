@@ -3621,6 +3621,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   among: see [Log groups encrypted with a KMS key](cloudwatch.md#kms-keys).
   DynamoDB's come from its developer guide's page on the keys of encrypted tables: see
   [Tables encrypted with a KMS key](dynamodb.md#kms-keys).
+  What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
+  of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
+  [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).
 - **Object lock:**
   - Object retention and legal hold use their own actions: `s3:GetObjectRetention`,
     `s3:PutObjectRetention`, `s3:GetObjectLegalHold` and `s3:PutObjectLegalHold`.

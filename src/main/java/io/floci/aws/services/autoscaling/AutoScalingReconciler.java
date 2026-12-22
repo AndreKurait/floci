@@ -3,6 +3,7 @@ package io.floci.aws.services.autoscaling;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.concurrent.KeyedWorkQueue;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -16,6 +17,7 @@ import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMapping;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
+import io.floci.aws.services.ec2.EbsKeyUser;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2UserDataDecoder;
 import io.floci.aws.services.ec2.model.Instance;
@@ -27,6 +29,8 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.elb.ElbClassicService;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.TargetDescription;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.aws.services.ssm.SsmCommandService;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
@@ -966,17 +970,42 @@ public class AutoScalingReconciler {
                                            LaunchTemplateData.CapacityReservationSpecification capacitySpecification) {
         String launchZone = Ec2Service.isModelledAvailabilityZone(asg.getRegion(), placement.availabilityZone())
                 ? placement.availabilityZone() : null;
-        return ec2Service.runInstances(
-                asg.getRegion(), launchSource.imageId(), launchSource.instanceType(), 1, 1,
-                launchSource.keyName(), launchSource.securityGroupIds(), placement.subnetId(), clientToken,
-                AutoScalingService.propagatedInstanceTags(asg, launchSource.instanceTags()), launchSource.userData(),
-                launchSource.launchConfigurationName() == null ? launchSource.iamInstanceProfile()
-                        : asgService.resolveLaunchConfigurationProfile(launchSource.iamInstanceProfile()),
-                launchSource.associatePublicIpAddress(), null, 0, launchZone, launchSource.metadataOptions(), null,
-                launchSource.encodedUserData() != null ? launchSource.encodedUserData()
-                        : encodeLegacyUserData(launchSource.userData()),
-                false, null, null, launchSource.blockDeviceMappings(), false, null,
-                capacitySpecification);
+        Reservation reservation;
+        try (EbsKeyUser.Scope role = launchRole(asg).enter()) {
+            reservation = ec2Service.runInstances(
+                    asg.getRegion(), launchSource.imageId(), launchSource.instanceType(), 1, 1,
+                    launchSource.keyName(), launchSource.securityGroupIds(), placement.subnetId(), clientToken,
+                    AutoScalingService.propagatedInstanceTags(asg, launchSource.instanceTags()), launchSource.userData(),
+                    launchSource.launchConfigurationName() == null ? launchSource.iamInstanceProfile()
+                            : asgService.resolveLaunchConfigurationProfile(launchSource.iamInstanceProfile()),
+                    launchSource.associatePublicIpAddress(), null, 0, launchZone, launchSource.metadataOptions(), null,
+                    launchSource.encodedUserData() != null ? launchSource.encodedUserData()
+                            : encodeLegacyUserData(launchSource.userData()),
+                    false, null, null, launchSource.blockDeviceMappings(), false, null,
+                    capacitySpecification);
+        }
+        // "Amazon EC2 Auto Scaling tries to launch an instance that has an encrypted EBS volume, but the service-linked
+        // role does not have access to the AWS KMS customer managed key used to encrypt it."
+        for (Instance instance : reservation.getInstances()) {
+            if (Ec2Service.LAUNCH_REFUSED_CODE.equals(instance.getStateReasonCode())) {
+                throw new AwsException(instance.getStateReasonCode(), instance.getStateReasonMessage() + ".", 400);
+            }
+        }
+        return reservation;
+    }
+
+    /**
+     * The service-linked role the group launches its instances as, which needs the KMS keys of their volumes: "Your KMS
+     * keys must have a key policy that allows Amazon EC2 Auto Scaling to launch instances with Amazon EBS volumes
+     * encrypted with a customer managed key". It is the group's own, or else the account's default one, which Auto
+     * Scaling makes.
+     */
+    private static EbsKeyUser launchRole(AutoScalingGroup asg) {
+        String principal = ServicePrincipals.of("autoscaling");
+        String role = asg.getServiceLinkedRoleArn();
+        return role == null || role.isBlank() || ServiceLinkedRoles.roleName(principal)
+                .filter(name -> role.endsWith("/" + name)).isPresent()
+                ? EbsKeyUser.serviceLinkedRole(principal) : EbsKeyUser.of(Caller.role(role));
     }
 
     private List<Instance> launchInstance(AutoScalingGroup asg, LaunchSource launchSource,

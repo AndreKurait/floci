@@ -8,6 +8,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.EbsKeyUser;
 import io.floci.aws.services.ec2.Ec2LaunchTemplateInputs;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
@@ -254,10 +255,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         if (ltData != null && primaryInterface == null && !props.has("SecurityGroupIds")) {
             securityGroupIds = ltData.getSecurityGroupIds();
         }
-        Reservation reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
-                securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
-                associatePublicIp, null, 0, null, metadataOptions, null, encodedUserData, false, null, null,
-                blockDeviceMappings(props, engine, ltData), false, privateIpAddress);
+        Reservation reservation;
+        // The caller of a stack operation is checked for none of the requests its resources make.
+        try (EbsKeyUser.Scope unchecked = EbsKeyUser.unchecked().enter()) {
+            reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
+                    securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
+                    associatePublicIp, null, 0, null, metadataOptions, null, encodedUserData, false, null, null,
+                    blockDeviceMappings(props, engine, ltData), false, privateIpAddress);
+        }
         Instance instance = reservation.getInstances().get(0);
         r.setPhysicalId(instance.getInstanceId());
         r.getAttributes().put("InstanceId", instance.getInstanceId());

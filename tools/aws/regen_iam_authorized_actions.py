@@ -431,6 +431,9 @@ LOGS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/logs-kms-permissions.json"
 # access a table encrypted with one, and the IAM user guide's on aws:CalledVia naming DynamoDB:
 # tools/aws/fetch_dynamodb_kms_permissions.py copies them.
 DYNAMODB_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-kms-permissions.json"
+# What the EBS, AWS KMS and Amazon EC2 guides say making and attaching an encrypted volume needs of AWS KMS, whose
+# requests they are and how each fails: tools/aws/fetch_ebs_kms_permissions.py copies them.
+EBS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ebs-kms-permissions.json"
 # What the AWS KMS developer guide says each KMS condition key holds: tools/aws/fetch_kms_conditions.py copies it.
 KMS_CONDITION_KEYS = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
 # The Systems Manager user guide's and the Amazon ECS developer guide's sentences on a parameter referencing a Secrets
@@ -1466,6 +1469,19 @@ def load_dynamodb_kms_permissions(source: Path = DYNAMODB_KMS_PERMISSIONS) -> di
     managed key and to access a table encrypted with one (`fetch_dynamodb_kms_permissions`). The file is required:
     without it a read of such a table would need nothing beside its operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_ebs_kms_permissions(source: Path = EBS_KMS_PERMISSIONS) -> dict:
+    """The vendored EBS, AWS KMS and Amazon EC2 pages' sentences and records on the AWS KMS requests an encrypted
+    volume has Amazon EC2 make as its caller (`fetch_ebs_kms_permissions`). The file is required: without it a volume
+    would be made with a key its caller may not use."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_via_services(source: Path = KMS_CONDITION_KEYS) -> dict[str, str]:
+    """The value of `kms:ViaService` the AWS KMS developer guide gives each service it lists, by the service's name."""
+    return {row["service"]: row["viaService"] for row in
+            json.loads(source.read_text(encoding="utf-8"))["managedKeys"]["viaServices"]}
 
 
 def load_ssm_kms_permissions(source: Path = SSM_KMS_PERMISSIONS) -> dict:
@@ -3721,6 +3737,101 @@ def _on_table_data(by_name: dict[str, dict], actions: list) -> bool:
         for listed, kinds in found)
 
 
+# The AWS KMS developer guide's row of `kms:ViaService` for Amazon EBS, whose requests Amazon EC2 sends.
+EBS_VIA_SERVICE = "Amazon Elastic Block Store (Amazon EBS)"
+# What limits a grant beside its operations. No page gives it for the grant for a volume from an unencrypted snapshot.
+UNDOCUMENTED_GRANT = ("GranteePrincipal", "GranteeServicePrincipal", "RetiringPrincipal", "RetiringServicePrincipal",
+                      "Constraints")
+EBS_VIA_SERVICE_RE = re.compile(r"(?P<endpoint>[a-z0-9-]+)\.AWS_region\.amazonaws\.com \(EBS only\)")
+
+
+def volume_keys(documents: list[dict], source: dict, via: dict[str, str],
+                requests: dict[str, dict[str, dict[str, str | None]]] | None = None
+                ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests Amazon EC2 makes as the caller for an encrypted EBS volume, from the vendored pages
+    (`source`, `load_ebs_kms_permissions`), by what the volume's key is used for rather than by operation: CreateVolume
+    and RunInstances both make volumes, and what one needs depends on the snapshot it is made from.
+
+    - `Encrypt`, on the key a new volume is encrypted with: "For each volume, Amazon EBS asks AWS KMS to generate a
+      unique data key", which the guide's steps for a volume from an encrypted snapshot give too.
+    - `EncryptUnencryptedSnapshot`, on that key where the snapshot is not encrypted: the requests of the guide's steps
+      for one, but for those of the attachment.
+    - `DecryptSnapshot`, on the key an encrypted snapshot is encrypted with: a launch needs "permissions to access the
+      KMS key for decryption", the kms:Decrypt of the permissions EBS encryption needs.
+    - `Attach`, on the volume's key: of the requests of the steps' attachment, those AWS KMS's example of a launch
+      records as made by the caller (kms:CreateGrant). It records the Decrypt as made by the instance.
+
+    Each carries, as `forwarded`'s do, the key it acts on, its `ViaService` key and the endpoint the AWS KMS guide's row
+    for Amazon EBS names (`via`, `load_via_services`), the principal the CalledVia keys name Amazon EC2 by (as
+    `logs_forwarded` says of its own), and, where the guide gives its action one, the encryption context
+    in the member botocore gives the action's request (`requests` by namespace, `request_members` unless given): the
+    volume's ID, or a copied snapshot's, which no ARN of the request's holds. The attachment's grant is constrained to
+    that context and given to the instance, as the pages say. No page lists a grant's `Operations`, so each has what
+    the pages say it is for: the attachment's what the example records the instance requesting ("so that it can decrypt
+    the data key"), an unencrypted snapshot's the steps' other requests ("so that it can encrypt the volume that is
+    created from the snapshot"). None says who the latter is for, who may retire it or what it is constrained to, so
+    each of those is None. An action the permissions EBS encryption needs leave out, or the reference does not give a
+    key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "ec2" not in by_name or "kms" not in by_name:
+        return {}
+    endpoint = EBS_VIA_SERVICE_RE.fullmatch(via.get(EBS_VIA_SERVICE, ""))
+    if endpoint is None:
+        raise ValueError(f"the AWS KMS guide gives {EBS_VIA_SERVICE} the kms:ViaService value "
+                         f"{via.get(EBS_VIA_SERVICE)}, not Amazon EC2's endpoint for EBS")
+    members = ((requests or {}).get("kms") if requests is not None else request_members("kms")) or {}
+    context, grant, required = source["context"], source["launch"]["grant"], source["required"]["actions"]
+    if grant["constraintKeys"] != [context["key"]]:
+        raise ValueError(f"the grant of an attached volume is constrained to {grant['constraintKeys']}, not to the "
+                         f"encryption context's {context['key']}")
+    pairs = {context["key"]: "given"}
+
+    def use(action: str, attached: bool = False, permits: list[str] | None = None) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if action not in required or listed is None or kinds != ["key"]:
+            raise ValueError(f"an encrypted volume needs {action}, which EBS encryption's permissions {required} leave "
+                             f"out or the Service Reference does not give a key alone")
+        short = action.split(":", 1)[1]
+        made = {**_forwarded_use(action, listed, kinds[0], endpoint.group("endpoint")),
+                "calledVia": "ec2.amazonaws.com"}
+        if attached:
+            constraint = grant["constraint"][0].upper() + grant["constraint"][1:]
+            carried = {"context": {"member": f"Constraints.{constraint}", "pairs": pairs},
+                       "request": {GRANTEE: source["grantee"]["arn"]}}
+        else:
+            carried = {"context": {"member": "EncryptionContext", "pairs": pairs}} if action in context["actions"] else {}
+        if action == grant["action"]:
+            carried["request"] = {**carried.get("request", dict.fromkeys(UNDOCUMENTED_GRANT)),
+                                  "Operations": [each.split(":", 1)[1] for each in permits or []]}
+        sent = set(carried.get("request", {}))
+        if "context" in carried:
+            sent.add(carried["context"]["member"].split(".", 1)[0])
+        absent = sorted(sent - set(members.get(short, {})))
+        if absent:
+            raise ValueError(f"botocore gives AWS KMS {short} no member {absent}")
+        return {**made, **carried}
+
+    create, attach = source["encryptedSnapshot"]["create"], source["encryptedSnapshot"]["attach"]
+    if create != [source["volume"]["action"]]:
+        raise ValueError(f"the EBS guide has a volume from an encrypted snapshot need {create}, not the "
+                         f"{source['volume']['action']} of every volume")
+    attaching = [action for action in attach if action in source["launch"]["asCaller"]]
+    if attaching != [grant["action"]] or not set(source["unencryptedSnapshot"]["attach"]) <= {
+            *attaching, *source["launch"]["asInstance"]}:
+        raise ValueError(f"an attachment needs {attach} and {source['unencryptedSnapshot']['attach']}, of which a launch "
+                         f"records {attaching} as the caller's, not one grant beside the instance's own requests")
+    if "for decryption" not in source["failure"]["launchNeeds"]:
+        raise ValueError(f"a launch no longer needs an encrypted snapshot's key for decryption: "
+                         f"{source['failure']['launchNeeds']}")
+    unencrypted = source["unencryptedSnapshot"]["create"]
+    encrypting = [action for action in unencrypted if action != grant["action"]]
+    return {"ec2": {"Encrypt": [use(action) for action in create],
+                    "EncryptUnencryptedSnapshot": [use(action, permits=encrypting) for action in unencrypted],
+                    "DecryptSnapshot": [use("kms:Decrypt")],
+                    "Attach": [use(action, attached=True, permits=source["launch"]["asInstance"])
+                               for action in attaching]}}
+
+
 def with_logs_grant(grants: dict | None, source: dict) -> dict | None:
     """The service principal grants with the statement the CloudWatch Logs guide allows CloudWatch Logs a key in use
     (`source`, `load_logs_kms_permissions`), whose principal names a Region the others' do not."""
@@ -5205,6 +5316,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **logs_forwarded(documents, load_logs_kms_permissions()),
                       **dynamodb_forwarded(documents, load_dynamodb_kms_permissions())},
         "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
+        "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
         "neededOn": needed_on(documents),
@@ -5480,7 +5592,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                     or not HEADER_NAME_RE.match(str(bypass.get("header"))):
                 problems.append(f"governanceBypass {namespace}:{operation} is not an action of {namespace} and a "
                                 f"header")
-    for namespace, operations in (document.get("forwarded") or {}).items():
+    for section, namespace, operations in [(section, *each) for section in ("forwarded", "volumeKeys")
+                                           for each in (document.get(section) or {}).items()]:
         for operation, uses in (operations.items() if isinstance(operations, dict) else []):
             for use in (uses if isinstance(uses, list) else [None]):
                 if not isinstance(use, dict) or not {"action", "type", "endpoint"} <= set(use) \
@@ -5499,7 +5612,7 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         or "viaService" in use \
                         and use["viaService"] != str(use["action"]).split(":", 1)[0] + ":ViaService" \
                         or use.get("source", True) is not True:
-                    problems.append(f"forwarded {namespace}:{operation} is not another namespace's action, the "
+                    problems.append(f"{section} {namespace}:{operation} is not another namespace's action, the "
                                     f"resource type it acts on, its ViaService key, the service it is called via, the "
                                     f"endpoint it names, whether it acts on a copy's source, the request it is left "
                                     f"out for or made for alone and what it sends")
@@ -6278,6 +6391,12 @@ def main(argv: list[str] | None = None) -> int:
                           f"guide does (run tools/aws/fetch_dynamodb_kms_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_ebs_kms_permissions
+                if fetch_ebs_kms_permissions.stale(load_ebs_kms_permissions(), fetch_ebs_kms_permissions.fetch_all()):
+                    print(f"error: {EBS_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the EBS, AWS KMS and "
+                          f"Amazon EC2 guides do (run tools/aws/fetch_ebs_kms_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_elbv2_access_log_delivery
                 if fetch_elbv2_access_log_delivery.stale(
                         load_elbv2_access_log_delivery(),
@@ -6486,6 +6605,7 @@ def main(argv: list[str] | None = None) -> int:
                                   **logs_forwarded(documents, load_logs_kms_permissions()),
                                   **dynamodb_forwarded(documents, load_dynamodb_kms_permissions())},
                     "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
+                    "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
                     "withoutPermissions": without_permissions(documents),
                     "neededOn": needed_on(documents),

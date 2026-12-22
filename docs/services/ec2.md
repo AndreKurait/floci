@@ -777,9 +777,9 @@ The complete mapping is validated before allocating launch resources. Duplicate
 devices, conflicting `NoDevice`/EBS settings, missing root devices, unavailable
 snapshots, and volumes smaller than their snapshots are refused. `NoDevice`
 suppresses an inherited non-root device. Instance-store mappings are unsupported
-and fail explicitly. Launch-time KMS key identifiers use the same metadata-only
-behavior as `CreateVolume`, described below; Floci does not validate those keys
-against KMS or encrypt the stored bytes.
+and fail explicitly. A launch checks the KMS keys of its encrypted volumes, as
+[EBS volumes encrypted with a KMS key](#kms-keys) describes; Floci does not
+encrypt the stored bytes.
 
 A shared AMI's launch permission permits snapshot IDs already present in that
 AMI's unencrypted backing mappings in this launch path only, including when an
@@ -2646,7 +2646,7 @@ owner nothing.
 | AttachVolume | Attaches a volume to an instance at the requested device; returns the attachment in `attaching` state. |
 | DetachVolume | Detaches a volume from an instance, optionally forced; returns the attachment in `detaching` state. |
 
-An encrypted volume reports the KMS key it was created with as `kmsKeyId` in `CreateVolume` and `DescribeVolumes`: the `KmsKeyId` of the `CreateVolume` request or of the launch's block device mapping (a launch template's included), or else the region's default EBS key as `GetEbsDefaultKmsKeyId` reported it then (`alias/aws/ebs` until `ModifyEbsDefaultKmsKeyId` sets another). As on AWS, the volume reports the key's ARN however it was named (a key id, key ARN, alias name or alias ARN, the AWS-managed `alias/aws/ebs` included), resolved through Floci's KMS in the volume's account and Region. A key KMS doesn't know is kept as given; AWS fails such a volume later, when the key cannot be used. A volume that is not encrypted has no key. AWS refuses a `KmsKeyId` without `Encrypted=true`, even with encryption by default on; Floci accepts it, and the volume keeps the key only when encryption by default, or for a launch volume an encrypted snapshot, makes it encrypted. A launch volume encrypted only by its snapshot and naming no key gets the region's default key, where AWS keeps the snapshot's: snapshots record no key. Volumes stored before Floci kept keys report none.
+An encrypted volume reports the KMS key it was created with as `kmsKeyId` in `CreateVolume` and `DescribeVolumes`: the `KmsKeyId` of the `CreateVolume` request or of the launch's block device mapping (a launch template's included), or else its encrypted snapshot's while encryption by default is off, or else the region's default EBS key as `GetEbsDefaultKmsKeyId` reported it then (`alias/aws/ebs` until `ModifyEbsDefaultKmsKeyId` sets another). As on AWS, the volume reports the key's ARN however it was named (a key id, key ARN, alias name or alias ARN, the AWS-managed `alias/aws/ebs` included), resolved through Floci's KMS in the volume's account and Region. A key KMS doesn't know is kept as given, on a volume in state `error`: see [EBS volumes encrypted with a KMS key](#kms-keys). A volume that is not encrypted has no key. AWS refuses a `KmsKeyId` without `Encrypted=true`, even with encryption by default on; Floci accepts it, and the volume keeps the key only when encryption by default, or for a launch volume an encrypted snapshot, makes it encrypted. Volumes stored before Floci kept keys report none.
 
 When `floci.services.ec2.volume-block-devices` is enabled (the default), attached EBS volumes are backed by real Linux loop devices inside running instance containers and synthesized EKS cluster node containers:
 - **Storage mechanism**: Backing sparse raw image files are allocated in Floci storage under `floci-aws-ec2-volumes` (named volume or host path). A privileged helper container (`floci-aws-ec2-volume-helper`, running `floci.services.ec2.volume-helper-image`, default `debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3`) manages Linux loop devices via `losetup`. It starts on the first volume operation and is removed when Floci shuts down; the backing files stay in storage. Shutting down releases the loop devices, except those of volumes attached to an instance whose container is still running, such as an EKS node or cluster container left running with `FLOCI_SERVICES_EKS_KEEP_RUNNING_ON_SHUTDOWN` ([EKS: Clusters survive a restart](eks.md#clusters-survive-a-restart)): a loop device released while the instance has it mounted would go on its next unmount, leaving its device node with nothing behind it, so it stays bound and the restarted Floci reuses it. A container whose state Docker cannot tell counts as running, and a shutdown that could not list the attachments keeps every loop device. Managed Docker-volume backing files keep their bindings until their owning resource cleanup succeeds; reset retains the existing managed-file protection. A loop device detached while it was in use, as an earlier release's shutdown did, is not protected: it is still released on its instance's next unmount, and Floci logs a warning naming the loop device, the volume and the instance when it restores such a device. When upgrading from such a release with instances or EKS clusters kept running, stop them before the upgrade, so their loop devices are released and the new release binds new ones. A volume that loses its device after such an upgrade gets a new loop device when Floci restarts once more.
@@ -2678,7 +2678,7 @@ Validation matches AWS behavior:
 
 Snapshot creation requires an available or in-use volume and stores independent snapshot tags without inheriting volume tags. Regional placement is supported; Outposts and local placement are rejected. Deleting the source volume leaves its snapshots intact, and deleting a snapshot leaves the source volume intact.
 
-`CreateSnapshot` answers `pending`, as AWS does, and the copy completes within the call, so `DescribeSnapshots` reports the snapshot `completed` on the first poll. Snapshots hold no volume data: a volume created from one gets its size and encryption, not its contents. A copy reports `vol-ffffffff` as its volume, stays encrypted when its source is, and is encrypted when `Encrypted=true` or the destination region's encryption by default says so. The source's tags are not copied. All three actions honor `DryRun`: a request the real call would refuse keeps that error, and one that would succeed returns `DryRunOperation` and changes nothing.
+`CreateSnapshot` answers `pending`, as AWS does, and the copy completes within the call, so `DescribeSnapshots` reports the snapshot `completed` on the first poll. Snapshots hold no volume data: a volume created from one gets its size and encryption, not its contents. A copy reports `vol-ffffffff` as its volume, stays encrypted when its source is, and is encrypted when `Encrypted=true` or the destination region's encryption by default says so. The source's tags are not copied. An encrypted snapshot reports its key as `kmsKeyId`: its volume's, or for a copy the one `KmsKeyId` names, else the AWS-managed key when the source is encrypted and encryption by default is off in the destination region, else that region's default key. A snapshot stored before Floci kept snapshots' keys reports none and counts as encrypted with the AWS-managed key. All three actions honor `DryRun`: a request the real call would refuse keeps that error, and one that would succeed returns `DryRunOperation` and changes nothing.
 
 | DescribeImageAttribute | Returns an owned image's launch permission account IDs. |
 | ModifyImageAttribute | Adds or removes nested launch permission account IDs on an owned image. |
@@ -2803,7 +2803,56 @@ groups, the VPC's default security group.
 
 These are account-level settings scoped per region, not per volume, and nothing here encrypts anything — no volume's stored bytes change. LZA's SecurityStack drives them through its `Custom::EnableEbsEncryptionByDefault` Lambda, which calls enable plus `ModifyEbsDefaultKmsKeyId` on create and disable on delete, then reads the state back with the two `Get` calls.
 
-An account that has never set a key reports `alias/aws/ebs`, the AWS-managed EBS key every account starts with, rather than an empty value — the module runner fails hard on a missing `KmsKeyId`, so the fallback is what keeps it running. `ResetEbsDefaultKmsKeyId` returns to that same alias. `ModifyEbsDefaultKmsKeyId` requires `KmsKeyId` and rejects a blank one with `MissingParameter`; the key is stored as given and is not checked against KMS.
+An account that has never set a key reports `alias/aws/ebs`, the AWS-managed EBS key every account starts with, rather than an empty value — the module runner fails hard on a missing `KmsKeyId`, so the fallback is what keeps it running. `ResetEbsDefaultKmsKeyId` returns to that same alias. `ModifyEbsDefaultKmsKeyId` requires `KmsKeyId` and rejects a blank one with `MissingParameter`; the key is stored as given and is checked against KMS only for a volume that takes it.
+
+### EBS volumes encrypted with a KMS key {#kms-keys}
+
+An encrypted volume or snapshot needs a key it can use: one of its Region that exists, is enabled and is a symmetric
+encryption key. With IAM enforcement enabled, whoever makes, attaches or copies it also needs permissions on the key, as
+the [EBS](https://docs.aws.amazon.com/ebs/latest/userguide/how-ebs-encryption-works.html) and
+[KMS](https://docs.aws.amazon.com/kms/latest/developerguide/services-ebs.html) guides say:
+
+| Request | Needed on the key |
+|---|---|
+| `CreateVolume`, or a launch, of an empty encrypted volume | `kms:GenerateDataKeyWithoutPlaintext` |
+| The same from an unencrypted snapshot | `kms:CreateGrant`, `kms:GenerateDataKeyWithoutPlaintext` and `kms:Decrypt` |
+| The same from an encrypted snapshot | `kms:Decrypt` on the snapshot's key and `kms:GenerateDataKeyWithoutPlaintext` on the volume's |
+| `AttachVolume`, or a launch, of an encrypted volume | `kms:CreateGrant` |
+| `CopySnapshot`, and `CopyImage` to another Region, with an encrypted source or copy | `kms:Decrypt` on the source's key and `kms:GenerateDataKeyWithoutPlaintext` on the copy's |
+
+- Each request has `kms:ViaService` `ec2.<Region>.amazonaws.com` and `aws:CalledVia` `ec2.amazonaws.com`. All but the
+  grant a volume from an unencrypted snapshot needs have the encryption context key
+  `kms:EncryptionContext:aws:ebs:id`: the volume's ID, or for a snapshot `CopySnapshot` made, the snapshot's.
+- Both grants have `kms:GrantIsForAWSResource` `true`. An attachment's has `kms:GranteePrincipal`
+  `arn:aws:sts::<account>:assumed-role/aws:ec2-infrastructure/<instance ID>` and `kms:GrantOperations` `Decrypt`, and
+  that of a volume from an unencrypted snapshot `GenerateDataKeyWithoutPlaintext` and `Decrypt`. AWS lists neither
+  grant's operations, so these are what the guides say each grant is for. Nor does it say who the latter is for, who may
+  retire it or what it is constrained to. A condition on one of those can't be decided, so a `Deny` conditioned on it
+  applies and an `Allow` conditioned on it does not: a `Deny` on `kms:CreateGrant` for one `kms:GranteePrincipal` also
+  refuses every encrypted volume made from an unencrypted snapshot.
+- The permissions are the caller's, for an instant fleet too. A Spot Instance needs them as the
+  `AWSServiceRoleForEC2Spot` role, an Auto Scaling group's instance as the group's service-linked role, and an EKS Auto
+  Mode node as the cluster's role, by the key's policy or a grant.
+- The AWS managed key's policy lets every principal of the account use it through EBS, so nobody needs a policy of their
+  own for it, but one that denies the action still refuses it.
+
+AWS checks a key after answering, and so does Floci, whose log says why it refused one:
+
+| Refused | Result |
+|---|---|
+| `CreateVolume` | Answers `creating`; the volume is then in state `error`, can't be attached and can be deleted |
+| `RunInstances`, `RequestSpotInstances`, `CreateFleet` | Answers `pending`; the instance is then `terminated` with the state reason `Client.InternalError: Client error on launch`, and no volume is made |
+| An Auto Scaling group's launch | A failed activity with the message `Client.InternalError: Client error on launch.` |
+| `CopySnapshot` | The copy is in state `error` with the status message `Given key ID is not accessible` |
+| `CopyImage` | The snapshots as above, and an image in state `failed` |
+| `AttachVolume` | `CustomerKeyHasBeenRevoked` |
+
+AWS documents the results of a launch, an Auto Scaling group's launch and a snapshot copy. For the others it says only
+that they fail.
+
+Not checked: starting a stopped instance, `CreateReplaceRootVolumeTask`, and `CreateSnapshot` and `CreateImage`, for which
+AWS documents no permission. A CloudFormation stack's launches need a key that can be used, but no permission, as stacks
+are not checked for the resources they create.
 
 ### AMI Block Public Access
 

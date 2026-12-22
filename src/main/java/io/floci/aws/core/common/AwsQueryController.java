@@ -313,7 +313,7 @@ public class AwsQueryController {
             case "monitoring" -> cloudWatchMetricsQueryHandler.handle(action, formParams, region);
             case "cloudformation" -> cloudFormationQueryHandler.handle(action, formParams, region);
             case "cognito-idp" -> handleCognitoQuery(action, formParams, region);
-            case "ec2" -> ec2QueryHandler.handle(action, formParams, region);
+            case "ec2" -> ec2QueryHandler.handle(action, formParams, region, authorization);
             case "elasticloadbalancing" -> isElbClassicRequest(action, formParams)
                     ? elbClassicQueryHandler.handle(action, formParams, region)
                     : elbV2QueryHandler.handle(action, formParams, region);

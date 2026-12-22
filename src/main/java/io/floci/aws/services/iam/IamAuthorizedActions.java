@@ -28,6 +28,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -97,6 +98,10 @@ public final class IamAuthorizedActions {
 
     /** What stands for the resource's Region in a member of a forwarded request. */
     private static final String REGION_PLACEHOLDER = "<Region>";
+    private static final String PARTITION_PLACEHOLDER = "<Partition>";
+    private static final String ACCOUNT_PLACEHOLDER = "<Account>";
+    /** A part of a forwarded request's member no ARN holds, which the service gives with each request. */
+    private static final Pattern PLACEHOLDER = Pattern.compile("<[A-Z][A-Za-z]+>");
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
@@ -150,6 +155,7 @@ public final class IamAuthorizedActions {
                  Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
                  Map<String, List<SettingHeaders>> settingHeaders,
                  Map<String, List<Forwarded>> forwarded, Map<String, List<String>> forwardedKeys,
+                 Map<String, List<Forwarded>> volumeKeys,
                  Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, SubscriberDelivery subscriberDelivery,
@@ -255,12 +261,13 @@ public final class IamAuthorizedActions {
      * leaves it out for, and is made only for one {@code when} gives, where the file gives those. {@code calledVia} is
      * the principal {@code aws:CalledVia} names the service by, where the file gives one, as the IAM user guide does
      * DynamoDB in its requests to AWS KMS. {@code members} are what the body holds beside the context, a string's
-     * {@code <Region>} standing for the Region of the resource: the grantee and the operations of the grant DynamoDB
-     * creates. {@code lists} names those of them that are lists. Both are empty where the file gives none, which it
-     * does for no {@code kms:CreateGrant}: a grant always has its operations. {@code unknown} names the members of a
-     * grant that AWS may send but documents no value of, such as the grantee where the pages don't say who it is for.
-     * The body leaves them out, and a condition on a key read from one is undecided
-     * ({@link IamPolicyEvaluator#UNKNOWN_KEYS}).
+     * {@code <Region>}, {@code <Partition>} and {@code <Account>} standing for the resource's: the grantee and the
+     * operations of the grant DynamoDB creates. Any other such part, the {@code <InstanceId>} of the grantee of an
+     * attached volume's grant, is the service's to give. {@code lists} names those of them that are lists. Both are
+     * empty where the file gives none, which it does for no {@code kms:CreateGrant}: a grant always has its operations.
+     * {@code unknown} names the members of a grant that AWS may send but documents no value of, such as the grantee
+     * where the pages don't say who it is for. The body leaves them out, and a condition on a key read from one is
+     * undecided ({@link IamPolicyEvaluator#UNKNOWN_KEYS}).
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
                             ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, String calledVia,
@@ -273,18 +280,30 @@ public final class IamAuthorizedActions {
         }
 
         /**
-         * The body of this request for the resource {@code arn} names, as far as the file gives it, with
-         * {@code contextValues} for the context's pairs the service gives; null where the file gives nothing.
+         * What the service gives with each request: the keys of the context's pairs whose value it gives, and the parts
+         * of the members no ARN holds, as the file writes them ({@code <InstanceId>}).
          */
-        public ObjectNode request(String arn, Map<String, String> contextValues) {
+        public Set<String> given() {
+            Set<String> given = new HashSet<>(context == null ? Set.of() : context.given());
+            members.values().stream().flatMap(List::stream).flatMap(value -> PLACEHOLDER.matcher(value).results())
+                    .map(MatchResult::group).forEach(given::add);
+            given.removeAll(Set.of(REGION_PLACEHOLDER, PARTITION_PLACEHOLDER, ACCOUNT_PLACEHOLDER));
+            return Set.copyOf(given);
+        }
+
+        /**
+         * The body of this request for the resource {@code arn} names, as far as the file gives it, with
+         * {@code values} for what the service gives ({@link #given}); null where the file gives nothing.
+         */
+        public ObjectNode request(String arn, Map<String, String> values) {
             if (context == null && members.isEmpty()) {
                 return null;
             }
             ObjectNode request = context == null ? JsonNodeFactory.instance.objectNode()
-                    : context.request(arn, contextValues);
-            String region = AwsArnUtils.parse(arn).region();
-            members.forEach((member, values) -> {
-                List<String> held = values.stream().map(value -> value.replace(REGION_PLACEHOLDER, region)).toList();
+                    : context.request(arn, values);
+            AwsArnUtils.Arn resource = AwsArnUtils.parse(arn);
+            members.forEach((member, texts) -> {
+                List<String> held = texts.stream().map(text -> filled(text, resource, values)).toList();
                 if (lists.contains(member)) {
                     held.forEach(request.putArray(member)::add);
                 } else {
@@ -292,6 +311,16 @@ public final class IamAuthorizedActions {
                 }
             });
             return request;
+        }
+
+        private static String filled(String text, AwsArnUtils.Arn resource, Map<String, String> values) {
+            return PLACEHOLDER.matcher(text).replaceAll(part -> Matcher.quoteReplacement(switch (part.group()) {
+                case REGION_PLACEHOLDER -> resource.region();
+                case PARTITION_PLACEHOLDER -> resource.partition();
+                case ACCOUNT_PLACEHOLDER -> resource.accountId();
+                default -> Optional.ofNullable(values.get(part.group())).filter(value -> !value.isBlank()).orElseThrow(
+                        () -> new IllegalStateException("The request gives no " + part.group() + " of " + text));
+            }));
         }
 
         /** Whether the operation's own request {@code request} has its service make this one. */
@@ -1154,6 +1183,22 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The requests Amazon EC2 makes as the caller on an encrypted volume's key for {@code use}, as
+     * {@code ec2:Encrypt}: what the key is used for decides them rather than the operation, as CreateVolume and
+     * RunInstances both make volumes and a volume from an unencrypted snapshot needs more than one from an encrypted
+     * snapshot.
+     *
+     * @throws IllegalStateException when the file gives {@code use} none: the key would be used unchecked
+     */
+    public static List<Forwarded> volumeKey(String use) {
+        List<Forwarded> requests = Holder.TABLE.volumeKeys().getOrDefault(use, List.of());
+        if (requests.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + use + " no request on a volume's key");
+        }
+        return requests;
+    }
+
+    /**
      * What the role of an execution of {@code namespace} needs on the key its data is encrypted with, for the kind of
      * execution or task its guide names, such as {@code Synchronous Express}; none for a kind the file does not give.
      */
@@ -1546,6 +1591,7 @@ public final class IamAuthorizedActions {
                 governanceBypass(document.path("governanceBypass")), missingObject(document.path("missingObject")),
                 settingHeaders(document.path("settingHeaders")),
                 forwarded(document.path("forwarded")), forwardedKeys(document.path("forwardedKeys")),
+                forwarded(document.path("volumeKeys")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),

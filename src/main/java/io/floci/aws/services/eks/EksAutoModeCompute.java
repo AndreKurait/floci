@@ -9,6 +9,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.ec2.EbsKeyUser;
 import io.floci.aws.services.ec2.Ec2ImageCatalog.CatalogImage;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
@@ -26,6 +27,7 @@ import io.floci.aws.services.eks.EksAutoModeNodes.Launch;
 import io.floci.aws.services.eks.EksAutoModeNodes.NodePool;
 import io.floci.aws.services.eks.EksAutoModeNodes.Taint;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.quarkus.runtime.StartupEvent;
@@ -812,7 +814,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup, GuestVmFileSource
                 certificateAuthorities(cluster, clusterManager.kubeletClientCertificateAuthority(cluster).orElse(null)),
                 reserved);
         Reservation reservation;
-        try {
+        // "The ClusterServiceRole must have the necessary IAM permissions to use the KMS key for encryption operations".
+        try (EbsKeyUser.Scope clusterRole = EbsKeyUser.of(Caller.role(cluster.getRoleArn())).enter()) {
             reservation = ec2.runInstances(region, imageId, launch.instanceType().instanceType, 1, 1, null,
                     ids(nodeClass.path("securityGroupSelectorTerms")), subnet, clientToken,
                     tags(cluster, launch.pool()), userData, profileArn, null, null, 0, null, null, null,

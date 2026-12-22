@@ -9,7 +9,6 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
-import io.floci.aws.services.iam.IamAuthorizedActions.ForwardedContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -17,7 +16,6 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -133,18 +131,17 @@ public class ForwardedRequestAuthorizer {
      * key is decided as any other, by its key policy, which lets the principals of its own account use it through its
      * service and no one else.
      *
-     * @param contextValues the encryption context's pairs whose value the table leaves to the service
-     *                      ({@link ForwardedContext#given}), by key, and no others
-     * @throws IllegalStateException when {@code contextValues} are not those pairs: a condition on a pair AWS sends
-     *         would be decided as if it sent none
+     * @param contextValues the encryption context's pairs whose value the table leaves to the service, by key, and the
+     *                      parts of the request it does ({@link Forwarded#given}), and no others
+     * @throws IllegalStateException when {@code contextValues} are not those: a condition on a pair AWS sends would be
+     *         decided as if it sent none
      */
     public Decision decide(Caller caller, List<Forwarded> uses, String name, String holderArn,
                            Map<String, String> contextValues) {
-        Set<String> given = uses.stream().map(Forwarded::context).filter(Objects::nonNull)
-                .flatMap(context -> context.given().stream()).collect(Collectors.toSet());
+        Set<String> given = uses.stream().flatMap(use -> use.given().stream()).collect(Collectors.toSet());
         if (!given.equals(contextValues.keySet())) {
-            throw new IllegalStateException("The encryption context of " + uses.stream().map(Forwarded::action).toList()
-                    + " takes the pairs " + given + " from its service, not " + contextValues.keySet());
+            throw new IllegalStateException("The requests " + uses.stream().map(Forwarded::action).toList()
+                    + " take the values " + given + " from their service, not " + contextValues.keySet());
         }
         if (!iamEnforcementFilter.enforces()) {
             return ALLOWED;

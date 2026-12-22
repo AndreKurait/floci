@@ -444,6 +444,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // then resolve the name once, in the call.
     @Inject
     jakarta.enterprise.inject.Instance<Ec2SecurityGroupSelections> securityGroupSelections;
+    // Whether a volume or snapshot may use its KMS key; null on the hand-built constructors, which check none.
+    @Inject
+    EbsKeyAuthorizer ebsKeys;
 
     private final StorageBackend<String, Host> hosts;
     private final StorageBackend<String, EgressOnlyInternetGateway> egressOnlyInternetGateways;
@@ -3762,7 +3765,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private final Object imageRegistryLock = new Object();
 
     /** The volume id AWS reports on a snapshot made by CopySnapshot, which has no source volume. */
-    private static final String COPIED_SNAPSHOT_VOLUME_ID = "vol-ffffffff";
+    static final String COPIED_SNAPSHOT_VOLUME_ID = "vol-ffffffff";
+    /** The state of a volume or a snapshot whose key its maker may not use, and how DescribeSnapshots says so. */
+    private static final String FAILED_STATE = "error";
+    private static final String KEY_NOT_ACCESSIBLE = "Given key ID is not accessible";
+    /** Why an instance ends whose launch may not use a key: "Client.InternalError: Client error on launch". */
+    public static final String LAUNCH_REFUSED_CODE = "Client.InternalError";
+    private static final String LAUNCH_REFUSED_MESSAGE = LAUNCH_REFUSED_CODE + ": Client error on launch";
 
     /**
      * The monitor guarding the AMI registry against a launch and a deregistration interleaving.
@@ -6958,14 +6967,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
                             inst.setRootDeviceName(rootDeviceName);
                             int additionalVolumeIndex = 0;
+                            Map<LaunchVolume, Volume> made = new LinkedHashMap<>();
                             for (LaunchVolume planned : launchVolumes) {
                                 Volume volume = withKeyArn(newVolume(region, az, planned.volumeType(), planned.size(),
-                                        planned.encrypted(), planned.kmsKeyId(), planned.iops(), planned.throughput(),
-                                        planned.snapshotId(), ebsDefaults.encryptedByDefault(),
-                                        ebsDefaults::kmsKeyId), region);
+                                        planned.encrypted(), planned.keyId(ebsDefaults.encryptedByDefault()),
+                                        planned.iops(), planned.throughput(), planned.snapshotId(),
+                                        ebsDefaults.encryptedByDefault(), ebsDefaults::kmsKeyId), region);
                                 volume.setVolumeId(rootDeviceName.equals(planned.deviceName())
                                         ? allocation.rootVolumeId()
                                         : allocation.additionalVolumeIds().get(additionalVolumeIndex++));
+                                made.put(planned, volume);
+                            }
+                            if (!mayLaunchWith(spot, made, instanceId)) {
+                                reservation.getRefusedInstanceIds().add(instanceId);
+                                made.clear();
+                            }
+                            for (Map.Entry<LaunchVolume, Volume> each : made.entrySet()) {
+                                LaunchVolume planned = each.getKey();
+                                Volume volume = each.getValue();
                                 volume.setState("in-use");
                                 VolumeAttachment attachment = new VolumeAttachment();
                                 attachment.setVolumeId(volume.getVolumeId());
@@ -7023,6 +7042,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw failure;
         }
 
+        endRefusedLaunches(region, reservation, launched);
+
         // Outside the lock: the containers are what the lock protects a reference to, not part of
         // the registry, and a launch is slow.
         if (!config.services().ec2().mock()) {
@@ -7054,6 +7075,40 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
 
         return reservation;
+    }
+
+    /**
+     * Whether the volumes {@code made} for the instance {@code instanceId} may be made and attached with their keys: by
+     * the caller, or for a Spot Instance by the role EC2 launches it as ("you must grant the AWSServiceRoleForEC2Spot
+     * role permission to use the customer managed key so that Amazon EC2 can launch Spot Instances on your behalf").
+     */
+    private boolean mayLaunchWith(boolean spot, Map<LaunchVolume, Volume> made, String instanceId) {
+        if (ebsKeys == null) {
+            return true;
+        }
+        EbsKeyUser user = spot ? EbsKeyUser.serviceLinkedRole(ServicePrincipals.of("spot")) : EbsKeyUser.current();
+        return made.entrySet().stream().allMatch(entry ->
+                ebsKeys.mayMake(user, entry.getValue(), entry.getKey().snapshot())
+                        && ebsKeys.mayAttach(user, entry.getValue(), instanceId));
+    }
+
+    /**
+     * Ends the instances of {@code reservation} a volume's key was refused for, which made no volume, and takes them
+     * from {@code launched}, so none is started: "Your instance goes from the pending state to the terminated state",
+     * for the reason EC2 gives where the launcher lacks "the permissions required to access the AWS KMS keys used to
+     * decrypt and encrypt volumes".
+     */
+    private void endRefusedLaunches(String region, Reservation reservation, List<Instance> launched) {
+        List<String> refused = reservation.getRefusedInstanceIds();
+        if (refused.isEmpty()) {
+            return;
+        }
+        launched.stream().filter(instance -> refused.contains(instance.getInstanceId())).forEach(instance -> {
+            instance.setStateReasonCode(LAUNCH_REFUSED_CODE);
+            instance.setStateReasonMessage(LAUNCH_REFUSED_MESSAGE);
+        });
+        launched.removeIf(instance -> refused.contains(instance.getInstanceId()));
+        terminateInstances(region, refused, null);
     }
 
     private void completeContainerStart(String region, Instance instance) {
@@ -7272,8 +7327,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (networkInterfaceId != null && !networkInterfaceId.isBlank()) {
             requireStandaloneNetworkInterface(region, networkInterfaceId);
         }
+        // Filled by a launch made now; a retry is answered with its first launch's instances as they are.
+        List<String> refused = new ArrayList<>();
         Result result = runInstancesReplay.execute(callerAccountId(), region, scope, token, parameters, attempt -> {
             Reservation reservation = launch.apply(attempt);
+            refused.addAll(reservation.getRefusedInstanceIds());
             // A completed journal must never outrun its resource stores' durability boundaries.
             instances.putAllAtomically(reservation.getInstances().stream()
                     .collect(Collectors.toMap(instance -> key(region, instance.getInstanceId()), Function.identity())));
@@ -7291,6 +7349,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         for (String instanceId : result.instanceIds()) {
             reservation.getInstances().add(getRequiredInstance(region, instanceId));
         }
+        reservation.getRefusedInstanceIds().addAll(refused);
         return reservation;
     }
 
@@ -7899,7 +7958,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         return planned.stream().filter(volume -> device.test(volume.deviceName())).map(volume -> {
             Volume made = newVolume(region, availabilityZone, volume.volumeType(), volume.size(), volume.encrypted(),
-                    volume.kmsKeyId(), volume.iops(), volume.throughput(), volume.snapshotId(),
+                    volume.keyId(defaults.encryptedByDefault()), volume.iops(), volume.throughput(), volume.snapshotId(),
                     defaults.encryptedByDefault(), defaults::kmsKeyId);
             made.setVolumeId(null);
             return made;
@@ -15363,6 +15422,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         setVolumePerformance(ebs, volume);
         ebs.setDeleteOnTermination(attachment.isDeleteOnTermination());
         ebs.setEncrypted(volume.isEncrypted());
+        ebs.setKmsKeyId(volume.getKmsKeyId());
+        ebs.setCapturedVolumeId(volume.getVolumeId());
         BlockDeviceMapping mapping = new BlockDeviceMapping();
         mapping.setDeviceName(attachment.getDevice());
         mapping.setEbs(ebs);
@@ -15388,7 +15449,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<BlockDeviceMapping> declared = sourceImage.getBlockDeviceMappings();
         if (declared != null && !declared.isEmpty()) {
             return declared.stream()
-                    .map(m -> recapture(m, Objects.equals(m.getDeviceName(), sourceImage.getRootDeviceName())))
+                    .map(m -> {
+                        BlockDeviceMapping captured = recapture(m,
+                                Objects.equals(m.getDeviceName(), sourceImage.getRootDeviceName()));
+                        backingSnapshot(sourceImage.getRegion(), m).filter(Snapshot::isEncrypted).ifPresent(snapshot ->
+                                captured.getEbs().setKmsKeyId(snapshotKey(snapshot)));
+                        return captured;
+                    })
                     .toList();
         }
         String rootDeviceName = sourceImage.getRootDeviceName();
@@ -15432,10 +15499,29 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return mapping;
     }
 
-    /** One EBS volume a launch creates, settled before anything of the launch is stored. */
-    private record LaunchVolume(String deviceName, String snapshotId, int size, String volumeType,
+    /** The caller's own snapshot behind the device an image in {@code region} maps, if it has one. */
+    private Optional<Snapshot> backingSnapshot(String region, BlockDeviceMapping mapping) {
+        return region == null || mapping.getEbs() == null || mapping.getEbs().getSnapshotId() == null
+                ? Optional.empty() : snapshots.get(key(region, mapping.getEbs().getSnapshotId()));
+    }
+
+    /**
+     * One EBS volume a launch creates, settled before anything of the launch is stored, with the snapshot it is made
+     * from, null for an empty one.
+     */
+    private record LaunchVolume(String deviceName, Snapshot snapshot, int size, String volumeType,
                                 int iops, Integer throughput, boolean encrypted, String kmsKeyId,
-                                boolean deleteOnTermination) {}
+                                boolean deleteOnTermination) {
+
+        String snapshotId() {
+            return snapshot == null ? null : snapshot.getSnapshotId();
+        }
+
+        /** {@link Ec2Service#volumeKeyId} of this volume. */
+        String keyId(boolean encryptedByDefault) {
+            return volumeKeyId(kmsKeyId, snapshot, encryptedByDefault);
+        }
+    }
 
     /**
      * The EBS volumes a launch creates, one per device: the AMI's block device mappings with the
@@ -15568,7 +15654,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         "The parameter iops must be specified for " + effectiveType + " volumes.", 400);
             }
             validatedVolumeIops(effectiveType, size, iops, throughput);
-            planned.add(new LaunchVolume(mapping.getDeviceName(), snapshotId, size, volumeType, iops, throughput,
+            planned.add(new LaunchVolume(mapping.getDeviceName(), snapshot, size, volumeType, iops, throughput,
                     Boolean.TRUE.equals(ebs.getEncrypted()) || snapshot != null && snapshot.isEncrypted(),
                     ebs.getKmsKeyId(), !Boolean.FALSE.equals(ebs.getDeleteOnTermination())));
         }
@@ -16099,6 +16185,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // CopyImage accepts repeated names; only RegisterImage/CreateImage require uniqueness.
             Image copy = registerImageLocked(destinationRegion, name, description, source.getArchitecture(),
                     source.getRootDeviceName(), mappings, null);
+            boolean encrypted = foreign || sourceRegion.equals(destinationRegion)
+                    || encryptImageCopy(sourceRegion, source, destinationRegion, copy);
             copy.setVirtualizationType(source.getVirtualizationType());
             copy.setRootDeviceType(source.getRootDeviceType());
             copy.setPlatform(source.getPlatform());
@@ -16114,7 +16202,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // it. Without this the copy launches the base image, which is the same silent
             // emptiness CreateImage itself used to produce. The layer is shared rather than
             // duplicated; reclamation accounts for that.
-            copy.setDockerImage(foreign ? null : capturedImageFor(sourceRegion, sourceImageId));
+            copy.setDockerImage(foreign || !encrypted ? null : capturedImageFor(sourceRegion, sourceImageId));
+            if (!encrypted) {
+                copy.setState("failed");
+            }
             copy.setTags(new ArrayList<>(copiedTags));
             registeredImages.put(key(destinationRegion, copy.getImageId()), copy);
             if (!copiedTags.isEmpty()) {
@@ -16122,6 +16213,43 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             return copy;
         }
+    }
+
+    /**
+     * Encrypts the snapshots of {@code copy} whose source's are with the default key of {@code destinationRegion}, as
+     * another Region's key cannot be used there: whether the caller may use both keys of each. A copy in one Region
+     * keeps its source's keys, which every use of it is then checked for.
+     */
+    private boolean encryptImageCopy(String sourceRegion, Image source, String destinationRegion, Image copy) {
+        boolean encrypted = true;
+        List<BlockDeviceMapping> declared = source.getBlockDeviceMappings() == null ? List.of()
+                : source.getBlockDeviceMappings();
+        for (int i = 0; i < declared.size(); i++) {
+            Snapshot from = backingSnapshot(sourceRegion, declared.get(i)).filter(Snapshot::isEncrypted).orElse(null);
+            Snapshot made = from == null ? null
+                    : backingSnapshot(destinationRegion, copy.getBlockDeviceMappings().get(i)).orElse(null);
+            if (made != null) {
+                encrypted &= encryptSnapshotCopy(from, made, ebsDefaultKmsKeyId(destinationRegion));
+                snapshots.put(key(destinationRegion, made.getSnapshotId()), made);
+            }
+        }
+        return encrypted;
+    }
+
+    /**
+     * Encrypts {@code copy} with the key {@code kmsKeyId}, unless the caller may not use it or the key of
+     * {@code source}: then "the operation fails silently and the snapshot copy receives the "Given key ID is not
+     * accessible" status message".
+     */
+    private boolean encryptSnapshotCopy(Snapshot source, Snapshot copy, String kmsKeyId) {
+        copy.setKmsKeyId(keyArn(kmsKeyId, copy.getRegion()));
+        EbsKeyUser user = EbsKeyUser.current();
+        if (ebsKeys == null || ebsKeys.mayRead(user, source) && ebsKeys.mayMakeCopy(user, copy)) {
+            return true;
+        }
+        copy.setState(FAILED_STATE);
+        copy.setStatusMessage(KEY_NOT_ACCESSIBLE);
+        return false;
     }
 
     public List<String> describeImageLaunchPermissions(String region, String imageId, boolean dryRun) {
@@ -16492,6 +16620,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             Snapshot snapshot = newSnapshot(region, "snap-" + randomHex(17), volumeId, volume.getSize(),
                     description, volume.isEncrypted());
             snapshot.setProgress("100%");
+            snapshot.setKmsKeyId(volume.getKmsKeyId());
             storeSnapshot(region, snapshot, snapshotTags);
             return snapshot;
         });
@@ -16565,11 +16694,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public Snapshot copySnapshot(String destinationRegion, String sourceRegion, String sourceSnapshotId,
                                  String description, boolean encrypted, List<Tag> snapshotTags,
                                  boolean dryRun) {
-        return operationAdmission.call(() -> copySnapshotAdmitted(destinationRegion, sourceRegion, sourceSnapshotId, description, encrypted, snapshotTags, dryRun));
+        return copySnapshot(destinationRegion, sourceRegion, sourceSnapshotId, description, encrypted, null,
+                snapshotTags, dryRun);
+    }
+
+    /**
+     * As above, an encrypted copy taking the key {@code kmsKeyId} names. One naming none takes the Region's default
+     * key, or the AWS managed key where its source is encrypted and the Region does not encrypt by default ("Encryption
+     * outcomes for snapshot copies"). A copy whose keys the caller may not use is made all the same, and fails.
+     */
+    public Snapshot copySnapshot(String destinationRegion, String sourceRegion, String sourceSnapshotId,
+                                 String description, boolean encrypted, String kmsKeyId, List<Tag> snapshotTags,
+                                 boolean dryRun) {
+        return operationAdmission.call(() -> copySnapshotAdmitted(destinationRegion, sourceRegion, sourceSnapshotId,
+                description, encrypted, kmsKeyId, snapshotTags, dryRun));
     }
 
     private Snapshot copySnapshotAdmitted(String destinationRegion, String sourceRegion, String sourceSnapshotId,
-                                 String description, boolean encrypted, List<Tag> snapshotTags,
+                                 String description, boolean encrypted, String kmsKeyId, List<Tag> snapshotTags,
                                  boolean dryRun) {
         if (sourceRegion == null || sourceRegion.isBlank()) {
             throw new AwsException("MissingParameter", "The request must contain the parameter SourceRegion", 400);
@@ -16582,9 +16724,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (dryRun) {
             throw dryRunOperation();
         }
+        boolean encryptedByDefault = ebsEncryptionByDefault(destinationRegion);
         Snapshot copy = newSnapshot(destinationRegion, "snap-" + randomHex(17), COPIED_SNAPSHOT_VOLUME_ID,
-                source.getVolumeSize(), description,
-                source.isEncrypted() || encrypted || ebsEncryptionByDefault(destinationRegion));
+                source.getVolumeSize(), description, source.isEncrypted() || encrypted || encryptedByDefault);
+        if (copy.isEncrypted()) {
+            encryptSnapshotCopy(source, copy, isSet(kmsKeyId) ? kmsKeyId
+                    : source.isEncrypted() && !encryptedByDefault ? Ec2EbsEncryptionService.AWS_MANAGED_KEY_ALIAS
+                    : ebsDefaultKmsKeyId(destinationRegion));
+        }
         storeSnapshot(destinationRegion, copy, snapshotTags);
         return copy;
     }
@@ -17562,8 +17709,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private Snapshot snapshotFrom(String region, String snapshotId, Image image, BlockDeviceMapping mapping) {
         EbsBlockDevice ebs = mapping.getEbs();
-        return newSnapshot(region, snapshotId, null, ebs.getVolumeSize(),
+        Snapshot snapshot = newSnapshot(region, snapshotId, ebs.getCapturedVolumeId(), ebs.getVolumeSize(),
                 "Created by RegisterImage for " + image.getName(), Boolean.TRUE.equals(ebs.getEncrypted()));
+        snapshot.setKmsKeyId(snapshot.isEncrypted() ? ebs.getKmsKeyId() : null);
+        return snapshot;
     }
 
     private boolean matchesSnapshotFilters(Snapshot snapshot, List<Map.Entry<String, List<String>>> filters) {
@@ -23834,11 +23983,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Creates a volume with the KMS key CreateVolume names. An encrypted volume keeps that key as
-     * given, a key id, key ARN, alias name or alias ARN, without checking it against KMS, as the
-     * region's default EBS key is not checked; AWS itself checks it only after answering. An
-     * encrypted volume that names no key gets the region's default, and a volume that is not
-     * encrypted has no key.
+     * Creates a volume with the KMS key CreateVolume names, a key id, key ARN, alias name or alias ARN. An encrypted
+     * volume that names no key gets its encrypted snapshot's or the region's default ({@link #volumeKeyId}), and a
+     * volume that is not encrypted has no key. As AWS checks a key only after answering, a volume whose key the caller
+     * may not use, or no one can, is answered as {@code creating} and is then in {@code error}.
      */
     public Volume createVolume(String region, String availabilityZone, String volumeType,
                                int size, boolean encrypted, String kmsKeyId, int iops, Integer throughput,
@@ -23904,13 +24052,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // Region's as before.
             Ec2EbsEncryptionService.EbsDefaults pinned = launchSelections(selections ->
                     selections.pinnedEbsDefaults(callerAccountId(), region));
-            Volume vol = pinned == null
-                    ? newVolume(region, zone, volumeType, checked.size(), checked.encrypted(), kmsKeyId,
-                            iops, throughput, snapshotId)
-                    : newVolume(region, zone, volumeType, checked.size(), checked.encrypted(), kmsKeyId,
-                            iops, throughput, snapshotId, pinned.encryptedByDefault(), pinned::kmsKeyId);
+            boolean encryptedByDefault = pinned == null ? ebsEncryptionByDefault(region) : pinned.encryptedByDefault();
+            Volume vol = newVolume(region, zone, volumeType, checked.size(), checked.encrypted(),
+                    volumeKeyId(kmsKeyId, checked.snapshot(), encryptedByDefault), iops, throughput, snapshotId,
+                    encryptedByDefault, () -> pinned == null ? ebsDefaultKmsKeyId(region) : pinned.kmsKeyId());
             // Only once the request makes a volume: a retry answered with the first, or refused, makes none.
             withKeyArn(vol, region);
+            boolean usable = ebsKeys == null || ebsKeys.mayMake(EbsKeyUser.current(), vol, checked.snapshot());
+            if (!usable) {
+                vol.setState(FAILED_STATE);
+            }
             vol.setClientToken(token);
             vol.setRequestParameters(parameters);
             vol.setRequestTags(requestTags);
@@ -23921,6 +24072,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 putTags(region, vol.getVolumeId(), new ArrayList<>(volumeTags));
             }
             volumes.put(key(region, volumeId), vol);
+            if (!usable) {
+                Volume answer = copyManagedVolume(vol, vol.getManagedFilesystem());
+                answer.setState("creating");
+                return answer;
+            }
             if (volumeBlockDeviceManager != null) {
                 volumeBlockDeviceManager.createVolume(volumeId, vol.getSize());
             }
@@ -23928,8 +24084,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         });
     }
 
-    /** The size and encryption a CreateVolume's parameters give its volume once checked as CreateVolume checks them. */
-    private record CheckedVolume(int size, boolean encrypted) {
+    /**
+     * The size and encryption a CreateVolume's parameters give its volume once checked as CreateVolume checks them, with
+     * the snapshot it is made from, null for an empty one.
+     */
+    private record CheckedVolume(int size, boolean encrypted, Snapshot snapshot) {
+    }
+
+    /**
+     * The key a request gives an encrypted volume: the one it names, or its encrypted snapshot's where the Region does
+     * not encrypt by default ("If you do not specify a KMS key, the volume is encrypted using the same KMS key as the
+     * source snapshot"). Null for the Region's default key, which any other volume takes.
+     */
+    private static String volumeKeyId(String named, Snapshot snapshot, boolean encryptedByDefault) {
+        return isSet(named) || encryptedByDefault || snapshot == null || !snapshot.isEncrypted() ? named
+                : snapshotKey(snapshot);
+    }
+
+    /** The key {@code snapshot}, an encrypted one, is encrypted with: the AWS managed key for one that keeps none. */
+    static String snapshotKey(Snapshot snapshot) {
+        return isSet(snapshot.getKmsKeyId()) ? snapshot.getKmsKeyId() : Ec2EbsEncryptionService.AWS_MANAGED_KEY_ALIAS;
     }
 
     /**
@@ -23944,8 +24118,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String effectiveType = creatableVolumeType(volumeType);
         int volumeSize = size;
         boolean volumeEncrypted = Boolean.TRUE.equals(encrypted);
+        Snapshot snapshot = null;
         if (snapshotId != null && !snapshotId.isBlank()) {
-            Snapshot snapshot = volumeSnapshot(region, snapshotId, ownSnapshot, VOLUME_SNAPSHOT_NOT_FOUND);
+            snapshot = volumeSnapshot(region, snapshotId, ownSnapshot, VOLUME_SNAPSHOT_NOT_FOUND);
             refuseUnencrypted(snapshot, encrypted);
             // At least the snapshot's size: a smaller Size, or none, is raised to it rather than refused (measured).
             // A snapshot recorded without a size (RegisterImage's, for a mapping naming none) gives the default size.
@@ -23957,7 +24132,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             volumeEncrypted |= snapshot.isEncrypted();
         }
         validatedVolumeIops(effectiveType, volumeSize, iops, throughput);
-        return new CheckedVolume(volumeSize, volumeEncrypted);
+        return new CheckedVolume(volumeSize, volumeEncrypted, snapshot);
     }
 
     /**
@@ -23977,7 +24152,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     throughput, snapshotId, key -> AccountAwareStorageBackend.readInAccount(snapshots, account, key));
             Ec2EbsEncryptionService.EbsDefaults defaults = pinnedHeldEbsDefaults(account, region);
             Volume planned = newVolume(region, availabilityZone, volumeType, checked.size(), checked.encrypted(),
-                    kmsKeyId, iops, throughput, snapshotId, defaults.encryptedByDefault(), defaults::kmsKeyId);
+                    volumeKeyId(kmsKeyId, checked.snapshot(), defaults.encryptedByDefault()), iops, throughput,
+                    snapshotId, defaults.encryptedByDefault(), defaults::kmsKeyId);
             planned.setVolumeId(null);
             return Optional.of(planned);
         } catch (AwsException refused) {
@@ -24082,10 +24258,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * that makes no volume (a dry run, a ClientToken retry) must not make KMS's managed keys.
      */
     private Volume withKeyArn(Volume volume, String region) {
-        if (ebsEncryptionService != null && volume.getKmsKeyId() != null) {
-            volume.setKmsKeyId(ebsEncryptionService.volumeKeyArn(volume.getKmsKeyId(), region));
-        }
+        volume.setKmsKeyId(keyArn(volume.getKmsKeyId(), region));
         return volume;
+    }
+
+    /** The ARN of the key {@code kmsKeyId} names, or {@code kmsKeyId} itself where KMS does not know it. */
+    private String keyArn(String kmsKeyId, String region) {
+        return ebsEncryptionService == null || kmsKeyId == null ? kmsKeyId
+                : ebsEncryptionService.volumeKeyArn(kmsKeyId, region);
     }
 
     /**
@@ -24093,13 +24273,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * launch's block device mappings share. An encrypted volume keeps {@code kmsKeyId}, or gets
      * the region's default key when it names none; a volume that is not encrypted has no key.
      */
-    private Volume newVolume(String region, String availabilityZone, String volumeType, int size,
-                             boolean encrypted, String kmsKeyId, int iops, Integer throughput,
-                             String snapshotId) {
-        return newVolume(region, availabilityZone, volumeType, size, encrypted, kmsKeyId, iops, throughput,
-                snapshotId, ebsEncryptionByDefault(region), () -> ebsDefaultKmsKeyId(region));
-    }
-
     private Volume newVolume(String region, String availabilityZone, String volumeType, int size,
                              boolean encrypted, String kmsKeyId, int iops, Integer throughput,
                              String snapshotId, boolean encryptedByDefault, Supplier<String> defaultKmsKeyId) {
@@ -24714,6 +24887,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 "' and instance '" + inst.getInstanceId() +
                                 "' must be in the same Availability Zone", 400);
             }
+            if (FAILED_STATE.equals(volume.getState())) {
+                throw new AwsException("IncorrectState",
+                        "The volume '" + volumeId + "' is not available.", 400);
+            }
             if (!"available".equals(volume.getState())) {
                 throw new AwsException("VolumeInUse",
                         "Volume '" + volumeId + "' is already attached", 400);
@@ -24738,6 +24915,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             if (dryRun) {
                 throw dryRunOperation();
+            }
+            // "When you attach the encrypted volume to an instance, Amazon EC2 sends a CreateGrant request to AWS KMS so
+            // that it can decrypt the data key."
+            if (ebsKeys != null && !ebsKeys.mayAttach(EbsKeyUser.current(), volume, inst.getInstanceId())) {
+                throw new AwsException("CustomerKeyHasBeenRevoked", "The KMS key cannot be accessed.", 400);
             }
             if (volume.getManagedFilesystem() != null && volumeBlockDeviceManager == null) {
                 throw new AwsException("InternalError", "Managed volume support is unavailable", 500);

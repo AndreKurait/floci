@@ -5576,6 +5576,107 @@
       "kms:GrantIsForAWSResource"
     ]
   },
+  "volumeKeys": {
+    "ec2": {
+      "Encrypt": [
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ec2",
+          "calledVia": "ec2.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:ebs:id": "given"
+            }
+          }
+        }
+      ],
+      "EncryptUnencryptedSnapshot": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ec2",
+          "calledVia": "ec2.amazonaws.com",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": [
+              "GenerateDataKeyWithoutPlaintext",
+              "Decrypt"
+            ]
+          }
+        },
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ec2",
+          "calledVia": "ec2.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:ebs:id": "given"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ec2",
+          "calledVia": "ec2.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:ebs:id": "given"
+            }
+          }
+        }
+      ],
+      "DecryptSnapshot": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ec2",
+          "calledVia": "ec2.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:ebs:id": "given"
+            }
+          }
+        }
+      ],
+      "Attach": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ec2",
+          "calledVia": "ec2.amazonaws.com",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "pairs": {
+              "aws:ebs:id": "given"
+            }
+          },
+          "request": {
+            "GranteePrincipal": "arn:<Partition>:sts::<Account>:assumed-role/aws:ec2-infrastructure/<InstanceId>",
+            "Operations": [
+              "Decrypt"
+            ]
+          }
+        }
+      ]
+    }
+  },
   "secretReferences": {
     "ssm:GetParameter": {
       "action": "secretsmanager:GetSecretValue",
