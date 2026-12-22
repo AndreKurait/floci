@@ -2036,6 +2036,19 @@ public class ElbV2DataPlane implements Resettable {
         return peer == null || bridgeGatewayRelay == null ? peer : bridgeGatewayRelay.clientOf(peer);
     }
 
+    /** {@code client}, or the container whose connection the bridge gateway relay made from there. */
+    private SocketAddress behindRelay(SocketAddress client) {
+        SocketAddress container = bridgeGatewayRelay == null ? null : bridgeGatewayRelay.clientOf(client);
+        return container == null ? client : container;
+    }
+
+    /** The client of a request on Floci's own port: the one a trusted proxy's header names, else its connection's. */
+    private SocketAddress edgeClient(HttpServerRequest request) {
+        SocketAddress client = request.remoteAddress();
+        return client != null && client.equals(request.connection().remoteAddress())
+                ? behindRelay(acceptedPeer(request)) : client;
+    }
+
     /** A server for one more address of a port, not yet listening, and how to start and close it. */
     private record Sibling(Supplier<Future<?>> listen, Supplier<Future<Void>> close) {
     }
@@ -2289,8 +2302,8 @@ public class ElbV2DataPlane implements Resettable {
             return;
         }
         RoutedListener chosen = listener;
-        SocketAddress from = client;
         boolean relayed = bridgeGatewayRelay != null && bridgeGatewayRelay.relaysTo(port);
+        SocketAddress from = relayed ? behindRelay(client) : client;
         Function<HttpServerRequest, SocketAddress> peer = behindProxy ? this::proxiedPeer
                 : relayed ? this::transportPeer : this::acceptedPeer;
         admittedTo(chosen, peer, admitted -> {
@@ -2395,7 +2408,8 @@ public class ElbV2DataPlane implements Resettable {
             return;
         }
         RoutedListener chosen = listener;
-        admittedTo(chosen, this::transportPeer, request -> handleListener(request, chosen))
+        SocketAddress client = edgeClient(context.request());
+        admittedTo(chosen, this::transportPeer, request -> handleListener(request, client, chosen))
                 .handle(context.request());
     }
 

@@ -344,6 +344,8 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   enabled and `trusted-proxies` configured, an admitted proxy's accepted `Forwarded` client
   address is the address appended to `X-Forwarded-For`; untrusted headers cannot replace
   the connection's client address.
+- With Floci running natively on Linux and bound to loopback, the client address of a container that connects
+  through Floci's bridge gateway relay is the container's, in `X-Forwarded-For` and in the access logs.
 - `X-Forwarded-Proto` uses the effective client connection after configured proxy handling.
   `X-Forwarded-Port` uses the original listener port. Both replace any value the client sent.
 - `RegisterTargets` rejects link-local and cloud instance-metadata addresses (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`) with `InvalidTarget`, and the load balancer and its health checks refuse to connect to them. Loopback and private addresses stay reachable so a load balancer can front a neighbouring container.

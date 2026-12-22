@@ -32,6 +32,7 @@ import io.vertx.core.buffer.Buffer;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
 import io.vertx.core.net.SocketAddress;
+import io.vertx.ext.web.Router;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -64,6 +65,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -460,6 +462,61 @@ class ElbV2DedicatedListenerSocketTest {
         doReturn(null).when(peerAddresses).peerOf(any(), any());
         assertEquals("", secureAnswer(backend));
         assertEquals(List.of("172.17.0.9"), admission.peers, "nothing tells whose connection the second is");
+    }
+
+    // Catches: a container that connects through the relay named by the relay's address to the targets and in the log.
+    @Test
+    void aTargetSeesTheContainerBehindTheRelay() throws Exception {
+        relayFor("172.17.0.9");
+        relayedListener();
+        awaitListening(sharedPort);
+
+        assertTrue(httpGet(sharedPort, "relayed-1.elb.localhost.floci.io").endsWith("\r\n\r\n172.17.0.9"));
+
+        when(plane.bridgeGatewayRelay.relaysTo(sharedPort)).thenReturn(false);
+        assertTrue(httpGet(sharedPort, "relayed-1.elb.localhost.floci.io").endsWith("\r\n\r\n127.0.0.1"),
+                "the relay does not carry the port");
+    }
+
+    // Catches: the same on Floci's own port, or the client that a trusted proxy's header names replaced there.
+    @Test
+    void onFlocisOwnPortATargetSeesTheContainerOrTheClientATrustedProxyNames() throws Exception {
+        when(plane.config.services().elbv2().enabled()).thenReturn(true);
+        relayFor("172.17.0.9");
+        relayedListener();
+        awaitListening(sharedPort);
+        AtomicReference<SocketAddress> named = new AtomicReference<>();
+        Router router = Router.router(vertx);
+        plane.register(router);
+        int port = vertx.createHttpServer().requestHandler(request -> router.handle(named.get() == null ? request
+                        : ElbV2ProxyHandler.withClientAddress(request, named.get()))).listen(0, "127.0.0.1")
+                .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS).actualPort();
+        String host = "relayed-1.elb.localhost.floci.io:" + sharedPort;
+
+        assertTrue(httpGet(port, host).endsWith("\r\n\r\n172.17.0.9"));
+
+        named.set(SocketAddress.inetSocketAddress(4000, "10.0.0.5"));
+        assertTrue(httpGet(port, host).endsWith("\r\n\r\n10.0.0.5"));
+    }
+
+    /** A bridge gateway relay that made every connection, for the container at {@code address}. */
+    private void relayFor(String address) {
+        plane.bridgeGatewayRelay = mock(BridgeGatewayRelay.class);
+        when(plane.bridgeGatewayRelay.relaysTo(sharedPort)).thenReturn(true);
+        when(plane.bridgeGatewayRelay.clientOf(any())).thenReturn(SocketAddress.inetSocketAddress(5000, address));
+    }
+
+    /** An internet-facing load balancer's listener, whose target answers with the client it was told. */
+    private void relayedListener() throws Exception {
+        guard();
+        int target = vertx.createHttpServer().requestHandler(request ->
+                        request.response().end(request.getHeader("X-Forwarded-For"))).listen(0, "127.0.0.1")
+                .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS).actualPort();
+        TargetGroup group = targetGroup("relayed", target);
+        group.setProtocol("HTTP");
+        Listener listener = listener("relayed", "HTTP");
+        placed(listener, "internet-facing");
+        publishRuntime(plane, listener, REGION, null, List.of(forward(listener, group)));
     }
 
     /** Where the TLS proxy sends a connection for the listener's load balancer; null until its server listens. */
