@@ -2,7 +2,6 @@ package io.floci.aws.services.codedeploy;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.codedeploy.model.DeploymentGroup;
@@ -66,7 +65,9 @@ public class CodeDeployClassicTraffic {
             }
             selected.add(name.asString());
         }
-        return new Plan(account, region, group.getServiceRoleArn(), List.copyOf(selected));
+        String groupArn = CodeDeployService.deploymentGroupArn(region, account, group.getApplicationName(),
+                group.getDeploymentGroupName());
+        return new Plan(account, region, group.getServiceRoleArn(), groupArn, List.copyOf(selected));
     }
 
     private static boolean hasTargets(JsonNode value) {
@@ -112,9 +113,9 @@ public class CodeDeployClassicTraffic {
     }
 
     private boolean ready(Plan plan, String name, String instance, boolean allow) {
-        if (authorizer.authorizeUnscopedWithoutSourceContext("codedeploy", plan.roleArn(),
-                "elasticloadbalancing:DescribeInstanceHealth", plan.account(), plan.region()) != Decision.ALLOW) {
-            throw denied("DescribeInstanceHealth", name);
+        if (authorizer.authorizeUnscoped("codedeploy", plan.roleArn(), "elasticloadbalancing:DescribeInstanceHealth",
+                plan.groupArn(), plan.account(), plan.region()) != Decision.ALLOW) {
+            throw denied(plan, "DescribeInstanceHealth", name);
         }
         ElbClassicHealthChecker.InstanceHealth health =
                 loadBalancers.describeInstanceHealth(plan.region(), name, List.of(instance)).get(instance);
@@ -133,15 +134,17 @@ public class CodeDeployClassicTraffic {
             tags.put("aws:ResourceTag/" + key, List.of(value));
             tags.put("elasticloadbalancing:ResourceTag/" + key, List.of(value));
         });
-        if (authorizer.authorizeWithoutSourceContext("codedeploy", plan.roleArn(),
-                "elasticloadbalancing:" + action, arn, plan.account(), AwsRegions.partitionFor(plan.region()),
-                tags) != Decision.ALLOW) {
-            throw denied(action, loadBalancer.getLoadBalancerName());
+        if (authorizer.authorizeWithResourceContext("codedeploy", plan.roleArn(), "elasticloadbalancing:" + action,
+                arn, plan.groupArn(), plan.account(), tags) != Decision.ALLOW) {
+            throw denied(plan, action, loadBalancer.getLoadBalancerName());
         }
     }
 
-    private static AwsException denied(String action, String name) {
-        return new AwsException("IAM_ROLE_PERMISSIONS",
+    private AwsException denied(Plan plan, String action, String name) {
+        if (!authorizer.roleExists(plan.roleArn())) {
+            return CodeDeployRoleErrors.missing(plan.roleArn());
+        }
+        return new AwsException(CodeDeployRoleErrors.PERMISSIONS,
                 "The CodeDeploy service role cannot perform elasticloadbalancing:" + action + " for " + name, 403);
     }
 
@@ -151,5 +154,5 @@ public class CodeDeployClassicTraffic {
         }
     }
 
-    record Plan(String account, String region, String roleArn, List<String> loadBalancers) {}
+    record Plan(String account, String region, String roleArn, String groupArn, List<String> loadBalancers) {}
 }

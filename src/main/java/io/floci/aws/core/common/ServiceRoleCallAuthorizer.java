@@ -196,6 +196,40 @@ public class ServiceRoleCallAuthorizer {
                 AwsRegions.partitionFor(region), null, null, region, requestContext);
     }
 
+    /**
+     * As {@link #authorizeUnscopedWithoutSourceContext(String, String, String, String, String)}, with the trust source
+     * of {@link #authorizeWithResourceContext}: {@code sourceArn} and {@code sourceAccount}, which also give the
+     * account and partition that own the role.
+     */
+    public Decision authorizeUnscoped(String service, String roleArn, String action, String sourceArn,
+                                      String sourceAccount, String region) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return Decision.ALLOW;
+        }
+        if (!AwsArnUtils.isArn(sourceArn)) {
+            return Decision.DENY;
+        }
+        AwsArnUtils.Arn source = AwsArnUtils.parse(sourceArn);
+        if (!source.accountId().equals(sourceAccount)) {
+            return Decision.DENY;
+        }
+        return authorizeRole(service, roleArn, action, "*", sourceAccount, source.partition(), sourceArn,
+                sourceAccount, region, Map.of());
+    }
+
+    /**
+     * Whether {@code roleArn} names a role IAM holds. A service role it does not is missing, which a service reports
+     * apart from a role that refuses the call.
+     */
+    public boolean roleExists(String roleArn) {
+        if (!AwsArnUtils.isArnFor(roleArn, "iam")) {
+            return false;
+        }
+        AwsArnUtils.Arn roleId = AwsArnUtils.parse(roleArn);
+        return roleId.region().isEmpty() && roleId.resource().startsWith(IamResourceType.ROLE.prefix())
+                && findRole(roleArn, roleId) != null;
+    }
+
     private Decision authorizeRole(String service, String roleArn, String action, String resourceArn,
                                    String ownerAccount, String partition, String sourceArn, String sourceAccount) {
         if (!AwsArnUtils.isArn(resourceArn)) {
@@ -277,9 +311,7 @@ public class ServiceRoleCallAuthorizer {
                 || !roleId.accountId().equals(source.ownerAccount()) || !roleId.partition().equals(source.partition())) {
             return refused;
         }
-        String roleName = roleId.resource().substring(roleId.resource().lastIndexOf('/') + 1);
-        IamRole role = iam.findRole(roleId.accountId(), roleName)
-                .filter(found -> IamService.roleArnMatches(roleArn, found)).orElse(null);
+        IamRole role = findRole(roleArn, roleId);
         Instant now = clock.instant();
         if (role == null || (service != null && !trust.allowsService(role.getAssumeRolePolicyDocument(),
                 ServicePrincipals.of(service), source.sourceArn(), source.sourceAccount(), source.trustKeys(), now))) {
@@ -298,6 +330,12 @@ public class ServiceRoleCallAuthorizer {
             }
             return operation.apply(new RoleSessionContext(role, principal, caller, now));
         }
+    }
+
+    private IamRole findRole(String roleArn, AwsArnUtils.Arn roleId) {
+        String roleName = roleId.resource().substring(roleId.resource().lastIndexOf('/') + 1);
+        return iam.findRole(roleId.accountId(), roleName)
+                .filter(found -> IamService.roleArnMatches(roleArn, found)).orElse(null);
     }
 
     private record RoleSession(IamService iam, String accountId, String accessKeyId) implements AutoCloseable {

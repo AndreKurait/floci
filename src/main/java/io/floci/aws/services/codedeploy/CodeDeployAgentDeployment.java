@@ -345,10 +345,9 @@ public class CodeDeployAgentDeployment {
         } catch (Exception failure) {
             LOG.warnv("Agent deployment {0} failed: {1}", deployment.getDeploymentId(), failure.getMessage());
             Throwable cause = failure instanceof ExecutionException ? failure.getCause() : failure;
-            String code = cause instanceof AwsException aws && "IAM_ROLE_PERMISSIONS".equals(aws.getErrorCode())
-                    ? aws.getErrorCode() : "DeploymentFailed";
+            String code = CodeDeployRoleErrors.failureCode(cause, "DeploymentFailed");
             outcome = new Outcome(stop.get() ? "Stopped" : "Failed", stop.get() ? null : code,
-                    "IAM_ROLE_PERMISSIONS".equals(code) ? cause.getMessage() : null);
+                    CodeDeployRoleErrors.isRoleCode(code) ? cause.getMessage() : null);
         } finally {
             terminating.set(true);
             for (CompletableFuture<Boolean> worker : workers) {

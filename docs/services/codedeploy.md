@@ -112,8 +112,10 @@ service role. It must trust CodeDeploy and permit `lambda:GetAlias` and
 `lambda:UpdateAlias` on the qualified alias ARN, plus `lambda:InvokeFunction`
 on configured lifecycle hooks. Permission checks run before each operation,
 including later traffic shifts, and honor explicit denies and permissions
-boundaries. A denied operation fails the deployment with `IAM_ROLE_PERMISSIONS`.
-An in-progress deployment keeps the role selected when it started.
+boundaries. The tags of the function are evaluated, and the role's trust policy sees the deployment
+group's ARN as `aws:SourceArn` and its account as `aws:SourceAccount`, as it does for ECS deployments. A
+denied operation fails the deployment with `IAM_ROLE_PERMISSIONS`, and a role that does not exist fails it
+with `IAM_ROLE_MISSING`. An in-progress deployment keeps the role selected when it started.
 
 ECS deployments of a service with the `CODE_DEPLOY` or `EXTERNAL` deployment controller use the same
 role. With IAM enforcement enabled it must trust CodeDeploy and permit what the deployment does with it:
@@ -136,7 +138,8 @@ role the task definition leaves unset needs no `iam:PassRole`. The role's trust 
 group's ARN as `aws:SourceArn` and its account as `aws:SourceAccount`, so the trust policy AWS
 recommends against the confused deputy applies.
 
-A refused permission fails the deployment with `IAM_ROLE_PERMISSIONS`. Those checked before the
+A refused permission fails the deployment with `IAM_ROLE_PERMISSIONS`, and a role that does not exist
+(or a group with no service role) fails it with `IAM_ROLE_MISSING`. Those checked before the
 replacement tasks start leave no task started. Those after leave the replacement task set in place unless
 the role also permits `ecs:DeleteTaskSet`, and a refused `ecs:DeleteTaskSet` of the original task set
 fails a deployment whose new version already serves. Without IAM enforcement nothing is checked.
@@ -177,8 +180,11 @@ agent completion. The existing inline-AppSpec path uses SSM for script hooks.
 An in-place group can specify `WITH_TRAFFIC_CONTROL` and Classic load balancers.
 Floci waits for connections to drain before installation and for healthy
 registration before the agent's final traffic hook. These operations use the
-deployment group's service-role permissions and owning account. Target-group
-traffic control remains unsupported.
+deployment group's service-role permissions and owning account, with the
+deployment group's ARN as the role's `aws:SourceArn` and the tags of the load
+balancer evaluated. A refusal fails the deployment with `IAM_ROLE_PERMISSIONS`,
+or `IAM_ROLE_MISSING` when the role does not exist. Target-group traffic control
+remains unsupported.
 
 S3 Server deployments support `DEPLOYMENT_FAILURE` rollback and explicit
 stop-and-rollback. Stop cancels queued commands and waits for acknowledged
@@ -193,7 +199,8 @@ and group ID. Automatic alarm and request-stop policy triggers remain unsupporte
 
 Creating or updating a Server deployment group with Auto Scaling groups installs
 a managed launch hook in each group. These operations use the CodeDeploy service
-role. Groups stored by an older Floci version gain their hooks on the next
+role, with the deployment group's ARN as the role's `aws:SourceArn` and the tags of
+the Auto Scaling group evaluated; a refusal is an `InvalidRoleException`. Groups stored by an older Floci version gain their hooks on the next
 `UpdateDeploymentGroup`. A new instance waits while the agent installs the last
 successful S3 revision, including its recorded object version, ETag and file handling policy. A group with
 no successful revision releases its first instances for an initial deployment.

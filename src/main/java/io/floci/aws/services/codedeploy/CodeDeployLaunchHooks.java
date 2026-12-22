@@ -1,7 +1,6 @@
 package io.floci.aws.services.codedeploy;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.autoscaling.AutoScalingService;
@@ -170,9 +169,11 @@ public class CodeDeployLaunchHooks {
             tags.put("aws:ResourceTag/" + key, List.of(value));
             tags.put("autoscaling:ResourceTag/" + key, List.of(value));
         });
-        return authorizer.authorizeWithoutSourceContext("codedeploy", owner.getServiceRoleArn(),
-                "autoscaling:" + action, group.getAutoScalingGroupArn(), regionResolver.getAccountId(),
-                AwsRegions.partitionFor(region), tags) == Decision.ALLOW;
+        String account = regionResolver.getAccountId();
+        String groupArn = CodeDeployService.deploymentGroupArn(region, account, owner.getApplicationName(),
+                owner.getDeploymentGroupName());
+        return authorizer.authorizeWithResourceContext("codedeploy", owner.getServiceRoleArn(),
+                "autoscaling:" + action, group.getAutoScalingGroupArn(), groupArn, account, tags) == Decision.ALLOW;
     }
 
     private record HookSettings(String transition, int heartbeatTimeout, String defaultResult) {}

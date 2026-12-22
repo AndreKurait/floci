@@ -36,6 +36,7 @@ class CodeDeployClassicTrafficTest {
     private static final String ACCOUNT = "111122223333";
     private static final String REGION = "eu-west-1";
     private static final String ROLE = "arn:aws:iam::111122223333:role/deploy";
+    private static final String GROUP_ARN = "arn:aws:codedeploy:eu-west-1:111122223333:deploymentgroup:shop/web";
     private static final String NAME = "frontend";
     private static final String INSTANCE = "i-deploy";
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
@@ -56,7 +57,7 @@ class CodeDeployClassicTrafficTest {
         loadBalancers = mock(ElbClassicService.class);
         authorizer = mock(ServiceRoleCallAuthorizer.class);
         traffic = new CodeDeployClassicTraffic(loadBalancers, authorizer, JacksonConfig.jsonMapper(), new TimelineTimer(time));
-        plan = new CodeDeployClassicTraffic.Plan(ACCOUNT, REGION, ROLE, List.of(NAME));
+        plan = new CodeDeployClassicTraffic.Plan(ACCOUNT, REGION, ROLE, GROUP_ARN, List.of(NAME));
         registered = new AtomicBoolean(true);
         draining = new AtomicBoolean(false);
         health = new AtomicReference<>("InService");
@@ -81,10 +82,11 @@ class CodeDeployClassicTrafficTest {
                 draining.get() ? Set.of(INSTANCE) : Set.of());
         when(loadBalancers.describeInstanceHealth(REGION, NAME, List.of(INSTANCE))).thenAnswer(call ->
                 Map.of(INSTANCE, new ElbClassicHealthChecker.InstanceHealth(health.get(), "N/A", "")));
-        when(authorizer.authorizeWithoutSourceContext(eq("codedeploy"), eq(ROLE), anyString(), anyString(),
-                eq(ACCOUNT), eq("aws"), anyMap())).thenReturn(Decision.ALLOW);
-        when(authorizer.authorizeUnscopedWithoutSourceContext("codedeploy", ROLE,
-                "elasticloadbalancing:DescribeInstanceHealth", ACCOUNT, REGION)).thenReturn(Decision.ALLOW);
+        when(authorizer.authorizeWithResourceContext(eq("codedeploy"), eq(ROLE), anyString(), anyString(),
+                eq(GROUP_ARN), eq(ACCOUNT), anyMap())).thenReturn(Decision.ALLOW);
+        when(authorizer.authorizeUnscoped("codedeploy", ROLE, "elasticloadbalancing:DescribeInstanceHealth",
+                GROUP_ARN, ACCOUNT, REGION)).thenReturn(Decision.ALLOW);
+        when(authorizer.roleExists(ROLE)).thenReturn(true);
     }
 
     @Test
@@ -123,9 +125,9 @@ class CodeDeployClassicTrafficTest {
             cancelled.set(true);
             blocked.handle((value, error) -> null).get(5, TimeUnit.SECONDS);
         }
-        verify(authorizer).authorizeWithoutSourceContext("codedeploy", ROLE,
+        verify(authorizer).authorizeWithResourceContext("codedeploy", ROLE,
                 "elasticloadbalancing:DeregisterInstancesFromLoadBalancer",
-                "arn:aws:elasticloadbalancing:eu-west-1:111122223333:loadbalancer/frontend", ACCOUNT, "aws",
+                "arn:aws:elasticloadbalancing:eu-west-1:111122223333:loadbalancer/frontend", GROUP_ARN, ACCOUNT,
                 Map.of("aws:ResourceTag/Stage", List.of("prod"),
                         "elasticloadbalancing:ResourceTag/Stage", List.of("prod")));
     }
@@ -196,8 +198,8 @@ class CodeDeployClassicTrafficTest {
 
     @Test
     void writeDenialDoesNotChangeMembership() {
-        when(authorizer.authorizeWithoutSourceContext(eq("codedeploy"), eq(ROLE), anyString(), anyString(),
-                eq(ACCOUNT), eq("aws"), anyMap())).thenReturn(Decision.DENY);
+        when(authorizer.authorizeWithResourceContext(eq("codedeploy"), eq(ROLE), anyString(), anyString(),
+                eq(GROUP_ARN), eq(ACCOUNT), anyMap())).thenReturn(Decision.DENY);
         AwsException failure = assertThrows(AwsException.class, () ->
                 traffic.change(plan, INSTANCE, false, TIMEOUT, () -> false));
         assertEquals("IAM_ROLE_PERMISSIONS", failure.getErrorCode());
@@ -206,9 +208,22 @@ class CodeDeployClassicTrafficTest {
     }
 
     @Test
+    void aServiceRoleThatDoesNotExistFailsWithIamRoleMissingAndChangesNothing() {
+        when(authorizer.authorizeWithResourceContext(eq("codedeploy"), eq(ROLE), anyString(), anyString(),
+                eq(GROUP_ARN), eq(ACCOUNT), anyMap())).thenReturn(Decision.DENY);
+        when(authorizer.roleExists(ROLE)).thenReturn(false);
+        AwsException failure = assertThrows(AwsException.class, () ->
+                traffic.change(plan, INSTANCE, false, TIMEOUT, () -> false));
+        assertEquals("IAM_ROLE_MISSING", failure.getErrorCode());
+        assertEquals("The service role of the deployment group does not exist: " + ROLE, failure.getMessage());
+        verify(loadBalancers, never()).deregisterInstances(anyString(), anyString(), anyList());
+        assertTrue(registered.get());
+    }
+
+    @Test
     void missingHealthPermissionCannotReportSuccessfulTrafficChange() {
-        when(authorizer.authorizeUnscopedWithoutSourceContext("codedeploy", ROLE,
-                "elasticloadbalancing:DescribeInstanceHealth", ACCOUNT, REGION)).thenReturn(Decision.DENY);
+        when(authorizer.authorizeUnscoped("codedeploy", ROLE, "elasticloadbalancing:DescribeInstanceHealth",
+                GROUP_ARN, ACCOUNT, REGION)).thenReturn(Decision.DENY);
         AwsException failure = assertThrows(AwsException.class, () ->
                 traffic.change(plan, INSTANCE, true, TIMEOUT, () -> false));
         assertEquals("IAM_ROLE_PERMISSIONS", failure.getErrorCode());
@@ -231,6 +246,8 @@ class CodeDeployClassicTrafficTest {
     @Test
     void selectedRoleAndBalancerNamesStayBoundToTheDeployment() {
         DeploymentGroup group = new DeploymentGroup();
+        group.setApplicationName("shop");
+        group.setDeploymentGroupName("web");
         group.setServiceRoleArn(ROLE);
         group.setLoadBalancerInfo(Map.of("elbInfoList", List.of(Map.of("name", NAME))));
         CodeDeployClassicTraffic.Plan selected = traffic.prepare(ACCOUNT, REGION, group);

@@ -250,11 +250,30 @@ class CodeDeployAgentDeploymentTest {
         assertTrue(commands.poll(ACCOUNT, REGION, host(SECOND)).isEmpty());
     }
 
+    @Test
+    void aMissingServiceRoleOnATrafficChangeFailsTheDeploymentWithIamRoleMissing() throws Exception {
+        useTraffic();
+        members(FIRST);
+        doAnswer(call -> {
+            throw new AwsException("IAM_ROLE_MISSING",
+                    "The service role of the deployment group does not exist: arn:aws:iam::123456789012:role/deploy",
+                    400);
+        }).when(traffic).change(any(), anyString(), eq(false), any(), any());
+        Running run = start(prepare("CodeDeployDefault.AllAtOnce"));
+        complete(FIRST, "BeforeBlockTraffic", "Succeeded", "{}");
+        done(run);
+        assertEquals("Failed", run.deployment().getStatus());
+        assertEquals("IAM_ROLE_MISSING", run.deployment().getErrorInformation().get("code"));
+        assertEquals("The service role of the deployment group does not exist: arn:aws:iam::123456789012:role/deploy",
+                run.deployment().getErrorInformation().get("message"));
+    }
+
     private void useTraffic() {
         traffic = mock(CodeDeployClassicTraffic.class);
         group.setDeploymentStyle(Map.of("deploymentType", "IN_PLACE", "deploymentOption", "WITH_TRAFFIC_CONTROL"));
         when(traffic.prepare(ACCOUNT, REGION, group)).thenReturn(new CodeDeployClassicTraffic.Plan(
-                ACCOUNT, REGION, "arn:aws:iam::123456789012:role/deploy", List.of("frontend")));
+                ACCOUNT, REGION, "arn:aws:iam::123456789012:role/deploy",
+                "arn:aws:codedeploy:" + REGION + ":" + ACCOUNT + ":deploymentgroup:app/group", List.of("frontend")));
         runner = timeline ? timelineRunner() : runner(Duration.ofSeconds(5), Duration.ofSeconds(5));
     }
 

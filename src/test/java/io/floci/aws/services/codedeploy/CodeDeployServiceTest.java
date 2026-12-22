@@ -83,9 +83,10 @@ class CodeDeployServiceTest {
         ssmCommandService = mock(SsmCommandService.class);
         ec2Service = mock(Ec2Service.class);
         roleAuthorizer = mock(ServiceRoleCallAuthorizer.class);
-        when(roleAuthorizer.authorizeWithoutSourceContext(
-                anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(roleAuthorizer.authorizeWithResourceContext(
+                anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(Decision.ALLOW);
+        when(roleAuthorizer.roleExists(anyString())).thenReturn(true);
         service = newService(Duration.ofHours(1));
     }
 
@@ -922,17 +923,19 @@ class CodeDeployServiceTest {
     void deniedAliasPermissionFailsBeforeTheUnauthorizedCall(String operation) {
         createLambdaAppAndGroup("app-denied-alias", "group-denied-alias");
         String aliasArn = "arn:aws:lambda:us-east-1:000000000000:function:myFunc:live";
-        when(roleAuthorizer.authorizeWithoutSourceContext("codedeploy", ROLE_ARN,
-                "lambda:" + operation, aliasArn, ACCOUNT_ID, "aws")).thenReturn(Decision.DENY);
+        String groupArn = groupArn("app-denied-alias", "group-denied-alias");
+        when(roleAuthorizer.authorizeWithResourceContext("codedeploy", ROLE_ARN,
+                "lambda:" + operation, aliasArn, groupArn, ACCOUNT_ID, Map.of())).thenReturn(Decision.DENY);
 
         String id = createLambdaDeployment("app-denied-alias", "group-denied-alias", null, null);
         Deployment deployment = awaitTerminal(id, Duration.ofSeconds(5));
 
         assertEquals("Failed", deployment.getStatus());
         assertEquals("IAM_ROLE_PERMISSIONS", deployment.getErrorInformation().get("code"));
-        assertTrue(deployment.getErrorInformation().get("message").contains("lambda:" + operation));
-        verify(roleAuthorizer).authorizeWithoutSourceContext("codedeploy", ROLE_ARN,
-                "lambda:" + operation, aliasArn, ACCOUNT_ID, "aws");
+        assertEquals("The IAM role " + ROLE_ARN + " does not give you permission to perform operations in the"
+                + " following AWS service: AWSLambda.", deployment.getErrorInformation().get("message"));
+        verify(roleAuthorizer).authorizeWithResourceContext("codedeploy", ROLE_ARN,
+                "lambda:" + operation, aliasArn, groupArn, ACCOUNT_ID, Map.of());
         verify(lambdaService, never()).updateAlias(anyString(), anyString(), anyString(), anyString(), any(), any());
         if ("GetAlias".equals(operation)) {
             verify(lambdaService, never()).getAlias(anyString(), anyString(), anyString());
@@ -941,13 +944,31 @@ class CodeDeployServiceTest {
         }
     }
 
+    @Test
+    void aServiceRoleThatDoesNotExistFailsTheDeploymentWithIamRoleMissing() {
+        createLambdaAppAndGroup("app-missing-role", "group-missing-role");
+        when(roleAuthorizer.authorizeWithResourceContext(anyString(), eq(ROLE_ARN), anyString(), anyString(),
+                anyString(), anyString(), anyMap())).thenReturn(Decision.DENY);
+        when(roleAuthorizer.roleExists(ROLE_ARN)).thenReturn(false);
+
+        String id = createLambdaDeployment("app-missing-role", "group-missing-role", null, null);
+        Deployment deployment = awaitTerminal(id, Duration.ofSeconds(5));
+
+        assertEquals("Failed", deployment.getStatus());
+        assertEquals("IAM_ROLE_MISSING", deployment.getErrorInformation().get("code"));
+        assertEquals("The service role of the deployment group does not exist: " + ROLE_ARN,
+                deployment.getErrorInformation().get("message"));
+        verify(lambdaService, never()).updateAlias(anyString(), anyString(), anyString(), anyString(), any(), any());
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void deniedHookPermissionPreventsInvocation(boolean beforeTraffic) {
         createLambdaAppAndGroup("app-denied-hook", "group-denied-hook");
         String hook = "arn:aws:lambda:us-east-1:000000000000:function:validation:published";
-        when(roleAuthorizer.authorizeWithoutSourceContext("codedeploy", ROLE_ARN,
-                "lambda:InvokeFunction", hook, ACCOUNT_ID, "aws")).thenReturn(Decision.DENY);
+        String groupArn = groupArn("app-denied-hook", "group-denied-hook");
+        when(roleAuthorizer.authorizeWithResourceContext("codedeploy", ROLE_ARN,
+                "lambda:InvokeFunction", hook, groupArn, ACCOUNT_ID, Map.of())).thenReturn(Decision.DENY);
 
         String id = createLambdaDeployment("app-denied-hook", "group-denied-hook",
                 beforeTraffic ? hook : null, beforeTraffic ? null : hook);
@@ -955,8 +976,8 @@ class CodeDeployServiceTest {
 
         assertEquals("Failed", deployment.getStatus());
         assertEquals("IAM_ROLE_PERMISSIONS", deployment.getErrorInformation().get("code"));
-        verify(roleAuthorizer).authorizeWithoutSourceContext("codedeploy", ROLE_ARN,
-                "lambda:InvokeFunction", hook, ACCOUNT_ID, "aws");
+        verify(roleAuthorizer).authorizeWithResourceContext("codedeploy", ROLE_ARN,
+                "lambda:InvokeFunction", hook, groupArn, ACCOUNT_ID, Map.of());
         verify(lambdaService, never()).invoke(anyString(), anyString(), any(byte[].class), any());
         if (beforeTraffic) {
             verify(lambdaService, never()).updateAlias(
@@ -970,8 +991,8 @@ class CodeDeployServiceTest {
     void runningDeploymentKeepsItsSelectedRoleWhenTheGroupChanges() {
         createLambdaAppAndGroup("app-role-snapshot", "group-role-snapshot");
         String replacementRole = "arn:aws:iam::000000000000:role/ReplacementRole";
-        when(roleAuthorizer.authorizeWithoutSourceContext(eq("codedeploy"), eq(replacementRole),
-                anyString(), anyString(), anyString(), anyString())).thenReturn(Decision.DENY);
+        when(roleAuthorizer.authorizeWithResourceContext(eq("codedeploy"), eq(replacementRole),
+                anyString(), anyString(), anyString(), anyString(), anyMap())).thenReturn(Decision.DENY);
         when(lambdaService.invoke(eq(REGION), eq("beforeHook"), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenAnswer(invocation -> {
                     service.updateDeploymentGroup(REGION, "app-role-snapshot", "group-role-snapshot",
@@ -984,13 +1005,18 @@ class CodeDeployServiceTest {
         String id = createLambdaDeployment("app-role-snapshot", "group-role-snapshot", "beforeHook", null);
 
         assertEquals("Succeeded", awaitTerminal(id, Duration.ofSeconds(5)).getStatus());
-        verify(roleAuthorizer).authorizeWithoutSourceContext("codedeploy", ROLE_ARN,
-                "lambda:UpdateAlias", "arn:aws:lambda:us-east-1:000000000000:function:myFunc:live", ACCOUNT_ID, "aws");
-        verify(roleAuthorizer, never()).authorizeWithoutSourceContext(eq("codedeploy"), eq(replacementRole),
-                anyString(), anyString(), anyString(), anyString());
+        verify(roleAuthorizer).authorizeWithResourceContext("codedeploy", ROLE_ARN,
+                "lambda:UpdateAlias", "arn:aws:lambda:us-east-1:000000000000:function:myFunc:live",
+                groupArn("app-role-snapshot", "group-role-snapshot"), ACCOUNT_ID, Map.of());
+        verify(roleAuthorizer, never()).authorizeWithResourceContext(eq("codedeploy"), eq(replacementRole),
+                anyString(), anyString(), anyString(), anyString(), anyMap());
     }
 
     // ---- Helpers --------------------------------------------------------------------------
+
+    private static String groupArn(String appName, String groupName) {
+        return "arn:aws:codedeploy:" + REGION + ":" + ACCOUNT_ID + ":deploymentgroup:" + appName + "/" + groupName;
+    }
 
     private String createServerDeployment(String appName, String groupName, int timeoutSeconds) {
         return createServerDeployment(service, appName, groupName, timeoutSeconds);

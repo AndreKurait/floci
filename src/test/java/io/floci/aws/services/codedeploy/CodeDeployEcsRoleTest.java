@@ -255,10 +255,14 @@ class CodeDeployEcsRoleTest {
     }
 
     @Test
-    void aServiceRoleThatDoesNotExistRefusesTheDeployment() {
+    void aServiceRoleThatDoesNotExistFailsTheDeploymentWithIamRoleMissing() {
         when(iam.findRole(ACCOUNT, ROLE_NAME)).thenReturn(Optional.empty());
 
-        assertRefusedBeforeAnyTaskStarts(deploy(null), ROLE_ARN, "AmazonECS");
+        Deployment deployment = deploy(null);
+
+        assertMissing(deployment, "The service role of the deployment group does not exist: " + ROLE_ARN);
+        verify(ecs, never()).createTaskSet(any(CreateTaskSetRequest.class), anyString());
+        verify(ecs, never()).startTaskSetTasks(anyString(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -475,11 +479,11 @@ class CodeDeployEcsRoleTest {
     }
 
     @Test
-    void aBlankServiceRoleRefusesTheDeploymentBeforeAnyEcsCall() {
+    void aBlankServiceRoleFailsTheDeploymentWithIamRoleMissingBeforeAnyEcsCall() {
         for (String blank : new String[] {"", " ", null}) {
             Deployment deployment = deploy(createGroup("group-" + groups++, blank, "main", "web"), null);
 
-            assertRefused(deployment, blank, "AmazonECS");
+            assertMissing(deployment, "The deployment group has no service role.");
         }
         verify(ecs, never()).describeServices(anyString(), any(), anyString());
         verify(ecs, never()).createTaskSet(any(CreateTaskSetRequest.class), anyString());
@@ -552,6 +556,13 @@ class CodeDeployEcsRoleTest {
         assertEquals("IAM_ROLE_PERMISSIONS", deployment.getErrorInformation().get("code"));
         assertEquals("The IAM role " + roleArn + " does not give you permission to perform operations in the following"
                 + " AWS service: " + awsService + ".", deployment.getErrorInformation().get("message"));
+    }
+
+    /** AWS fails a deployment whose group names no existing service role with {@code IAM_ROLE_MISSING}. */
+    private void assertMissing(Deployment deployment, String message) {
+        assertEquals("Failed", deployment.getStatus());
+        assertEquals("IAM_ROLE_MISSING", deployment.getErrorInformation().get("code"));
+        assertEquals(message, deployment.getErrorInformation().get("message"));
     }
 
     private void grant(String... statements) {

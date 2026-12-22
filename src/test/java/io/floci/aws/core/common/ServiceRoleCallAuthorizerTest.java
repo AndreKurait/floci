@@ -758,6 +758,66 @@ class ServiceRoleCallAuthorizerTest {
                 plain, GROUP, ACCOUNT, Map.of()));
     }
 
+    /** A call with no resource of its own, such as a describe, is held to the same trust source as one with a resource. */
+    @Test
+    void anUnscopedCallIsTrustedOnlyFromTheDeploymentGroupTheTrustPolicyNames() {
+        role.setAssumeRolePolicyDocument("""
+                {"Statement":{"Effect":"Allow","Principal":{"Service":"codedeploy.amazonaws.com"},
+                "Action":"sts:AssumeRole","Condition":{
+                "StringEquals":{"aws:SourceAccount":"%s"},
+                "StringLike":{"aws:SourceArn":"arn:aws:codedeploy:us-east-1:%s:deploymentgroup:orders/*"}}}}"""
+                .formatted(ACCOUNT, ACCOUNT));
+        String other = "arn:aws:codedeploy:us-east-1:" + ACCOUNT + ":deploymentgroup:billing/blue";
+        String action = "elasticloadbalancing:DescribeInstanceHealth";
+
+        assertEquals(Decision.ALLOW, authorizer.authorizeUnscoped("codedeploy", ROLE, action, GROUP, ACCOUNT,
+                "us-east-1"));
+        assertEquals(Decision.DENY, authorizer.authorizeUnscoped("codedeploy", ROLE, action, other, ACCOUNT,
+                "us-east-1"));
+        assertEquals(Decision.DENY, authorizer.authorizeUnscoped("codedeploy", ROLE, action, GROUP, OTHER,
+                "us-east-1"));
+        assertEquals(Decision.DENY, authorizer.authorizeUnscoped("codedeploy", ROLE, action, "orders/blue", ACCOUNT,
+                "us-east-1"));
+        assertTrue(sessions.isEmpty());
+    }
+
+    @Test
+    void anUnscopedCallIsRefusedWhenThePolicyDeniesIt() {
+        role.setAssumeRolePolicyDocument("""
+                {"Statement":{"Effect":"Allow","Principal":{"Service":"codedeploy.amazonaws.com"},
+                "Action":"sts:AssumeRole"}}""");
+        when(iam.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(ALLOW, """
+                {"Statement":{"Effect":"Deny","Action":"elasticloadbalancing:DescribeInstanceHealth","Resource":"*"}}""")));
+
+        assertEquals(Decision.DENY, authorizer.authorizeUnscoped("codedeploy", ROLE,
+                "elasticloadbalancing:DescribeInstanceHealth", GROUP, ACCOUNT, "us-east-1"));
+        assertEquals(Decision.ALLOW, authorizer.authorizeUnscoped("codedeploy", ROLE,
+                "elasticloadbalancing:DescribeLoadBalancers", GROUP, ACCOUNT, "us-east-1"));
+    }
+
+    @Test
+    void anUnscopedCallWithEnforcementOffIsAllowedWithoutResolvingTheRole() {
+        when(config.enforcementEnabled()).thenReturn(false);
+
+        assertEquals(Decision.ALLOW, authorizer.authorizeUnscoped("codedeploy", "missing", "ecs:DescribeServices",
+                GROUP, ACCOUNT, "us-east-1"));
+        verifyNoInteractions(iam, provider, scps, conditions);
+    }
+
+    @Test
+    void aRoleExistsOnlyWhenIamHoldsARoleWithThatArn() {
+        assertTrue(authorizer.roleExists(ROLE));
+        assertFalse(authorizer.roleExists("arn:aws:iam::" + ACCOUNT + ":role/service-role/gone"));
+        assertFalse(authorizer.roleExists("arn:aws:iam::" + ACCOUNT + ":role/events"));
+        assertFalse(authorizer.roleExists("arn:aws:iam::" + ACCOUNT + ":user/events"));
+        assertFalse(authorizer.roleExists("arn:aws:s3:::events"));
+        assertFalse(authorizer.roleExists("events"));
+        assertFalse(authorizer.roleExists(""));
+        assertFalse(authorizer.roleExists(" "));
+        assertFalse(authorizer.roleExists(null));
+        assertTrue(sessions.isEmpty());
+    }
+
     private void denyExceptAccountAndRole() {
         String policy = """
                 {"Statement":{"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"%s",

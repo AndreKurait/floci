@@ -1173,10 +1173,11 @@ public class CodeDeployService {
         AtomicBoolean stopFlag = new AtomicBoolean(false);
         stopFlags.put(deploymentId, stopFlag);
 
-        String serviceRoleArn = group.getServiceRoleArn();
+        GroupRole serviceRole = new GroupRole(group.getServiceRoleArn(),
+                deploymentGroupArn(region, appName, groupName));
         startDeploymentThread("codedeploy-" + deploymentId, region,
                 () -> runStateMachine(region, deployment, appSpec, lambdaTargetMap, stopFlag,
-                        effectiveConfig, serviceRoleArn));
+                        effectiveConfig, serviceRole));
 
         return deploymentId;
     }
@@ -2239,7 +2240,8 @@ public class CodeDeployService {
                 finishLifecycleEvent(installEvent, "Succeeded");
             } catch (Exception e) {
                 finishLifecycleEvent(installEvent, "Failed");
-                finishEcsFailed(deployment, ecsTargetMap, ecsFailureCode(e, "InstallFailed"), e.getMessage());
+                finishEcsFailed(deployment, ecsTargetMap, CodeDeployRoleErrors.failureCode(e, "InstallFailed"),
+                        e.getMessage());
                 return;
             }
 
@@ -2371,7 +2373,8 @@ public class CodeDeployService {
             finishEcsStopped(deployment, ecsTargetMap);
         } catch (Exception e) {
             LOG.warnv("ECS deployment {0} failed: {1}", deploymentId, e.getMessage());
-            finishEcsFailed(deployment, ecsTargetMap, ecsFailureCode(e, "DeploymentFailed"), e.getMessage());
+            finishEcsFailed(deployment, ecsTargetMap, CodeDeployRoleErrors.failureCode(e, "DeploymentFailed"),
+                    e.getMessage());
         } finally {
             if (trafficShifted && !promoted) {
                 restoreTraffic(region, serviceRole, listenerArns, replacementTgArn, productionTgArn);
@@ -2553,7 +2556,7 @@ public class CodeDeployService {
 
     private void runStateMachine(String region, Deployment deployment, AppSpecInfo appSpec,
                                   Map<String, Object> lambdaTargetMap, AtomicBoolean stopFlag, String configName,
-                                  String serviceRoleArn) {
+                                  GroupRole serviceRole) {
         String deploymentId = deployment.getDeploymentId();
         try {
             deployment.setStatus("InProgress");
@@ -2562,11 +2565,11 @@ public class CodeDeployService {
 
             if (stopFlag.get()) { finishStopped(deployment, lambdaTargetMap); return; }
 
-            requireLambdaPermission(region, serviceRoleArn, appSpec.functionName, appSpec.aliasName, "GetAlias");
+            requireLambdaPermission(region, serviceRole, appSpec.functionName, appSpec.aliasName, "GetAlias");
             lambdaService.getAlias(region, appSpec.functionName, appSpec.aliasName);
 
             if (appSpec.beforeAllowTraffic != null) {
-                requireLambdaPermission(region, serviceRoleArn, appSpec.beforeAllowTraffic, null, "InvokeFunction");
+                requireLambdaPermission(region, serviceRole, appSpec.beforeAllowTraffic, null, "InvokeFunction");
                 boolean ok = invokeHook(region, deployment, appSpec.beforeAllowTraffic,
                         "BeforeAllowTraffic", lambdaTargetMap, stopFlag);
                 if (stopFlag.get()) { finishStopped(deployment, lambdaTargetMap); return; }
@@ -2576,12 +2579,12 @@ public class CodeDeployService {
 
             if (stopFlag.get()) { finishStopped(deployment, lambdaTargetMap); return; }
 
-            executeAllowTraffic(region, deployment, appSpec, configName, lambdaTargetMap, stopFlag, serviceRoleArn);
+            executeAllowTraffic(region, deployment, appSpec, configName, lambdaTargetMap, stopFlag, serviceRole);
 
             if (stopFlag.get()) { finishStopped(deployment, lambdaTargetMap); return; }
 
             if (appSpec.afterAllowTraffic != null) {
-                requireLambdaPermission(region, serviceRoleArn, appSpec.afterAllowTraffic, null, "InvokeFunction");
+                requireLambdaPermission(region, serviceRole, appSpec.afterAllowTraffic, null, "InvokeFunction");
                 boolean ok = invokeHook(region, deployment, appSpec.afterAllowTraffic,
                         "AfterAllowTraffic", lambdaTargetMap, stopFlag);
                 if (stopFlag.get()) { finishStopped(deployment, lambdaTargetMap); return; }
@@ -2598,9 +2601,8 @@ public class CodeDeployService {
             finishStopped(deployment, lambdaTargetMap);
         } catch (Exception e) {
             LOG.warnv("Deployment {0} failed: {1}", deploymentId, e.getMessage());
-            String code = e instanceof AwsException failure && "IAM_ROLE_PERMISSIONS".equals(failure.getErrorCode())
-                    ? failure.getErrorCode() : "DeploymentFailed";
-            finishFailed(deployment, lambdaTargetMap, code, e.getMessage());
+            finishFailed(deployment, lambdaTargetMap, CodeDeployRoleErrors.failureCode(e, "DeploymentFailed"),
+                    e.getMessage());
         } finally {
             stopFlags.remove(deploymentId);
         }
@@ -2608,7 +2610,7 @@ public class CodeDeployService {
 
     private void executeAllowTraffic(String region, Deployment deployment, AppSpecInfo appSpec,
                                       String configName, Map<String, Object> lambdaTargetMap,
-                                      AtomicBoolean stopFlag, String serviceRoleArn) throws InterruptedException {
+                                      AtomicBoolean stopFlag, GroupRole serviceRole) throws InterruptedException {
         TrafficRoutingInfo trc = getTrafficRoutingInfo(region, configName);
         Map<String, Object> event = addLifecycleEvent(lambdaTargetMap, "AllowTraffic");
 
@@ -2618,7 +2620,7 @@ public class CodeDeployService {
                     // Step 1: shift canaryPercentage to targetVersion
                     double canaryWeight = trc.percentage / 100.0;
                     Map<String, Double> routing = Map.of(appSpec.targetVersion, canaryWeight);
-                    updateLambdaAlias(region, serviceRoleArn, appSpec, appSpec.currentVersion, routing);
+                    updateLambdaAlias(region, serviceRole, appSpec, appSpec.currentVersion, routing);
 
                     if (!waitForTrafficInterval(trc.intervalSeconds, stopFlag)) {
                         finishLifecycleEvent(event, "Skipped");
@@ -2626,7 +2628,7 @@ public class CodeDeployService {
                     }
 
                     // Step 2: flip 100% to targetVersion
-                    updateLambdaAlias(region, serviceRoleArn, appSpec, appSpec.targetVersion, Map.of());
+                    updateLambdaAlias(region, serviceRole, appSpec, appSpec.targetVersion, Map.of());
                 }
                 case "TimeBasedLinear" -> {
                     int steps = (int) Math.ceil(100.0 / trc.percentage);
@@ -2637,10 +2639,10 @@ public class CodeDeployService {
                         }
                         int pct = Math.min(step * trc.percentage, 100);
                         if (pct >= 100) {
-                            updateLambdaAlias(region, serviceRoleArn, appSpec, appSpec.targetVersion, Map.of());
+                            updateLambdaAlias(region, serviceRole, appSpec, appSpec.targetVersion, Map.of());
                         } else {
                             double weight = pct / 100.0;
-                            updateLambdaAlias(region, serviceRoleArn, appSpec, appSpec.currentVersion,
+                            updateLambdaAlias(region, serviceRole, appSpec, appSpec.currentVersion,
                                     Map.of(appSpec.targetVersion, weight));
                             if (!waitForTrafficInterval(trc.intervalSeconds, stopFlag)) {
                                 finishLifecycleEvent(event, "Skipped");
@@ -2651,7 +2653,7 @@ public class CodeDeployService {
                 }
                 default -> {
                     // AllAtOnce: flip immediately
-                    updateLambdaAlias(region, serviceRoleArn, appSpec, appSpec.targetVersion, Map.of());
+                    updateLambdaAlias(region, serviceRole, appSpec, appSpec.targetVersion, Map.of());
                 }
             }
             finishLifecycleEvent(event, "Succeeded");
@@ -2661,9 +2663,9 @@ public class CodeDeployService {
         }
     }
 
-    private void updateLambdaAlias(String region, String roleArn, AppSpecInfo appSpec, String version,
+    private void updateLambdaAlias(String region, GroupRole serviceRole, AppSpecInfo appSpec, String version,
                                     Map<String, Double> routing) {
-        requireLambdaPermission(region, roleArn, appSpec.functionName, appSpec.aliasName, "UpdateAlias");
+        requireLambdaPermission(region, serviceRole, appSpec.functionName, appSpec.aliasName, "UpdateAlias");
         lambdaService.updateAlias(region, appSpec.functionName, appSpec.aliasName, version, null, routing);
     }
 
@@ -2677,28 +2679,22 @@ public class CodeDeployService {
         return arn;
     }
 
-    private void requireLambdaPermission(String region, String roleArn, String function, String qualifier,
-                                           String operation) {
-        String arn = lambdaFunctionArn(region, function, qualifier);
-        String account = regionResolver.getAccountId();
-        String partition = AwsRegions.partitionFor(region);
-        if (roleAuthorizer.authorizeWithoutSourceContext("codedeploy", roleArn, "lambda:" + operation,
-                arn, account, partition) != Decision.ALLOW) {
-            throw new AwsException("IAM_ROLE_PERMISSIONS",
-                    "The CodeDeploy service role cannot perform lambda:" + operation + " for " + arn, 403);
-        }
+    private void requireLambdaPermission(String region, GroupRole serviceRole, String function, String qualifier,
+                                         String operation) {
+        requireRolePermission(serviceRole, "lambda:" + operation, lambdaFunctionArn(region, function, qualifier),
+                Map.of(), "AWSLambda");
     }
 
-    /** The code a failed step of an ECS deployment reports: the service role's refusal keeps its own. */
-    private static String ecsFailureCode(Exception e, String otherwise) {
-        return e instanceof AwsException failure && "IAM_ROLE_PERMISSIONS".equals(failure.getErrorCode())
-                ? failure.getErrorCode() : otherwise;
-    }
-
+    /** The error for a service role that does not exist or that refused a call, which AWS reports apart. */
     private AwsException rolePermissionRefused(String roleArn, String action, String resourceArn,
                                                String awsService) {
+        if (!roleAuthorizer.roleExists(roleArn)) {
+            LOG.warnv("The CodeDeploy service role {0} does not exist, so it may not perform {1} on {2}", roleArn,
+                    action, resourceArn);
+            return CodeDeployRoleErrors.missing(roleArn);
+        }
         LOG.warnv("The CodeDeploy service role {0} may not perform {1} on {2}", roleArn, action, resourceArn);
-        return new AwsException("IAM_ROLE_PERMISSIONS", "The IAM role " + roleArn
+        return new AwsException(CodeDeployRoleErrors.PERMISSIONS, "The IAM role " + roleArn
                 + " does not give you permission to perform operations in the following AWS service: "
                 + awsService + ".", 403);
     }
@@ -3007,7 +3003,11 @@ public class CodeDeployService {
     }
 
     public String deploymentGroupArn(String region, String appName, String groupName) {
-        return AwsArnUtils.Arn.of("codedeploy", region, regionResolver.getAccountId(), CodeDeployResourceType.DEPLOYMENT_GROUP.resource(appName + "/" + groupName)).toString();
+        return deploymentGroupArn(region, regionResolver.getAccountId(), appName, groupName);
+    }
+
+    static String deploymentGroupArn(String region, String account, String appName, String groupName) {
+        return AwsArnUtils.Arn.of("codedeploy", region, account, CodeDeployResourceType.DEPLOYMENT_GROUP.resource(appName + "/" + groupName)).toString();
     }
 
     @SuppressWarnings("unchecked")

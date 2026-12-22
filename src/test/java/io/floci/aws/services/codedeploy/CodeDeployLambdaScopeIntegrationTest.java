@@ -24,6 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
@@ -63,14 +64,15 @@ class CodeDeployLambdaScopeIntegrationTest {
         String app = "lambda-scope-" + UUID.randomUUID();
         List<String> observations = new CopyOnWriteArrayList<>();
         List<String> checks = new CopyOnWriteArrayList<>();
-        when(roles.authorizeWithoutSourceContext(eq("codedeploy"), anyString(), anyString(),
-                anyString(), eq(account), anyString())).thenAnswer(invocation -> {
+        when(roles.authorizeWithResourceContext(eq("codedeploy"), anyString(), anyString(),
+                anyString(), anyString(), eq(account), anyMap())).thenAnswer(invocation -> {
                     String action = invocation.getArgument(2);
                     String arn = invocation.getArgument(3);
                     String target = action.equals("lambda:InvokeFunction")
                             ? arn.substring(arn.lastIndexOf(':') + 1) : action.substring(7);
                     assertEquals(regions.buildGlobalArn("iam", "role/deploy"), invocation.getArgument(1));
-                    assertEquals(regions.getPartition(), invocation.getArgument(5));
+                    assertEquals(regions.buildArn("codedeploy", region, "deploymentgroup:" + app + "/group"),
+                            invocation.getArgument(4));
                     assertEquals(regions.buildArn("lambda", region, "function:"
                             + (target.equals("before") || target.equals("after") ? target : "function:live")), arn);
                     checks.add(target);
@@ -95,6 +97,7 @@ class CodeDeployLambdaScopeIntegrationTest {
                             + ":" + regions.getRegion() + ":" + regions.getPartition());
                     return null;
                 });
+        when(roles.roleExists(anyString())).thenReturn(true);
         try {
             String deployment = RequestScopes.callAs(account, region, () -> {
                 service.createApplication(region, app, "Lambda", null);
