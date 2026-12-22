@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.cloudwatch.logs.LogGroupKeyAuthorizer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -40,15 +41,18 @@ class LogsCfnProvisionerTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT_ID = "000000000000";
     private static final String STACK = "my-stack";
+    private static final String GROUP_ARN = "arn:aws:logs:us-east-1:000000000000:log-group:g";
 
     private CloudWatchLogsService logs;
+    private LogGroupKeyAuthorizer keys;
     private LogsCfnProvisioner provisioner;
     private CloudFormationTemplateEngine engine;
 
     @BeforeEach
     void setUp() {
         logs = mock(CloudWatchLogsService.class);
-        provisioner = new LogsCfnProvisioner(logs);
+        keys = mock(LogGroupKeyAuthorizer.class);
+        provisioner = new LogsCfnProvisioner(logs, keys);
         engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(i -> {
             JsonNode node = i.getArgument(0);
@@ -56,6 +60,7 @@ class LogsCfnProvisionerTest {
         });
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
         when(logs.listTagsLogGroup(anyString(), anyString())).thenReturn(Map.of());
+        when(logs.buildArn("g", REGION)).thenReturn(GROUP_ARN);
     }
 
     /** Provisions as a create (no prior physical id) or an update (prior id and attributes). */
@@ -233,6 +238,55 @@ class LogsCfnProvisionerTest {
 
         assertEquals(generated, r.getPhysicalId());
         verify(logs, never()).createLogGroup(anyString(), any(), anyMap(), anyBoolean(), any(), any(), anyString());
+    }
+
+    @Test
+    void theDeclaredKeyReachesTheServiceAsItsArn() {
+        when(keys.requireDeclared("alias/logs", null, GROUP_ARN)).thenReturn("key-arn");
+
+        provision("""
+                {"LogGroupName": "g", "KmsKeyId": "alias/logs"}
+                """, null, Map.of());
+
+        verify(logs).createLogGroup(eq("g"), isNull(), anyMap(), eq(false), eq("key-arn"), isNull(), eq(REGION));
+    }
+
+    /** Update requires: no interruption, whether the key is given, changed or taken away. */
+    @Test
+    void anUpdateAssociatesTheKeyTheTemplateDeclaresAndDisassociatesADroppedOne() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        when(logs.logGroupKey("g", REGION)).thenReturn(null, "first-arn");
+        when(keys.requireDeclared("first", null, GROUP_ARN)).thenReturn("first-arn");
+        when(keys.requireDeclared("first", "first-arn", GROUP_ARN)).thenReturn("first-arn");
+        when(keys.requireDeclared("second", "first-arn", GROUP_ARN)).thenReturn("second-arn");
+        String first = "{\"LogGroupName\": \"g\", \"KmsKeyId\": \"first\"}";
+
+        provision(first, "g", Map.of());
+        verify(logs).associateKmsKey("g", "first-arn", REGION);
+        provision(first, "g", Map.of());
+        verify(logs).associateKmsKey("g", "first-arn", REGION);
+        provision("{\"LogGroupName\": \"g\", \"KmsKeyId\": \"second\"}", "g", Map.of());
+        verify(logs).associateKmsKey("g", "second-arn", REGION);
+        // A key the template never declared, which AssociateKmsKey gave the group, stays.
+        provision("{\"LogGroupName\": \"g\"}", "g", Map.of(), "{\"LogGroupName\": \"g\"}");
+        verify(logs, never()).disassociateKmsKey(anyString(), anyString());
+        provision("{\"LogGroupName\": \"g\"}", "g", Map.of(), first);
+        verify(logs).disassociateKmsKey("g", REGION);
+    }
+
+    @Test
+    void aRefusedKeyFailsBeforeTheLogGroupIsMadeOrChanged() {
+        when(keys.requireDeclared(eq("missing"), any(), eq(GROUP_ARN)))
+                .thenThrow(new AwsException("InvalidParameterException", "refused", 400));
+        String json = "{\"LogGroupName\": \"g\", \"KmsKeyId\": \"missing\", \"RetentionInDays\": \"7\"}";
+
+        assertThrows(AwsException.class, () -> provision(json, null, Map.of()));
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        assertThrows(AwsException.class, () -> provision(json, "g", Map.of()));
+
+        verify(logs, never()).createLogGroup(anyString(), any(), anyMap(), anyBoolean(), any(), any(), anyString());
+        verify(logs, never()).associateKmsKey(anyString(), any(), anyString());
+        verify(logs, never()).putRetentionPolicy(anyString(), anyInt(), anyString());
     }
 
     @Test

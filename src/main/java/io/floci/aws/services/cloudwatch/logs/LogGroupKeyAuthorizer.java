@@ -59,6 +59,28 @@ public class LogGroupKeyAuthorizer {
             throw unusable();
         }
         requireAllowed(forwarded.decide(caller, uses(operation), key, logGroupArn), unusable());
+        return requireUsable(key, logGroupArn);
+    }
+
+    /**
+     * The ARN of the key a CloudFormation template gives the log group {@code logGroupArn} as {@code key}, once KMS
+     * encrypts with it and its policy lets CloudWatch Logs do so for the log group. A stack's caller is checked for none
+     * of the requests its resources make. A key the log group has already, {@code current}, null for none, is not
+     * associated again.
+     *
+     * @throws AwsException as {@link #requireAssociable} does, but for the caller
+     */
+    public String requireDeclared(String key, String current, String logGroupArn) {
+        AwsArnUtils.Arn group = AwsArnUtils.parse(logGroupArn);
+        if (AwsArnUtils.isArnFor(key, "kms") && !group.region().equals(AwsArnUtils.parse(key).region())) {
+            throw unusable();
+        }
+        return current != null && kms.findKeyArnOfAccount(key, group.accountId(), group.region())
+                .filter(current::equals).isPresent() ? current : requireUsable(key, logGroupArn);
+    }
+
+    private String requireUsable(String key, String logGroupArn) {
+        AwsArnUtils.Arn group = AwsArnUtils.parse(logGroupArn);
         if (kms.dataKeyRefusal(key, group.accountId(), group.region()).isPresent()) {
             throw unusable();
         }
