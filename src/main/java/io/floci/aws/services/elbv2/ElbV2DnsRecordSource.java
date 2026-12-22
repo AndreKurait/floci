@@ -72,6 +72,25 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
     }
 
     @Override
+    public Optional<DnsAnswer> resolve(String name, int type, ClientVpc origin, String clientAddress) {
+        return resolve(name, type, routedOrigin(origin, clientAddress));
+    }
+
+    @Override
+    public Optional<DnsAnswer> resolveAuthoritative(String name, int type, String listenerAddress, ClientVpc origin,
+                                                    String clientAddress) {
+        return resolveAuthoritative(name, type, listenerAddress, routedOrigin(origin, clientAddress));
+    }
+
+    /**
+     * The VPC of a client that the VPC's routes lead to a load balancer's nodes. One without them, such as a bridge
+     * mode ECS task, reaches no address in the VPC and is answered as a client outside any VPC is.
+     */
+    private ClientVpc routedOrigin(ClientVpc origin, String clientAddress) {
+        return origin == null || networks == null || networks.hasVpcRoutes(clientAddress) ? origin : null;
+    }
+
+    @Override
     public Optional<DnsAnswer> resolve(String name, int type, ClientVpc origin) {
         if (networks != null) {
             Optional<DnsAnswer> endpoint = networks.privateLinkDns(name, null, type, origin);
@@ -90,9 +109,37 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
         if (matches.size() != 1) {
             return Optional.of(DnsAnswer.refused());
         }
-        LoadBalancer target = matches.getFirst();
-        return "application".equals(target.getType())
-                ? Optional.of(frontendAnswer(target, type, origin)) : resolveNode(name, type, origin, this::serverAddress);
+        Optional<DnsAnswer> frontend = frontendNameAnswer(matches.getFirst(), type, origin, this::serverAddress);
+        return frontend.isPresent() ? frontend : resolveNode(name, type, origin, this::serverAddress);
+    }
+
+    /**
+     * What a load balancer's own name answers from its frontends. An internal network load balancer's answers only a
+     * client in its VPC, with the private addresses AWS gives it; its name keeps Floci's address for everyone else,
+     * and for its VPC too until its frontends serve every listener.
+     */
+    private Optional<DnsAnswer> frontendNameAnswer(LoadBalancer target, int type, ClientVpc origin,
+                                                   Supplier<Optional<String>> listenerAddress) {
+        if ("application".equals(target.getType())) {
+            return Optional.of(frontendAnswer(target, type, origin, listenerAddress));
+        }
+        if (type != 1 || inVpc(target) || !internalNetworkFrontend(target, origin)) {
+            return Optional.empty();
+        }
+        List<String> nodes = networks.frontendAddresses(target, origin);
+        return nodes.isEmpty() ? Optional.empty() : Optional.of(DnsAnswer.records(nodes, 60));
+    }
+
+    /** Whether the load balancer has nodes of its own from {@code addresses-in-vpc}, which its names answer first. */
+    private boolean inVpc(LoadBalancer target) {
+        return addresses != null && addresses.inVpc(target);
+    }
+
+    private static boolean internalNetworkFrontend(LoadBalancer target, ClientVpc origin) {
+        return origin != null && ElbV2VpcNetworkManager.networkFrontend(target)
+                && !ElbV2VpcNetworkManager.publicNetworkFrontend(target)
+                && origin.equals(new ClientVpc(AwsArnUtils.parse(target.getLoadBalancerArn()).accountId(),
+                        target.getRegion(), target.getVpcId()));
     }
 
     @Override
@@ -125,8 +172,10 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
             if (matches.size() > 1) {
                 return Optional.of(DnsAnswer.refused());
             }
-            if (matches.size() == 1 && "application".equals(matches.getFirst().getType())) {
-                return Optional.of(frontendAnswer(matches.getFirst(), type, origin, address));
+            Optional<DnsAnswer> frontend = matches.isEmpty() ? Optional.empty()
+                    : frontendNameAnswer(matches.getFirst(), type, origin, address);
+            if (frontend.isPresent()) {
+                return frontend;
             }
         }
         Optional<DnsAnswer> node = resolveNode(name, type, origin, address);
@@ -242,9 +291,9 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
             return Optional.of(DnsAnswer.refused());
         }
         LoadBalancer target = matches.getFirst();
-        boolean inVpc = addresses != null && addresses.inVpc(target);
+        boolean inVpc = inVpc(target);
         boolean guardedNetwork = !inVpc && networks != null && networks.frontendsEnabled()
-                && ElbV2VpcNetworkManager.publicNetworkFrontend(target);
+                && (ElbV2VpcNetworkManager.publicNetworkFrontend(target) || internalNetworkFrontend(target, origin));
         if ((!inVpc && !guardedNetwork && !"application".equals(target.getType())) || hostedZoneId == null
                 || !hostedZoneId.equals(target.getCanonicalHostedZoneId()) || (type != 1 && type != 28)) {
             return Optional.of(DnsAnswer.refused());

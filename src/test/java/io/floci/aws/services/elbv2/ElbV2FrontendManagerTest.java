@@ -168,6 +168,13 @@ class ElbV2FrontendManagerTest {
         assertTrue(manager.addresses(balancer, null).isEmpty());
     }
 
+    @Test
+    void internalNetworkBalancerWithoutAPublishedListenerHasNoDnsAddressInItsVpc() {
+        balancer.setSecurityGroups(List.of("sg-owned"));
+        prepare("internal", "network");
+        assertTrue(manager.addresses(balancer, new ClientVpc(ACCOUNT, REGION, "vpc-owned")).isEmpty());
+    }
+
     private void prepare(String scheme) {
         prepare(scheme, "application");
     }
