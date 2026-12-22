@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.iam.IamService;
@@ -26,7 +27,7 @@ import java.util.Base64;
 import java.util.Map;
 import java.util.Objects;
 
-/** Registers an EC2 agent's public key using that instance's authenticated IMDS identity. */
+/** Registers an EC2 agent's public key, and binds its heartbeat, using that instance's authenticated IMDS identity. */
 @ApplicationScoped
 public class SsmEc2RegistrationService {
     private final StorageBackend<String, Registration> registrations;
@@ -85,6 +86,36 @@ public class SsmEc2RegistrationService {
         }
         // Online status comes from the agent's subsequent UpdateInstanceInformation heartbeat.
         return Map.of("InstanceId", instanceId);
+    }
+
+    /**
+     * Refuses an UpdateInstanceInformation heartbeat, which reports its node online, that its caller cannot make for
+     * the node it names, under IAM enforcement: one naming no node, and an EC2 instance's ({@code i-}) from any caller
+     * but that instance's own live IMDS session, its instance-profile or identity credentials, signature-verified and
+     * stamped with the instance's ARN in the request's partition, Region and account. IAM still evaluates the call as
+     * that session. A managed node's ({@code mi-}) is left to IAM on its ARN: Floci issues no managed-node
+     * credentials, so no caller can be shown to be the node.
+     */
+    public void requireOwnHeartbeat(JsonNode request, String region) {
+        String instanceId = request.path("InstanceId").asText("");
+        if (instanceId.isBlank()) {
+            throw new AwsException("ValidationException", "InstanceId is required.", 400);
+        }
+        if (!instanceId.startsWith("i-")) {
+            return;
+        }
+        SessionCredential verified = VerifiedIamSession.from(context);
+        if (verified == null || verified.getEc2InstanceArn() == null
+                || iam.ec2InstanceProfileSession(verified.getAccessKeyId())
+                        .or(() -> iam.ec2InstanceIdentitySession(verified.getAccessKeyId()))
+                        .orElse(null) != verified) {
+            throw denied();
+        }
+        String own = AwsArnUtils.Arn.of("ec2", region, context.getAccountId(),
+                Ec2ResourceType.INSTANCE.prefix() + instanceId).toString();
+        if (!own.equals(verified.getEc2InstanceArn()) || !context.getAccountId().equals(verified.getOriginAccountId())) {
+            throw denied();
+        }
     }
 
     private static boolean validPublicKey(String value) {

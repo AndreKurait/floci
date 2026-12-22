@@ -1,8 +1,10 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.S3IamEnforcementProfile;
+import io.quarkus.arc.Arc;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
@@ -31,7 +33,6 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -192,13 +193,12 @@ class SsmResourceDataSyncPolicySdkIntegrationTest {
     }
 
     private static void register(String account, String region, String instance) {
-        given().header("X-Amz-Target", "AmazonSSM.UpdateInstanceInformation")
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account + "/20260102/" + region
-                        + "/ssm/aws4_request, SignedHeaders=host, Signature=example")
-                .contentType("application/x-amz-json-1.1")
-                .body(Map.of("InstanceId", instance, "AgentName", "amazon-ssm-agent",
-                        "PlatformType", "Linux", "PlatformName", "Example Linux", "AgentVersion", "3.3.0"))
-                .post("/").then().statusCode(200);
+        // The agent's heartbeat, which under enforcement only the instance's own IMDS session may send.
+        SsmCommandService commands = Arc.container().instance(SsmCommandService.class).get();
+        RequestScopes.runAs(account, region, () -> commands.updateInstanceInformation(JsonNodeFactory.instance
+                .objectNode().put("InstanceId", instance).put("AgentName", "amazon-ssm-agent")
+                .put("PlatformType", "Linux").put("PlatformName", "Example Linux").put("AgentVersion", "3.3.0"),
+                region));
     }
 
     private static final class Identity implements AutoCloseable {

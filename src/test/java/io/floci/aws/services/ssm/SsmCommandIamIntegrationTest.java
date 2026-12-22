@@ -1,13 +1,15 @@
 package io.floci.aws.services.ssm;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
-import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
@@ -23,12 +25,10 @@ import software.amazon.awssdk.services.ssm.model.Tag;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -50,6 +50,12 @@ class SsmCommandIamIntegrationTest {
 
     @TestHTTPResource
     URI endpoint;
+
+    @Inject
+    SsmCommandService commands;
+
+    @Inject
+    RegionResolver regions;
 
     @Test
     void scopedDocumentAndInstanceGrantCanSubmitCommand() throws Exception {
@@ -204,12 +210,10 @@ class SsmCommandIamIntegrationTest {
                 .tagSpecifications(spec -> spec.resourceType("instance")
                         .tags(tag -> tag.key("workflow").value(name)))).instances().getFirst().instanceId();
         cleanup.register(() -> ec2.terminateInstances(request -> request.instanceIds(instance)));
-        byte[] body = MAPPER.writeValueAsString(Map.of(
-                "InstanceId", instance, "AgentName", "amazon-ssm-agent",
-                "AgentVersion", "3.3.5700.0", "PlatformType", "Linux")).getBytes(StandardCharsets.UTF_8);
-        given().filter(AwsRequestSigner.signedAs("test", "test", "ssm").signingContentType())
-                .header("X-Amz-Target", "AmazonSSM.UpdateInstanceInformation")
-                .contentType("application/x-amz-json-1.1").body(body).post(endpoint).then().statusCode(200);
+        // The agent's heartbeat, which under enforcement only the instance's own IMDS session may send.
+        RequestScopes.runAs(regions.getDefaultAccountId(), "us-east-1", () -> commands.updateInstanceInformation(
+                MAPPER.createObjectNode().put("InstanceId", instance).put("AgentName", "amazon-ssm-agent")
+                        .put("AgentVersion", "3.3.5700.0").put("PlatformType", "Linux"), "us-east-1"));
         admin.createDocument(request -> request.name(name).documentType("Command").content(CONTENT)
                 .tags(tag -> tag.key("workflow").value(name)));
         cleanup.register(() -> admin.deleteDocument(request -> request.name(name)));

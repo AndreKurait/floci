@@ -1808,6 +1808,10 @@ public class SsmJsonHandler {
     // ── Agent registration ─────────────────────────────────────────────────
 
     private Response handleUpdateInstanceInformation(JsonNode request, String region) {
+        if (iamEnforcementFilter != null && iamEnforcementFilter.enforces()) {
+            // Under enforcement a heartbeat reports only a node its caller can be shown to be.
+            ec2Registrations.requireOwnHeartbeat(request, region);
+        }
         commandService.updateInstanceInformation(request, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }

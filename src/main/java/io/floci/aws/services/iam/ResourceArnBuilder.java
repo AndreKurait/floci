@@ -2566,16 +2566,17 @@ public class ResourceArnBuilder {
      * Session Manager, as its permissions reference gives it: StartSession is authorized on the Session document
      * (an AWS-owned one has no account, and an omitted name is the account's SSM-SessionManagerRunShell) and on
      * the target node; ResumeSession and TerminateSession on the session; GetConnectionStatus on its
-     * selected node; DescribeSessions names no resource.
+     * selected node; DescribeSessions names no resource. And UpdateInstanceInformation, the SSM Agent's
+     * heartbeat, on the node its {@code InstanceId} names, as the Service Authorization Reference gives it
+     * ({@code instance} and {@code managed-instance}). Read here because botocore has no model of the agent's API,
+     * so the generated request table has no row for it.
      */
     private static List<String> ssmSessionResources(String action, JsonNode json, String region,
                                                     String accountId, String partition) {
-        if ("GetConnectionStatus".equals(action)) {
-            String target = json == null ? "" : JsonNodes.asText(json.path("Target"), "");
-            boolean managed = target.startsWith("mi-");
-            return List.of(target.isEmpty() ? "*"
-                    : new AwsArnUtils.Arn(partition, managed ? "ssm" : "ec2", region, accountId,
-                            (managed ? SsmResourceType.MANAGED_INSTANCE.prefix() : Ec2ResourceType.INSTANCE.prefix()) + target).toString());
+        if ("GetConnectionStatus".equals(action) || "UpdateInstanceInformation".equals(action)) {
+            String member = "GetConnectionStatus".equals(action) ? "Target" : "InstanceId";
+            String node = json == null ? "" : JsonNodes.asText(json.path(member), "");
+            return List.of(node.isEmpty() ? "*" : ssmNodeArn(node, region, accountId, partition));
         }
         if ("DescribeSessions".equals(action)) {
             return List.of("*");
@@ -2601,11 +2602,17 @@ public class ResourceArnBuilder {
                         SsmService.isAwsSessionDocument(name) ? "" : accountId, SsmResourceType.DOCUMENT.prefix() + name).toString());
         String target = JsonNodes.asText(json.path("Target"), "");
         if (!target.isEmpty()) {
-            boolean managed = target.startsWith("mi-");
-            resources.add(new AwsArnUtils.Arn(partition, managed ? "ssm" : "ec2", region, accountId,
-                    (managed ? SsmResourceType.MANAGED_INSTANCE.prefix() : Ec2ResourceType.INSTANCE.prefix()) + target).toString());
+            resources.add(ssmNodeArn(target, region, accountId, partition));
         }
         return List.copyOf(resources);
+    }
+
+    /** The ARN of the node an SSM id names: a managed node ({@code mi-}), else an EC2 instance. */
+    private static String ssmNodeArn(String node, String region, String accountId, String partition) {
+        boolean managed = node.startsWith("mi-");
+        return new AwsArnUtils.Arn(partition, managed ? "ssm" : "ec2", region, accountId,
+                (managed ? SsmResourceType.MANAGED_INSTANCE.prefix() : Ec2ResourceType.INSTANCE.prefix()) + node)
+                .toString();
     }
 
     /** Only the dispatched sync operation selects a sync ARN; parameter and body action fields do not. */

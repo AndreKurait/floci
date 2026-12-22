@@ -1,8 +1,11 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.ssm.SsmCommandService;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.arc.Arc;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
@@ -32,7 +35,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -282,14 +284,11 @@ class StepFunctionsComputeIntegrationTest {
         }
 
         private void register(String instance) {
-            // Agent-only API absent from the public Java SDK. It advertises
-            // readiness; this fixture never sends a successful command reply.
-            given().contentType("application/x-amz-json-1.1")
-                    .header("X-Amz-Target", "AmazonSSM.UpdateInstanceInformation")
-                    .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account + "/20261105/" + region
-                            + "/ssm/aws4_request, SignedHeaders=host, Signature=example")
-                    .body(Map.of("InstanceId", instance, "AgentVersion", "3.3.5700.0", "PlatformType", "Linux"))
-                    .post("/").then().statusCode(200);
+            // The agent's heartbeat, which under enforcement only the instance's own IMDS session may send.
+            SsmCommandService commands = Arc.container().instance(SsmCommandService.class).get();
+            RequestScopes.runAs(account, region, () -> commands.updateInstanceInformation(MAPPER.createObjectNode()
+                    .put("InstanceId", instance).put("AgentVersion", "3.3.5700.0").put("PlatformType", "Linux"),
+                    region));
         }
 
         private JsonNode task(String service, String action, Map<String, Object> parameters) throws Exception {

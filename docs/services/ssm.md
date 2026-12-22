@@ -276,6 +276,15 @@ the registration time. It does not mark the agent online; that requires its
 subsequent `UpdateInstanceInformation` heartbeat. Activation-based hybrid
 registration and managed-instance role token issuance are not implemented here.
 
+With IAM enforcement on, the `UpdateInstanceInformation` heartbeat is checked on the
+node its `InstanceId` names: the EC2 instance's ARN for an `i-` ID, the managed node's
+(`managed-instance/`) for an `mi-` ID. An EC2 instance's heartbeat is accepted only from
+that instance's own IMDS credentials, its instance profile's or its identity role's. Their
+signature is verified even when global signature validation is disabled, and the call is
+evaluated with that session's policies. A heartbeat that names no `InstanceId` is refused.
+A managed node's heartbeat is checked by IAM alone, because Floci issues no managed-node
+credentials. With enforcement off, every heartbeat is stored as before.
+
 ### Inventory
 
 | Action | Description |

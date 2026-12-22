@@ -219,7 +219,11 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
         // (EcrRegistryAuthorization.issue). Verify it for an IAM user's long-term key too, so an image
         // publisher can push without a Lambda, CodeDeploy-agent or EC2-registration session.
         boolean ecrToken = iamEnforcement && ecrAuthorizationTokenRequest(ctx, resource);
-        if (!validateAll && !lambdaIdentity && !defaultAgent && !ec2Registration && !ecrToken) {
+        // The SSM Agent's heartbeat reports only the instance whose verified IMDS session signs it
+        // (SsmEc2RegistrationService.requireOwnHeartbeat), so an instance session's signature is verified.
+        boolean ec2Heartbeat = iamEnforcement && resource == AwsJson11Controller.class
+                && "AmazonSSM.UpdateInstanceInformation".equals(ctx.getHeaderString("X-Amz-Target"));
+        if (!validateAll && !lambdaIdentity && !defaultAgent && !ec2Registration && !ecrToken && !ec2Heartbeat) {
             return;
         }
         String authorization = ctx.getHeaderString("Authorization");
@@ -264,6 +268,9 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
                 nativeSession = iamService.ec2InstanceIdentitySession(scope.accessKeyId()).orElse(null);
             } else if (defaultAgent) {
                 nativeSession = iamService.ec2InstanceProfileSession(scope.accessKeyId()).orElse(null);
+            } else if (ec2Heartbeat) {
+                nativeSession = iamService.ec2InstanceProfileSession(scope.accessKeyId())
+                        .or(() -> iamService.ec2InstanceIdentitySession(scope.accessKeyId())).orElse(null);
             } else if (lambdaIdentity) {
                 nativeSession = iamService.lambdaIdentitySession(scope.accessKeyId()).orElse(null);
             }
