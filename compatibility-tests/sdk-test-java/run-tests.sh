@@ -1,19 +1,34 @@
 #!/usr/bin/env bash
-set -u
+set -euo pipefail
 
-status=0
-mvn test -Dorg.slf4j.simpleLogger.defaultLogLevel=warn "$@" || status=$?
+results=${SDK_TEST_RESULTS_DIR:-/results}
+mkdir -p "$results"
 
-shopt -s nullglob
-reports=(target/surefire-reports/TEST-*.xml target/surefire-reports/*.txt
-         target/surefire-reports/*.dump target/surefire-reports/*.dumpstream)
-if (( ${#reports[@]} > 0 )); then
-    results=${SDK_TEST_RESULTS_DIR:-/results}
-    if ! mkdir -p -- "$results" || ! cp -- "${reports[@]}" "$results/"; then
-        echo "Could not collect Java SDK test reports in $results" >&2
-        if (( status == 0 )); then
-            status=1
+collect_reports() {
+    local status=$?
+    trap - EXIT
+    shopt -s nullglob
+    local reports=(target/surefire-reports/TEST-*.xml target/surefire-reports/*.txt
+                   target/surefire-reports/*.dump target/surefire-reports/*.dumpstream)
+    if (( ${#reports[@]} > 0 )); then
+        if ! cp "${reports[@]}" "$results/"; then
+            echo "Could not collect Java SDK test reports" >&2
+            if (( status == 0 )); then
+                status=1
+            fi
         fi
     fi
+    exit "$status"
+}
+trap collect_reports EXIT
+
+command=(mvn -B -ntp test "$@")
+if [[ -n ${SDK_TEST_TIMEOUT_SECONDS:-} ]]; then
+    if [[ ! $SDK_TEST_TIMEOUT_SECONDS =~ ^[1-9][0-9]*$ ]]; then
+        echo "SDK_TEST_TIMEOUT_SECONDS must be a positive integer" >&2
+        exit 2
+    fi
+    command=(timeout --verbose --kill-after=15s "${SDK_TEST_TIMEOUT_SECONDS}s" "${command[@]}")
 fi
-exit "$status"
+
+"${command[@]}" 2>&1 | tee "$results/maven.log"
