@@ -602,6 +602,14 @@ QUERY_NAMED_NAMESPACES = ("s3",)
 # access by x-amz-grant-read (read access) header"), and botocore sends PutObjectAcl's ACL and GrantRead as the
 # `x-amz-acl` and `x-amz-grant-read` headers. Another namespace's keys are read under its members' own names alone.
 HEADER_NAMED_NAMESPACES = ("s3",)
+# The namespaces whose hyphenated keys are read from the member spelled as the key is without its hyphens, letter case
+# aside. Granted for ECS: the Service Authorization Reference gives `ecs:task-definition` ("Filters access by the ARN
+# of the task definition that is specified in the request"), `ecs:enable-execute-command`, `ecs:propagate-tags` and
+# `ecs:capacity-provider` among the keys CreateService, UpdateService, CreateTaskSet and the rest take, and the ECS
+# model spells the members they name `taskDefinition`, `enableExecuteCommand`, `propagateTags` and `capacityProvider`.
+# Another namespace's hyphenated keys keep to the member of the key's own spelling: S3's `s3:object-lock-mode` is read
+# from the request's headers by the Object Lock rules themselves.
+HYPHEN_SPELLED_NAMESPACES = ("ecs",)
 # The namespaces whose keys naming a path of request members (`PATH_KEY_RE`) are read: the members joined by `.`,
 # stepped through from the request's top level, letter case aside, and at most one variable after a `/` or a `:`,
 # which the request fills from each entry of the map the key names, its key, or each element of the list, its member
@@ -983,8 +991,9 @@ def named_member(action: str, key: str, models: dict[str, dict], listed_key: boo
                 stepped = path_member(model, shape, own)
                 paths = [stepped] if stepped else []
             else:
-                names = {member for member in _member_names(model, shape) if member.lower() == own.lower()}
-                plural = {member for member in _member_names(model, shape) if member.lower() == f"{own}s".lower()} \
+                spelled = (own.replace("-", "") if namespace in HYPHEN_SPELLED_NAMESPACES else own).lower()
+                names = {member for member in _member_names(model, shape) if member.lower() == spelled}
+                plural = {member for member in _member_names(model, shape) if member.lower() == f"{spelled}s"} \
                     if listed_key and not names else set()
                 if query_named:
                     names |= query_named_members(model, shape, local)
@@ -2160,7 +2169,10 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
     name or ARN). A page giving the type of a key whose member is a format of members gives it the format's first
     place, the member the page names, which holds the resource's ID or ARN (`bedrock:GuardrailIdentifier`, Converse's
     `{guardrailConfig.guardrailIdentifier}:{guardrailConfig.guardrailVersion}`, a guardrail's ID or ARN and its
-    version). A member the action's resources name two
+    version). A key named for a type of its namespace that the request resources table finds by a member, which no
+    resource fills the variables of, gives it that type as its service finds it by what the member gives
+    (`_own_type_resource`). A member
+    the action's resources name two
     resources by, or name one by in a way this reading does not read, or another than a page gives, and a page's type
     whose ARN the request resources table gives otherwise or with more than one variable, fail the run rather than
     leaving its key no resource."""
@@ -2191,9 +2203,24 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
                 continue
             resource = _key_resource(action, key, paths[0], formats.get(namespace, {}),
                                      operations.get(action, {}).get("resources", []), filled.get(namespace, {}), page)
+            if resource is None:
+                resource = _own_type_resource(namespace, key, operations)
             if resource is not None:
                 found.setdefault(action, {})[key] = resource
     return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
+
+
+def _own_type_resource(namespace: str, key: str, operations: dict[str, dict]) -> dict | None:
+    """The resource of its own namespace a key named for a type of it is the ARN of, where no member fills the type's
+    variables: the type the request resources table finds, in an action of the namespace, by what a member gives
+    (`find`), which its service then finds by what the key's member gives (`ecs:task-definition`, a task definition's
+    ARN of its family and revision, which a request names by its family, by `family:revision`, or by the ARN). None for
+    a key not named for such a type."""
+    own = key.split(":", 1)[1]
+    found = any(resource.get("type") == own and resource.get("find")
+                for action, entry in operations.items() if action.split(":", 1)[0] == namespace
+                for resource in entry.get("resources", []))
+    return {"namespace": namespace, "type": own} if found else None
 
 
 def _placed_resource(action: str, key: str, member: str, formats: dict[str, str], resources: list[dict],

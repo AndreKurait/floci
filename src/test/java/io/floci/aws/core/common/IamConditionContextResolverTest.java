@@ -2203,10 +2203,14 @@ class IamConditionContextResolverTest {
             }
         }
         assertEquals(49, read);
-        assertEquals(8, found);
+        assertEquals(11, found);
         assertEquals(4, placed);
         assertEquals(new RequestConditionKeys.FoundResource("kms", "key"), RequestConditionKeys.foundResource(
                 "s3:CreateMultipartUpload", "s3:x-amz-server-side-encryption-aws-kms-key-id"));
+        for (String action : List.of("ecs:CreateService", "ecs:UpdateService", "ecs:CreateTaskSet")) {
+            assertEquals(new RequestConditionKeys.FoundResource("ecs", "task-definition"),
+                    RequestConditionKeys.foundResource(action, "ecs:task-definition"));
+        }
         assertNull(RequestConditionKeys.arnResource("ecs:RunTask", "ecs:task"));
         // The requests read from a Query form or a URL's parameters alone name none by a name: STS's trust forms,
         // EC2 Instance Connect's tunnels and Session Manager's channels.

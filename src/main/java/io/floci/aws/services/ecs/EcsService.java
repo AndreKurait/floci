@@ -7565,6 +7565,16 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 ? taskDefinitionArn(names.getFirst(), region) : Optional.empty();
     }
 
+    /**
+     * The revision a task definition reference names, for the request condition key holding its ARN
+     * ({@code ecs:task-definition} of CreateService, UpdateService and CreateTaskSet): the one the service or task set
+     * runs, as {@link #findByMembers} reads it. Any other type finds none.
+     */
+    @Override
+    public Optional<String> findNamedByOtherService(String type, String name, String region) {
+        return findByMembers(type, List.of(name), region);
+    }
+
     /** The cluster ECS acts on for a request naming none, {@code default}, which every account has. */
     @Override
     public Optional<String> findDefault(String type, String region) {

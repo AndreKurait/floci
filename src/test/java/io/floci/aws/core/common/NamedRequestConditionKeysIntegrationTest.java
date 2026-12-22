@@ -439,6 +439,45 @@ class NamedRequestConditionKeysIntegrationTest {
     }
 
     /**
+     * {@code ecs:task-definition} of a CreateService, UpdateService or CreateTaskSet naming its task definition by its
+     * family, by {@code family:revision} or by its ARN is the ARN of the revision it runs, so a condition on that ARN
+     * refuses the request each way, and serves one naming another family.
+     */
+    @Test
+    void anEcsTaskDefinitionNamedByItsFamilyIsCheckedOnTheArnOfTheRevisionItRuns() {
+        String id = suffix();
+        String denied = "denied-" + id;
+        String allowed = "allowed-" + id;
+        String deniedArn = registerTaskDefinition(denied);
+        registerTaskDefinition(allowed);
+        String condition = "{\"ArnEquals\":{\"ecs:task-definition\":\"" + deniedArn + "\"}}";
+        Map<String, String> bodies = Map.of(
+                "CreateService", "{\"cluster\":\"missing-" + id + "\",\"serviceName\":\"api\",\"taskDefinition\":\"%s\"}",
+                "UpdateService", "{\"cluster\":\"missing-" + id + "\",\"service\":\"api\",\"taskDefinition\":\"%s\"}",
+                "CreateTaskSet", "{\"cluster\":\"missing-" + id + "\",\"service\":\"api\",\"taskDefinition\":\"%s\"}");
+        for (Map.Entry<String, String> action : bodies.entrySet()) {
+            UserCredentials user = deniedWhen("ecs:" + action.getKey(), condition);
+            for (String named : List.of(denied, denied + ":1", deniedArn)) {
+                json("ecs", ECS + action.getKey(), user.accessKeyId(), action.getValue().formatted(named))
+                        .statusCode(400).body(containsString("AccessDenied"))
+                        .body(containsString("with an explicit deny"));
+            }
+            json("ecs", ECS + action.getKey(), user.accessKeyId(), action.getValue().formatted(allowed))
+                    .body(not(containsString("AccessDenied")));
+        }
+    }
+
+    /** The ARN of revision 1 of a new task definition of the family {@code family}, deregistered after the test. */
+    private String registerTaskDefinition(String family) {
+        String arn = json("ecs", ECS + "RegisterTaskDefinition", ACCOUNT, "{\"family\":\"" + family
+                + "\",\"containerDefinitions\":[{\"name\":\"app\",\"image\":\"busybox\",\"memory\":64}]}")
+                .statusCode(200).extract().jsonPath().getString("taskDefinition.taskDefinitionArn");
+        cleanup.register(() -> json("ecs", ECS + "DeregisterTaskDefinition", ACCOUNT,
+                "{\"taskDefinition\":\"" + arn + "\"}"));
+        return arn;
+    }
+
+    /**
      * Cloud Map's own requests name a namespace by its ID, which is never looked up as a name: a GetNamespace naming
      * one namespace's ID is checked on that namespace's ARN even where another namespace has that ID as its name, so a
      * deny on the ARN refuses it, and serves a GetNamespace naming the other namespace's ID.

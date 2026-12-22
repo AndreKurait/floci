@@ -1044,16 +1044,37 @@
     "ec2:ResetSnapshotAttribute": [
       "ec2:Attribute"
     ],
+    "ecs:CreateCapacityProvider": [
+      "ecs:instance-metadata-tags-propagation",
+      "ecs:propagate-tags"
+    ],
+    "ecs:CreateCluster": [
+      "ecs:capacity-provider"
+    ],
+    "ecs:CreateDaemon": [
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command",
+      "ecs:propagate-tags"
+    ],
     "ecs:CreateExpressGatewayService": [
       "ecs:subnet"
     ],
+    "ecs:CreateGateway": [
+      "ecs:propagate-tags"
+    ],
     "ecs:CreateService": [
+      "ecs:capacity-provider",
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command",
       "ecs:namespace",
-      "ecs:subnet"
+      "ecs:subnet",
+      "ecs:task-definition"
     ],
     "ecs:CreateTaskSet": [
+      "ecs:capacity-provider",
       "ecs:cluster",
-      "ecs:service"
+      "ecs:service",
+      "ecs:task-definition"
     ],
     "ecs:DeleteAttributes": [
       "ecs:cluster"
@@ -1097,6 +1118,9 @@
     "ecs:PutAttributes": [
       "ecs:cluster"
     ],
+    "ecs:PutClusterCapacityProviders": [
+      "ecs:capacity-provider"
+    ],
     "ecs:RegisterDaemonTaskDefinition": [
       "ecs:privileged"
     ],
@@ -1104,13 +1128,21 @@
       "ecs:privileged"
     ],
     "ecs:RunTask": [
-      "ecs:cluster"
+      "ecs:capacity-provider",
+      "ecs:cluster",
+      "ecs:enable-execute-command"
     ],
     "ecs:StartTask": [
-      "ecs:cluster"
+      "ecs:cluster",
+      "ecs:container-instances",
+      "ecs:enable-execute-command"
     ],
     "ecs:StopTask": [
       "ecs:cluster"
+    ],
+    "ecs:UpdateCapacityProvider": [
+      "ecs:instance-metadata-tags-propagation",
+      "ecs:propagate-tags"
     ],
     "ecs:UpdateContainerAgent": [
       "ecs:cluster"
@@ -1118,12 +1150,24 @@
     "ecs:UpdateContainerInstancesState": [
       "ecs:cluster"
     ],
+    "ecs:UpdateDaemon": [
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command",
+      "ecs:propagate-tags"
+    ],
     "ecs:UpdateExpressGatewayService": [
       "ecs:subnet"
     ],
+    "ecs:UpdateGateway": [
+      "ecs:propagate-tags"
+    ],
     "ecs:UpdateService": [
+      "ecs:capacity-provider",
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command",
       "ecs:namespace",
-      "ecs:subnet"
+      "ecs:subnet",
+      "ecs:task-definition"
     ],
     "ecs:UpdateServicePrimaryTaskSet": [
       "ecs:cluster"
@@ -3416,13 +3460,31 @@
     "ec2:Attribute/VpnTunnelOutsideIpAddress": [
       "String"
     ],
+    "ecs:capacity-provider": [
+      "ArrayOfARN"
+    ],
     "ecs:cluster": [
       "ARN"
+    ],
+    "ecs:container-instances": [
+      "ARN"
+    ],
+    "ecs:enable-ecs-managed-tags": [
+      "Bool"
+    ],
+    "ecs:enable-execute-command": [
+      "String"
+    ],
+    "ecs:instance-metadata-tags-propagation": [
+      "Bool"
     ],
     "ecs:namespace": [
       "ARN"
     ],
     "ecs:privileged": [
+      "String"
+    ],
+    "ecs:propagate-tags": [
       "String"
     ],
     "ecs:service": [
@@ -3432,6 +3494,9 @@
       "ArrayOfString"
     ],
     "ecs:task": [
+      "ARN"
+    ],
+    "ecs:task-definition": [
       "ARN"
     ],
     "eks:accessEntryType": [
@@ -6795,25 +6860,72 @@
         "Attribute"
       ]
     },
+    "ecs:CreateCapacityProvider": {
+      "ecs:instance-metadata-tags-propagation": [
+        "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation"
+      ],
+      "ecs:propagate-tags": [
+        "managedInstancesProvider.propagateTags"
+      ]
+    },
+    "ecs:CreateCluster": {
+      "ecs:capacity-provider": [
+        "defaultCapacityProviderStrategy.*.capacityProvider"
+      ]
+    },
+    "ecs:CreateDaemon": {
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ],
+      "ecs:propagate-tags": [
+        "propagateTags"
+      ]
+    },
     "ecs:CreateExpressGatewayService": {
       "ecs:subnet": [
         "networkConfiguration.subnets.*"
       ]
     },
+    "ecs:CreateGateway": {
+      "ecs:propagate-tags": [
+        "propagateTags"
+      ]
+    },
     "ecs:CreateService": {
+      "ecs:capacity-provider": [
+        "capacityProviderStrategy.*.capacityProvider"
+      ],
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ],
       "ecs:namespace": [
         "serviceConnectConfiguration.namespace"
       ],
       "ecs:subnet": [
         "networkConfiguration.awsvpcConfiguration.subnets.*"
+      ],
+      "ecs:task-definition": [
+        "taskDefinition"
       ]
     },
     "ecs:CreateTaskSet": {
+      "ecs:capacity-provider": [
+        "capacityProviderStrategy.*.capacityProvider"
+      ],
       "ecs:cluster": [
         "cluster"
       ],
       "ecs:service": [
         "service"
+      ],
+      "ecs:task-definition": [
+        "taskDefinition"
       ]
     },
     "ecs:DeleteAttributes": {
@@ -6890,6 +7002,11 @@
         "cluster"
       ]
     },
+    "ecs:PutClusterCapacityProviders": {
+      "ecs:capacity-provider": [
+        "defaultCapacityProviderStrategy.*.capacityProvider"
+      ]
+    },
     "ecs:RegisterDaemonTaskDefinition": {
       "ecs:privileged": [
         "containerDefinitions.*.privileged"
@@ -6901,18 +7018,38 @@
       ]
     },
     "ecs:RunTask": {
+      "ecs:capacity-provider": [
+        "capacityProviderStrategy.*.capacityProvider"
+      ],
       "ecs:cluster": [
         "cluster"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
       ]
     },
     "ecs:StartTask": {
       "ecs:cluster": [
         "cluster"
+      ],
+      "ecs:container-instances": [
+        "containerInstances.*"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
       ]
     },
     "ecs:StopTask": {
       "ecs:cluster": [
         "cluster"
+      ]
+    },
+    "ecs:UpdateCapacityProvider": {
+      "ecs:instance-metadata-tags-propagation": [
+        "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation"
+      ],
+      "ecs:propagate-tags": [
+        "managedInstancesProvider.propagateTags"
       ]
     },
     "ecs:UpdateContainerAgent": {
@@ -6925,17 +7062,45 @@
         "cluster"
       ]
     },
+    "ecs:UpdateDaemon": {
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ],
+      "ecs:propagate-tags": [
+        "propagateTags"
+      ]
+    },
     "ecs:UpdateExpressGatewayService": {
       "ecs:subnet": [
         "networkConfiguration.subnets.*"
       ]
     },
+    "ecs:UpdateGateway": {
+      "ecs:propagate-tags": [
+        "propagateTags"
+      ]
+    },
     "ecs:UpdateService": {
+      "ecs:capacity-provider": [
+        "capacityProviderStrategy.*.capacityProvider"
+      ],
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ],
       "ecs:namespace": [
         "serviceConnectConfiguration.namespace"
       ],
       "ecs:subnet": [
         "networkConfiguration.awsvpcConfiguration.subnets.*"
+      ],
+      "ecs:task-definition": [
+        "taskDefinition"
       ]
     },
     "ecs:UpdateServicePrimaryTaskSet": {
@@ -10093,16 +10258,37 @@
     "ec2:ResetSnapshotAttribute": {
       "Attribute": "SnapshotAttributeName"
     },
+    "ecs:CreateCapacityProvider": {
+      "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "BoxedBoolean",
+      "managedInstancesProvider.propagateTags": "PropagateMITags"
+    },
+    "ecs:CreateCluster": {
+      "defaultCapacityProviderStrategy.*.capacityProvider": "String"
+    },
+    "ecs:CreateDaemon": {
+      "enableECSManagedTags": "Boolean",
+      "enableExecuteCommand": "Boolean",
+      "propagateTags": "DaemonPropagateTags"
+    },
     "ecs:CreateExpressGatewayService": {
       "networkConfiguration.subnets.*": "String"
     },
+    "ecs:CreateGateway": {
+      "propagateTags": "PropagateGatewayTags"
+    },
     "ecs:CreateService": {
+      "capacityProviderStrategy.*.capacityProvider": "String",
+      "enableECSManagedTags": "Boolean",
+      "enableExecuteCommand": "Boolean",
       "networkConfiguration.awsvpcConfiguration.subnets.*": "String",
-      "serviceConnectConfiguration.namespace": "String"
+      "serviceConnectConfiguration.namespace": "String",
+      "taskDefinition": "String"
     },
     "ecs:CreateTaskSet": {
+      "capacityProviderStrategy.*.capacityProvider": "String",
       "cluster": "String",
-      "service": "String"
+      "service": "String",
+      "taskDefinition": "String"
     },
     "ecs:DeleteAttributes": {
       "cluster": "String"
@@ -10146,6 +10332,9 @@
     "ecs:PutAttributes": {
       "cluster": "String"
     },
+    "ecs:PutClusterCapacityProviders": {
+      "defaultCapacityProviderStrategy.*.capacityProvider": "String"
+    },
     "ecs:RegisterDaemonTaskDefinition": {
       "containerDefinitions.*.privileged": "BoxedBoolean"
     },
@@ -10153,13 +10342,21 @@
       "containerDefinitions.*.privileged": "BoxedBoolean"
     },
     "ecs:RunTask": {
-      "cluster": "String"
+      "capacityProviderStrategy.*.capacityProvider": "String",
+      "cluster": "String",
+      "enableExecuteCommand": "Boolean"
     },
     "ecs:StartTask": {
-      "cluster": "String"
+      "cluster": "String",
+      "containerInstances.*": "String",
+      "enableExecuteCommand": "Boolean"
     },
     "ecs:StopTask": {
       "cluster": "String"
+    },
+    "ecs:UpdateCapacityProvider": {
+      "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "BoxedBoolean",
+      "managedInstancesProvider.propagateTags": "PropagateMITags"
     },
     "ecs:UpdateContainerAgent": {
       "cluster": "String"
@@ -10167,12 +10364,24 @@
     "ecs:UpdateContainerInstancesState": {
       "cluster": "String"
     },
+    "ecs:UpdateDaemon": {
+      "enableECSManagedTags": "Boolean",
+      "enableExecuteCommand": "Boolean",
+      "propagateTags": "DaemonPropagateTags"
+    },
     "ecs:UpdateExpressGatewayService": {
       "networkConfiguration.subnets.*": "String"
     },
+    "ecs:UpdateGateway": {
+      "propagateTags": "PropagateGatewayTags"
+    },
     "ecs:UpdateService": {
+      "capacityProviderStrategy.*.capacityProvider": "String",
+      "enableECSManagedTags": "BoxedBoolean",
+      "enableExecuteCommand": "BoxedBoolean",
       "networkConfiguration.awsvpcConfiguration.subnets.*": "String",
-      "serviceConnectConfiguration.namespace": "String"
+      "serviceConnectConfiguration.namespace": "String",
+      "taskDefinition": "String"
     },
     "ecs:UpdateServicePrimaryTaskSet": {
       "cluster": "String"
@@ -12247,16 +12456,37 @@
     "ec2:ResetSnapshotAttribute": {
       "Attribute": "string"
     },
+    "ecs:CreateCapacityProvider": {
+      "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "boolean",
+      "managedInstancesProvider.propagateTags": "string"
+    },
+    "ecs:CreateCluster": {
+      "defaultCapacityProviderStrategy.*.capacityProvider": "string"
+    },
+    "ecs:CreateDaemon": {
+      "enableECSManagedTags": "boolean",
+      "enableExecuteCommand": "boolean",
+      "propagateTags": "string"
+    },
     "ecs:CreateExpressGatewayService": {
       "networkConfiguration.subnets.*": "string"
     },
+    "ecs:CreateGateway": {
+      "propagateTags": "string"
+    },
     "ecs:CreateService": {
+      "capacityProviderStrategy.*.capacityProvider": "string",
+      "enableECSManagedTags": "boolean",
+      "enableExecuteCommand": "boolean",
       "networkConfiguration.awsvpcConfiguration.subnets.*": "string",
-      "serviceConnectConfiguration.namespace": "string"
+      "serviceConnectConfiguration.namespace": "string",
+      "taskDefinition": "string"
     },
     "ecs:CreateTaskSet": {
+      "capacityProviderStrategy.*.capacityProvider": "string",
       "cluster": "string",
-      "service": "string"
+      "service": "string",
+      "taskDefinition": "string"
     },
     "ecs:DeleteAttributes": {
       "cluster": "string"
@@ -12300,6 +12530,9 @@
     "ecs:PutAttributes": {
       "cluster": "string"
     },
+    "ecs:PutClusterCapacityProviders": {
+      "defaultCapacityProviderStrategy.*.capacityProvider": "string"
+    },
     "ecs:RegisterDaemonTaskDefinition": {
       "containerDefinitions.*.privileged": "boolean"
     },
@@ -12307,13 +12540,21 @@
       "containerDefinitions.*.privileged": "boolean"
     },
     "ecs:RunTask": {
-      "cluster": "string"
+      "capacityProviderStrategy.*.capacityProvider": "string",
+      "cluster": "string",
+      "enableExecuteCommand": "boolean"
     },
     "ecs:StartTask": {
-      "cluster": "string"
+      "cluster": "string",
+      "containerInstances.*": "string",
+      "enableExecuteCommand": "boolean"
     },
     "ecs:StopTask": {
       "cluster": "string"
+    },
+    "ecs:UpdateCapacityProvider": {
+      "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "boolean",
+      "managedInstancesProvider.propagateTags": "string"
     },
     "ecs:UpdateContainerAgent": {
       "cluster": "string"
@@ -12321,12 +12562,24 @@
     "ecs:UpdateContainerInstancesState": {
       "cluster": "string"
     },
+    "ecs:UpdateDaemon": {
+      "enableECSManagedTags": "boolean",
+      "enableExecuteCommand": "boolean",
+      "propagateTags": "string"
+    },
     "ecs:UpdateExpressGatewayService": {
       "networkConfiguration.subnets.*": "string"
     },
+    "ecs:UpdateGateway": {
+      "propagateTags": "string"
+    },
     "ecs:UpdateService": {
+      "capacityProviderStrategy.*.capacityProvider": "string",
+      "enableECSManagedTags": "boolean",
+      "enableExecuteCommand": "boolean",
       "networkConfiguration.awsvpcConfiguration.subnets.*": "string",
-      "serviceConnectConfiguration.namespace": "string"
+      "serviceConnectConfiguration.namespace": "string",
+      "taskDefinition": "string"
     },
     "ecs:UpdateServicePrimaryTaskSet": {
       "cluster": "string"
@@ -13913,7 +14166,11 @@
     "ec2:ResetFpgaImageAttribute": "ec2",
     "ec2:ResetImageAttribute": "ec2",
     "ec2:ResetSnapshotAttribute": "ec2",
+    "ecs:CreateCapacityProvider": "json",
+    "ecs:CreateCluster": "json",
+    "ecs:CreateDaemon": "json",
     "ecs:CreateExpressGatewayService": "json",
+    "ecs:CreateGateway": "json",
     "ecs:CreateService": "json",
     "ecs:CreateTaskSet": "json",
     "ecs:DeleteAttributes": "json",
@@ -13929,14 +14186,18 @@
     "ecs:ListServicesByNamespace": "json",
     "ecs:ListTasks": "json",
     "ecs:PutAttributes": "json",
+    "ecs:PutClusterCapacityProviders": "json",
     "ecs:RegisterDaemonTaskDefinition": "json",
     "ecs:RegisterTaskDefinition": "json",
     "ecs:RunTask": "json",
     "ecs:StartTask": "json",
     "ecs:StopTask": "json",
+    "ecs:UpdateCapacityProvider": "json",
     "ecs:UpdateContainerAgent": "json",
     "ecs:UpdateContainerInstancesState": "json",
+    "ecs:UpdateDaemon": "json",
     "ecs:UpdateExpressGatewayService": "json",
+    "ecs:UpdateGateway": "json",
     "ecs:UpdateService": "json",
     "ecs:UpdateServicePrimaryTaskSet": "json",
     "ecs:UpdateTaskProtection": "json",
@@ -14399,6 +14660,10 @@
       "ecs:namespace": {
         "namespace": "servicediscovery",
         "type": "namespace"
+      },
+      "ecs:task-definition": {
+        "namespace": "ecs",
+        "type": "task-definition"
       }
     },
     "ecs:CreateTaskSet": {
@@ -14417,6 +14682,10 @@
         "arnOf": {
           "cluster": "cluster"
         }
+      },
+      "ecs:task-definition": {
+        "namespace": "ecs",
+        "type": "task-definition"
       }
     },
     "ecs:DeleteAttributes": {
@@ -14598,6 +14867,10 @@
       "ecs:namespace": {
         "namespace": "servicediscovery",
         "type": "namespace"
+      },
+      "ecs:task-definition": {
+        "namespace": "ecs",
+        "type": "task-definition"
       }
     },
     "ecs:UpdateServicePrimaryTaskSet": {

@@ -587,6 +587,16 @@ def test_a_key_is_read_from_the_one_member_of_its_name_at_any_depth_letter_case_
     assert named_member("svc:DeleteThing", "svc:Name", {"svc": model}) is None
 
 
+def test_a_hyphenated_key_of_a_namespace_that_spells_its_keys_so_is_read_from_the_member_spelled_without_hyphens():
+    model = json_model({"taskDefinition": {"shape": "String"}, "enableExecuteCommand": {"shape": "String"}})
+    assert named_member("ecs:CreateThing", "ecs:task-definition", {"ecs": model}) == ("ecs", "taskDefinition")
+    assert named_member("ecs:CreateThing", "ecs:enable-execute-command", {"ecs": model}) == (
+        "ecs", "enableExecuteCommand")
+    # Another namespace's hyphenated key is read from a member of its own spelling alone.
+    assert named_member("svc:CreateThing", "svc:task-definition", {"svc": model}) is None
+    assert named_member("svc:CreateThing", "svc:taskDefinition", {"svc": model}) == ("svc", "taskDefinition")
+
+
 def test_a_key_several_members_are_named_as_is_not_read():
     model = json_model({"Settings": {"shape": "Settings"}, "Mode": {"shape": "String"}})
     assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) is None
@@ -1694,6 +1704,24 @@ def test_an_arn_key_takes_the_resource_whose_arn_ends_in_what_its_member_fills(m
         "svc:Validate": {"svc:service": service}}
 
 
+def test_an_arn_key_named_for_a_type_the_table_finds_by_a_member_is_the_resource_its_service_finds_by_it(
+        monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {
+        "svc:UpdateService": {"resources": [{**SERVICE, "made": True}]},
+        "svc:RunTask": {"resources": [{"type": "task-definition", "fill": {}, "find": ["taskDefinition"]}]}}))
+    members = {"svc:UpdateService": {"svc:cluster": ["cluster"], "svc:task-definition": ["taskDefinition"]},
+               "svc:CreateTemplate": {"svc:template": ["template"]}}
+    key_types = {"svc:cluster": ["ARN"], "svc:task-definition": ["ARN"], "svc:template": ["ARN"]}
+    cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
+    # A task definition's ARN has a family and a revision, which one member cannot fill, and the table finds it by the
+    # member RunTask gives, so UpdateService's key takes it as its service finds it by that member; a template, which
+    # the table finds by no member, is left no resource.
+    assert r.arn_key_resources(members, key_types) == {
+        "svc:UpdateService": {"svc:cluster": cluster,
+                              "svc:task-definition": {"namespace": "svc", "type": "task-definition"}}}
+
+
 def test_an_arn_key_whose_member_names_two_resources_or_one_read_otherwise_is_refused(monkeypatch, tmp_path):
     import regen_request_condition_keys as r
     members = {"svc:UpdateService": {"svc:service": ["service"]}}
@@ -1891,9 +1919,9 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
     assert sorted({key for keys in resources.values() for key in keys}) == [
         "bedrock:GuardrailIdentifier", "ecs:cluster", "ecs:namespace", "ecs:service", "ecs:task",
-        "emr-containers:JobTemplateArn", "s3:x-amz-server-side-encryption-aws-kms-key-id", "secretsmanager:KmsKeyArn",
-        "secretsmanager:SecretId"]
-    assert sum(len(keys) for keys in resources.values()) == 61
+        "ecs:task-definition", "emr-containers:JobTemplateArn", "s3:x-amz-server-side-encryption-aws-kms-key-id",
+        "secretsmanager:KmsKeyArn", "secretsmanager:SecretId"]
+    assert sum(len(keys) for keys in resources.values()) == 64
     # The KMS key a write encrypts with, which its header names by its ID, an alias or an ARN, as KMS finds it.
     sse_kms = "s3:x-amz-server-side-encryption-aws-kms-key-id"
     assert {action: keys[sse_kms] for action, keys in resources.items() if sse_kms in keys} == {
@@ -1912,6 +1940,17 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
         action: {"namespace": "servicediscovery", "type": "namespace"}
         for action in ("ecs:CreateService", "ecs:ListServicesByNamespace", "ecs:UpdateService")}
     assert document["members"]["ecs:CreateService"]["ecs:namespace"] == ["serviceConnectConfiguration.namespace"]
+    # The task definition a service or a task set runs, which a request names by its family, `family:revision` or ARN,
+    # and ECS finds the revision of. CreateExpressGatewayService and UpdateExpressGatewayService, which AWS gives the
+    # key too, name no task definition in their requests, so there is no member to read it from.
+    assert {action: keys["ecs:task-definition"] for action, keys in resources.items()
+            if "ecs:task-definition" in keys} == {
+        action: {"namespace": "ecs", "type": "task-definition"}
+        for action in ("ecs:CreateService", "ecs:CreateTaskSet", "ecs:UpdateService")}
+    assert document["members"]["ecs:CreateService"]["ecs:task-definition"] == ["taskDefinition"]
+    assert document["members"]["ecs:UpdateService"]["ecs:task-definition"] == ["taskDefinition"]
+    assert document["members"]["ecs:CreateTaskSet"]["ecs:task-definition"] == ["taskDefinition"]
+    assert document["members"]["s3:PutObject"].get("s3:object-lock-mode") is None
     # The job template StartJobRun's jobTemplateId gives by its ID, as the vendored reference names it.
     assert resources["emr-containers:StartJobRun"] == {"emr-containers:JobTemplateArn": {
         "type": "jobTemplate", "fill": {"JobTemplateId": "jobTemplateId"}}}
