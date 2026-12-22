@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -149,9 +150,12 @@ class CloudFormationIamAttachmentProvisionerTest {
         // The restore goes through the seam that does not hold the document to being a policy:
         // putting back what the store already held is not a new write.
         ArgumentCaptor<String> docCaptor = ArgumentCaptor.forClass(String.class);
-        verify(iamService).updateAssumeRolePolicy(
+        InOrder trustWrites = inOrder(iamService);
+        trustWrites.verify(iamService).updateAssumeRolePolicy(
                 eq("existing-role"), docCaptor.capture(), eq(role.getRoleId()));
-        assertEquals(mapper.readTree(newTrustPolicyJson), mapper.readTree(docCaptor.getValue()),
+        trustWrites.verify(iamService).restoreAssumeRolePolicy(
+                eq("existing-role"), docCaptor.capture(), eq(role.getRoleId()));
+        assertEquals(mapper.readTree(newTrustPolicyJson), mapper.readTree(docCaptor.getAllValues().getFirst()),
                 "the write applies the template's new trust policy");
         ArgumentCaptor<String> restoreCaptor = ArgumentCaptor.forClass(String.class);
         verify(iamService).restoreAssumeRolePolicy(
@@ -734,14 +738,6 @@ class CloudFormationIamAttachmentProvisionerTest {
                 ACCOUNT_ID, "us-east-1", "test-stack", "stack/id",
                 Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), mapper,
                 (Function<String, String>) name -> null);
-    }
-
-    private JsonNode props(String json) {
-        try {
-            return mapper.readTree(json);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
     }
 
     private static IamRole role(String name) {

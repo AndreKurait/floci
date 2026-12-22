@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -85,14 +86,6 @@ class IamUserCfnProvisionerTest {
         r.setResourceType("AWS::IAM::User");
         r.setAttributes(new HashMap<>());
         return r;
-    }
-
-    private JsonNode props(String json) {
-        try {
-            return mapper.readTree(json);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
     }
 
     private IamUser stubCreate(String userName, String path) {

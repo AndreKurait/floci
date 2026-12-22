@@ -25,11 +25,11 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -74,14 +74,6 @@ class ElastiCacheCfnProvisionerTest {
         ProvisionContext base = ctx(priorPhysicalId);
         return new ProvisionContext(base.engine(), "us-east-1", "000000000000", "my-stack", priorPhysicalId,
                 event -> { }, mapper.readTree(priorProperties));
-    }
-
-    private StackResource resource(String type, String logicalId) {
-        StackResource r = new StackResource();
-        r.setLogicalId(logicalId);
-        r.setResourceType(type);
-        r.setAttributes(new HashMap<>());
-        return r;
     }
 
     private ObjectNode props(String json) throws Exception {

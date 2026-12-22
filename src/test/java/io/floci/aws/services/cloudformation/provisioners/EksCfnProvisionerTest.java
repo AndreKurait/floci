@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -26,7 +25,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -34,6 +32,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -58,7 +58,6 @@ class EksCfnProvisionerTest {
 
     private final EksService eks = mock(EksService.class);
     private final EksCfnProvisioner provisioner = new EksCfnProvisioner(eks);
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private static final String PROD_ROLE = "{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", ";
     private static final String NODE_ROLE = "arn:aws:iam::000000000000:role/eks-auto-node";
@@ -582,17 +581,5 @@ class EksCfnProvisionerTest {
             node.forEach(element -> out.add(element.asString()));
         }
         return out;
-    }
-
-    private JsonNode props(String json) throws Exception {
-        return mapper.readTree(json);
-    }
-
-    private static StackResource resource(String type, String logicalId) {
-        StackResource r = new StackResource();
-        r.setLogicalId(logicalId);
-        r.setResourceType(type);
-        r.setAttributes(new HashMap<>());
-        return r;
     }
 }

@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -13,13 +12,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -31,12 +31,12 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** {@code AWS::CloudWatch::Alarm}. */
 class CloudWatchCfnProvisionerTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
 
     private CloudWatchMetricsService metrics;
@@ -54,14 +54,6 @@ class CloudWatchCfnProvisionerTest {
         });
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
         ctx = new ProvisionContext(engine, REGION, "000000000000", "my-stack");
-    }
-
-    private static JsonNode props(String json) {
-        try {
-            return MAPPER.readTree(json);
-        } catch (Exception e) {
-            throw new IllegalArgumentException(e);
-        }
     }
 
     private MetricAlarm provisionAndCapture(String json) {
@@ -152,6 +144,46 @@ class CloudWatchCfnProvisionerTest {
 
         assertEquals(5, alarm.getEvaluationPeriods());
         assertEquals(2, alarm.getDatapointsToAlarm());
+    }
+
+    @Test
+    void metricQueriesRetainTheirPercentilesAndExpressionsWithoutASingleMetricPeriod() {
+        MetricAlarm alarm = provisionAndCapture("""
+                {"AlarmName": "latency", "Metrics": [
+                  {"Id": "sample", "ReturnData": false, "MetricStat": {
+                    "Metric": {"Namespace": "Example", "MetricName": "Latency"},
+                    "Period": 60, "Stat": "p90"}},
+                  {"Id": "scaled", "Expression": "sample * 2", "ReturnData": true}
+                ]}
+                """);
+        assertNull(alarm.getPeriod());
+        assertEquals(2, alarm.getMetrics().size());
+        assertEquals("p90", alarm.getMetrics().getFirst().metricStat().stat());
+        assertEquals("Example", alarm.getMetrics().getFirst().metricStat().metric().namespace());
+        assertEquals("sample * 2", alarm.getMetrics().getLast().expression());
+        assertTrue(alarm.getMetrics().getLast().returnData());
+    }
+
+    @Test
+    void metricsMustBeAnArrayBeforeCallingTheService() {
+        for (String metricsJson : List.of("{}", "1", "\"invalid\"")) {
+            AwsException refused = assertThrows(AwsException.class, () -> provisionAndCapture(
+                    "{\"AlarmName\": \"latency\", \"Metrics\": " + metricsJson + "}"));
+            assertEquals("ValidationError", refused.getErrorCode());
+            assertTrue(refused.getMessage().startsWith("Property [Metrics] expected type: JSONArray, found: "),
+                    refused.getMessage());
+        }
+        verifyNoInteractions(metrics);
+    }
+
+    /** The service refuses a single-metric member beside Metrics, so the alarm hands it both as set. */
+    @Test
+    void extendedStatisticAndMetricQueriesReachTheServiceAsMembers() {
+        provisionAndCapture("""
+                {"AlarmName": "latency", "ExtendedStatistic": "p90",
+                 "Metrics": [{"Id": "sample", "Expression": "1"}]}
+                """);
+        assertTrue(evaluation().members().containsAll(Set.of("ExtendedStatistic", "Metrics")));
     }
 
     /** ActionsEnabled is true on AWS unless explicitly disabled, so an absent property means true. */

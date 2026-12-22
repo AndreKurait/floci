@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import org.jboss.logging.Logger;
@@ -13,6 +14,9 @@ import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.math.BigInteger;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -64,6 +68,10 @@ public class CloudFormationTemplateEngine {
     @FunctionalInterface
     public interface AttributeValueResolver {
         JsonNode resolve(String logicalId, String attributeName, String value);
+
+        default String referenceValue(String logicalId, String physicalId) {
+            return physicalId;
+        }
     }
 
     private final String accountId;
@@ -81,6 +89,7 @@ public class CloudFormationTemplateEngine {
     private final StackOutputResolver stackOutputResolver;
     private final Map<String, String> parameterTypes;
     private final AttributeValueResolver attributeValueResolver;
+    private final boolean retainFailedResources;
     private final List<String> unresolvedIntrinsics = new ArrayList<>();
     /**
      * Above zero while an intrinsic-only property or {@code Fn::GetStackOutput}'s arguments resolve,
@@ -189,6 +198,23 @@ public class CloudFormationTemplateEngine {
                                  StackOutputResolver stackOutputResolver,
                                  Map<String, String> parameterTypes,
                                  AttributeValueResolver attributeValueResolver) {
+        this(accountId, region, stackName, stackId, parameters, physicalIds, resourceAttributes, conditions,
+                mappings, objectMapper, importValueResolver, dynamicReferenceResolver, stackOutputResolver,
+                parameterTypes, attributeValueResolver, false);
+    }
+
+    CloudFormationTemplateEngine(String accountId, String region, String stackName, String stackId,
+                                 Map<String, String> parameters,
+                                 Map<String, String> physicalIds,
+                                 Map<String, Map<String, String>> resourceAttributes,
+                                 Map<String, Boolean> conditions,
+                                 Map<String, JsonNode> mappings,
+                                 ObjectMapper objectMapper,
+                                 Function<String, String> importValueResolver,
+                                 UnaryOperator<String> dynamicReferenceResolver,
+                                 StackOutputResolver stackOutputResolver,
+                                 Map<String, String> parameterTypes,
+                                 AttributeValueResolver attributeValueResolver, boolean retainFailedResources) {
         this.accountId = accountId;
         this.region = region;
         this.stackName = stackName;
@@ -204,6 +230,11 @@ public class CloudFormationTemplateEngine {
         this.stackOutputResolver = stackOutputResolver;
         this.parameterTypes = parameterTypes;
         this.attributeValueResolver = attributeValueResolver;
+        this.retainFailedResources = retainFailedResources;
+    }
+
+    public boolean retainFailedResources() {
+        return retainFailedResources;
     }
 
     /** The id of the stack this engine resolves for, as {@code AWS::StackId} returns it. */
@@ -498,6 +529,17 @@ public class CloudFormationTemplateEngine {
         return resolved.isString() ? JsonNodes.asText(resolved) : resolved.toString();
     }
 
+    /** Resolves stored lifecycle metadata without accepting unresolved intrinsic placeholders. */
+    public JsonNode resolveNodeStrict(JsonNode node) {
+        int before = unresolvedIntrinsics.size();
+        JsonNode resolved = resolveNode(node);
+        if (unresolvedIntrinsics.size() > before) {
+            throw new AwsException("ValidationError", "Unresolved CloudFormation intrinsics: "
+                    + String.join(", ", unresolvedIntrinsics.subList(before, unresolvedIntrinsics.size())), 400);
+        }
+        return resolved;
+    }
+
     public String resolveJsonAttributeStrict(JsonNode node) {
         int before = unresolvedIntrinsics.size();
         String resolved = resolveJsonAttribute(node);
@@ -529,7 +571,9 @@ public class CloudFormationTemplateEngine {
             case "AWS::NoValue" -> "";
             default -> {
                 if (physicalIds.containsKey(name)) {
-                    yield physicalIds.get(name);
+                    String physicalId = physicalIds.get(name);
+                    yield attributeValueResolver == null ? physicalId
+                            : attributeValueResolver.referenceValue(name, physicalId);
                 }
                 if (parameters.containsKey(name)) {
                     yield parameters.get(name);
@@ -913,7 +957,13 @@ public class CloudFormationTemplateEngine {
         int count = parseInt(resolve(args.get(1)), 0);
         int cidrBits = args.size() > 2 ? parseInt(resolve(args.get(2)), 8) : 8;
         int slash = ipBlock.indexOf('/');
-        if (slash < 0 || count <= 0 || cidrBits <= 0 || cidrBits > 32) {
+        if (slash < 0 || count <= 0 || cidrBits <= 0) {
+            return List.of();
+        }
+        if (ipBlock.indexOf(':') >= 0) {
+            return resolveIpv6Cidr(ipBlock, slash, count, cidrBits);
+        }
+        if (cidrBits > 32) {
             return List.of();
         }
         long base = ipv4ToLong(ipBlock.substring(0, slash));
@@ -925,6 +975,48 @@ public class CloudFormationTemplateEngine {
         List<String> out = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             out.add(longToIpv4(base + (long) i * step) + "/" + newPrefix);
+        }
+        return out;
+    }
+
+    /**
+     * {@code Fn::Cidr} of an IPv6 block: {@code count} consecutive blocks whose host part is {@code cidrBits}
+     * bits wide (a value of 64 gives /64 blocks), in canonical text. Empty when the block is malformed, the
+     * width is out of range, or the blocks would not fit the source block.
+     */
+    private static List<String> resolveIpv6Cidr(String ipBlock, int slash, int count, int cidrBits) {
+        int sourcePrefix = parseInt(ipBlock.substring(slash + 1), -1);
+        int newPrefix = 128 - cidrBits;
+        if (cidrBits > 128 || sourcePrefix < 0 || sourcePrefix > newPrefix) {
+            return List.of();
+        }
+        BigInteger available = BigInteger.ONE.shiftLeft(newPrefix - sourcePrefix);
+        if (BigInteger.valueOf(count).compareTo(available) > 0) {
+            return List.of();
+        }
+        byte[] raw;
+        try {
+            raw = InetAddress.getByName(ipBlock.substring(0, slash)).getAddress();
+        } catch (UnknownHostException | RuntimeException e) {
+            return List.of();
+        }
+        if (raw.length != 16) {
+            return List.of();
+        }
+        BigInteger base = new BigInteger(1, raw);
+        BigInteger step = BigInteger.ONE.shiftLeft(cidrBits);
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            byte[] bytes = new byte[16];
+            byte[] value = base.add(step.multiply(BigInteger.valueOf(i))).toByteArray();
+            System.arraycopy(value, Math.max(0, value.length - 16), bytes, 16 - Math.min(16, value.length),
+                    Math.min(16, value.length));
+            try {
+                String text = InetAddress.getByAddress(bytes).getHostAddress() + "/" + newPrefix;
+                out.add(CidrCanonicalizer.canonicalize(text).orElse(text));
+            } catch (UnknownHostException e) {
+                return List.of();
+            }
         }
         return out;
     }
@@ -1025,6 +1117,15 @@ public class CloudFormationTemplateEngine {
     public String getAttAttributeName(JsonNode getAtt) {
         String[] parts = getAttOperands(getAtt);
         return parts != null && parts.length == 2 ? parts[1] : "";
+    }
+
+    /**
+     * The attributes the resource {@code logicalId} publishes to {@code Fn::GetAtt}, or null when it has none yet.
+     * A resource that changes another's published state after that one was provisioned (a VPC CIDR association
+     * adding an IPv6 block to its VPC) refreshes them here, as CloudFormation reads them when referenced.
+     */
+    public Map<String, String> attributesOf(String logicalId) {
+        return resourceAttributes.get(logicalId);
     }
 
     private Map<String, String> findAttributeSource(String logicalId, String attrName) {

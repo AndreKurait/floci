@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -12,13 +11,14 @@ import io.floci.aws.services.cloudmap.model.Service;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -57,7 +57,6 @@ class CloudMapCfnProvisionerTest {
 
     private final CloudMapService cloudMap = mock(CloudMapService.class);
     private final CloudMapCfnProvisioner provisioner = new CloudMapCfnProvisioner(cloudMap);
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void namespaceCreatePublishesIdArnAndHostedZoneId() throws Exception {
@@ -383,17 +382,5 @@ class CloudMapCfnProvisionerTest {
             return node == null ? null : node.deepCopy();
         });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
-    }
-
-    private JsonNode props(String json) throws Exception {
-        return mapper.readTree(json);
-    }
-
-    private static StackResource resource(String type, String logicalId) {
-        StackResource r = new StackResource();
-        r.setLogicalId(logicalId);
-        r.setResourceType(type);
-        r.setAttributes(new HashMap<>());
-        return r;
     }
 }

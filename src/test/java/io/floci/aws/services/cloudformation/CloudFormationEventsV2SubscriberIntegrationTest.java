@@ -32,6 +32,7 @@ import static io.floci.aws.testing.CfnRequests.cfn;
 import static io.floci.aws.testing.CfnStackWaits.awaitStackDeleted;
 import static io.floci.aws.testing.CfnStackWaits.awaitStatus;
 import static io.floci.aws.testing.CfnStackWaits.continueUpdateRollback;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -291,9 +292,5 @@ class CloudFormationEventsV2SubscriberIntegrationTest {
         String value = XmlParser.extractPairs(body, "Outputs", "OutputKey", "OutputValue").get(key);
         assertFalse(value == null || value.isBlank(), key + " in " + body);
         return value;
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 }

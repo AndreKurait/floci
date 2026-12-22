@@ -14,6 +14,7 @@ import java.util.List;
 
 import static io.floci.aws.testing.CfnRequests.describe;
 import static io.floci.aws.testing.CfnRequests.output;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
@@ -115,10 +116,6 @@ class CloudFormationEfsIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 
     @Test

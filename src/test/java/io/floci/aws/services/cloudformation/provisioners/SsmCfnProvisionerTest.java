@@ -30,10 +30,12 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -464,5 +466,79 @@ class SsmCfnProvisionerTest {
 
         assertFalse(provisioner.rollbackUpdate(r));
         assertEquals(Set.of("Name", "Type", "Value", "Arn"), r.getAttributes().keySet());
+    }
+
+    /**
+     * A tag write that fails after the in-place overwrite has already changed the parameter must
+     * leave what the rollback needs, so the stack can still put the parameter back.
+     */
+    @Test
+    void aTagWriteThatFailsAfterTheOverwriteLeavesTheSnapshotForTheRollback() {
+        StackResource r = parameter(NAME, "team");
+        doThrow(new AwsException("AccessDeniedException", "denied", 400))
+                .when(ssm).addTagsToResource(NAME, Map.of("team", "new"), REGION);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("team", "new"), updateCtx()));
+
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        afterTheUpdate(Map.of("team", "a"));
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(ssm).restoreParameter(eq(NAME), eq("old"), eq("String"), any(), any(), any(), any(), any(),
+                eq(REGION));
+        assertEquals("old", r.getAttributes().get("Value"));
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    /**
+     * A rollback that cannot delete the replacement it created names the prior parameter again but
+     * keeps the replacement owed, so the stack delete removes it instead of orphaning it.
+     */
+    @Test
+    void aRollbackWhoseReplacementDeleteFailsKeepsTheReplacementOwedForTheStackDelete() {
+        StackResource r = parameter(NAME, null);
+        provisioner.provision(r, props().put("Name", RENAMED), updateCtx());
+        doThrow(new AwsException("AccessDeniedException", "denied", 400)).when(ssm).deleteParameter(RENAMED, REGION);
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals(NAME, r.getPhysicalId());
+        assertTrue(provisioner.hasReplacementUpdate(r));
+        assertEquals(RENAMED, provisioner.updateCleanupPhysicalId(r));
+        doNothing().when(ssm).deleteParameter(RENAMED, REGION);
+
+        UpdateCleanupResult cleanup = provisioner.completeDeleteCleanup(r);
+        provisioner.delete(r, REGION);
+
+        assertTrue(cleanup.complete());
+        verify(ssm, times(2)).deleteParameter(RENAMED, REGION);
+        verify(ssm).deleteParameter(NAME, REGION);
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    /** A displaced parameter whose delete failed stays owed, so the next attempt can still remove it. */
+    @Test
+    void aDisplacedParameterThatCannotBeDeletedStaysOwedForTheNextAttempt() {
+        StackResource r = parameter(NAME, null);
+        provisioner.provision(r, props().put("Name", RENAMED), updateCtx());
+        doThrow(new AwsException("AccessDeniedException", "denied", 400)).when(ssm).deleteParameter(NAME, REGION);
+
+        UpdateCleanupResult failed = provisioner.completeUpdate(r);
+        provisioner.clearUpdate(r);
+
+        assertTrue(failed.applicable());
+        assertFalse(failed.complete());
+        assertEquals(NAME, failed.previousPhysicalId());
+        assertEquals(1, failed.attempts());
+        assertTrue(provisioner.hasReplacementUpdate(r));
+        assertEquals(NAME, provisioner.updateCleanupPhysicalId(r));
+        assertEquals(RENAMED, r.getPhysicalId());
+
+        doNothing().when(ssm).deleteParameter(NAME, REGION);
+        UpdateCleanupResult retried = provisioner.completeUpdate(r);
+        provisioner.clearUpdate(r);
+
+        assertTrue(retried.complete());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+        assertNull(provisioner.updateCleanupPhysicalId(r));
     }
 }

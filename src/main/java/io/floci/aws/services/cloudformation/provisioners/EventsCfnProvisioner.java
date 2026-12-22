@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.BatchParameters;
@@ -62,7 +63,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final String DEFAULT_EVENT_BUS = "default";
-    private static final String EVENT_BUS_RESOURCE_PREFIX = "event-bus/";
+    private static final String EVENT_BUS_RESOURCE_PREFIX = EventBridgeResourceType.EVENT_BUS.prefix();
     /** Joins a custom bus to the rule name in a rule's physical id; neither name can contain it. */
     private static final char RULE_ID_SEPARATOR = '|';
     private static final List<String> RULE_IDENTITY_ATTRIBUTES = List.of("EventBusName", "Arn", "RuleName");
@@ -399,18 +400,15 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /**
-     * An event bus update that failed after its tag snapshot may already have changed tags, so the
-     * engine keeps that attempt for {@link #rollbackUpdate} instead of putting the previous resource
-     * back over it. A failure before the snapshot changed nothing and is left to the engine.
-     */
-    @Override
-    public boolean retainsFailedUpdateState(StackResource resource) {
-        return ("AWS::Events::EventBus".equals(resource.getResourceType())
-                && resource.getAttributes().containsKey(CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR))
-                || ("AWS::Events::Rule".equals(resource.getResourceType())
-                && (resource.getAttributes().containsKey(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR)
-                    || ReplacementCleanup.hasRollbackState(resource)));
+    private boolean ruleExists(String name, String bus, String region) {
+        try {
+            return eventBridgeService.describeRule(name, bus, region) != null;
+        } catch (AwsException failure) {
+            if (!"ResourceNotFoundException".equals(failure.getErrorCode())) {
+                throw failure;
+            }
+            return false;
+        }
     }
 
     @Override
@@ -424,6 +422,20 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot != null && attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)) {
             previous.getAttributes().put(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR, snapshot);
         }
+    }
+
+    /**
+     * An event bus update that failed after its tag snapshot may already have changed tags, so the
+     * engine keeps that attempt for {@link #rollbackUpdate} instead of putting the previous resource
+     * back over it. A failure before the snapshot changed nothing and is left to the engine.
+     */
+    @Override
+    public boolean retainsFailedUpdateState(StackResource resource) {
+        return ("AWS::Events::EventBus".equals(resource.getResourceType())
+                && resource.getAttributes().containsKey(CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR))
+                || ("AWS::Events::Rule".equals(resource.getResourceType())
+                && (resource.getAttributes().containsKey(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR)
+                    || ReplacementCleanup.hasRollbackState(resource)));
     }
 
     /**
@@ -724,12 +736,14 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             try {
                 policy = MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                         .readTree(policy.stringValue(null));
-            } catch (JacksonException e) {
-                throw new AwsException("ValidationError", "EventBus Policy must contain valid JSON.", 400);
+            } catch (JacksonException failure) {
+                throw new AwsException("ValidationError",
+                        "AWS::Events::EventBus Policy must contain valid JSON.", 400);
             }
         }
         if (policy == null || !policy.isObject()) {
-            throw new AwsException("ValidationError", "EventBus Policy must resolve to a JSON object.", 400);
+            throw new AwsException("ValidationError",
+                    "AWS::Events::EventBus Policy must resolve to a JSON object.", 400);
         }
         return policy;
     }
@@ -1097,7 +1111,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         String arn = destination.getArn();
         r.getAttributes().put("Arn", arn);
         String arnForPolicy = arn;
-        int lastSlash = arn.lastIndexOf('/');
+        int lastSlash = arn.lastIndexOf('/'); // partition-literal[arn-slice]: cuts a destination ARN's path, which names no partition
         int secondLastSlash = arn.lastIndexOf('/', lastSlash - 1);
         if (secondLastSlash >= 0 && lastSlash > secondLastSlash) {
             arnForPolicy = arn.substring(0, lastSlash);
@@ -1210,7 +1224,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         String arn = connection.getConnectionArn();
         r.getAttributes().put("Arn", arn);
         // The ARN EventBridge allows in a policy is the one without the trailing id: connection/<name>
-        r.getAttributes().put("ArnForPolicy", arn.substring(0, arn.lastIndexOf('/')));
+        r.getAttributes().put("ArnForPolicy", arn.substring(0, arn.lastIndexOf('/'))); // partition-literal[arn-slice]: cuts a destination ARN's path, which names no partition
         r.getAttributes().put("SecretArn", connection.getSecretArn());
         r.getAttributes().put("Name", name);
     }

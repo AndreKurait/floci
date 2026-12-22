@@ -185,8 +185,9 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             if (notifications != null) {
                 NotificationConfiguration current = s3Service.getBucketNotificationConfiguration(bucketName);
                 if (!sameConfiguration(notifications, current)) {
+                    S3Service.NotificationRestorePoint replaced = s3Service.notificationRestorePoint(bucketName);
                     s3Service.putBucketNotificationConfiguration(bucketName, notifications);
-                    unwind.replacedNotifications = current;
+                    unwind.replacedNotifications = replaced;
                 }
             }
             applyBucketCorsConfiguration(bucketName, props, ctx);
@@ -498,7 +499,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     /** What a provision changed that a failure has to undo. */
     private static final class Unwind {
         private boolean created;
-        private NotificationConfiguration replacedNotifications;
+        private S3Service.NotificationRestorePoint replacedNotifications;
         // Settings of a bucket us-east-1's create answered for, so a failed provision restores them.
         private String preOwnedSnapshot;
     }
@@ -514,8 +515,10 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             } else if (r.getAttributes().containsKey(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR)) {
                 rollbackUpdate(r);
             } else if (unwind.replacedNotifications != null) {
-                // Valid when it was put; its destinations are not checked again on the way back.
-                s3Service.putBucketNotificationConfiguration(bucketName, unwind.replacedNotifications, true);
+                // The bucket's own stored configuration goes back as stored: it is not a new request, so it is
+                // checked neither for its destinations nor for overlapping entries, which one saved before that
+                // refusal may have.
+                s3Service.restoreBucketNotificationConfiguration(unwind.replacedNotifications);
             }
         } catch (RuntimeException e) {
             LOG.warnv("Could not undo the failed provision of bucket {0}: {1}", bucketName, e.getMessage());

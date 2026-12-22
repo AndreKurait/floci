@@ -251,7 +251,8 @@ class CloudFormationSesEmailIdentityIntegrationTest {
                 assertTrue(XmlParser.containsValue(published, "Value", outputs.get("DkimValue" + index)));
             }
             clock.advance(Duration.ofSeconds(5));
-            await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
+            await().atMost(Duration.ofSeconds(15)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                    .untilAsserted(() ->
                     assertEquals("SUCCESS", sesIdentity(domain).jsonPath().getString("DkimAttributes.Status")));
             assertEquals(signingZone, sesIdentity(email).jsonPath().getString("DkimAttributes.SigningHostedZone"));
         } finally {
@@ -279,7 +280,9 @@ class CloudFormationSesEmailIdentityIntegrationTest {
         clearInvocations(sesService);
 
         cfn("UpdateStack", conditionalOptionsTemplate(identityName, false, members)).then().statusCode(200);
-        String omitted = await().atMost(Duration.ofSeconds(15)).until(
+        String omitted = await().atMost(Duration.ofSeconds(15))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(
                 () -> cfn("DescribeStacks", null).then().statusCode(200).extract().asString(),
                 body -> List.of("UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE", "UPDATE_ROLLBACK_FAILED")
                         .contains(XmlParser.extractFirst(body, "StackStatus", null)));
@@ -311,7 +314,9 @@ class CloudFormationSesEmailIdentityIntegrationTest {
         template.withObject("/Resources/Identity/Properties").set("ConfigurationSetAttributes",
                 optionalValue(MAPPER.createObjectNode().put("ConfigurationSetName", "unused")));
         cfn("CreateStack", template.toString()).then().statusCode(200);
-        String created = await().atMost(Duration.ofSeconds(15)).until(
+        String created = await().atMost(Duration.ofSeconds(15))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(
                 () -> cfn("DescribeStacks", null).then().statusCode(200).extract().asString(),
                 body -> List.of("CREATE_COMPLETE", "ROLLBACK_COMPLETE", "ROLLBACK_FAILED")
                         .contains(XmlParser.extractFirst(body, "StackStatus", null)));
@@ -334,7 +339,9 @@ class CloudFormationSesEmailIdentityIntegrationTest {
             properties.put(invalid, "");
         }
         cfn("CreateStack", template.toString()).then().statusCode(200);
-        String failed = await().atMost(Duration.ofSeconds(15)).until(
+        String failed = await().atMost(Duration.ofSeconds(15))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(
                 () -> cfn("DescribeStacks", null).then().statusCode(200).extract().asString(),
                 body -> List.of("CREATE_COMPLETE", "ROLLBACK_COMPLETE", "ROLLBACK_FAILED")
                         .contains(XmlParser.extractFirst(body, "StackStatus", null)));
@@ -1052,7 +1059,8 @@ class CloudFormationSesEmailIdentityIntegrationTest {
     }
 
     private String awaitStatus(String expected) {
-        return await().atMost(Duration.ofSeconds(15)).until(
+        return await().atMost(Duration.ofSeconds(15)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(
                 () -> cfn("DescribeStacks", null).then().statusCode(200).extract().asString(),
                 body -> expected.equals(XmlParser.extractFirst(body, "StackStatus", null)));
     }

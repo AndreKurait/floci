@@ -47,6 +47,11 @@ class AcmCfnProvisionerTest {
     private static final String NEW_ARN = "arn:aws:acm:us-east-1:000000000000:certificate/99999999-2222-3333-4444-555555555555";
 
     private final AcmService acm = mock(AcmService.class);
+
+    /** What ACM answers for a certificate it cannot find. */
+    private static AwsException certificateNotFound() {
+        return new AwsException("ResourceNotFoundException", "Could not find certificate " + ARN + ".", 400);
+    }
     private final AcmCfnProvisioner provisioner = new AcmCfnProvisioner(acm);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
@@ -297,7 +302,7 @@ class AcmCfnProvisionerTest {
     @Test
     void updateWhoseOptionsChangeFailsPropagatesWithoutReplacingTheCertificate() {
         when(acm.describeCertificate(ARN, REGION)).thenReturn(storedCertificate("ENABLED", "DISABLED"));
-        doThrow(new AwsException("ResourceNotFoundException", "gone", 404))
+        doThrow(certificateNotFound())
                 .when(acm).updateCertificateOptions(any(), any(), any());
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode()
@@ -520,7 +525,7 @@ class AcmCfnProvisionerTest {
     @Test
     void updateWhosePriorCertificateIsGoneRequestsANewOne() {
         when(acm.describeCertificate(ARN, REGION))
-                .thenThrow(new AwsException("ResourceNotFoundException", "gone", 404));
+                .thenThrow(certificateNotFound());
         stubRequestCertificate("api.example.com", certificate(ARN, "api.example.com"));
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode()
@@ -543,7 +548,7 @@ class AcmCfnProvisionerTest {
 
     @Test
     void deleteToleratesAnAlreadyDeletedCertificate() {
-        doThrow(new AwsException("ResourceNotFoundException", "gone", 404))
+        doThrow(certificateNotFound())
                 .when(acm).deleteCertificate(ARN, REGION);
 
         assertDoesNotThrow(() -> provisioner.delete("AWS::CertificateManager::Certificate", ARN, REGION));

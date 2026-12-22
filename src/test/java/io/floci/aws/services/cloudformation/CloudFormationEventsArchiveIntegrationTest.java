@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -320,10 +321,6 @@ class CloudFormationEventsArchiveIntegrationTest {
         assertArchiveGone(name);
     }
 
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
-    }
-
     private String createBus() throws Exception {
         String bus = "cfn-archive-bus-" + suffix();
         String arn = events("CreateEventBus", Map.of("Name", bus)).then().statusCode(200)
@@ -350,7 +347,8 @@ class CloudFormationEventsArchiveIntegrationTest {
     }
 
     private static String awaitStatus(String stack, String status) {
-        return await().atMost(Duration.ofSeconds(15)).until(
+        return await().atMost(Duration.ofSeconds(15)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(
                 () -> cfn(stack, "DescribeStacks", null).then().statusCode(200).extract().asString(),
                 body -> status.equals(XmlParser.extractFirst(body, "StackStatus", null)));
     }

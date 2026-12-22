@@ -16,11 +16,13 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -89,14 +91,6 @@ class SnsCfnProvisionerTest {
         when(sns.subscribe(anyString(), anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(subscription("arn:prior"));
         ctx = new ProvisionContext(engine, REGION, "000000000000", "my-stack");
-    }
-
-    private static JsonNode props(String json) {
-        try {
-            return MAPPER.readTree(json);
-        } catch (Exception e) {
-            throw new IllegalArgumentException(e);
-        }
     }
 
     private StackResource provision(String type, String json) {
@@ -589,6 +583,10 @@ class SnsCfnProvisionerTest {
         r.setAttributes(new HashMap<>(Map.of("TopicName", priorName)));
         r.setPhysicalId(TOPIC_ARN);
         JsonNode prior = priorJson == null ? null : props(priorJson);
+        when(sns.readTopicForDrift(TOPIC_ARN, REGION, "000000000000"))
+                .thenReturn(new SnsService.DriftTopic(TOPIC_ARN, priorName, Instant.EPOCH,
+                        Map.of("DisplayName", prior == null ? "" : prior.path("DisplayName").asText("")),
+                        Map.of(), false));
         provisioner.provision(r, resolved,
                 new ProvisionContext(ctx.engine(), REGION, "000000000000", "my-stack", TOPIC_ARN, null, prior));
         return r;

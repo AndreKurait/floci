@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -100,16 +101,28 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
         postUnsignedQuery(Map.of("Action", "CreateChangeSet", "StackName", stackName, "ChangeSetName", "create",
                 "ChangeSetType", "CREATE", "TemplateBody", template(topicName, exportName)));
         String stackId = stackId(stackName);
-        postUnsignedQuery(Map.of("Action", "ExecuteChangeSet", "StackName", stackName, "ChangeSetName", "create"));
+        postUnsignedQuery(Map.of("Action", "ExecuteChangeSet", "StackName", stackName, "ChangeSetName", "create",
+                "ClientRequestToken", "held-create-token"));
         assertTrue(createReceived.await(10, TimeUnit.SECONDS), "the custom resource was never created");
 
-        postUnsignedQuery(Map.of("Action", "DeleteStack", "StackName", stackName));
+        postUnsignedQuery(Map.of("Action", "DeleteStack", "StackName", stackName,
+                "ClientRequestToken", "deferred-delete-token"));
+        assertEquals("held-create-token", cloudFormationService.describeStacks(stackId, "us-east-1")
+                .getFirst().getClientRequestToken());
+        assertTrue(cloudFormationService.describeStackEvents(stackId, "us-east-1").stream()
+                .noneMatch(event -> "deferred-delete-token".equals(event.getClientRequestToken())));
         releaseCreate.countDown();
 
         assertTrue(deleteReceived.await(10, TimeUnit.SECONDS),
                 "the custom resource the create built was never deleted: " + requests);
         CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
         assertEquals(List.of("Create", "Delete"), requests);
+        for (StackEvent event : cloudFormationService.describeStackEvents(stackId, "us-east-1")) {
+            if (!"REVIEW_IN_PROGRESS".equals(event.getResourceStatus())) {
+                assertEquals(event.getResourceStatus().startsWith("DELETE_")
+                        ? "deferred-delete-token" : "held-create-token", event.getClientRequestToken());
+            }
+        }
         assertFalse(topicExists(topicName), "the resource after the custom resource was created");
         String exports = postUnsignedQuery(Map.of("Action", "ListExports"));
         assertFalse(exports.contains(exportName), "the export was registered");

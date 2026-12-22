@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.route53.Route53ResourceType;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ChangeInfo;
@@ -861,11 +862,11 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
 
     private void reconcileHealthCheckTags(String id, Map<String, String> desired) {
         List<String> stale = ProvisionContext.staleTagKeys(
-                route53Service.listTagsForResource("healthcheck", id), desired);
+                route53Service.listTagsForResource(Route53ResourceType.HEALTH_CHECK.stem(), id), desired);
         List<Map<String, String>> add = new ArrayList<>();
         desired.forEach((key, value) -> add.add(Map.of("Key", key, "Value", value)));
         if (!add.isEmpty() || !stale.isEmpty()) {
-            route53Service.changeTagsForResource("healthcheck", id, add, stale);
+            route53Service.changeTagsForResource(Route53ResourceType.HEALTH_CHECK.stem(), id, add, stale);
         }
     }
 
@@ -918,7 +919,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         saved.put("RequestInterval", config.getRequestInterval());
         saved.put("FailureThreshold", config.getFailureThreshold());
         ObjectNode savedTags = snapshot.putObject("tags");
-        route53Service.listTagsForResource("healthcheck", prior.getId()).forEach(savedTags::put);
+        route53Service.listTagsForResource(Route53ResourceType.HEALTH_CHECK.stem(), prior.getId()).forEach(savedTags::put);
         resource.getAttributes().put(CfnRollback.HEALTH_CHECK_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
@@ -1089,7 +1090,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
 
             List<Map<String, String>> tags = parseTags(resolved.path("HostedZoneTags"));
             if (!tags.isEmpty()) {
-                route53Service.changeTagsForResource("hostedzone", id, tags, List.of());
+                route53Service.changeTagsForResource(Route53ResourceType.HOSTED_ZONE.stem(), id, tags, List.of());
             }
         });
         ReplacementCleanup.record(resource, ctx, attributesBefore, replacing);

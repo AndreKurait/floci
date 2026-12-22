@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.unique;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -586,9 +587,5 @@ class CloudFormationSsmRollbackIntegrationTest {
         Response response = ssm("GetParameter", Map.of("Name", name));
         assertEquals(400, response.statusCode(), response.asString());
         assertTrue(response.asString().contains("ParameterNotFound"), response.asString());
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + Long.toString(System.nanoTime(), 36);
     }
 }

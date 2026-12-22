@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.testing.CfnRequests;
@@ -14,6 +15,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * End-to-end check that CloudFormation provisions the Lambda addressing
@@ -357,6 +359,28 @@ class CloudFormationLambdaAddressingIntegrationTest {
         LambdaAlias stored = lambdaService.getAlias("us-east-1", fnName, "live");
         assertEquals(version, stored.getFunctionVersion());
         assertEquals(Map.of("2", 0.1), stored.getRoutingConfig());
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+    }
+
+    @Test
+    void renamingTheAliasReplacesItAndDeletesTheDisplacedAliasOnceTheUpdateCommits() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-alias-rename-" + suffix;
+        String fnName = "alias-rename-fn-" + suffix;
+        String template = aliasTemplate(fnName, "", "0.1");
+        deploy("CreateStack", stackName, template, "CREATE_COMPLETE");
+        LambdaAlias live = lambdaService.getAlias("us-east-1", fnName, "live");
+
+        // Name requires replacement: CloudFormation creates the new alias, then deletes the old one
+        // during UPDATE_COMPLETE_CLEANUP_IN_PROGRESS.
+        deploy("UpdateStack", stackName, template.replace("\"Name\": \"live\"", "\"Name\": \"next\""),
+                "UPDATE_COMPLETE");
+
+        LambdaAlias next = lambdaService.getAlias("us-east-1", fnName, "next");
+        assertEquals(live.getFunctionVersion(), next.getFunctionVersion());
+        AwsException displaced = assertThrows(AwsException.class,
+                () -> lambdaService.getAlias("us-east-1", fnName, "live"));
+        assertEquals("ResourceNotFoundException", displaced.getErrorCode());
         CfnStackWaits.deleteStack(stackName, CFN_AUTH);
     }
 

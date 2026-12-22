@@ -2,7 +2,6 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
@@ -14,8 +13,10 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -28,10 +29,16 @@ import java.util.Set;
 @ApplicationScoped
 public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
 
+    static final String TYPE = "AWS::SSO::Instance";
+
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final SsoAdminService ssoAdminService;
     private final RegionResolver regionResolver;
+
+    public SsoInstanceCfnProvisioner(SsoAdminService ssoAdminService) {
+        this(ssoAdminService, null);
+    }
 
     @Inject
     public SsoInstanceCfnProvisioner(SsoAdminService ssoAdminService, RegionResolver regionResolver) {
@@ -41,7 +48,7 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of("AWS::SSO::Instance");
+        return Set.of(TYPE);
     }
 
     @Override
@@ -76,24 +83,40 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(resource);
         }
-        String name = ctx.resolveOptional(props, "Name");
-        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        String name = ctx.resolveOptionalWritten(props, "Name");
+        boolean hasTags = props != null && props.has("Tags");
+        JsonNode tagsNode = hasTags ? ctx.engine().resolveNode(props.get("Tags")) : null;
+        boolean tagsResolvable = !hasTags || (tagsNode != null && tagsNode.isArray());
+        Map<String, String> tags = new LinkedHashMap<>();
+        if (hasTags && tagsResolvable) {
+            for (JsonNode tag : tagsNode) {
+                String key = ctx.engine().resolve(tag.path("Key"));
+                if (!key.isEmpty()) {
+                    tags.put(key, ctx.engine().resolve(tag.path("Value")));
+                }
+            }
+        }
         SsoInstance instance;
         // A stack written before this type had a provisioner holds the stub's made-up id, not an ARN.
         if (ctx.isUpdate() && AwsArnUtils.isArn(ctx.priorPhysicalId())) {
             instance = ssoAdminService.describeInstance(instanceRequest(ctx.priorPhysicalId()));
-            if (name != null) {
+            String current = ssoAdminService.instanceUpdateState(instance).name();
+            if (name != null && !Objects.equals(name, current)) {
                 ObjectNode update = instanceRequest(instance.instanceArn());
                 update.put("Name", name);
                 ssoAdminService.updateInstance(update, ctx.accountId());
             }
-            reconcileTags(instance.instanceArn(), tags);
+            if (tagsResolvable) {
+                reconcileTags(instance.instanceArn(), tags);
+            }
         } else {
             ObjectNode create = MAPPER.createObjectNode();
             if (name != null) {
                 create.put("Name", name);
             }
-            create.set("Tags", tagList(tags));
+            if (!tags.isEmpty()) {
+                create.set("Tags", tagList(tags));
+            }
             instance = ssoAdminService.createInstance(create, ctx.accountId(), ctx.region());
         }
         resource.setPhysicalId(instance.instanceArn());
@@ -104,6 +127,23 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public void delete(StackResource resource, String region) {
+        if (regionResolver != null) {
+            delete(resource.getResourceType(), resource.getPhysicalId(), region);
+            return;
+        }
+        String arn = resource.getPhysicalId();
+        if (!AwsArnUtils.isArn(arn)) {
+            return;
+        }
+        String owner = resource.getAttributes() == null ? null : resource.getAttributes().get("OwnerAccountId");
+        CfnDeletes.safeDelete("IAM Identity Center instance", arn, () -> {
+            SsoInstance instance = ssoAdminService.describeInstance(instanceRequest(arn));
+            ssoAdminService.deleteInstance(instanceRequest(arn), owner != null ? owner : instance.ownerAccountId());
+        }, "ResourceNotFoundException");
+    }
+
+    @Override
     public void delete(String resourceType, String instanceArn, String region) {
         if (!AwsArnUtils.isArn(instanceArn)) {
             return;
@@ -111,6 +151,13 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
         // Stack operations and Cloud Control both run in the caller's account, so DeleteInstance
         // refuses an instance that account does not own. It answers a missing instance with the
         // same AccessDeniedException, so the DescribeInstance before it tells one already gone.
+        if (regionResolver == null) {
+            StackResource resource = new StackResource();
+            resource.setResourceType(resourceType);
+            resource.setPhysicalId(instanceArn);
+            delete(resource, region);
+            return;
+        }
         String callerAccountId = regionResolver.getAccountId();
         CfnDeletes.safeDelete("IAM Identity Center instance", instanceArn, () -> {
             ssoAdminService.describeInstance(instanceRequest(instanceArn));
@@ -119,12 +166,7 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void reconcileTags(String instanceArn, Map<String, String> desired) {
-        ObjectNode list = MAPPER.createObjectNode().put("ResourceArn", instanceArn);
-        PaginatedResult<Map.Entry<String, String>> current = ssoAdminService.listTagsForResource(list);
-        List<String> removed = current.items().stream()
-                .map(Map.Entry::getKey)
-                .filter(key -> !desired.containsKey(key))
-                .toList();
+        List<String> removed = ProvisionContext.staleTagKeys(ssoAdminService.storedTags(instanceArn), desired);
         if (!removed.isEmpty()) {
             ObjectNode untag = MAPPER.createObjectNode().put("ResourceArn", instanceArn);
             ArrayNode keys = untag.putArray("TagKeys");

@@ -553,6 +553,21 @@ class CloudFormationTemplateEngineTest {
     }
 
     @Test
+    void cidrSplitsAnIpv6BlockIntoCanonicalSubnets() {
+        assertEquals("2600:1f18:abcd:ef00::/64,2600:1f18:abcd:ef01::/64,2600:1f18:abcd:ef02::/64",
+                engine().resolve(json("{\"Fn::Cidr\": [\"2600:1f18:abcd:ef00::/56\", 3, 64]}")));
+        assertEquals("2600:1f18:abcd:ef05::/64", engine().resolve(json(
+                "{\"Fn::Select\": [5, {\"Fn::Cidr\": [\"2600:1f18:abcd:ef00::/56\", 256, 64]}]}")));
+    }
+
+    @Test
+    void cidrOfAnIpv6BlockThatCannotHoldTheSubnetsIsEmpty() {
+        // A /56 holds 256 /64 blocks, and a /64 cannot be split into /56 blocks.
+        assertEquals("", engine().resolve(json("{\"Fn::Cidr\": [\"2600:1f18:abcd:ef00::/56\", 257, 64]}")));
+        assertEquals("", engine().resolve(json("{\"Fn::Cidr\": [\"2600:1f18:abcd:ef00::/64\", 1, 72]}")));
+    }
+
+    @Test
     void selectFromCidrResolvesSubnetByIndex() {
         assertEquals("10.0.2.0/24",
                 engine().resolve(json("{\"Fn::Select\": [2, {\"Fn::Cidr\": [\"10.0.0.0/16\", 4, 8]}]}")));

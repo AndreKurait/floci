@@ -9,6 +9,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.testing.MainSources;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -72,6 +73,14 @@ class CfnProvisionerFixtureTest {
 
         assertTrue(serves(fixture, "AWS::Scheduler::Schedule"));
         assertTrue(serves(fixture, "AWS::Scheduler::ScheduleGroup"));
+    }
+
+    @Test
+    void ssoAdminWiresIdentityCenterInstances() {
+        CfnProvisionerFixture.Builder fixture = CfnProvisionerFixture.builder()
+                .ssoAdmin(mock(SsoAdminService.class));
+
+        assertTrue(serves(fixture, "AWS::SSO::Instance"));
     }
 
     @Test

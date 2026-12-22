@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.standalone;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -370,10 +371,6 @@ class IamInstanceProfileCfnProvisionerTest {
                 CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", stackName, mapper, null);
         return new ProvisionContext(engine, "us-east-1", "000000000000", stackName, priorPhysicalId,
                 event -> {}, priorProperties);
-    }
-
-    private JsonNode props(String json) throws Exception {
-        return mapper.readTree(json);
     }
 
     private static InstanceProfile profile(String name, String path) {
