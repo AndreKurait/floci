@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonBooleanCoercion;
@@ -153,10 +154,10 @@ public final class IamAuthorizedActions {
                  Map<String, List<String>> eventSourceMappingRoleActions, Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
-                 Map<String, List<SettingHeaders>> settingHeaders,
+                 Map<String, CopySource> copySource, Map<String, OwnerAccount> ownerAccount,
+                 Map<String, Set<String>> anonymousRefused, Map<String, List<SettingHeaders>> settingHeaders,
                  Map<String, List<Forwarded>> forwarded, Map<String, List<String>> forwardedKeys,
-                 Map<String, List<Forwarded>> volumeKeys,
-                 Map<String, List<RoleAction>> executionRole,
+                 Map<String, List<Forwarded>> volumeKeys, Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, SubscriberDelivery subscriberDelivery,
                  Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
@@ -1141,6 +1142,67 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * What a copy by {@code operation} under {@code namespace} needs to read its source, as the S3 user guide's
+     * "Required permissions for Amazon S3 API operations" table gives it: "Required if you want to copy an object from
+     * the source bucket without specifying versionId in the request", and "Required if you want to copy a specific
+     * version of an object from the source bucket by specifying versionId in the request". Empty for an operation the
+     * table gives no such read.
+     */
+    public static Optional<CopySource> copySource(String namespace, String operation) {
+        return Optional.ofNullable(Holder.TABLE.copySource().get(namespace + ":" + operation));
+    }
+
+    /** The action a copy needs on its source's current version, and the one it needs on a version it names. */
+    public record CopySource(String without, String with) {
+
+        /** The action a copy naming {@code versionId} of its source, null for none, needs on the source. */
+        public String forVersion(String versionId) {
+            return versionId == null ? without : with;
+        }
+    }
+
+    /**
+     * The rule botocore's S3 model gives {@code action} when only an identity in the bucket owner's account may call
+     * its operation: "the calling identity must both have the GetBucketPolicy permissions on the specified bucket and
+     * belong to the bucket owner's account in order to use this operation". Empty for any other action.
+     */
+    public static Optional<OwnerAccount> ownerAccountOnly(String action) {
+        return Optional.ofNullable(Holder.TABLE.ownerAccount().get(action));
+    }
+
+    /**
+     * Whether {@code principalArn} is an account's root calling {@code action}, of an operation botocore's S3 model
+     * says the resource owner's root calls past its bucket policy ({@link OwnerAccount#rootPastPolicy}): "the root
+     * principal in a bucket owner's Amazon Web Services account can perform the GetBucketPolicy, PutBucketPolicy, and
+     * DeleteBucketPolicy API actions, even if their bucket policy explicitly denies the root principal's access". The
+     * caller decides whether that root is the owner's.
+     */
+    public static boolean rootPastPolicy(String principalArn, String action) {
+        return AwsArnShapes.isAccountRoot(principalArn)
+                && ownerAccountOnly(action).filter(OwnerAccount::rootPastPolicy).isPresent();
+    }
+
+    /**
+     * An operation only the bucket owner's account may call: the status and error code a caller holding the
+     * permission outside that account is refused with ("If you have the correct permissions, but you're not using an
+     * identity that belongs to the bucket owner's account, Amazon S3 returns a 405 Method Not Allowed error"), and
+     * whether the owner's root calls it past its bucket policy ("the root principal in a bucket owner's Amazon Web
+     * Services account can perform the GetBucketPolicy, PutBucketPolicy, and DeleteBucketPolicy API actions, even if
+     * their bucket policy explicitly denies the root principal's access").
+     */
+    public record OwnerAccount(String operation, int outsideStatus, String outsideCode, boolean rootPastPolicy) {
+    }
+
+    /**
+     * Whether botocore's page of {@code operation} under {@code namespace} refuses every anonymous request, whatever a
+     * resource policy grants: "Amazon S3 Select does not support anonymous access.", "Anonymous requests are never
+     * allowed to create buckets."
+     */
+    public static boolean anonymousRefused(String namespace, String operation) {
+        return Holder.TABLE.anonymousRefused().getOrDefault(namespace, Set.of()).contains(operation);
+    }
+
+    /**
      * An action the S3 user guide marks conditionally required for an operation, with the request headers that set what
      * it governs where no member its row names reads them: the ways the action's own operation's page in the S3 API
      * reference sets access permissions ("Specify access permissions explicitly with the x-amz-grant-read, ...
@@ -1589,7 +1651,8 @@ public final class IamAuthorizedActions {
                 bearerTokens(document.path("bearerTokens")),
                 conditionallyRequired(document.path("conditionallyRequired")),
                 governanceBypass(document.path("governanceBypass")), missingObject(document.path("missingObject")),
-                settingHeaders(document.path("settingHeaders")),
+                copySource(document.path("copySource")), ownerAccount(document.path("ownerAccount")),
+                anonymousRefused(document.path("anonymousRefused")), settingHeaders(document.path("settingHeaders")),
                 forwarded(document.path("forwarded")), forwardedKeys(document.path("forwardedKeys")),
                 forwarded(document.path("volumeKeys")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
@@ -2031,6 +2094,43 @@ public final class IamAuthorizedActions {
                 entries.add(new SettingHeaders(action, List.copyOf(headers)));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(entries));
+        }));
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, CopySource> copySource(JsonNode namespaces) {
+        Map<String, CopySource> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation ->
+                found.put(namespace.getKey() + ":" + operation.getKey(), new CopySource(
+                        actionOf(namespace.getKey(), operation.getKey(), operation.getValue().path("without")),
+                        actionOf(namespace.getKey(), operation.getKey(), operation.getValue().path("with"))))));
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, Set<String>> anonymousRefused(JsonNode namespaces) {
+        Map<String, Set<String>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            Set<String> operations = new HashSet<>();
+            namespace.getValue().forEach(operation -> operations.add(JsonNodes.asText(operation, "")));
+            found.put(namespace.getKey(), Set.copyOf(operations));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** The owner's-account rules by the action they apply to, each naming its operation. */
+    private static Map<String, OwnerAccount> ownerAccount(JsonNode namespaces) {
+        Map<String, OwnerAccount> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            JsonNode rule = operation.getValue();
+            JsonNode outside = rule.path("outside");
+            if (!outside.path("status").isInt() || !outside.path("code").isString()
+                    || !rule.path("rootPastPolicy").isBoolean()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                        + operation.getKey() + " an owner's-account rule of the wrong shape: " + rule);
+            }
+            found.put(actionOf(namespace.getKey(), operation.getKey(), rule.path("action")),
+                    new OwnerAccount(operation.getKey(), outside.path("status").asInt(),
+                            outside.path("code").asString(), rule.path("rootPastPolicy").asBoolean()));
         }));
         return Map.copyOf(found);
     }
