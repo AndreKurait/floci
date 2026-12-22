@@ -15,6 +15,9 @@ import java.util.Optional;
 /** Typed table operations for Java consumers that manage DynamoDB tables directly. */
 public interface DynamoDbTableAccess {
 
+    /** A table's point-in-time recovery: whether it is on, and the recovery period in days while it is. */
+    record PointInTimeRecovery(boolean enabled, Integer recoveryPeriodInDays) {}
+
     /** A table's time-to-live setting, as DescribeTimeToLive reports it. */
     record TimeToLive(boolean enabled, String attributeName) {
     }
@@ -91,6 +94,11 @@ public interface DynamoDbTableAccess {
     TimeToLive timeToLive(Scope scope, String tableName);
 
     void updateTimeToLive(Scope scope, String tableName, String attributeName, boolean enabled);
+
+    /** A table's point-in-time recovery, as DescribeContinuousBackups reports it; the period is null while it is off. */
+    PointInTimeRecovery pointInTimeRecovery(Scope scope, String tableName);
+
+    void updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled, Integer recoveryPeriodInDays);
 
     /** The resource-based policy attached to the table, empty when it has none. */
     Optional<String> resourcePolicy(Scope scope, String tableName);

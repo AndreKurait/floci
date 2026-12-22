@@ -702,6 +702,49 @@ class DynamoDbCfnProvisionerTest {
         verify(dynamoDb).updateTimeToLive(TABLE_NAME, "expiresAt", false, "us-east-1");
     }
 
+    private static final String PITR_PROPS = "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\","
+            + "\"PointInTimeRecoverySpecification\":{\"PointInTimeRecoveryEnabled\":true,\"RecoveryPeriodInDays\":14}}";
+
+    private static TableDefinition withPointInTimeRecovery(TableDefinition table, int days) {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryRecoveryPeriodInDays(days);
+        return table;
+    }
+
+    @Test
+    void createWithPointInTimeRecoveryTurnsItOnWithItsPeriod() throws Exception {
+        when(onDemandCreate(dynamoDb)).thenReturn(table(false));
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(table(false));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+
+        provisioner.provision(r, props(PITR_PROPS), ctx());
+
+        verify(dynamoDb).updateContinuousBackups(TABLE_NAME, true, 14, "us-east-1");
+    }
+
+    @Test
+    void anUpdateThatMatchesPointInTimeRecoveryMakesNoCall() throws Exception {
+        existingTable(withPointInTimeRecovery(table(false), 14));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+
+        provisioner.provision(r, props(PITR_PROPS), updateCtx(TABLE_NAME));
+
+        verify(dynamoDb, never()).updateContinuousBackups(anyString(), anyBoolean(), any(), anyString());
+    }
+
+    @Test
+    void anUpdateThatRemovesThePointInTimeRecoveryBlockTurnsItOff() throws Exception {
+        existingTable(withPointInTimeRecovery(table(false), 14));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+
+        provisioner.provision(r, props("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"),
+                updateCtx(TABLE_NAME, PITR_PROPS));
+
+        verify(dynamoDb).updateContinuousBackups(TABLE_NAME, false, null, "us-east-1");
+    }
+
     /** As measured on AWS: TTL enabled outside a stack that never declared it survives a tag-only update. */
     @Test
     void updateOfAStackThatNeverDeclaredTimeToLiveLeavesItAlone() throws Exception {
@@ -1121,6 +1164,20 @@ class DynamoDbCfnProvisionerTest {
         verify(dynamoDb).updateTimeToLive(TABLE_NAME, "expiresAt", false, "us-east-1");
         assertEquals(STREAM_ARN, r.getAttributes().get("StreamArn"));
         assertFalse(r.getAttributes().containsKey(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void rollbackUpdateTurnsPointInTimeRecoveryBackOffWhenTheUpdateTurnedItOn() throws Exception {
+        existingTable(table(false));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+        provisioner.provision(r, props(PITR_PROPS), updateCtx(TABLE_NAME));
+        // The table as the update left it: recovery on for 14 days.
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(withPointInTimeRecovery(table(false), 14));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(dynamoDb).updateContinuousBackups(TABLE_NAME, false, null, "us-east-1");
     }
 
     @Test

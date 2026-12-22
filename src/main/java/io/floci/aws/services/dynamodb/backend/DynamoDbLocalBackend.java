@@ -639,6 +639,25 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     }
 
     @Override
+    public PointInTimeRecovery pointInTimeRecovery(Scope scope, String tableName) {
+        JsonNode description = call(scope, "DescribeContinuousBackups", body(tableName))
+                .path("ContinuousBackupsDescription").path("PointInTimeRecoveryDescription");
+        boolean enabled = "ENABLED".equals(text(description, "PointInTimeRecoveryStatus"));
+        JsonNode period = description.path("RecoveryPeriodInDays");
+        return new PointInTimeRecovery(enabled, enabled && period.isNumber() ? period.asInt() : null);
+    }
+
+    @Override
+    public void updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled, Integer recoveryPeriodInDays) {
+        ObjectNode body = body(tableName);
+        ObjectNode spec = body.putObject("PointInTimeRecoverySpecification").put("PointInTimeRecoveryEnabled", enabled);
+        if (enabled && recoveryPeriodInDays != null) {
+            spec.put("RecoveryPeriodInDays", recoveryPeriodInDays);
+        }
+        call(scope, "UpdateContinuousBackups", body);
+    }
+
+    @Override
     public void updateTimeToLive(Scope scope, String tableName, String attributeName, boolean enabled) {
         ObjectNode body = body(tableName);
         body.putObject("TimeToLiveSpecification").put("AttributeName", attributeName).put("Enabled", enabled);

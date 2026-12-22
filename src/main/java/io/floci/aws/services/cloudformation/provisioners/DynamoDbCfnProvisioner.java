@@ -13,6 +13,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.CapacityUnits;
+import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.PointInTimeRecovery;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.ThroughputChange;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.ThroughputSpec;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.TimeToLive;
@@ -75,6 +76,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private static final Logger LOG = Logger.getLogger(DynamoDbCfnProvisioner.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TimeToLive TIME_TO_LIVE_OFF = new TimeToLive(false, null);
+    private static final PointInTimeRecovery POINT_IN_TIME_RECOVERY_OFF = new PointInTimeRecovery(false, null);
     private static final ThroughputSpec NO_THROUGHPUT = new ThroughputSpec(null, null);
     private static final String PAY_PER_REQUEST = "PAY_PER_REQUEST";
 
@@ -196,6 +198,13 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         // survives an update; removing a block the previous template declared turns TTL off.
         boolean ttlManaged = ttlDeclared || ctx.previouslyDeclared("TimeToLiveSpecification");
         TimeToLive desiredTtl = ttlDeclared ? declaredTimeToLive(ttlSpec, engine) : TIME_TO_LIVE_OFF;
+        // Point-in-time recovery follows TTL: a stack that never declared it leaves it alone, and removing the
+        // block the previous template declared turns it off.
+        JsonNode pitrSpec = props != null ? engine.resolveNode(props.get("PointInTimeRecoverySpecification")) : null;
+        boolean pitrDeclared = pitrSpec != null && !pitrSpec.isNull();
+        boolean pitrManaged = pitrDeclared || ctx.previouslyDeclared("PointInTimeRecoverySpecification");
+        PointInTimeRecovery desiredPitr = pitrDeclared
+                ? declaredPointInTimeRecovery(pitrSpec, engine) : POINT_IN_TIME_RECOVERY_OFF;
         JsonNode kinesisSpec = props != null ? engine.resolveNode(props.get(KINESIS_STREAM_SPECIFICATION)) : null;
         boolean kinesisDeclared = kinesisSpec != null && !kinesisSpec.isNull();
         if (kinesisDeclared) {
@@ -364,6 +373,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 currentTtl = dynamoDb.tables().timeToLive(scope, tableName);
                 requireTimeToLiveChangeAllowed(currentTtl, desiredTtl);
             }
+            PointInTimeRecovery currentPitr = pitrManaged || inPlaceUpdate
+                    ? dynamoDb.tables().pointInTimeRecovery(scope, tableName) : null;
             Map<String, String> currentTags = dynamoDb.tables().listTagsOfResource(scope, table.getTableArn());
             // The policy is written when the table is new, when the update edited or removed the block, or when the
             // block resolves to another document than the one attached last (a reference to a replaced resource).
@@ -376,7 +387,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 String priorPolicy = policyApplies
                         ? dynamoDb.tables().resourcePolicy(scope, tableName).orElse(null)
                         : null;
-                snapshotBeforeUpdate(r, scope, tableName, table, currentTags, currentTtl, kinesisManaged,
+                snapshotBeforeUpdate(r, scope, tableName, table, currentTags, currentTtl, currentPitr, kinesisManaged,
                         policyApplies, priorPolicy, streamPolicyManaged ? streamPolicySnapshot(r, scope, table) : null);
             }
 
@@ -424,6 +435,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // for the attribute, and Enabled false or a block removed on an update turns it off.
             if (ttlManaged && currentTtl != null) {
                 reconcileTimeToLive(scope, tableName, currentTtl, desiredTtl);
+            }
+            if (pitrManaged && currentPitr != null) {
+                reconcilePointInTimeRecovery(scope, tableName, currentPitr, desiredPitr);
             }
 
             if (kinesisManaged) {
@@ -897,6 +911,42 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /**
+     * The declared PointInTimeRecoverySpecification: whether recovery is on, and the period in days while it is.
+     */
+    private static PointInTimeRecovery declaredPointInTimeRecovery(JsonNode spec, CloudFormationTemplateEngine engine) {
+        String enabledText = spec.has("PointInTimeRecoveryEnabled")
+                ? engine.resolve(spec.get("PointInTimeRecoveryEnabled")) : null;
+        if (enabledText != null && !"true".equalsIgnoreCase(enabledText) && !"false".equalsIgnoreCase(enabledText)) {
+            throw new AwsException("InvalidRequest", "Model validation failed (#/PointInTimeRecoverySpecification"
+                    + "/PointInTimeRecoveryEnabled: expected type: Boolean, found: String)", 400);
+        }
+        boolean enabled = Boolean.parseBoolean(enabledText);
+        String periodText = spec.has("RecoveryPeriodInDays") ? engine.resolve(spec.get("RecoveryPeriodInDays")) : null;
+        Integer period = null;
+        if (periodText != null && !periodText.isBlank()) {
+            try {
+                period = Integer.valueOf(periodText.trim());
+            } catch (NumberFormatException e) {
+                throw new AwsException("ValidationError", "Value of property RecoveryPeriodInDays must be an integer.",
+                        400);
+            }
+        }
+        return new PointInTimeRecovery(enabled, enabled ? period : null);
+    }
+
+    /** Calls UpdateContinuousBackups only when the table's recovery setting differs from the desired one. */
+    private void reconcilePointInTimeRecovery(Scope scope, String tableName, PointInTimeRecovery current,
+                                              PointInTimeRecovery desired) {
+        boolean same = desired.enabled() == current.enabled()
+                && (!desired.enabled() || desired.recoveryPeriodInDays() == null
+                || desired.recoveryPeriodInDays().equals(current.recoveryPeriodInDays()));
+        if (!same) {
+            dynamoDb.tables().updatePointInTimeRecovery(scope, tableName, desired.enabled(),
+                    desired.recoveryPeriodInDays());
+        }
+    }
+
     /** Calls UpdateTimeToLive only when the table's setting differs; disabling names the current attribute. */
     private void reconcileTimeToLive(Scope scope, String tableName, TimeToLive current, TimeToLive desired) {
         if (desired.enabled() && !current.enabled()) {
@@ -1030,7 +1080,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * throughput is not kept, as it cannot be lowered.
      */
     private static void snapshotBeforeUpdate(StackResource r, Scope scope, String tableName, TableDefinition table,
-                                             Map<String, String> tags, TimeToLive ttl, boolean kinesisManaged,
+                                             Map<String, String> tags, TimeToLive ttl, PointInTimeRecovery pitr,
+                                             boolean kinesisManaged,
                                              boolean policyApplies, String resourcePolicy,
                                              ObjectNode streamPolicy) {
         ObjectNode snapshot = MAPPER.createObjectNode();
@@ -1043,6 +1094,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("streamViewType", table.getStreamViewType());
         snapshot.put("ttlEnabled", ttl.enabled());
         snapshot.put("ttlAttributeName", ttl.attributeName());
+        snapshot.put("pitrEnabled", pitr.enabled());
+        if (pitr.recoveryPeriodInDays() != null) {
+            snapshot.put("pitrRecoveryPeriodInDays", pitr.recoveryPeriodInDays());
+        }
         if (policyApplies) {
             snapshot.put(RESOURCE_POLICY, resourcePolicy);
             snapshot.put(APPLIED_POLICY_ATTR, r.getAttributes().get(APPLIED_POLICY_ATTR));
@@ -1165,6 +1220,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         TimeToLive currentTtl = dynamoDb.tables().timeToLive(scope, tableName);
         requireTimeToLiveChangeAllowed(currentTtl, priorTtl);
         reconcileTimeToLive(scope, tableName, currentTtl, priorTtl);
+        if (snapshot.has("pitrEnabled")) {
+            Integer priorPeriod = snapshot.hasNonNull("pitrRecoveryPeriodInDays")
+                    ? snapshot.path("pitrRecoveryPeriodInDays").asInt() : null;
+            reconcilePointInTimeRecovery(scope, tableName, dynamoDb.tables().pointInTimeRecovery(scope, tableName),
+                    new PointInTimeRecovery(JsonNodes.asBoolean(snapshot.path("pitrEnabled"), false), priorPeriod));
+        }
 
         if (snapshot.has(STREAM_POLICY_SNAPSHOT)) {
             restoreStreamPolicy(resource, scope, table, snapshot.get(STREAM_POLICY_SNAPSHOT));
