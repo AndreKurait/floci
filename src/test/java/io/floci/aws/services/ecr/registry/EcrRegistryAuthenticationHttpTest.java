@@ -26,6 +26,8 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +51,8 @@ class EcrRegistryAuthenticationHttpTest {
     private final AtomicInteger backendRequests = new AtomicInteger();
     private final AtomicReference<String> forwardedAuthorization = new AtomicReference<>();
     private final AtomicReference<String> forwardedUri = new AtomicReference<>();
+    private final AtomicReference<String> forwardedContentType = new AtomicReference<>();
+    private final AtomicReference<String> forwardedBody = new AtomicReference<>();
     private static final String ALLOW = "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"ecr:*\",\"Resource\":\"*\"}}";
 
     @BeforeEach
@@ -58,7 +62,11 @@ class EcrRegistryAuthenticationHttpTest {
             backendRequests.incrementAndGet();
             forwardedAuthorization.set(r.getHeader("Authorization"));
             forwardedUri.set(r.uri());
-            r.body().onSuccess(body -> r.response().setStatusCode(200).end("{}"));
+            forwardedContentType.set(String.join(",", r.headers().getAll("Content-Type")));
+            r.body().onSuccess(body -> {
+                forwardedBody.set(body.toString());
+                r.response().setStatusCode(200).end("{}");
+            });
         }).listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         manager = mock(EcrRegistryManager.class);
         when(manager.tryAcquireWriteAdmission()).thenReturn(true);
@@ -111,11 +119,18 @@ class EcrRegistryAuthenticationHttpTest {
     }
 
     private int requestToHost(HttpMethod method, String path, String token, String host) throws Exception {
-        return requestToHost(method, path, token, host, null, "");
+        return requestWithContentTypes(method, path, token, host, List.of(), "");
     }
 
     private int requestToHost(HttpMethod method, String path, String token, String host,
                               String contentType, String body) throws Exception {
+        return requestWithContentTypes(method, path, token, host,
+                contentType == null ? List.of() : List.of(contentType), body);
+    }
+
+    /** Sends {@code contentTypes} as one Content-Type header each, every second one spelled in lower case. */
+    private int requestWithContentTypes(HttpMethod method, String path, String token, String host,
+                                        List<String> contentTypes, String body) throws Exception {
         HttpClient client = vertx.createHttpClient();
         try {
             HttpClientRequest req = client.request(new RequestOptions().setHost("127.0.0.1").setPort(frontend.actualPort())
@@ -124,8 +139,8 @@ class EcrRegistryAuthenticationHttpTest {
             if (token != null) {
                 req.putHeader("Authorization", token);
             }
-            if (contentType != null) {
-                req.putHeader("Content-Type", contentType);
+            for (int i = 0; i < contentTypes.size(); i++) {
+                req.headers().add(i % 2 == 0 ? "Content-Type" : "content-type", contentTypes.get(i));
             }
             HttpClientResponse response = req.send(Buffer.buffer(body)).toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
             response.body().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
@@ -231,6 +246,123 @@ class EcrRegistryAuthenticationHttpTest {
         assertEquals(200, request(HttpMethod.POST, "/v2/app/blobs/uploads/", token));
         assertEquals("/v2/111111111111/us-east-1/app/blobs/uploads/", forwardedUri.get());
         assertNull(forwardedAuthorization.get());
+    }
+
+    // Catches: a percent-encoded mount or from, which the backing registry decodes, mounting another account's layer.
+    @Test
+    void anEncodedOrBareMountNeverReachesTheRegistryFromAnotherAccount() throws Exception {
+        String token = "Basic " + auth.issue("us-east-1").authorizationToken();
+        String layer = "sha256:" + "a".repeat(64);
+
+        assertEquals(200, request(HttpMethod.POST, "/v2/app/blobs/uploads/?%6Dount=" + layer
+                + "&%66rom=222222222222/us-east-1/app", token));
+        assertMountless(forwardedUri.get());
+        assertEquals(200, request(HttpMethod.POST, "/v2/app/blobs/uploads/?mount&from=222222222222/us-east-1/app",
+                token));
+        assertMountless(forwardedUri.get());
+        assertEquals(200, request(HttpMethod.POST, "/v2/app/blobs/uploads/?mount=" + layer
+                + "&from=222222222222%2Fus-east-1%2Fapp", token));
+        assertMountless(forwardedUri.get());
+        assertEquals(200, request(HttpMethod.POST, "/v2/app/blobs/uploads/?m%6Funt=" + layer + "&mount=" + layer
+                + "&from=222222222222/us-east-1/app", token));
+        assertMountless(forwardedUri.get());
+        assertEquals(200, request(HttpMethod.POST, "/v2/app/blobs/uploads/?mount=" + layer + "&mount=" + layer
+                + "&from=111111111111/us-east-1/app&from=222222222222/us-east-1/app", token));
+        assertMountless(forwardedUri.get());
+    }
+
+    // Catches: a mount or from hidden behind ';', which a registry built with Go 1.16 or older splits a query on.
+    @Test
+    void aMountBehindASemicolonNeverReachesTheRegistry() throws Exception {
+        String token = "Basic " + auth.issue("us-east-1").authorizationToken();
+        String layer = "sha256:" + "a".repeat(64);
+        String plain = "/v2/111111111111/us-east-1/app/blobs/uploads/";
+
+        assertEquals(200, request(HttpMethod.POST, "/v2/app/blobs/uploads/?digest=" + layer + ";mount=" + layer
+                + "&from=222222222222/us-east-1/app", token));
+        assertEquals(plain, forwardedUri.get());
+        assertEquals(200, request(HttpMethod.POST, "/v2/app/blobs/uploads/?digest=" + layer + ";mount=" + layer
+                + ";from=222222222222/us-east-1/app", token));
+        assertEquals(plain, forwardedUri.get());
+        assertEquals(200, request(HttpMethod.POST, "/v2/app/blobs/uploads/?mount=" + layer
+                + "&digest=" + layer + ";from=222222222222/us-east-1/app", token));
+        assertEquals(plain, forwardedUri.get());
+    }
+
+    // Catches: a form body the registry reads a mount from, under a Content-Type only Go's media type rules call a form.
+    @Test
+    void anUploadReachesTheRegistryAsOctetStreamWhateverTypeItNamed() throws Exception {
+        String token = "Basic " + auth.issue("us-east-1").authorizationToken();
+        String body = "mount=sha256%3Aabc&from=222222222222%2Fus-east-1%2Fapp";
+        for (String contentType : List.of("text/plain", "application/x-www-form-urlencoded\u00c2\u00a0",
+                "appl\u00c4\u00b0cation/x-www-form-urlencoded")) {
+            assertEquals(200, requestToHost(HttpMethod.POST, "/v2/app/blobs/uploads/", token,
+                    "111111111111.dkr.ecr.us-east-1.localhost:4566", contentType, body), contentType);
+            assertEquals("application/octet-stream", forwardedContentType.get(), contentType);
+        }
+        assertEquals(200, request(HttpMethod.POST, "/v2/app/blobs/uploads/", token));
+        assertEquals("application/octet-stream", forwardedContentType.get());
+        for (List<String> contentTypes : List.of(List.of("application/octet-stream", "application/x-www-form-urlencoded"),
+                List.of("text/plain", "multipart/form-data; boundary=b"))) {
+            assertEquals(200, requestWithContentTypes(HttpMethod.POST, "/v2/app/blobs/uploads/", token,
+                    "111111111111.dkr.ecr.us-east-1.localhost:4566", contentTypes, body), contentTypes.toString());
+            assertEquals("application/octet-stream", forwardedContentType.get(), contentTypes.toString());
+        }
+    }
+
+    // Catches: the octet-stream type breaking a monolithic upload, whose POST body is the layer itself.
+    @Test
+    void aMonolithicUploadStillSendsItsLayer() throws Exception {
+        String token = "Basic " + auth.issue("us-east-1").authorizationToken();
+        String layer = "sha256:" + "b".repeat(64);
+
+        assertEquals(200, requestToHost(HttpMethod.POST, "/v2/app/blobs/uploads/?digest=" + layer, token,
+                "111111111111.dkr.ecr.us-east-1.localhost:4566", "application/octet-stream", "layer-bytes"));
+
+        assertEquals("/v2/111111111111/us-east-1/app/blobs/uploads/?digest=" + layer, forwardedUri.get());
+        assertEquals("application/octet-stream", forwardedContentType.get());
+        assertEquals("layer-bytes", forwardedBody.get());
+    }
+
+    // Catches: a path the registry decodes to another repository or operation than the one that was checked.
+    @Test
+    void anEscapedPathIsRefusedBeforeTheRegistryDecodesIt() throws Exception {
+        String token = "Basic " + auth.issue("us-east-1").authorizationToken();
+        for (HttpMethod method : List.of(HttpMethod.GET, HttpMethod.HEAD, HttpMethod.PUT)) {
+            assertEquals(403, request(method, "/v2/app/manifests/v1%2Fmanifests%2Flatest", token));
+            assertEquals(403, request(method, "/v2/app/manifests/l%61test", token));
+        }
+        assertEquals(403, request(HttpMethod.POST, "/v2/app/blobs/uploads/v1%2fblobs%2fuploads%2f", token));
+        assertEquals(403, request(HttpMethod.GET, "/v2/app/blobs/uploads%2Fid", token));
+        assertEquals(0, backendRequests.get());
+        verifyNoInteractions(manager);
+    }
+
+    // Catches: refusing a digest whose colon the client escaped, which names the same blob or manifest.
+    @Test
+    void aDigestWithAnEscapedColonIsStillServed() throws Exception {
+        String token = "Basic " + auth.issue("us-east-1").authorizationToken();
+        for (String colon : List.of(":", "%3A", "%3a")) {
+            for (String path : List.of("/blobs/sha256", "/manifests/sha256")) {
+                assertEquals(200, request(HttpMethod.GET, "/v2/app" + path + colon + "a".repeat(64), token));
+                assertEquals("/v2/111111111111/us-east-1/app" + path + colon + "a".repeat(64), forwardedUri.get());
+            }
+        }
+    }
+
+    /** A mount the registry is sent reads only the request's own account's storage, whatever the client named. */
+    private static void assertMountless(String uri) {
+        String query = uri.contains("?") ? uri.substring(uri.indexOf('?') + 1) : "";
+        for (String parameter : query.split("&")) {
+            String[] pair = parameter.split("=", 2);
+            String name = URLDecoder.decode(pair[0], StandardCharsets.UTF_8);
+            if (name.equals("from")) {
+                String from = URLDecoder.decode(pair.length > 1 ? pair[1] : "",
+                        StandardCharsets.UTF_8);
+                assertTrue(from.startsWith("111111111111/us-east-1/"), uri);
+            }
+        }
+        assertFalse(uri.contains("from=222222222222"), uri);
     }
 
     // Catches: one account's password pulling or pushing another account's repository that grants it nothing.

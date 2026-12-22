@@ -67,6 +67,8 @@ public class EcrRegistryDataPlane {
     private static final String MANIFESTS_PATH = "/manifests/";
     private static final Pattern REPOSITORY_OPERATION = Pattern.compile(
             "^(.+)/(?:manifests/[^/]+|blobs/uploads(?:/[^/]*)?|blobs/[^/]+|tags/list)$");
+    /** Any escape in a registry path but a digest's {@code :}, the one character a client has reason to escape. */
+    private static final Pattern UNCHECKED_ESCAPE = Pattern.compile("%(?!3[Aa])");
     private static final long REPOSITORY_LOCK_POLL_MILLIS = 5;
     /**
      * The most a manifest PUT waiting for its repository's write lock may buffer. A manifest
@@ -423,7 +425,7 @@ public class EcrRegistryDataPlane {
                 return;
             }
             HttpClientRequest clientReq = upstreamRequest.result();
-            copyRequestHeaders(context, clientReq);
+            copyRequestHeaders(context, clientReq, config.services().iam().enforcementEnabled());
             // The client's own Authorization was checked here and never goes on; the registry takes Floci's alone.
             registry.authorization().ifPresent(value -> clientReq.putHeader("Authorization", value));
             clientReq.response().onComplete(upstreamResponse -> {
@@ -553,7 +555,7 @@ public class EcrRegistryDataPlane {
         }
     }
 
-    private static void copyRequestHeaders(RoutingContext context, HttpClientRequest upstream) {
+    private static void copyRequestHeaders(RoutingContext context, HttpClientRequest upstream, boolean enforced) {
         context.request().headers().forEach(header -> {
             if (!HOP_BY_HOP_HEADERS.contains(header.getKey().toLowerCase())
                     && !"host".equalsIgnoreCase(header.getKey())
@@ -561,6 +563,11 @@ public class EcrRegistryDataPlane {
                 upstream.headers().add(header.getKey(), header.getValue());
             }
         });
+        if (enforced && context.request().method() == HttpMethod.POST) {
+            // The registry reads an upload's mount and from from a form body as well as the query, and decides what a
+            // form is with Go's media type rules, not these, so an upload it is sent never carries the client's type.
+            upstream.headers().set("Content-Type", "application/octet-stream");
+        }
         if (context.request().getHeader("Content-Length") == null
                 && ("chunked".equalsIgnoreCase(context.request().getHeader("Transfer-Encoding"))
                 || context.request().method() == HttpMethod.POST
@@ -766,9 +773,13 @@ public class EcrRegistryDataPlane {
                 throw new AwsException("DENIED", "Form-encoded registry uploads are not supported", 403);
             }
         }
-        String mount = queryParameter(context.request().query(), "mount");
-        if (!"POST".equals(method) || mount.isBlank()) {
+        if (!"POST".equals(method)) {
             return request;
+        }
+        String mount = queryParameter(context.request().query(), "mount");
+        if (mount.isBlank()) {
+            // A bare or empty mount mounts nothing, and its from is never forwarded unchecked either.
+            return request.withBackendUri(mountQuery(request.backendUri(), null, mount));
         }
         String from = queryParameter(context.request().query(), "from");
         String storageFrom = null;
@@ -798,6 +809,12 @@ public class EcrRegistryDataPlane {
         List<String> parameters = new ArrayList<>();
         if (parts.length == 2) {
             for (String parameter : parts[1].split("&")) {
+                if (parameter.indexOf(';') >= 0) {
+                    // A registry built with Go 1.16 or older splits a query on ';' too, so one part of this parameter
+                    // could be a mount or from; Go 1.17 and later skip the whole parameter, so dropping it changes
+                    // nothing there.
+                    continue;
+                }
                 try {
                     String name = URLDecoder.decode(parameter.split("=", 2)[0], StandardCharsets.UTF_8);
                     if (!name.equals("from") && !name.equals("mount")) {
@@ -847,6 +864,11 @@ public class EcrRegistryDataPlane {
             throw new AwsException("DENIED", "Unsupported registry operation", 403);
         }
         String operation = path.substring(prefix.length());
+        // The registry matches its routes on the decoded path, so an escape could name another repository or operation
+        // there than the one checked here.
+        if (UNCHECKED_ESCAPE.matcher(operation).find()) {
+            throw new AwsException("DENIED", "Unsupported registry operation", 403);
+        }
         String action = null;
         if (operation.startsWith("/manifests/")) {
             action = switch (method) {
