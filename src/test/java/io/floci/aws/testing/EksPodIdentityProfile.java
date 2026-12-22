@@ -16,7 +16,8 @@ import java.util.Map;
  *   own, the test ports 4510 and 4511, and {@code floci.port} 4595 with the base URL on it, are what
  *   the Pod Identity forward reads. {@code EksPodIdentityDockerIntegrationTest} and
  *   {@code EksPodIdentityAgentDockerNightlyIntegrationTest} rely on them, and the second checks that the
- *   forward targets port 4595.</li>
+ *   forward targets the Pod Identity server's port, {@code floci.services.eks.pod-identity-port}, and
+ *   not the API's 4595.</li>
  *   <li>{@code floci.services.eks.mock=false} runs EKS clusters for real.
  *   {@code EksPodIdentityAgentDockerNightlyIntegrationTest} starts a k3s node and relies on it.</li>
  * </ul>

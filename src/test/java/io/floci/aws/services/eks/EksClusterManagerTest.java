@@ -4009,6 +4009,9 @@ class EksClusterManagerTest {
             assertArrayEquals(EksPodNetworkRouting.buildPodIdentityForwardCommand(null, "floci-host", POD_IDENTITY_PORT),
                     capturedCmds.get(0));
             String script = capturedCmds.get(0)[2];
+            assertTrue(script.contains("TARGET=\"$ADDR:" + POD_IDENTITY_PORT + "\""),
+                    "the forward targets the Pod Identity server's port");
+            assertFalse(script.contains(":4566\""), "the forward never targets the API's port");
             assertFalse(script.contains("install"), "nothing is installed in the node");
             assertFalse(script.contains("nohup socat"), "no relay is started in the node");
             assertFalse(script.contains("169.254.169.254"), "pod identity forwarding must not route IMDS traffic");

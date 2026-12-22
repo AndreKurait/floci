@@ -207,15 +207,16 @@ class EksPodIdentityAgentDockerNightlyIntegrationTest {
     }
 
     /**
-     * One rule in each chain, both to the same Floci address on its port, and a pod on the pod
-     * network and the node itself, where a {@code hostNetwork} pod's requests come from, both get
-     * the association's credentials.
+     * One rule in each chain, both to the same Floci address on the Pod Identity server's port, never
+     * the API's, and a pod on the pod network and the node itself, where a {@code hostNetwork} pod's
+     * requests come from, both get the association's credentials.
      */
     private void assertForwarded(String token) {
         List<String> rules = podIdentityRules();
         assertEquals(2, rules.size(), "expected one PREROUTING and one OUTPUT rule, got: " + rules);
         String target = rules.get(0).substring(rules.get(0).indexOf("--to-destination ") + "--to-destination ".length());
-        assertTrue(target.endsWith(":4595"), target);
+        assertTrue(target.endsWith(":" + emulatorConfig.services().eks().podIdentityPort()), target);
+        assertFalse(target.endsWith(":" + emulatorConfig.port()), target);
         assertEquals(List.of(
                 "-A PREROUTING -s 10.42.0.0/16 -d 169.254.170.23/32 -p tcp -m tcp --dport 80 -j DNAT --to-destination " + target,
                 "-A OUTPUT -d 169.254.170.23/32 -p tcp -m tcp --dport 80 -j DNAT --to-destination " + target), rules);
