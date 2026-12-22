@@ -3984,7 +3984,12 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /** An assignment of the permission set to a group, in the account. */
-    /** Bulk provisioning checks the instance, permission set and each account whose provisioning it changes. */
+    /**
+     * Bulk provisioning checks the instance, permission set and each account whose provisioning it changes. The Service
+     * Authorization Reference requires an {@code Account} resource for sso:ProvisionPermissionSet but does not say which
+     * accounts AWS evaluates for {@code ALL_PROVISIONED_ACCOUNTS}; this reading is unmeasured, and stricter than or equal
+     * to AWS's by design: a Deny on any provisioned account refuses the bulk call.
+     */
     @Test
     void aPermissionSetProvisionedToAllItsAccountsIsCheckedOnEachOfThem() {
         String instance = ssoInstance();

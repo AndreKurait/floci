@@ -1768,6 +1768,11 @@ class SsoAdminServiceTest {
         assertError("AccessDeniedException", () -> accountInstanceService.provisionPermissionSet(accountInstanceRequest));
     }
 
+    /**
+     * Bulk provisioning is authorized on exactly the accounts the permission set is provisioned to, as stored. Which
+     * accounts AWS evaluates for {@code ALL_PROVISIONED_ACCOUNTS} is unmeasured; this reading is stricter than or equal
+     * to AWS's by design.
+     */
     @ParameterizedTest
     @CsvSource({"aws,us-east-1", "aws-cn,cn-north-1", "aws-us-gov,us-gov-west-1"})
     void bulkProvisioningAuthorizationNamesExactlyTheStoredAccounts(String partition, String region) {
