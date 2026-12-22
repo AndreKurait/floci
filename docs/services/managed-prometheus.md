@@ -199,7 +199,9 @@ Cortex for the workspace's tenant, so they run as they do on AMP.
   `tls_config`, `oauth2`.
   The managed Cortex container is on AMP's own
   [backend network](../configuration/docker.md#backend-networks). Natively, it gets Floci's DNS
-  server and publishes to Floci as every container Floci launches reaches it. With Floci in a
+  server and, on Linux, the `host.docker.internal` mapping to the Docker host, and publishes to
+  Floci as every container Floci launches reaches it, through `host.docker.internal` when Floci's
+  DNS server has no listener for containers. With Floci in a
   container, it gets no resolver of Floci's and publishes to Floci at Floci's own address on that
   network, which Floci's API answers on only when it listens on every address, as Floci's images
   do; on host networking, where Floci does not join the network, it publishes as natively. When

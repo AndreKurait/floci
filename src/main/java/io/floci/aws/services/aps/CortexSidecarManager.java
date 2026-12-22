@@ -46,7 +46,8 @@ import java.util.function.Supplier;
  *
  * <p>Its Alertmanager calls Floci back, publishing notifications to Floci's SNS ({@link #flociEndpoint}): in a
  * container at Floci's own address on the backend network, where Floci's DNS server, on Floci's own network, is out
- * of reach, so the container gets none; natively at the endpoint every container Floci starts reaches it by.
+ * of reach, so the container gets none; natively at the endpoint every container Floci starts reaches it by, with
+ * the {@code host.docker.internal} mapping those containers get on Linux.
  *
  * <p>The configuration is Cortex's single-process example for blocks storage on the local file
  * system, given as flags since the image has no shell to write a file with: one in-memory ring,
@@ -353,8 +354,9 @@ public class CortexSidecarManager implements ContainerTeardown {
             builder.withLoopbackPortBinding(CORTEX_PORT, 0);
         }
         if (!flociJoins) {
-            // Floci's name resolves through its DNS server, which a container on the host's routes reaches.
-            builder.withEmbeddedDns();
+            // Floci's name resolves through its DNS server, which a container on the host's routes reaches. Without
+            // that server the endpoint names host.docker.internal, which Linux Docker defines only when asked to.
+            builder.withEmbeddedDns().withHostDockerInternalOnLinux();
         }
         if (keepsData()) {
             mountData(builder);

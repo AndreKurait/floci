@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -11,7 +12,9 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerDetector;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -120,7 +123,39 @@ class CortexSidecarManagerTest {
         verify(builder).withLabels(BackendNetworks.memberLabels("aps"));
         verify(builder, never()).withDockerNetwork(any());
         verify(builder).withEmbeddedDns();
+        verify(builder).withHostDockerInternalOnLinux();
         assertEquals("http://localhost.floci.io:4566", manager.flociEndpoint());
+    }
+
+    @Test
+    void nativelyWithoutFlocisDnsServerCortexResolvesTheDockerHostItsAlertsArePublishedTo() throws IOException {
+        when(aps.cortexUrl()).thenReturn(Optional.empty());
+        when(aps.cortexImage()).thenReturn("cortex:test");
+        when(config.docker().logMaxSize()).thenReturn("10m");
+        when(config.docker().logMaxFile()).thenReturn("3");
+        int port = startFakeCortex();
+        DockerHostResolver linuxHost = mock(DockerHostResolver.class);
+        when(linuxHost.isLinuxHost()).thenReturn(true);
+        EmbeddedDnsServer noDnsServer = mock(EmbeddedDnsServer.class);
+        when(noDnsServer.getServerIp()).thenReturn(Optional.empty());
+        when(networks.network("aps")).thenReturn("floci-aws-backend-aps");
+        // ContainerReachableEndpoint's answer natively when Floci's DNS server has no listener for containers.
+        when(reachable.baseUrl()).thenReturn("http://host.docker.internal:4566");
+        when(lifecycleManager.createAndStart(any(), beforeStart())).thenReturn(new ContainerInfo("cortex-1",
+                Map.of(CortexSidecarManager.CORTEX_PORT, new EndpointInfo("127.0.0.1", port))));
+
+        CortexSidecarManager manager = new CortexSidecarManager(new ContainerBuilder(config, linuxHost, noDnsServer),
+                lifecycleManager, containerDetector, config, networks, reachable, () -> apiHost, logShipper);
+        manager.ensureReady();
+
+        ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).createAndStart(spec.capture(), beforeStart());
+        assertEquals("http://host.docker.internal:4566", manager.flociEndpoint());
+        assertEquals("floci-aws-backend-aps", spec.getValue().networkMode());
+        assertTrue(spec.getValue().dnsServers().isEmpty(), "no DNS server of Floci's to hand Cortex");
+        assertTrue(spec.getValue().extraHosts().contains("host.docker.internal:host-gateway"),
+                "Linux Docker defines host.docker.internal only when asked to, so without the mapping no alert of"
+                        + " Cortex's reaches Floci's SNS: " + spec.getValue().extraHosts());
     }
 
     @Test
@@ -143,6 +178,7 @@ class CortexSidecarManagerTest {
         verify(builder).withExposedPort(CortexSidecarManager.CORTEX_PORT);
         verify(builder, never()).withLoopbackPortBinding(anyInt(), anyInt());
         verify(builder, never()).withEmbeddedDns();
+        verify(builder, never()).withHostDockerInternalOnLinux();
         assertEquals("http://172.30.0.2:4566", manager.flociEndpoint(), "Floci at its address on AMP's network");
         manager.stopManagedContainers();
         verify(reachable, never()).baseUrl();
