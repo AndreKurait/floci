@@ -291,6 +291,7 @@ class CodeBuildServiceRoleDockerNightlyIntegrationTest {
         HttpRequest request = HttpRequest.newBuilder(
                 URI.create("http://127.0.0.1:" + port + relativeUri)).GET().build();
         await("the build's relative URI answers 404").atMost(window).pollInterval(Duration.ofMillis(200))
+                .ignoreExceptionsInstanceOf(IOException.class)
                 .until(() -> client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() == 404);
     }
 

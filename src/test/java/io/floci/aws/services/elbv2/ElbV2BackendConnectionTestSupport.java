@@ -9,6 +9,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.net.Socket;
 import java.time.Duration;
 import java.util.List;
@@ -49,7 +50,7 @@ abstract class ElbV2BackendConnectionTestSupport {
         targetGroupArn = createTargetGroup("backend-connection-tg", "ip", backend.actualPort());
         registerTarget(targetGroupArn, "127.0.0.1", backend.actualPort());
         listenerArn = createListener(loadBalancerArn, targetGroupArn, listenerPort);
-        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+        await().atMost(Duration.ofSeconds(5)).ignoreExceptionsInstanceOf(IOException.class).untilAsserted(() -> {
             try (Socket socket = new Socket("127.0.0.1", listenerPort)) {
                 // Probe only the listener socket, without sending a request to the target.
                 socket.setSoTimeout(1000);

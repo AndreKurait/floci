@@ -111,7 +111,7 @@ class ElbV2AccessLogsIntegrationTest {
         targetGroupArn = createTargetGroup("access-logs-tg", "ip", backend.actualPort());
         registerTarget(targetGroupArn, "127.0.0.1", backend.actualPort());
         listenerArns.add(createListener(loadBalancerArn, targetGroupArn, listenerPort));
-        await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> given()
+        await().atMost(Duration.ofSeconds(3)).ignoreExceptionsInstanceOf(IOException.class).untilAsserted(() -> given()
                 .baseUri("http://127.0.0.1").port(listenerPort)
                 .get("/").then().statusCode(200));
     }

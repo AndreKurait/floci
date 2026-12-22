@@ -134,6 +134,7 @@ class TlsProxyFallbackServiceTest {
         }
         Backend selected = owner.equals("api") ? api : shared;
         await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(5))
+                .ignoreExceptionsInstanceOf(IOException.class)
                 .until(() -> {
                     try (Socket probe = new Socket()) {
                         probe.connect(new InetSocketAddress("127.0.0.1", ports[1]), 100);
@@ -217,7 +218,8 @@ class TlsProxyFallbackServiceTest {
     }
 
     private static void awaitBound(int port) {
-        await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(5)).until(() -> {
+        await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(5))
+                .ignoreExceptionsInstanceOf(IOException.class).until(() -> {
             try (Socket probe = new Socket()) {
                 probe.connect(new InetSocketAddress("127.0.0.1", port), 100);
                 return true;

@@ -25,6 +25,7 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.Action;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerAttribute;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetDescription;
 
+import java.io.IOException;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -96,6 +97,7 @@ class ElbV2HostHeaderIntegrationTest {
                 .targets(TargetDescription.builder().id("127.0.0.1").port(backend.actualPort()).build()));
         await().atMost(Duration.ofSeconds(5))
                 .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .ignoreExceptionsInstanceOf(IOException.class)
                 .untilAsserted(() -> {
                     try (Socket socket = new Socket("127.0.0.1", listenerPort)) {
                         assertTrue(socket.isConnected());

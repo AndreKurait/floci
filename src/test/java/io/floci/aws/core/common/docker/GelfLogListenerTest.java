@@ -279,7 +279,7 @@ class GelfLogListenerTest {
             await().until(() -> lines.contains("held"));
         }
 
-        await().untilAsserted(() -> {
+        await().ignoreExceptionsInstanceOf(IOException.class).untilAsserted(() -> {
             try (Socket next = new Socket("127.0.0.1", port); OutputStream out = next.getOutputStream()) {
                 out.write(messages("{\"short_message\":\"next\",\"_tag\":\"token-a\"}"));
             }

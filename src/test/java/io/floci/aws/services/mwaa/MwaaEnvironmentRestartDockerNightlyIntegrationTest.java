@@ -21,6 +21,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -216,6 +217,7 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
         String credentials = airflow3 ? "Bearer " + cookie.substring(cookieName.length()) : cookie;
 
         await("DAG parsed").atMost(DAG_TIMEOUT).pollInterval(Duration.ofSeconds(3))
+                .ignoreExceptionsInstanceOf(IOException.class)
                 .until(() -> http.send(HttpRequest.newBuilder(URI.create(dag)).header(header, credentials)
                         .timeout(Duration.ofSeconds(60)).build(), HttpResponse.BodyHandlers.ofString())
                         .statusCode() == 200);
@@ -227,6 +229,7 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                 .build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(200, run.statusCode(), run.body());
         await("DAG run finished").atMost(DAG_TIMEOUT).pollInterval(Duration.ofSeconds(3))
+                .ignoreExceptionsInstanceOf(IOException.class)
                 .until(() -> new JsonPath(http.send(HttpRequest.newBuilder(URI.create(dag + "/dagRuns"))
                         .header(header, credentials).timeout(Duration.ofSeconds(60)).build(),
                         HttpResponse.BodyHandlers.ofString()).body()).getString("dag_runs[0].state"), state -> {

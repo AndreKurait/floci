@@ -15,6 +15,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -73,6 +74,7 @@ class ElbV2TraceHeaderIntegrationTest {
         listenerArn = createListener(loadBalancerArn, targetGroupArn, listenerPort);
         await().atMost(Duration.ofSeconds(3))
                 .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .ignoreExceptionsInstanceOf(IOException.class)
                 .untilAsserted(() -> given()
                         .baseUri("http://127.0.0.1").port(listenerPort)
                         .get("/").then().statusCode(200));

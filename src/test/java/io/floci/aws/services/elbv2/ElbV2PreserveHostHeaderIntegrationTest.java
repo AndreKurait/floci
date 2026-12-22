@@ -78,6 +78,7 @@ class ElbV2PreserveHostHeaderIntegrationTest {
             listenerArn = createListener(loadBalancerArn, targetGroupArn, LISTENER_PORT);
             await().atMost(Duration.ofSeconds(3))
                     .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                    .ignoreExceptionsInstanceOf(IOException.class)
                     .untilAsserted(() -> {
                         Response response = given().baseUri("http://127.0.0.1").port(LISTENER_PORT).get("/headers");
                         assertEquals(200, response.statusCode());
@@ -315,6 +316,7 @@ class ElbV2PreserveHostHeaderIntegrationTest {
     private static void assertForwardedHost(String expectedHost) {
         await().atMost(Duration.ofSeconds(3))
                 .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .ignoreExceptionsInstanceOf(IOException.class)
                 .untilAsserted(() -> given()
                         .baseUri("http://127.0.0.1")
                         .port(LISTENER_PORT)
