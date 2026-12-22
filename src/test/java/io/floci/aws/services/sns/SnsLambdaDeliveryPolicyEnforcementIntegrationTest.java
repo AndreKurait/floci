@@ -141,7 +141,7 @@ class SnsLambdaDeliveryPolicyEnforcementIntegrationTest {
         String name = EnforcementFixtures.uniqueName("sns-target");
         lambda().body("""
                 {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler",
-                 "Role":"arn:aws:iam::%s:role/lambda-role"}""".formatted(name, OWNER))
+                 "Role":"%s"}""".formatted(name, EnforcementFixtures.createLambdaRole(cleanup, baseUri.getPort(), OWNER)))
                 .when().post("/2015-03-31/functions")
                 .then().statusCode(201);
         cleanup.register(() -> lambda().delete("/2015-03-31/functions/{name}", name).then().statusCode(204));

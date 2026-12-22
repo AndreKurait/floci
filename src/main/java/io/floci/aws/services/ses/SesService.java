@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -216,13 +217,13 @@ public class SesService {
 
     private Map<String, SesTaggable> taggableDomains() {
         return Map.of(
-                "configuration-set", configSetService,
-                "template", templateService,
-                "identity", identityService,
-                "contact-list", contactService,
-                "custom-verification-email-template", cvetService,
-                "dedicated-ip-pool", dedicatedIpService,
-                "tenant", tenantService);
+                SesResourceType.CONFIGURATION_SET.stem(), configSetService,
+                SesResourceType.TEMPLATE.stem(), templateService,
+                SesResourceType.IDENTITY.stem(), identityService,
+                SesResourceType.CONTACT_LIST.stem(), contactService,
+                SesResourceType.CUSTOM_VERIFICATION_EMAIL_TEMPLATE.stem(), cvetService,
+                SesResourceType.DEDICATED_IP_POOL.stem(), dedicatedIpService,
+                SesResourceType.TENANT.stem(), tenantService);
     }
 
     private String callerAccountId() {
@@ -357,7 +358,7 @@ public class SesService {
     // ARN of the caller's own account, or one that names no SES identity, changes nothing.
     private static boolean isAnotherAccountsIdentity(String identityArn, String accountId) {
         return AwsArnUtils.resourceIfArnFor(identityArn, "ses")
-                .filter(resource -> resource.startsWith("identity/"))
+                .filter(resource -> resource.startsWith(SesResourceType.IDENTITY.prefix()))
                 .isPresent()
                 && AwsArnUtils.isForeignAccount(AwsArnUtils.parse(identityArn), accountId);
     }
@@ -713,7 +714,7 @@ public class SesService {
         String sourceArn = (source == null || source.isBlank())
                 ? null
                 : AwsArnUtils.Arn.of("ses", region, sendingAccountId,
-                        "identity/" + extractEmailAddress(source)).toString();
+                        SesResourceType.IDENTITY.prefix() + extractEmailAddress(source)).toString();
 
         // One event per (type, cause): a message that bounces both at the simulator and on the
         // suppression list publishes two BOUNCE events, each naming only its own recipients.
@@ -732,7 +733,7 @@ public class SesService {
             IdentityNotificationTarget target = identityTargets.get(event.eventType());
             if (target != null) {
                 String identityArn = AwsArnUtils.Arn.of("ses", region, sendingAccountId,
-                        "identity/" + target.identity()).toString();
+                        SesResourceType.IDENTITY.prefix() + target.identity()).toString();
                 boolean allowed = eventPublisher.publishIdentityNotification(target.topicArn(), identityArn,
                         target.includeHeaders(), event, messageId, source, sourceArn, sendingAccountId,
                         publishedSubject, toAddresses, ccAddresses, bccAddresses, envelope,
@@ -791,7 +792,7 @@ public class SesService {
         String accountId = callerAccountId();
         identityService.setIdentityNotificationTopic(identityValue, notificationType, snsTopic, region,
                 topicArn -> eventPublisher == null || eventPublisher.mayNotifyIdentityTopic(topicArn,
-                        AwsArnUtils.Arn.of("ses", region, accountId, "identity/" + identityValue).toString(),
+                        AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.IDENTITY.prefix() + identityValue).toString(),
                         accountId, region));
     }
 
@@ -1240,18 +1241,18 @@ public class SesService {
             String identityName = sendIdentityName(source, region);
             used.add(new SesTenantService.AssociationResource(
                     SesTenantService.RESOURCE_TYPE_IDENTITY, identityName,
-                    AwsArnUtils.Arn.of("ses", region, accountId, "identity/" + identityName).toString()));
+                    AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.IDENTITY.prefix() + identityName).toString()));
         }
         if (effectiveConfigSet != null && !effectiveConfigSet.isBlank()) {
             used.add(new SesTenantService.AssociationResource(
                     SesTenantService.RESOURCE_TYPE_CONFIGURATION_SET, effectiveConfigSet,
-                    AwsArnUtils.Arn.of("ses", region, accountId, "configuration-set/" + effectiveConfigSet)
+                    AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.CONFIGURATION_SET.prefix() + effectiveConfigSet)
                             .toString()));
         }
         if (templateName != null && !templateName.isBlank()) {
             used.add(new SesTenantService.AssociationResource(
                     SesTenantService.RESOURCE_TYPE_TEMPLATE, templateName,
-                    AwsArnUtils.Arn.of("ses", region, accountId, "template/" + templateName).toString()));
+                    AwsArnUtils.Arn.of("ses", region, accountId, SesResourceType.TEMPLATE.prefix() + templateName).toString()));
         }
         tenantService.requireResourcesAssociated(tenant, used, region);
     }
@@ -1297,25 +1298,27 @@ public class SesService {
     // The association APIs 404 with a per-type message when the referenced resource is missing; the
     // trailing colon on the configuration-set variant is AWS's own.
     private void requireTenantResourceExists(SesTenantService.AssociationResource ref, String region) {
-        boolean exists = switch (ref.type()) {
-            case SesTenantService.RESOURCE_TYPE_IDENTITY ->
+        SesResourceType resourceType = ArnResourcePrefix.forStem(SesResourceType.values(),
+                Objects.requireNonNull(ref.type()));
+        boolean exists = switch (resourceType) {
+            case IDENTITY ->
                     identityService.find(ref.name(), region).isPresent();
-            case SesTenantService.RESOURCE_TYPE_CONFIGURATION_SET ->
+            case CONFIGURATION_SET ->
                     SesConfigurationSetService.isValidName(ref.name())
                             && configSetService.find(ref.name(), region).isPresent();
-            case SesTenantService.RESOURCE_TYPE_TEMPLATE ->
+            case TEMPLATE ->
                     templateService.find(ref.name(), region).isPresent();
-            default -> false;
+            case null, default -> false;
         };
         if (exists) {
             return;
         }
-        String message = switch (ref.type()) {
-            case SesTenantService.RESOURCE_TYPE_IDENTITY ->
+        String message = switch (resourceType) {
+            case IDENTITY ->
                     "Identity <" + ref.name() + "> does not exist";
-            case SesTenantService.RESOURCE_TYPE_CONFIGURATION_SET ->
+            case CONFIGURATION_SET ->
                     "Configuration set <" + ref.name() + "> does not exist:";
-            default -> "Email template <" + ref.name() + "> does not exist";
+            case null, default -> "Email template <" + ref.name() + "> does not exist";
         };
         throw new AwsException("NotFoundException", message, 404);
     }
@@ -1517,7 +1520,7 @@ public class SesService {
     // A configuration-set name that breaks the naming rule is a message-less ValidationException,
     // after the account check and before existence (probe-confirmed).
     private static void requireValidResourceName(ResourceRef ref) {
-        if ("configuration-set".equals(ref.type()) && !SesConfigurationSetService.isValidName(ref.name())) {
+        if (SesResourceType.CONFIGURATION_SET.stem().equals(ref.type()) && !SesConfigurationSetService.isValidName(ref.name())) {
             throw new AwsException("ValidationException", null, 400);
         }
     }
@@ -1548,8 +1551,8 @@ public class SesService {
             throw invalidResourceArn();
         }
         // Identity names keep their pass-through: an email local part may legally hold either character.
-        if (!"identity".equals(type)
-                && (name.contains(":") || (!"tenant".equals(type) && name.contains("/")))) {
+        if (!SesResourceType.IDENTITY.stem().equals(type)
+                && (name.contains(":") || (!SesResourceType.TENANT.stem().equals(type) && name.contains("/")))) {
             throw invalidResourceArn();
         }
         return new ResourceRef(parsed.accountId(), parsed.region(), type, name);

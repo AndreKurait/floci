@@ -27,6 +27,8 @@ import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.lessThan;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * SNS topic policies under IAM enforcement: they decide the calls AWS services make to a topic,
@@ -154,6 +156,86 @@ class SnsTopicPolicyEnforcementIntegrationTest {
                           {"Effect":"Allow","Action":"sns:*","Resource":"*"}]}"""));
         iam(OWNER, "PutUserPermissionsBoundary", Map.of("UserName", userName, "PermissionsBoundary", boundaryArn));
         publish(protocol, publisher, topicArn).statusCode(allOf(greaterThanOrEqualTo(400), lessThan(500)));
+    }
+
+    /**
+     * A topic ARN of another account names that account's topic, and that topic's policy decides the call: refused
+     * while it grants the caller nothing, then acting on that topic, never on the caller's topic of the same name.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"GetTopicAttributes", "SetTopicAttributes", "AddPermission", "RemovePermission",
+            "DeleteTopic"})
+    void anotherAccountsTopicArnActsOnThatTopicAsItsPolicyAllows(String action) {
+        String name = "managed-" + suffix();
+        String topicArn = createTopic(OWNER, name);
+        String ownArn = createTopic(OTHER, name);
+        String userName = "manager-" + suffix();
+        String caller = createUser(OTHER, userName, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"sns:*","Resource":"*"}]}""");
+        setTopicPolicy(OTHER, ownArn, policy(removable(OTHER, ownArn)));
+        setTopicPolicy(OWNER, topicArn, policy(removable(OWNER, topicArn)));
+
+        topicAction(caller, action, topicArn).statusCode(allOf(greaterThanOrEqualTo(400), lessThan(500)));
+        assertUnchanged(OWNER, topicArn);
+        assertUnchanged(OTHER, ownArn);
+
+        setTopicPolicy(OWNER, topicArn, policy(removable(OWNER, topicArn), """
+                {"Sid":"granted","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:user/%s"},
+                 "Action":"sns:%s","Resource":"%s"}""".formatted(OTHER, userName, action, topicArn)));
+        String answer = topicAction(caller, action, topicArn).statusCode(200).extract().asString();
+
+        switch (action) {
+            case "GetTopicAttributes" -> {
+                assertTrue(answer.contains("<value>" + topicArn + "</value>"), answer);
+                assertTrue(answer.contains("<value>" + OWNER + "</value>"), answer);
+            }
+            case "SetTopicAttributes" -> assertTrue(attributes(OWNER, topicArn).contains("renamed-by-caller"));
+            case "AddPermission" -> assertTrue(attributes(OWNER, topicArn).contains("added-by-caller"));
+            case "RemovePermission" -> assertFalse(attributes(OWNER, topicArn).contains("removable"));
+            case "DeleteTopic" -> sns(OWNER, "GetTopicAttributes", "TopicArn", topicArn).statusCode(404);
+            default -> throw new IllegalArgumentException(action);
+        }
+        assertUnchanged(OTHER, ownArn);
+    }
+
+    /** The call {@code action} makes on {@code topicArn}, signed with {@code accessKeyId}, through the Query protocol. */
+    private ValidatableResponse topicAction(String accessKeyId, String action, String topicArn) {
+        return switch (action) {
+            case "SetTopicAttributes" -> sns(accessKeyId, action, "TopicArn", topicArn,
+                    "AttributeName", "DisplayName", "AttributeValue", "renamed-by-caller");
+            case "AddPermission" -> sns(accessKeyId, action, "TopicArn", topicArn, "Label", "added-by-caller",
+                    "AWSAccountId.member.1", OTHER, "ActionName.member.1", "Publish");
+            case "RemovePermission" -> sns(accessKeyId, action, "TopicArn", topicArn, "Label", "removable");
+            default -> sns(accessKeyId, action, "TopicArn", topicArn);
+        };
+    }
+
+    /** A topic as {@link #anotherAccountsTopicArnActsOnThatTopicAsItsPolicyAllows} set it up, read by its owner. */
+    private void assertUnchanged(String account, String topicArn) {
+        String attributes = attributes(account, topicArn);
+        assertTrue(attributes.contains("removable"), attributes);
+        assertFalse(attributes.contains("renamed-by-caller"), attributes);
+        assertFalse(attributes.contains("added-by-caller"), attributes);
+    }
+
+    private String attributes(String account, String topicArn) {
+        return sns(account, "GetTopicAttributes", "TopicArn", topicArn).statusCode(200).extract().asString();
+    }
+
+    private ValidatableResponse sns(String accessKeyId, String action, String... params) {
+        return EnforcementFixtures.query(baseUri.getPort(), EnforcementFixtures.auth(accessKeyId, "sns"), action,
+                params);
+    }
+
+    private static String removable(String account, String topicArn) {
+        return """
+                {"Sid":"removable","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"sns:Publish",
+                 "Resource":"%s"}""".formatted(account, topicArn);
+    }
+
+    private static String policy(String... statements) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
     }
 
     private static String denyAllBut(String topicArn, String... spared) {

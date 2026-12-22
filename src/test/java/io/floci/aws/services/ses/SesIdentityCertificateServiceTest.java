@@ -62,7 +62,8 @@ class SesIdentityCertificateServiceTest {
         identityService.verifyEmailIdentity("alice@example.org", REGION);
         acmService = mock(AcmService.class);
         when(acmService.getCertificate(anyString(), anyString())).thenAnswer(invocation -> {
-            throw new AwsException("ResourceNotFoundException", "missing", 404);
+            throw new AwsException("ResourceNotFoundException",
+                    "Could not find certificate " + invocation.getArgument(0) + ".", 400);
         });
         service = new SesIdentityCertificateService(new InMemoryStorage<>(), identityService, acmService, clock);
     }
