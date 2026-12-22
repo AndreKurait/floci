@@ -568,7 +568,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
     @ValueSource(strings = {"s3:putObject", "aws-sdk:s3:putObject"})
     void aPutSettingAnAclNeedsThePermissionToSetItToo(String integration) throws Exception {
         Target target = target(integration);
-        Map<String, Object> task = putTask(target, Map.of("ACL", "public-read"));
+        Map<String, Object> task = putTask(target, Map.of("ACL", "bucket-owner-full-control"));
 
         Response refused = terminal(start(machine(task, role(STATES_TRUST, target.grant())), "{}"));
         assertFailed(refused, "S3.AccessDeniedException");

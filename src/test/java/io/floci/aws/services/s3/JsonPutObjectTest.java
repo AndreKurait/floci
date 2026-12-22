@@ -91,7 +91,7 @@ class JsonPutObjectTest {
         when(config.storage().persistentPath()).thenReturn(tempDir.toString());
         when(config.storage().mode()).thenReturn("persistent");
         when(config.storage().services().s3().mode()).thenReturn(Optional.of("persistent"));
-        when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
+        when(config.effectiveBaseUrl()).thenReturn("http://s3.test");
         s3Service = new S3Service(factory, config, null, null, null, null, null,
                 regions, JacksonConfig.jsonMapper(), null, encryption);
         s3Service.createBucket(BUCKET, "us-east-1");
