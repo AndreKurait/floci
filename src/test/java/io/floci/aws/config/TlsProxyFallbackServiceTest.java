@@ -38,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
+import java.security.NoSuchAlgorithmException;
 import java.security.cert.CertificateFactory;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -210,7 +211,7 @@ class TlsProxyFallbackServiceTest {
                 tls.startHandshake();
                 fail("nothing serves the name");
             }
-        } catch (IOException | java.security.NoSuchAlgorithmException expected) {
+        } catch (IOException | NoSuchAlgorithmException expected) {
             // Refused at once, or left waiting for a fallback this test does not run.
         }
     }
