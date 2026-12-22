@@ -2,8 +2,6 @@ package io.floci.aws.testing;
 
 import io.restassured.response.ValidatableResponse;
 
-import java.util.UUID;
-
 import static io.restassured.RestAssured.given;
 
 /**
@@ -18,7 +16,7 @@ public final class GlueRequests {
 
     /** {@code prefix} plus a short random suffix, so tests never collide on a name. */
     public static String unique(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+        return UniqueNames.Hex8.unique(prefix);
     }
 
     /** {@code AWSGlue.<action>} with {@code body}, signed for {@code account} in {@code region}. */
