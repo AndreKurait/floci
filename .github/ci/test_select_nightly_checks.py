@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -46,8 +47,8 @@ class SelectNightlyChecksTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(body + 'class Fixture {}\n')
 
-    def select(self, files=None):
-        """The selected classes per group, for a pull request changing files, or for a scheduled run when None."""
+    def matrix(self, files=None):
+        """The matrix the script writes, for a pull request changing files, or for a scheduled run when None."""
         output = self.root / 'output.txt'
         output.write_text('')
         env = dict(os.environ, GITHUB_OUTPUT=str(output))
@@ -58,11 +59,39 @@ class SelectNightlyChecksTest(unittest.TestCase):
             env.update(PR='1', SELECT_NIGHTLY_FILES=str(fixture))
         result = subprocess.run(['bash', str(PATH)], cwd=self.root, capture_output=True, text=True, env=env)
         self.assertEqual(0, result.returncode, result.stderr)
-        matrix = json.loads(output.read_text().strip().removeprefix('matrix='))
-        return {entry['group']: sorted(entry['classes'].split()) for entry in matrix}
+        return json.loads(output.read_text().strip().removeprefix('matrix='))
+
+    def select(self, files=None):
+        """The selected classes per group, the docker-e2e jobs together, for a pull request or (None) a schedule."""
+        groups = {}
+        for entry in self.matrix(files):
+            group = 'docker-e2e' if re.fullmatch(r'docker-e2e-\d+', entry['group']) else entry['group']
+            groups.setdefault(group, []).extend(entry['classes'].split())
+        return {group: sorted(classes) for group, classes in groups.items()}
 
     def e2e(self, files):
         return self.select(files).get('docker-e2e', [])
+
+    def e2e_jobs(self, files=None):
+        """The docker-e2e jobs in matrix order: [(group, timeout, classes)]."""
+        return [(entry['group'], entry['timeout'], entry['classes'].split()) for entry in self.matrix(files)
+                if entry['group'].startswith('docker-e2e')]
+
+    def add_checks(self, count):
+        """Adds count docker-e2e checks: every third on the default profile, the rest on one of ten shared profiles,
+        and the last four each on a profile of their own. Returns the profile of every added class path."""
+        profiles = {}
+        for number in range(count):
+            profile = None if number % 3 == 0 else 'Shared%d' % (number % 10)
+            if number >= count - 4:
+                profile = 'Own%d' % number
+            name = 'io/floci/aws/services/bulk/Bulk%03dDockerNightlyIntegrationTest' % number
+            path = self.root / 'src/test/java' / (name + '.java')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            annotation = '' if profile is None else '@TestProfile(%s.class)\n' % profile
+            path.write_text(annotation + 'class Fixture {}\n')
+            profiles[name] = profile
+        return profiles
 
     def test_dnsChangesStartThePullRequestWorkflow(self):
         workflow = PATH.parent.parent / 'workflows' / 'nightly-checks.yml'
@@ -149,6 +178,72 @@ class SelectNightlyChecksTest(unittest.TestCase):
     def test_aServiceWithoutContainerChecksSelectsNothing(self):
         self.assertEqual({}, self.select({MAIN + '/services/sqs/SqsService.java': '+x'}))
 
+    def test_everyDockerE2eCheckRunsInExactlyOneOfFourJobs(self):
+        added = self.add_checks(150)
+        jobs = self.e2e_jobs()
+        self.assertEqual(['docker-e2e-1', 'docker-e2e-2', 'docker-e2e-3', 'docker-e2e-4'], [job[0] for job in jobs])
+        classes = [name for _, _, names in jobs for name in names]
+        self.assertEqual(sorted(E2E + list(added)), sorted(classes))
+        self.assertEqual(len(classes), len(set(classes)))
+        for group, timeout, names in jobs:
+            with self.subTest(group=group):
+                self.assertTrue(names)
+                self.assertEqual(jobs[0][1], timeout)
+
+    def test_theDockerE2eSplitNeverUsesMoreThanFourJobs(self):
+        self.add_checks(300)
+        self.assertEqual(4, len(self.e2e_jobs()))
+
+    def test_theSameSelectionIsSplitTheSameWay(self):
+        self.add_checks(150)
+        self.assertEqual(self.matrix(), self.matrix())
+        pin = {'src/main/resources/application.yml': None}
+        self.assertEqual(self.matrix(pin), self.matrix(pin))
+
+    def test_aSmallSelectionStaysInOneJob(self):
+        self.add_checks(150)
+        jobs = self.e2e_jobs({MAIN + '/services/rds/RdsService.java': '+x'})
+        self.assertEqual(['docker-e2e-1'], [job[0] for job in jobs])
+        self.assertEqual(['io/floci/aws/services/rds/RdsMysqlDockerNightlyIntegrationTest',
+                          'io/floci/aws/services/rds/export/RdsSnapshotExportDockerNightlyIntegrationTest'],
+                         sorted(jobs[0][2]))
+
+    def test_aJobTakesFortyChecksBeforeASecondJobStarts(self):
+        pin = {'src/main/resources/application.yml': None}
+        self.add_checks(40 - len(E2E))
+        self.assertEqual(['docker-e2e-1'], [job[0] for job in self.e2e_jobs(pin)])
+        self.add_checks(41 - len(E2E))
+        jobs = self.e2e_jobs(pin)
+        self.assertEqual(['docker-e2e-1', 'docker-e2e-2'], [job[0] for job in jobs])
+        self.assertTrue(all(job[2] for job in jobs))
+
+    def test_aProfileIsSplitOverJobsOnlyAtACut(self):
+        added = self.add_checks(150)
+        jobs = self.e2e_jobs()
+        job_of = {name: group for group, _, names in jobs for name in names}
+        spread = {}
+        for name, profile in added.items():
+            if profile is not None:
+                spread.setdefault(profile, set()).add(job_of[name])
+        # Consecutive slices of checks sorted by profile cut at most one profile at each of their boundaries.
+        self.assertLessEqual(sum(len(groups) - 1 for groups in spread.values()), len(jobs) - 1)
+
+    def test_theOtherGroupsAreTheSameWhateverTheDockerE2eSplit(self):
+        self.add_checks(150)
+        matrix = self.matrix()
+        self.assertEqual(['standard', 'docker-runner'], [entry['group'] for entry in matrix[:2]])
+        self.assertEqual([{'group': 'standard', 'timeout': 359,
+                           'classes': 'io/floci/aws/services/eks/EksEcrMirrorNightlyIntegrationTest'},
+                          {'group': 'docker-runner', 'timeout': 242,
+                           'classes': 'io/floci/aws/services/emr/EmrDockerRunnerNightlyIntegrationTest'}], matrix[:2])
+
+    def test_theWorkflowRunsEveryDockerE2eJob(self):
+        workflow = (PATH.parent.parent / 'workflows' / 'nightly-checks.yml').read_text()
+        self.assertNotIn("matrix.group == 'docker-e2e'", workflow)
+        self.assertIn("startsWith(matrix.group, 'docker-e2e') && contains(matrix.classes, 'DynamoDbLocal", workflow)
+        # One artifact per job: a name without the group would collide across the docker-e2e jobs.
+        self.assertIn('name: nightly-checks-${{ matrix.group }}', workflow)
+
 
 ROOT = Path(__file__).resolve().parents[2]
 TESTS = ROOT / 'src/test/java'
@@ -170,7 +265,7 @@ class DnsGuestNightlyTest(unittest.TestCase):
                 env.update(PR='1', SELECT_NIGHTLY_FILES=str(files))
             result = subprocess.run(['bash', '.github/ci/select-nightly-checks.sh'], cwd=ROOT,
                                     env=env, capture_output=True, text=True, check=True)
-            return {name for group in json.loads(result.stdout) if group['group'] == 'docker-e2e'
+            return {name for group in json.loads(result.stdout) if group['group'].startswith('docker-e2e')
                     for name in group['classes'].split()}
 
     def test_schedule_discovers_all_five_guests(self):
@@ -221,6 +316,22 @@ class DnsGuestNightlyTest(unittest.TestCase):
                                env=env, capture_output=True, text=True, check=True)
                 self.assertEqual({python_image, 'alpine:3.21'}, set(pulls.read_text().splitlines()))
                 self.assertNotIn('stale prefetch key', log.read_text())
+
+
+class DockerE2eSplitRepositoryTest(unittest.TestCase):
+    def test_every_docker_e2e_check_of_the_repository_runs_in_exactly_one_of_at_most_four_jobs(self):
+        env = {key: value for key, value in os.environ.items()
+               if key not in ('PR', 'SELECT_NIGHTLY_FILES', 'GITHUB_OUTPUT')}
+        result = subprocess.run(['bash', '.github/ci/select-nightly-checks.sh'], cwd=ROOT,
+                                env=env, capture_output=True, text=True, check=True)
+        jobs = [group for group in json.loads(result.stdout) if group['group'].startswith('docker-e2e')]
+        self.assertTrue(1 <= len(jobs) <= 4)
+        self.assertEqual(['docker-e2e-%d' % number for number in range(1, len(jobs) + 1)],
+                         [job['group'] for job in jobs])
+        selected = sorted(name for job in jobs for name in job['classes'].split())
+        on_disk = sorted(str(path.relative_to(TESTS))[:-len('.java')]
+                         for path in TESTS.rglob('*DockerNightlyIntegrationTest.java'))
+        self.assertEqual(on_disk, selected)
 
 
 if __name__ == '__main__':
