@@ -1,8 +1,9 @@
 """The fetch the tools in this directory share for AWS's documentation and service references.
 
 A request the server or the connection turns down for a moment is asked again: a 429 or 503 answer, a reset connection
-or a timeout. There are at most ATTEMPTS tries in all, waiting between them for twice as long each time, or for the
-Retry-After the server names, never more than MAX_DELAY_SECONDS. Any other failure fails at once. A fetch that fails for
+or a timeout, and a 403 from AWS's documentation or Service Reference hosts, which refuse a request now and then for no
+reason about the page. There are at most ATTEMPTS tries in all, waiting between them for twice as long each time, or for
+the Retry-After the server names, never more than MAX_DELAY_SECONDS. Any other failure fails at once. A fetch that fails for
 good raises FetchError, which names the URL, the status and that the check could not run; run_main ends the process
 with that one line and status 2 instead of a traceback, so a check that could not read its source never reads as one
 that found nothing to change.
@@ -11,9 +12,11 @@ that found nothing to change.
 from __future__ import annotations
 
 import email.utils
+import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -23,6 +26,8 @@ BASE_DELAY_SECONDS = 1.0
 MAX_DELAY_SECONDS = 30.0
 DEFAULT_TIMEOUT_SECONDS = 60
 RETRY_STATUSES = frozenset({429, 503})
+# Hosts whose 403 is a passing refusal, asked again like a busy answer. A 403 from any other host is a verdict.
+REFERENCE_HOSTS = re.compile(r"docs\.aws\.amazon\.com|servicereference\.[a-z0-9-]+\.amazonaws\.com")
 # Connection failures worth another try: the server or the network reset the connection or left it to time out.
 TRANSIENT = (ConnectionResetError, TimeoutError)
 
@@ -51,7 +56,7 @@ def get(url: str, *, headers: dict[str, str] | None = None, timeout: float = DEF
             with opener(request, timeout=timeout) as response:
                 return response.read()
         except urllib.error.HTTPError as error:
-            if error.code not in RETRY_STATUSES:
+            if not _retried(url, error.code):
                 raise _failure(url, attempt, status=error.code) from error
             status, cause, retry_after = error.code, None, _retry_after(error.headers)
         except (urllib.error.URLError, ConnectionResetError, TimeoutError) as error:
@@ -76,13 +81,21 @@ def run_main(main: Callable[[], int]) -> int:
 def _failure(url: str, attempts: int, *, status: int | None = None, cause: object = None) -> FetchError:
     if status is None:
         detail = str(cause) or type(cause).__name__
-    elif status in RETRY_STATUSES:
+    elif _retried(url, status):
         detail = f"HTTP {status}"
     else:
         detail = f"HTTP {status}, which is not retried"
     if attempts > 1:
         detail += f" after {attempts} attempts"
     return FetchError(url, status, f"could not fetch {url}: {detail}; the check could not run")
+
+
+def _retried(url: str, status: int) -> bool:
+    """Whether a `status` answer to a request for `url` is asked again."""
+    if status == 403:
+        host = urllib.parse.urlsplit(url).hostname or ""
+        return REFERENCE_HOSTS.fullmatch(host) is not None
+    return status in RETRY_STATUSES
 
 
 def _delay(attempt: int, retry_after: float | None) -> float:

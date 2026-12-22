@@ -112,7 +112,7 @@ def test_other_connection_failures_fail_at_once():
     assert str(failure.value).endswith("; the check could not run")
 
 
-@pytest.mark.parametrize("code", [400, 401, 403, 500, 502, 504])
+@pytest.mark.parametrize("code", [400, 401, 500, 502, 504])
 def test_other_statuses_fail_at_once(code):
     opener, sleeps = Scripted(http(code), b"ok"), []
     with pytest.raises(FetchError) as failure:
@@ -120,6 +120,36 @@ def test_other_statuses_fail_at_once(code):
     assert len(opener.requests) == 1
     assert sleeps == []
     assert failure.value.status == code
+
+
+@pytest.mark.parametrize("host", ["docs.aws.amazon.com", "servicereference.us-east-1.amazonaws.com"])
+def test_a_403_from_an_aws_reference_host_is_asked_again(host):
+    opener, sleeps = Scripted(http(403), b"ok"), []
+    assert get(f"https://{host}/page.html", open_url=opener, sleep=sleeps.append) == b"ok"
+    assert sleeps == [1.0]
+
+
+def test_a_403_from_an_aws_reference_host_fails_after_five_tries_with_the_line():
+    url = "https://servicereference.us-east-1.amazonaws.com/v1/svc/svc.json"
+    opener, sleeps = Scripted(*[http(403)] * 5), []
+    with pytest.raises(FetchError) as failure:
+        get(url, open_url=opener, sleep=sleeps.append)
+    assert len(opener.requests) == 5
+    assert str(failure.value) == f"could not fetch {url}: HTTP 403 after 5 attempts; the check could not run"
+
+
+@pytest.mark.parametrize("url", [
+    "https://api.github.com/repos/aws/api-models-aws/commits/main",
+    "https://docs.aws.amazon.com.example.test/page.html",  # a look-alike host is no reference host
+    "https://raw.githubusercontent.com/aws/api-models-aws/main/README.md",
+])
+def test_a_403_from_any_other_host_is_a_verdict_and_fails_at_once(url):
+    opener, sleeps = Scripted(http(403), b"ok"), []
+    with pytest.raises(FetchError) as failure:
+        get(url, open_url=opener, sleep=sleeps.append)
+    assert len(opener.requests) == 1
+    assert sleeps == []
+    assert failure.value.status == 403
 
 
 def test_a_failed_fetch_ends_the_run_with_one_line_and_status_2_not_a_traceback(capsys):
