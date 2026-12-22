@@ -61,13 +61,29 @@ fi
 if starts RdsPgCronDockerNightlyIntegrationTest; then
     pull "$(awk '$1 == "FROM" {print $2; exit}' src/test/resources/rds/pg-cron/Dockerfile)"
 fi
+# The images RDS starts when no engine version is asked for are name:tag@sha256:digest. A request for the version a
+# default names is served by the default itself, and any other version is a tag of the same repository.
+POSTGRES_DEFAULT="$(grep -oE 'DEFAULT_POSTGRES_IMAGE *= *"[^"]+"' src/main/java/io/floci/aws/config/EmulatorConfig.java | grep -oE '"[^"]+"' | tr -d '"')"
+image_repository() {
+    local reference="${1%@*}"
+    echo "${reference%:*}"
+}
+engine_image() {
+    local repository
+    repository="$(image_repository "$1")"
+    if [ "${1%@*}" = "$repository:$2" ]; then
+        echo "$1"
+    else
+        echo "$repository:$2"
+    fi
+}
 if starts RdsIntegrationRetryPermissionDockerNightlyIntegrationTest RdsPostgresTelemetryDockerNightlyIntegrationTest; then
-    pull postgres:16-alpine
+    [ -n "$POSTGRES_DEFAULT" ] && pull "$POSTGRES_DEFAULT"
 fi
 # RdsPostgresReplicationSlotsDockerNightlyIntegrationTest starts an instance of each PostgreSQL major from 13 to 18.
 if starts RdsPostgresReplicationSlotsDockerNightlyIntegrationTest; then
     for major in 13 14 15 16 17 18; do
-        pull "postgres:$major-alpine"
+        [ -n "$POSTGRES_DEFAULT" ] && pull "$(engine_image "$POSTGRES_DEFAULT" "$major-alpine")"
     done
 fi
 if starts Ec2PublishedConnectionNightlyIntegrationTest; then
@@ -397,12 +413,13 @@ if starts RdsParameterGroupEngineDockerNightlyIntegrationTest; then
     MYSQL_TEST="$(find src/test/java -name RdsParameterGroupEngineDockerNightlyIntegrationTest.java -print -quit)"
     MYSQL_VERSIONS="$(awk -F'"' '$2 == "EngineVersion" { print $4 }' "${MYSQL_TEST:-/dev/null}" | sort -u)"
     for version in $MYSQL_VERSIONS; do
-        [ -n "$MYSQL_DEFAULT" ] && pull "${MYSQL_DEFAULT%:*}:$version"
+        [ -n "$MYSQL_DEFAULT" ] && pull "$(engine_image "$MYSQL_DEFAULT" "$version")"
     done
 fi
 # Use the engine versions requested by the snapshot fixture's parameterized cases.
 prefetch_snapshot_engine() {
-    local engine="$1" repository="${2%:*}" fixture="$3" versions version
+    local engine="$1" default="$2" repository fixture="$3" versions version
+    repository="$(image_repository "$default")"
     versions="$(awk -F '[[:space:]]*[|][[:space:]]*' -v engine="$engine" '
         { sub(/^[[:space:]]*"/, "", $1) }
         NF >= 3 && $1 == engine && $2 ~ /^[[:alnum:]_][[:alnum:]_.-]*$/ { print $2 }
@@ -412,7 +429,7 @@ prefetch_snapshot_engine() {
         return
     fi
     while IFS= read -r version; do
-        pull "$repository:$version"
+        pull "$(engine_image "$default" "$version")"
     done <<< "$versions"
 }
 if starts RdsMysqlSnapshotDockerNightlyIntegrationTest; then
@@ -427,14 +444,14 @@ starts DmsMySqlToRedshiftDockerNightlyIntegrationTest && [ -n "$MYSQL_DEFAULT" ]
 # RdsMysqlIamUserDockerNightlyIntegrationTest logs IAM users in to MySQL at its default version and at 8.4, and to
 # MariaDB at its default.
 if starts RdsMysqlIamUserDockerNightlyIntegrationTest; then
-    [ -n "$MYSQL_DEFAULT" ] && pull "$MYSQL_DEFAULT" && pull "${MYSQL_DEFAULT%:*}:8.4"
+    [ -n "$MYSQL_DEFAULT" ] && pull "$MYSQL_DEFAULT" && pull "$(engine_image "$MYSQL_DEFAULT" 8.4)"
     [ -n "$MARIADB_DEFAULT" ] && pull "$MARIADB_DEFAULT"
 fi
 # RdsMysqlRestoreClientCommandsDockerNightlyIntegrationTest replays dumps into MySQL 8.0.36, whose client has neither
 # shell-escape option, into MySQL 8.0 and into MariaDB 10.11.
 if starts RdsMysqlRestoreClientCommandsDockerNightlyIntegrationTest; then
-    [ -n "$MYSQL_DEFAULT" ] && pull "${MYSQL_DEFAULT%:*}:8.0.36" && pull "${MYSQL_DEFAULT%:*}:8.0"
-    [ -n "$MARIADB_DEFAULT" ] && pull "${MARIADB_DEFAULT%:*}:10.11"
+    [ -n "$MYSQL_DEFAULT" ] && pull "$(engine_image "$MYSQL_DEFAULT" 8.0.36)" && pull "$(engine_image "$MYSQL_DEFAULT" 8.0)"
+    [ -n "$MARIADB_DEFAULT" ] && pull "$(engine_image "$MARIADB_DEFAULT" 10.11)"
 fi
 # The InfluxDB and k3s pins live in application.yml like the sidecars above.
 INFLUX_IMAGE="$(grep -oE 'default-image: *"influxdb:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"

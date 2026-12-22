@@ -10738,24 +10738,27 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "Unsupported engine version tag: " + engineVersion, 400);
         }
 
-        int tagSeparator = defaultImage.lastIndexOf(':');
-        int lastSlash = defaultImage.lastIndexOf('/');
+        // A default that names a digest keeps it only for the version it was pinned for. A version the request
+        // chose is a tag of the same repository, which moves like any tag a user picks.
+        int digestSeparator = defaultImage.indexOf('@');
+        String reference = digestSeparator < 0 ? defaultImage : defaultImage.substring(0, digestSeparator);
+        int tagSeparator = reference.lastIndexOf(':');
+        int lastSlash = reference.lastIndexOf('/');
         if (tagSeparator <= lastSlash) {
-            return defaultImage + ":" + requestedTag;
+            return reference + ":" + requestedTag;
         }
 
-        String imageName = defaultImage.substring(0, tagSeparator);
-        String defaultTag = defaultImage.substring(tagSeparator + 1);
+        String imageName = reference.substring(0, tagSeparator);
+        String defaultTag = reference.substring(tagSeparator + 1);
         Matcher matcher = IMAGE_TAG_VERSION_PATTERN.matcher(defaultTag);
-        if (!matcher.matches()) {
-            return imageName + ":" + requestedTag;
+        if (matcher.matches()) {
+            String suffix = matcher.group(2);
+            if (!suffix.isEmpty() && !requestedTag.endsWith(suffix)) {
+                requestedTag += suffix;
+            }
         }
-
-        String suffix = matcher.group(2);
-        if (!suffix.isEmpty() && !requestedTag.endsWith(suffix)) {
-            requestedTag += suffix;
-        }
-        return imageName + ":" + requestedTag;
+        String requestedImage = imageName + ":" + requestedTag;
+        return requestedImage.equals(reference) ? defaultImage : requestedImage;
     }
 
     private int reserveProxyPort(Integer requestedPort) {

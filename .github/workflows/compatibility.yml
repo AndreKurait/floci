@@ -307,9 +307,16 @@ jobs:
           compatibility-tests
           .github/ci
           src/main/resources
+          src/main/java/io/floci/aws/config
     - name: Pre-pull service images
       if: matrix.test == 'sdk-test-java'
       run: |
+        rds_default() {
+          grep -oE "DEFAULT_$1_IMAGE *= *\"[^\"]+\"" src/main/java/io/floci/aws/config/EmulatorConfig.java | grep -oE '"[^"]+"' | tr -d '"'
+        }
+        MYSQL_IMAGE="$(rds_default MYSQL)"
+        POSTGRES_IMAGE="$(rds_default POSTGRES)"
+        REDSHIFT_IMAGE="$(bash .github/ci/service-image.sh redshift image-version)"
         NEPTUNE_IMAGE="$(bash .github/ci/service-image.sh neptune default-image)"
         if [ -z "$NEPTUNE_IMAGE" ]; then
           echo "::warning::Cannot read Neptune default-image from application.yml; skipping Neptune pre-pull"
@@ -321,7 +328,7 @@ jobs:
         ELASTICACHE_IMAGE="$(bash .github/ci/service-image.sh elasticache default-image)"
         for image in \
           opensearchproject/opensearch:2.19.5 opensearchproject/opensearch:2.11.1 \
-          mysql:8.0 postgres:16.3-alpine postgres:16-alpine postgres:15-alpine \
+          "$MYSQL_IMAGE" postgres:16.3-alpine "$POSTGRES_IMAGE" "$REDSHIFT_IMAGE" \
           apache/flink:2.3 "$AMAZONMQ_IMAGE" "$MSK_IMAGE" \
           "$NEPTUNE_IMAGE" influxdb:2.7 "$ELASTICACHE_IMAGE" \
           "$EKS_IMAGE" rancher/k3s:v1.29.14-k3s1 "$ECR_REGISTRY_IMAGE" \

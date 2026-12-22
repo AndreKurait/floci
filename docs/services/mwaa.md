@@ -105,7 +105,7 @@ Publishing the proxy range, as above, makes each environment's `WebserverUrl` re
 |---|---|---|
 | `FLOCI_SERVICES_MWAA_ENABLED` | `true` | Enable the MWAA service |
 | `FLOCI_SERVICES_MWAA_MOCK` | `false` | Metadata-only mode (no Docker) |
-| `FLOCI_SERVICES_MWAA_DEFAULT_POSTGRES_IMAGE` | `postgres:16-alpine` | Metadata-database Docker image |
+| `FLOCI_SERVICES_MWAA_DEFAULT_POSTGRES_IMAGE` | `postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93` | Metadata-database Docker image |
 | `FLOCI_SERVICES_MWAA_SUPPORTED_VERSIONS` | `3.3.1,3.2.1,3.0.6,2.11.2,2.11.0,2.10.5,2.10.3,2.10.1,2.9.3,2.9.2,2.8.4,2.8.1,2.7.2` | Comma-separated `AirflowVersion` allow-list; `CreateEnvironment` rejects any other value |
 | `FLOCI_SERVICES_MWAA_DEFAULT_VERSION` | `3.3.1` | `AirflowVersion` used when the request omits one; when the list above leaves it out, the latest version in the list |
 | `FLOCI_SERVICES_MWAA_PROXY_BASE_PORT` | `8700` | First port in the web/CLI proxy range |

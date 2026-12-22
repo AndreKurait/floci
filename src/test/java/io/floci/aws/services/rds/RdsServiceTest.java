@@ -4200,6 +4200,21 @@ class RdsServiceTest {
     }
 
     @Test
+    void digestPinnedDefaultIsKeptForItsOwnVersionAndDroppedForAnotherOne() {
+        String pinned = "postgres:16-alpine@sha256:" + "a".repeat(64);
+        assertEquals(pinned, RdsService.imageForRequestedVersion(pinned, null));
+        assertEquals(pinned, RdsService.imageForRequestedVersion(pinned, "16"));
+        assertEquals("postgres:18.1-alpine", RdsService.imageForRequestedVersion(pinned, "18.1"));
+        assertEquals("example.com/library/postgres:18.1-alpine",
+                RdsService.imageForRequestedVersion("example.com/library/postgres:16-alpine@sha256:" + "b".repeat(64),
+                        "18.1"));
+
+        String mysql = "mysql:8.0@sha256:" + "c".repeat(64);
+        assertEquals(mysql, RdsService.imageForRequestedVersion(mysql, "8.0.mysql_aurora.3.08.0"));
+        assertEquals("mysql:8.0.36", RdsService.imageForRequestedVersion(mysql, "8.0.36"));
+    }
+
+    @Test
     void auroraMysqlImageUsesTheMysqlVersionInFrontOfTheAuroraSuffix() {
         assertEquals("mysql:8.0",
                 RdsService.imageForRequestedVersion("mysql:8.0", "8.0.mysql_aurora.3.08.0"));

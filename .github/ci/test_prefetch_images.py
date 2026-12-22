@@ -109,6 +109,15 @@ class PostgisPrefetchTest(unittest.TestCase):
         self.assertFalse(any("postgis/postgis:" in call for call in calls))
 
 
+def engine_default(engine: str) -> str:
+    """The image EmulatorConfig names for an RDS engine, read without the script under test."""
+    text = (ROOT / "src/main/java/io/floci/aws/config/EmulatorConfig.java").read_text()
+    matches = re.findall(r'DEFAULT_' + engine + r'_IMAGE\s*=\s*"([^"]+)"', text)
+    if len(matches) != 1:
+        raise AssertionError("Expected exactly one " + engine + " default image")
+    return matches[0]
+
+
 class MysqlSnapshotPrefetchTest(unittest.TestCase):
     fixture = "RdsMysqlSnapshotDockerNightlyIntegrationTest"
 
@@ -140,6 +149,15 @@ class MysqlSnapshotPrefetchTest(unittest.TestCase):
         self.assertFalse(any(call.startswith("pull -q mariadb:") for call in calls))
         self.assertIn("prefetch skipped: " + self.fixture + " mariadb", log)
         self.assertNotIn("prefetch skipped: " + self.fixture + " mysql", log)
+
+    def test_the_default_version_is_pulled_by_the_reference_floci_starts(self):
+        rows = '    "mysql | 8.0 | SQL",\n    "mariadb | 11 | SQL"})\n'
+        calls, _ = self.snapshot_shard(rows)
+        engines = [call for call in calls if call.startswith(("pull -q mysql:", "pull -q mariadb:"))]
+        defaults = [engine_default("MYSQL"), engine_default("MARIADB")]
+        for default in defaults:
+            self.assertIn("@sha256:", default)
+        self.assertCountEqual(["pull -q " + default for default in defaults], engines)
 
     def test_current_fixture_supplies_both_engines(self):
         fixture = next((ROOT / "src/test/java").rglob(self.fixture + ".java"))
@@ -181,6 +199,10 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
         ("src/test/java/io/floci/aws/services/elasticache/ElastiCacheServiceTest.java", "elasticache",
          "default-memcached-image"),
         ("src/test/java/io/floci/aws/services/memorydb/MemoryDbServiceTest.java", "memorydb", "default-image"),
+        ("RdsAwsDockerNightlyIntegrationTest", "rds", "default-sql-server-image"),
+        ("src/test/java/io/floci/aws/services/redshift/RedshiftServiceTest.java", "redshift", "image-version"),
+        ("DsqlDataPlaneIntegrationTest", "dsql", "image"),
+        ("MwaaEnvironmentRestartDockerNightlyIntegrationTest", "mwaa", "default-postgres-image"),
     )
     ecr_shard = "src/test/java/io/floci/aws/services/ecr/EcrServiceTest.java"
     helper_checks = (
@@ -256,6 +278,13 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
         text = (ROOT / ".github/workflows/compatibility.yml").read_text()
         self.assertIn('service-image.sh ecr registry-image', text)
         self.assertNotRegex(text, r"\bregistry:2\b")
+
+    def test_compatibility_pre_pull_reads_the_database_defaults_floci_starts(self):
+        text = (ROOT / ".github/workflows/compatibility.yml").read_text()
+        for name in ("MYSQL", "POSTGRES"):
+            self.assertIn('rds_default ' + name, text)
+        self.assertIn('service-image.sh redshift image-version', text)
+        self.assertNotRegex(text, r"\bmysql:8\.0\b|\bpostgres:1[56]-alpine\b")
 
 
 if __name__ == "__main__":

@@ -275,7 +275,7 @@ floci:
       scheduled-actions-enabled: false
       scheduled-action-sweep-interval-seconds: 60
       default-port: 5439
-      image-version: postgres:15-alpine
+      image-version: postgres:15-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
       # container-memory-mb: 512  # Optional positive memory limit per new PostgreSQL backend.
       # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       poll-interval-ms: 1000
@@ -297,7 +297,7 @@ floci:
       proxy-base-port: 7001
       proxy-max-port: 7099
       # proxy-bind-address: 127.0.0.1  # One local TCP address; unset follows the API (here 0.0.0.0, with consent).
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd"
       proxy-handshake-timeout-millis: 10000
       proxy-backend-connect-timeout-millis: 5000
       proxy-max-connections: 100

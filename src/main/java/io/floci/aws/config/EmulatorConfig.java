@@ -2487,7 +2487,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean enabled();
         @WithDefault("5439")
         int defaultPort();
-        @WithDefault("postgres:15-alpine")
+        @WithDefault("postgres:15-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1")
         String imageVersion();
         Optional<String> dockerNetwork();
 
@@ -2541,9 +2541,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface RdsServiceConfig {
-        String DEFAULT_POSTGRES_IMAGE = "postgres:16-alpine";
-        String DEFAULT_MYSQL_IMAGE = "mysql:8.0";
-        String DEFAULT_MARIADB_IMAGE = "mariadb:11";
+        String DEFAULT_POSTGRES_IMAGE = "postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93";
+        String DEFAULT_MYSQL_IMAGE = "mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b";
+        String DEFAULT_MARIADB_IMAGE = "mariadb:11@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8";
 
         @WithDefault("true")
         boolean enabled();
@@ -2603,7 +2603,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         Optional<String> defaultMariadbImage();
 
         /** Docker image used for SQL Server instances when no override is configured. */
-        @WithDefault("mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04")
+        @WithDefault("mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04@sha256:11927f5edc5122658e90b3a80ee36e8aef779310bf771415c1d89271859c73fd")
         String defaultSqlServerImage();
 
         /** Hostname advertised for RDS endpoints. Uses published Docker ports when configured. */
@@ -2674,7 +2674,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String endpointSuffix();
 
         /** PostgreSQL image each cluster's database runs in. DSQL is PostgreSQL 16 compatible. */
-        @WithDefault("postgres:16-alpine")
+        @WithDefault("postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93")
         String image();
 
         /**
@@ -5915,7 +5915,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean mock();
 
         /** Image for the per-environment Postgres metadata database. Not shared with RDS's config knob. */
-        @WithDefault("postgres:16-alpine")
+        @WithDefault("postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93")
         String defaultPostgresImage();
 
         /** Airflow versions environments may request. Combined with the image tag
