@@ -198,6 +198,15 @@ Once it is on, every signed request must use credentials Floci can verify: `test
 
 When `validate-signatures` is `false` (the default), S3 signatures are verified only under `FLOCI_SERVICES_S3_ENFORCE_AUTH`, and no other service verifies them. Account routing remains AKID-based regardless of this setting.
 
+### Workloads Floci launches, under IAM enforcement
+
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, a container Floci launches gets AWS credentials only from a role session Floci vends for it, or from an AWS configuration directory mounted into it. A mounted AWS configuration is the operator's choice and is used as it is: its credentials act as the identity they name, outside the per-workload role model. Without either, Floci writes none into it, as on AWS, where a workload that names no role has none:
+
+- an EC2 instance without an instance profile, whose instance metadata has no role credentials, as the EC2 User Guide's `iam/security-credentials/{role-name}` category says: "If there is an IAM role associated with the instance ... Otherwise, not present.";
+- an ECS task without a task role ("On ECS Fargate, EC2 instance profiles are not available for containers in your tasks."), a Batch job without a job role, and an EMR workload with neither a runtime role nor an instance profile.
+
+Workloads whose named role Floci does not vend a session for yet run without credentials too under enforcement: Lambda functions on the Kubernetes executor, SageMaker training jobs and endpoints, Managed Service for Apache Flink applications, MWAA environments, Batch jobs with a job role, and ECS tasks while `floci.services.ecs.task-role-credentials.enabled` is off. Credentials set in a workload's own environment are its owner's and are kept, and the Floci UI keeps acting as the operator. With enforcement off, nothing changes.
+
 ## Persistence and Account Isolation
 
 Storage keys are namespaced per account at the persistence layer. When using `persistent`, `hybrid`, or `wal` storage modes, each account's data is stored under its own key prefix. Restarting Floci restores each account's resources independently.

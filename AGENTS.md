@@ -140,6 +140,10 @@ fails, growth in a file fails, and a drop fails until you
 run `make partition-baseline` and commit the smaller baseline. Remove a site when you touch its
 code; never regenerate the baseline to admit a new one.
 
+The original partition-alternation and ARN-named split rules remain independent zero-baseline
+checks (`arn-regex-dialect` and `arn-split-original`). The expanded `arn-regex` and `arn-split`
+counts never permit a site caught by either original rule.
+
 - Mint ARNs through `AwsArnUtils.Arn.of(...)` / `RegionResolver.buildArn(...)`, recognise
   them with `AwsArnUtils.isArn` / `PARTITION_REGEX`, read their fields with
   `AwsArnUtils.parse(...)`, and derive hosts from the region's
@@ -176,6 +180,30 @@ code; never regenerate the baseline to admit a new one.
   member as the reason.
 - Tests are not scanned; only assert a partition-dependent value when the test is about
   partitions.
+
+### ARN resource prefixes
+
+Each ARN resource kind (`role/`, `alias/`, `db:`) belongs to one category enum that implements
+`ArnResourcePrefix` (`IamResourceType`, `KmsResourceType`, `RdsResourceType`, ...), owned by the
+service that defines the kind. `make arn-prefix-check` (CI: ARN Prefix Ownership) inventories those
+enums and counts a second spelling in `src/main/java` against `tools/arn/baseline.tsv`: a literal
+prefix or stem inside a `buildArn`/`buildGlobalArn`/`Arn.of`/`Arn.global`/`new Arn` resource
+argument (`builder-literal`), a `String` constant equal to an owned prefix (`prefix-constant`), a
+literal that starts with one (`prefix-start-literal`, e.g. `"alias/aws/rds"`), and a prefix cut up with
+`.replace(...)` (`derived-transform`; the sites that predate it are in the baseline and only shrink).
+
+- Build the resource with the owner: `KmsResourceType.ALIAS.resource("aws/rds")`,
+  `StsResourceType.ASSUMED_ROLE.prefix() + name`. Recognise a kind with `stem()` or
+  `ArnResourcePrefix.forStem(Enum.values(), stem)`, not with `prefix().replace(...)`.
+- A new kind goes in the enum of the service that owns it, not in a shared catch-all and not in a
+  constant that merely holds the string. `ArnResourcePrefixCatalogTest` checks every owner enum's shape.
+- A string that only looks like a prefix (a route, a file entry) is excused with a trailing
+  `// arn-prefix: <reason>` comment or a regex with a reason in `tools/arn/allowlist.yaml`.
+- `tools/arn/computed-prefixes.tsv` is the reflection dump of the owners whose getters compute their
+  string (`DumpArnPrefixes`, one `enum<TAB>constant<TAB>getter<TAB>value` row per getter). The check fails
+  when an owner enum is missing from it; regenerate it from freshly compiled classes after adding an owner enum.
+- The check is lexical. It does not cover prefixes carried as data (`src/main/resources/aws/*.json`),
+  parsed ARNs re-minted from their stored resource, or reflection.
 
 ## XML / JSON Rules
 
@@ -387,7 +415,11 @@ the registry and stubs what nothing serves; never add type-specific code to it.
 2. `resourceTypes()` lists the `AWS::*` types; `provision(resource, props, ctx)`
    does the work, switching on `resource.getResourceType()` when it serves several.
 3. Set **both** reference mechanisms. They are separate:
-   - `resource.setPhysicalId(...)` backs `Ref`
+   - `resource.setPhysicalId(...)` stores the durable resource identity and normally backs `Ref`.
+     When AWS returns only part of a compound identity, override `referenceValue(physicalId)`.
+     Keep the complete physical ID so deletion and rollback can still identify the resource.
+     Override `publicPhysicalId(physicalId)` separately when CFN resource/event/change-set responses
+     expose part of that identity; the default keeps the complete ID in public responses.
    - `resource.getAttributes().put(...)` backs `Fn::GetAtt`, one entry per attribute
    Omitting an attribute does not fail; `Fn::GetAtt` resolves to the literal
    `"LogicalId.Attr"`. Source the attribute names from the type's registry schema in
