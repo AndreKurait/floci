@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -65,7 +66,7 @@ public class ExecutionLogs implements Resettable, ShutdownHook {
     private static final int MAX_BATCH_BYTES = 1_048_576;
     private static final int EVENT_OVERHEAD_BYTES = 26;
     private static final int MAX_BATCH_EVENTS = 10_000;
-    private static final Consumer<HistoryEvent> NOT_LOGGED = event -> { };
+    private static final BiConsumer<String, HistoryEvent> NOT_LOGGED = (executionArn, event) -> { };
 
     // The "Log levels for Step Functions execution events" table of the same page. Level ALL logs every event, those
     // the table does not list (Activity*, EvaluationFailed, MapRunStarted, MapRunSucceeded) among them.
@@ -184,18 +185,27 @@ public class ExecutionLogs implements Resettable, ShutdownHook {
      * started.
      */
     Consumer<HistoryEvent> of(Execution execution) {
-        StateMachine stateMachine = execution.getStartedConfiguration();
+        BiConsumer<String, HistoryEvent> log =
+                of(execution.getStartedConfiguration(), execution.getStateMachineArn());
+        String executionArn = execution.getExecutionArn();
+        return event -> log.accept(executionArn, event);
+    }
+
+    /**
+     * What takes the ARN of an execution and an event it records, for the executions that run as {@code stateMachine},
+     * whose unqualified ARN is {@code stateMachineArn}.
+     */
+    BiConsumer<String, HistoryEvent> of(StateMachine stateMachine, String stateMachineArn) {
         JsonNode configuration = stateMachine == null ? null : stateMachine.getLoggingConfiguration();
         String level = level(configuration);
         if ("OFF".equals(level)) {
             return NOT_LOGGED;
         }
-        Optional<Log> log = log(execution, stateMachine, configuration);
+        Optional<Log> log = log(stateMachine, stateMachineArn, configuration);
         if (log.isEmpty()) {
             return NOT_LOGGED;
         }
-        String executionArn = execution.getExecutionArn();
-        return event -> {
+        return (executionArn, event) -> {
             if (logs(level, event.getType())) {
                 buffer.record(log.get(), new Entry(executionArn, event));
             }
@@ -212,28 +222,28 @@ public class ExecutionLogs implements Resettable, ShutdownHook {
     }
 
     /** Empty for a destination that names no log group, or one of an account other than the state machine's. */
-    private static Optional<Log> log(Execution execution, StateMachine stateMachine, JsonNode configuration) {
+    private static Optional<Log> log(StateMachine stateMachine, String stateMachineArn, JsonNode configuration) {
         String destination = JsonNodes.asText(configuration.path("destinations").path(0)
                 .path("cloudWatchLogsLogGroup").path("logGroupArn"), null);
         String prefix = CloudWatchLogsResourceType.LOG_GROUP.prefix();
         if (!AwsArnUtils.isArnFor(destination, "logs")
                 || !AwsArnUtils.parse(destination).resource().startsWith(prefix)) {
-            LOG.debugv("State machine {0} logs to no log group: {1}", execution.getStateMachineArn(), destination);
+            LOG.debugv("State machine {0} logs to no log group: {1}", stateMachineArn, destination);
             return Optional.empty();
         }
         AwsArnUtils.Arn logGroup = AwsArnUtils.parse(destination);
-        String accountId = AwsArnUtils.parse(execution.getExecutionArn()).accountId();
+        String accountId = AwsArnUtils.parse(stateMachineArn).accountId();
         if (!accountId.equals(logGroup.accountId())) {
             LOG.debugv("State machine {0} does not log to another account''s log group: {1}",
-                    execution.getStateMachineArn(), destination);
+                    stateMachineArn, destination);
             return Optional.empty();
         }
         String name = logGroup.resource().substring(prefix.length());
-        return Optional.of(new Log(execution.getStateMachineArn(), stateMachine.getName(), accountId,
+        return Optional.of(new Log(stateMachineArn, stateMachine.getName(), accountId,
                 logGroup.region(), name.endsWith(":*") ? name.substring(0, name.length() - ":*".length()) : name,
                 JsonNodes.asBoolean(configuration.path("includeExecutionData"), false),
-                stateMachine.getRoleArn(), EncryptionKey.of(stateMachine.getEncryptionConfiguration(),
-                        execution.getStateMachineArn()).orElse(null)));
+                stateMachine.getRoleArn(),
+                EncryptionKey.of(stateMachine.getEncryptionConfiguration(), stateMachineArn).orElse(null)));
     }
 
     /** Delivers every event kept so far, unless a reset is under way. */

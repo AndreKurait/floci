@@ -160,6 +160,7 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class AslExecutor {
@@ -4068,8 +4069,23 @@ public class AslExecutor {
         List<Integer> succeededChildren = new ArrayList<>(childCount);
         FailedChild[] failedByIndex = hasResultWriter ? new FailedChild[childCount] : null;
         ArrayList<HistoryChain> iterationChains = new ArrayList<>(childCount);
+        String[] childNames = distributed ? new String[childCount] : null;
+        // AWS documents that the parent's logging covers Express children, and says nothing of Standard ones.
+        BiConsumer<String, HistoryEvent> childLog = distributed && "EXPRESS".equals(JsonNodes.asText(
+                stateDef.path("ItemProcessor").path("ProcessorConfig").path("ExecutionType"), null))
+                ? sfnService.get().loggedChildren(sm) : null;
         for (int i = 0; i < childCount; i++) {
-            iterationChains.add(distributed ? chain.childExecution() : chain.fork());
+            if (!distributed) {
+                iterationChains.add(chain.fork());
+                continue;
+            }
+            childNames[i] = UUID.randomUUID().toString();
+            if (childLog == null) {
+                iterationChains.add(chain.childExecution());
+            } else {
+                String childArn = mapRun.childExecutionArn(childNames[i]);
+                iterationChains.add(chain.childExecution(event -> childLog.accept(childArn, event)));
+            }
         }
 
         IntFunction<Callable<JsonNode>> makeTask = (i) -> () -> {
@@ -4107,8 +4123,11 @@ public class AslExecutor {
                 // isolated copy per worker also keeps concurrent iterations from racing on shared state.
                 // Same rule as the Parallel branches above: an ItemProcessor state declaring no
                 // QueryLanguage runs as the state machine's, never as this Map's.
-                branchOutput = executeBranch(startAt, iteratorStates, iterInput, iterationChain, sm,
-                        topLevelQueryLanguage, iterContext, variables.deepCopy());
+                branchOutput = distributed
+                        ? executeChild(startAt, iteratorStates, iterInput, iterationChain, sm,
+                                topLevelQueryLanguage, iterContext, variables.deepCopy())
+                        : executeBranch(startAt, iteratorStates, iterInput, iterationChain, sm,
+                                topLevelQueryLanguage, iterContext, variables.deepCopy());
             } catch (FailStateException e) {
                 int failedSoFar = failedItems.addAndGet(itemsInChild);
                 failedExecutions.incrementAndGet();
@@ -4129,7 +4148,7 @@ public class AslExecutor {
                     iterationChain.publishIterationEndAside("MapIterationFailed", Map.of("name", name, "index", i));
                 }
                 if (hasResultWriter) {
-                    failedByIndex[i] = new FailedChild(childInputsByIndex[i],
+                    failedByIndex[i] = new FailedChild(childNames[i], childInputsByIndex[i],
                             new long[]{startMs, clock.millis()}, e.error, e.cause);
                 }
                 return null;
@@ -4200,7 +4219,9 @@ public class AslExecutor {
         if (hasResultWriter) {
             ArrayNode childInputs = objectMapper.createArrayNode();
             List<long[]> childTimings = new ArrayList<>(succeededChildren.size());
+            List<String> succeededNames = new ArrayList<>(succeededChildren.size());
             for (int i : succeededChildren) {
+                succeededNames.add(childNames[i]);
                 childInputs.add(childInputsByIndex[i]);
                 childTimings.add(childTimingsByIndex[i]);
             }
@@ -4213,8 +4234,8 @@ public class AslExecutor {
                 }
             }
             try {
-                mapResult = applyResultWriter(name, stateDef, mapInput, results, childInputs, childTimings,
-                        failedChildren, sm, context, jsonata, variables, mapRun);
+                mapResult = applyResultWriter(name, stateDef, mapInput, results, succeededNames, childInputs,
+                        childTimings, failedChildren, sm, context, jsonata, variables, mapRun);
             } catch (FailStateException e) {
                 // A ResultWriter failure fails the Map run on AWS.
                 publishMapRunFailedEvent(chain, e);
@@ -4522,12 +4543,29 @@ public class AslExecutor {
     JsonNode applyResultWriter(String mapStateName, JsonNode stateDef, JsonNode input,
                                ArrayNode results, ArrayNode childInputs, List<long[]> childTimings,
                                StateMachine sm, JsonNode context, boolean jsonata) throws Exception {
-        return applyResultWriter(mapStateName, stateDef, input, results, childInputs, childTimings,
+        List<String> childNames = Stream.generate(() -> UUID.randomUUID().toString()).limit(results.size()).toList();
+        return applyResultWriter(mapStateName, stateDef, input, results, childNames, childInputs, childTimings,
                 List.of(), sm, context, jsonata, objectMapper.createObjectNode(),
                 newMapRunIdentity(stateDef, sm, context));
     }
 
-    private record MapRunIdentity(String label, String id, String arn) {
+    private record MapRunIdentity(String stateMachineName, String label, String id, String arn) {
+
+        /** The state machine its child executions run under, derived from the one whose Map started it. */
+        String childStateMachineArn() {
+            return arn(StepFunctionsResourceType.STATE_MACHINE, "");
+        }
+
+        /** In the format of the guide's ResultWriter example, which does not name its children's execution type. */
+        String childExecutionArn(String childName) {
+            return arn(StepFunctionsResourceType.EXECUTION, ":" + childName);
+        }
+
+        private String arn(StepFunctionsResourceType type, String suffix) {
+            AwsArnUtils.Arn mapRun = AwsArnUtils.parse(arn);
+            return AwsArnUtils.Arn.of("states", mapRun.region(), mapRun.accountId(),
+                    type.prefix() + stateMachineName + "/" + label + suffix).toString();
+        }
     }
 
     private MapRunIdentity newMapRunIdentity(JsonNode stateDef, StateMachine sm, JsonNode context) {
@@ -4539,14 +4577,15 @@ public class AslExecutor {
             label = UUID.randomUUID().toString();
         }
         String id = UUID.randomUUID().toString();
-        return new MapRunIdentity(label, id, AwsArnUtils.Arn.of("states", region, account,
+        return new MapRunIdentity(smName, label, id, AwsArnUtils.Arn.of("states", region, account,
                 StepFunctionsResourceType.MAP_RUN.prefix() + smName + "/" + label + ":" + id).toString());
     }
 
     private JsonNode applyResultWriter(String mapStateName, JsonNode stateDef, JsonNode input,
-                                       ArrayNode results, ArrayNode childInputs, List<long[]> childTimings,
-                                       List<FailedChild> failedChildren, StateMachine sm, JsonNode context,
-                                       boolean jsonata, ObjectNode variables, MapRunIdentity mapRun)
+                                       ArrayNode results, List<String> childNames, ArrayNode childInputs,
+                                       List<long[]> childTimings, List<FailedChild> failedChildren,
+                                       StateMachine sm, JsonNode context, boolean jsonata, ObjectNode variables,
+                                       MapRunIdentity mapRun)
             throws Exception {
         JsonNode writer = stateDef.get("ResultWriter");
         JsonNode writerConfig = writer.path("WriterConfig");
@@ -4558,11 +4597,8 @@ public class AslExecutor {
         String outputType = JsonNodes.asText(writerConfig.path("OutputType"), "JSON");
 
         String region = regionResolver.regionOf(sm.getStateMachineArn());
-        String account = AwsArnUtils.accountOrDefault(sm.getStateMachineArn(), null);
-        String smName = JsonNodes.asText(context.path("StateMachine").path("Name"), sm.getName());
 
-        JsonNode formatted = formatMapResults(transformation, results, childInputs, childTimings,
-                region, account, smName, mapRun.label());
+        JsonNode formatted = formatMapResults(transformation, results, childNames, childInputs, childTimings, mapRun);
 
         if (!export) {
             // WriterConfig only: return the formatted results to the next state (no S3 write).
@@ -4642,8 +4678,7 @@ public class AslExecutor {
             if (!failedChildren.isEmpty()) {
                 String failedKey = base + TaskPermissions.RESULT_WRITER_FAILED;
                 byte[] failedBytes = serializeResultFile(
-                        formatFailedChildren(failedChildren, region, account, smName, mapRun.label()),
-                        outputType);
+                        formatFailedChildren(failedChildren, mapRun), outputType);
                 s3Service.putObject(bucket, failedKey, failedBytes, "application/json", new HashMap<>());
                 ObjectNode failedEntry = failedFiles.addObject();
                 failedEntry.put("Key", failedKey);
@@ -4672,9 +4707,8 @@ public class AslExecutor {
     }
 
     /** Formats a Distributed Map's child results per {@code WriterConfig.Transformation}. */
-    private ArrayNode formatMapResults(String transformation, ArrayNode results, ArrayNode childInputs,
-                                       List<long[]> childTimings, String region, String account,
-                                       String smName, String mapRunLabel) {
+    private ArrayNode formatMapResults(String transformation, ArrayNode results, List<String> childNames,
+                                       ArrayNode childInputs, List<long[]> childTimings, MapRunIdentity mapRun) {
         ArrayNode out = objectMapper.createArrayNode();
         if ("FLATTEN".equalsIgnoreCase(transformation)) {
             for (JsonNode result : results) {
@@ -4692,26 +4726,23 @@ public class AslExecutor {
         }
         // NONE: emit an execution record per child, mirroring the AWS export format. The child
         // executions run under a derived state machine "<parentName>/<mapRunLabel>".
-        String childSmArn = AwsArnUtils.Arn.of("states", region, account,
-                StepFunctionsResourceType.STATE_MACHINE.prefix() + smName + "/" + mapRunLabel).toString();
         for (int i = 0; i < results.size(); i++) {
-            String childId = UUID.randomUUID().toString();
+            String childName = childNames.get(i);
             long start = childTimings != null && i < childTimings.size() ? childTimings.get(i)[0] : 0L;
             long stop = childTimings != null && i < childTimings.size() ? childTimings.get(i)[1] : 0L;
             ObjectNode record = out.addObject();
-            record.put("ExecutionArn", AwsArnUtils.Arn.of("states", region, account,
-                    StepFunctionsResourceType.EXECUTION.prefix() + smName + "/" + mapRunLabel + ":" + childId).toString());
+            record.put("ExecutionArn", mapRun.childExecutionArn(childName));
             record.put("Input", stringifyResult(childInputs != null && i < childInputs.size()
                     ? childInputs.get(i) : NullNode.getInstance()));
             record.putObject("InputDetails").put("Included", true);
-            record.put("Name", childId);
+            record.put("Name", childName);
             record.put("Output", stringifyResult(results.get(i)));
             record.putObject("OutputDetails").put("Included", true);
             record.put("RedriveCount", 0);
             record.put("RedriveStatus", "NOT_REDRIVABLE");
             record.put("RedriveStatusReason", "Execution is SUCCEEDED and cannot be redriven");
             record.put("StartDate", Instant.ofEpochMilli(start).toString());
-            record.put("StateMachineArn", childSmArn);
+            record.put("StateMachineArn", mapRun.childStateMachineArn());
             record.put("Status", "SUCCEEDED");
             record.put("StopDate", Instant.ofEpochMilli(stop).toString());
         }
@@ -4719,23 +4750,18 @@ public class AslExecutor {
     }
 
     /** A child execution that failed within the Map's tolerated budget. */
-    private record FailedChild(JsonNode input, long[] timing, String error, String cause) {
+    private record FailedChild(String name, JsonNode input, long[] timing, String error, String cause) {
     }
 
     /** The FAILED_n.json records, which carry the child's error rather than an output. */
-    private ArrayNode formatFailedChildren(List<FailedChild> failedChildren, String region, String account,
-                                           String smName, String mapRunLabel) {
+    private ArrayNode formatFailedChildren(List<FailedChild> failedChildren, MapRunIdentity mapRun) {
         ArrayNode out = objectMapper.createArrayNode();
-        String childSmArn = AwsArnUtils.Arn.of("states", region, account,
-                StepFunctionsResourceType.STATE_MACHINE.prefix() + smName + "/" + mapRunLabel).toString();
         for (FailedChild child : failedChildren) {
-            String childId = UUID.randomUUID().toString();
             ObjectNode record = out.addObject();
-            record.put("ExecutionArn", AwsArnUtils.Arn.of("states", region, account,
-                    StepFunctionsResourceType.EXECUTION.prefix() + smName + "/" + mapRunLabel + ":" + childId).toString());
+            record.put("ExecutionArn", mapRun.childExecutionArn(child.name()));
             record.put("Input", stringifyResult(child.input()));
             record.putObject("InputDetails").put("Included", true);
-            record.put("Name", childId);
+            record.put("Name", child.name());
             record.put("Error", child.error());
             record.put("Cause", child.cause());
             record.putObject("OutputDetails").put("Included", false);
@@ -4743,7 +4769,7 @@ public class AslExecutor {
             record.put("RedriveStatus", "REDRIVABLE");
             record.put("RedriveStatusReason", "Execution is FAILED and can be redriven");
             record.put("StartDate", Instant.ofEpochMilli(child.timing()[0]).toString());
-            record.put("StateMachineArn", childSmArn);
+            record.put("StateMachineArn", mapRun.childStateMachineArn());
             record.put("Status", "FAILED");
             record.put("StopDate", Instant.ofEpochMilli(child.timing()[1]).toString());
         }
@@ -5058,6 +5084,34 @@ public class AslExecutor {
      * Runs the states of one Parallel branch or one Map iteration. Their events count against the
      * execution's history-event limit, as on AWS.
      */
+    /**
+     * Runs a child execution of a Distributed Map, whose history begins and ends as that of any execution does. One
+     * its Map cuts records no end.
+     */
+    private JsonNode executeChild(String startAt, JsonNode states, JsonNode input, HistoryChain chain,
+                                  StateMachine sm, String topLevelQueryLanguage, JsonNode context,
+                                  ObjectNode variables) throws Exception {
+        Execution child = new Execution();
+        child.setStartDate(EpochSeconds.fromMillis(clock.millis()));
+        child.setInput(input.toString());
+        chain.startChild(StepFunctionsService.startedEvent(child, sm));
+        try {
+            JsonNode output = executeBranch(startAt, states, input, chain, sm, topLevelQueryLanguage, context,
+                    variables);
+            chain.endChild("ExecutionSucceeded", outputDetails(output));
+            return output;
+        } catch (InterruptedException | ExecutionAbortedException e) {
+            throw e;
+        } catch (FailStateException e) {
+            chain.endChild("ExecutionFailed", failureDetails(e));
+            throw e;
+        } catch (Exception e) {
+            chain.endChild("ExecutionFailed", failureDetails("States.Runtime",
+                    e.getMessage() != null ? e.getMessage() : "Unknown error"));
+            throw e;
+        }
+    }
+
     private JsonNode executeBranch(String startAt, JsonNode states, JsonNode input, HistoryChain chain,
                                    StateMachine sm, String topLevelQueryLanguage, JsonNode context,
                                    ObjectNode variables) throws Exception {
@@ -7147,8 +7201,11 @@ public class AslExecutor {
             exec.setStopDate(EpochSeconds.fromMillis(clock.millis()));
             exec.setStatus("SUCCEEDED");
         }
-        chain.end("ExecutionSucceeded",
-                Map.of("output", output.toString(), "outputDetails", Map.of("truncated", false)));
+        chain.end("ExecutionSucceeded", outputDetails(output));
+    }
+
+    private static Map<String, Object> outputDetails(JsonNode output) {
+        return Map.of("output", output.toString(), "outputDetails", Map.of("truncated", false));
     }
 
     /**

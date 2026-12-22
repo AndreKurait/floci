@@ -334,8 +334,14 @@ unless its execution role is allowed `kms:GenerateDataKey` on the key, with `kms
 [encryption page](https://docs.aws.amazon.com/step-functions/latest/dg/encryption-at-rest.html) asks for both and does
 not say what fails without them: Floci checks them at delivery, and refuses no request. Floci records no
 `LambdaFunctionScheduleFailed`, `LambdaFunctionStartFailed`, `TaskStartFailed`, `TaskSubmitFailed`, `MapRunAborted`,
-`MapStateAborted` or `ParallelStateAborted`, and no events of the child executions of a Distributed `Map`, so none are
-logged.
+`MapStateAborted` or `ParallelStateAborted`, so none are logged.
+
+The Express child executions of a Distributed `Map` log to the group of the state machine that started them, each under
+an ARN of its own, `execution:<state machine>/<label>:<name>`, the one a `ResultWriter` gives it. The guide says that
+[their executions can be examined](https://docs.aws.amazon.com/step-functions/latest/dg/redrive-map-run.html) "if you've
+enabled logging on the parent workflow", and does not show their ARN: that it has the form of a Standard child's is
+Floci's reading. A child cut because its Map Run failed or timed out logs no last event. No AWS page says whether
+Standard children log, so Floci logs none of their events.
 
 `CreateStateMachine` and `UpdateStateMachine` refuse a `logGroupArn` that does not end in `:*` with
 `InvalidLoggingConfiguration` and AWS's message. A state machine an earlier Floci version stored with one goes on

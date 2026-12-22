@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * One {@code previousEventId} chain of an execution's history: the top-level state loop, a Parallel
@@ -66,14 +67,33 @@ final class HistoryChain {
 
     /** A legacy child without a customer key; its events are counted, not kept. */
     static HistoryChain ofChildExecution() {
-        return new HistoryChain(new CountOnlyHistory(), new AtomicLong(), new AtomicBoolean(), null, 0L,
+        return new HistoryChain(new CountOnlyHistory(event -> { }), new AtomicLong(), new AtomicBoolean(), null, 0L,
                 Clock.systemUTC(), new DataKeyUse(DataKeyRenewal.NONE, 0L));
     }
 
     /** A child execution counts its own events and shares its parent's clock and customer key. */
     HistoryChain childExecution() {
-        return new HistoryChain(new CountOnlyHistory(), new AtomicLong(), new AtomicBoolean(), null, 0L,
+        return childExecution(event -> { });
+    }
+
+    /** As {@link #childExecution()}, for a child each of whose events {@code log} takes. */
+    HistoryChain childExecution(Consumer<HistoryEvent> log) {
+        return new HistoryChain(new CountOnlyHistory(log), new AtomicLong(), new AtomicBoolean(), null, 0L,
                 clock, dataKey);
+    }
+
+    /** Records the event a child execution starts with, which its first state's is not chained to. */
+    void startChild(HistoryEvent started) {
+        synchronized (history) {
+            history.add(started);
+        }
+    }
+
+    /** Ends a child execution, unless the Map that started it has cut it or is interrupting it. */
+    synchronized void endChild(String type, Map<String, Object> details) {
+        if (!isAbandoned() && !Thread.currentThread().isInterrupted()) {
+            end(type, details);
+        }
     }
 
     HistoryChain fork() {
@@ -325,11 +345,17 @@ final class HistoryChain {
     }
 
     private static final class CountOnlyHistory extends AbstractList<HistoryEvent> {
+        private final Consumer<HistoryEvent> log;
         private int size;
+
+        private CountOnlyHistory(Consumer<HistoryEvent> log) {
+            this.log = log;
+        }
 
         @Override
         public boolean add(HistoryEvent event) {
             size++;
+            log.accept(event);
             return true;
         }
 

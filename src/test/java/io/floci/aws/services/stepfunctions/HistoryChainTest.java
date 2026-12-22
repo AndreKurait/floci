@@ -243,6 +243,47 @@ class HistoryChainTest {
         assertEquals(3, requests.get());
     }
 
+    /** The events of a child execution are its log's alone, numbered from its start, whichever branch records them. */
+    @Test
+    void aChildExecutionsEventsReachItsLogFromItsStartToItsEnd() {
+        List<HistoryEvent> parent = new ArrayList<>();
+        List<HistoryEvent> logged = new ArrayList<>();
+        HistoryChain child = HistoryChain.of(parent).childExecution(logged::add);
+
+        HistoryEvent started = new HistoryEvent();
+        started.setId(1L);
+        started.setType("ExecutionStarted");
+        child.startChild(started);
+        child.publish("PassStateEntered", Map.of());
+        child.fork().publish("TaskStateEntered", Map.of());
+        child.endChild("ExecutionSucceeded", Map.of());
+        child.publish("PassStateEntered", Map.of());
+
+        assertEquals(List.of("1 ExecutionStarted 0", "2 PassStateEntered 0", "3 TaskStateEntered 2",
+                "4 ExecutionSucceeded 2"), logged.stream().map(event -> event.getId() + " " + event.getType() + " "
+                        + (event.getPreviousEventId() == null ? 0 : event.getPreviousEventId())).toList());
+        assertEquals(List.of(), parent);
+    }
+
+    /** A child its Map cuts, or is interrupting because its time is up, has no end to record. */
+    @Test
+    void aCutChildExecutionRecordsNoEnd() {
+        List<HistoryEvent> logged = new ArrayList<>();
+        HistoryChain cut = HistoryChain.of(new ArrayList<>()).childExecution(logged::add);
+        HistoryChain interrupted = HistoryChain.of(new ArrayList<>()).childExecution(logged::add);
+
+        cut.abandonIteration();
+        cut.endChild("ExecutionFailed", Map.of());
+        Thread.currentThread().interrupt();
+        try {
+            interrupted.endChild("ExecutionFailed", Map.of());
+        } finally {
+            assertTrue(Thread.interrupted());
+        }
+
+        assertEquals(List.of(), logged);
+    }
+
     /** A chain that finds the data key due while another asks for it goes on only on that request's outcome. */
     @Test
     void aChainWaitsForTheDataKeyAnotherIsAskingFor() throws InterruptedException {

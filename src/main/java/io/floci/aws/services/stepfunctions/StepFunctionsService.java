@@ -73,6 +73,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
@@ -1270,7 +1271,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         return exec;
     }
 
-    private static HistoryEvent startedEvent(Execution execution, StateMachine stateMachine) {
+    static HistoryEvent startedEvent(Execution execution, StateMachine stateMachine) {
         HistoryEvent started = new HistoryEvent();
         started.setTimestamp(execution.getStartDate());
         started.setId(1L);
@@ -1293,6 +1294,16 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     /** What takes the events {@code execution} records to its state machine's log group, where it has one. */
     private Consumer<HistoryEvent> logged(Execution execution) {
         return executionLogs == null ? event -> { } : executionLogs.of(execution);
+    }
+
+    /**
+     * What takes the ARN of an Express child execution and an event it records, for those a Distributed Map of
+     * {@code parent} starts, to the log group of {@code parent}, where it has one. The guide: "You can examine the
+     * redrive details of Express workflow executions in a Map Run on the Step Functions console if you've enabled
+     * logging on the parent workflow."
+     */
+    BiConsumer<String, HistoryEvent> loggedChildren(StateMachine parent) {
+        return executionLogs == null ? (executionArn, event) -> { } : executionLogs.of(parent, unqualifiedArn(parent));
     }
 
     private record TestCaseSelection(String stateMachineArn, String testCaseName) {
@@ -1500,10 +1511,13 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      * permission, so publishing encrypts nothing anew, and data is decrypted with the context it was encrypted with.
      */
     Optional<EncryptionKey> encryptionKey(StateMachine stateMachine) {
+        return EncryptionKey.of(stateMachine.getEncryptionConfiguration(), unqualifiedArn(stateMachine));
+    }
+
+    private static String unqualifiedArn(StateMachine stateMachine) {
         String arn = stateMachine.getStateMachineArn();
         QualifiedStateMachineArn qualifiedArn = parseQualifiedStateMachineArn(arn);
-        return EncryptionKey.of(stateMachine.getEncryptionConfiguration(),
-                qualifiedArn == null ? arn : qualifiedArn.baseArn());
+        return qualifiedArn == null ? arn : qualifiedArn.baseArn();
     }
 
     /**

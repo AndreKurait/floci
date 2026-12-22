@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -165,6 +166,63 @@ class StepFunctionsExecutionLogsIntegrationTest {
                 .path("stateMachineVersionArn").asString());
     }
 
+    /**
+     * "You can examine the redrive details of Express workflow executions in a Map Run on the Step Functions console if
+     * you've enabled logging on the parent workflow." Each child is an execution of its own, with its own event ids,
+     * under the ARN a ResultWriter gives it.
+     */
+    @Test
+    void anExpressChildOfADistributedMapLogsItsEvents() {
+        String machine = machine("STANDARD", distributedMap("EXPRESS"), "ALL", true);
+        String execution = states.start(ACCOUNT, machine, "[{\"stock\":1},{\"stock\":0}]");
+        Response ended = states.terminal(ACCOUNT, execution, SECONDS);
+        assertEquals("SUCCEEDED", ended.jsonPath().getString("status"), ended.asString());
+
+        Map<String, List<JsonNode>> byExecution = lines("ExecutionSucceeded", "ExecutionFailed").stream()
+                .collect(Collectors.groupingBy(line -> line.path("execution_arn").asString()));
+
+        String kept = MAPPER.readTree(ended.jsonPath().getString("output")).path(0).path("ExecutionArn").asString();
+        assertTrue(kept.startsWith(machine.replace(":stateMachine:", ":execution:") + "/Items:"), kept);
+        List<JsonNode> succeeded = byExecution.remove(kept);
+        assertEquals(List.of("ExecutionStarted", "ChoiceStateEntered", "ChoiceStateExited", "PassStateEntered",
+                "PassStateExited", "ExecutionSucceeded"), types(succeeded));
+        assertEquals(List.of("1", "2", "3", "4", "5", "6"),
+                succeeded.stream().map(line -> line.path("id").asString()).toList());
+        assertEquals("{\"stock\":1}", succeeded.getFirst().path("details").path("input").asString());
+        assertEquals("{\"stock\":1}", succeeded.getLast().path("details").path("output").asString());
+
+        List<String> parent = types(byExecution.remove(execution));
+        assertTrue(parent.contains("MapRunSucceeded") && !parent.contains("PassStateEntered"), parent::toString);
+
+        assertEquals(1, byExecution.size(), byExecution::toString);
+        List<JsonNode> failed = byExecution.values().iterator().next();
+        assertEquals(List.of("ExecutionStarted", "ChoiceStateEntered", "ChoiceStateExited", "FailStateEntered",
+                "ExecutionFailed"), types(failed));
+        assertEquals("Orders.Rejected", failed.getLast().path("details").path("error").asString());
+    }
+
+    /** No AWS page says that a Standard child logs. Its parent's log ends once the Map Run has. */
+    @Test
+    void aStandardChildOfADistributedMapLogsNothing() {
+        String execution = states.start(ACCOUNT, machine("STANDARD", distributedMap("STANDARD"), "ALL", true),
+                "[{\"stock\":1},{\"stock\":0}]");
+        states.terminal(ACCOUNT, execution, SECONDS);
+
+        lines("ExecutionSucceeded").forEach(line -> assertEquals(execution, line.path("execution_arn").asString()));
+    }
+
+    private static String distributedMap(String executionType) {
+        return """
+                {"StartAt":"Items","States":{"Items":{"Type":"Map","Label":"Items","ToleratedFailureCount":1,
+                 "ResultWriter":{"WriterConfig":{"Transformation":"NONE","OutputType":"JSON"}},"End":true,
+                 "ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED","ExecutionType":"%s"},
+                  "StartAt":"Check","States":{
+                  "Check":{"Type":"Choice","Default":"Stop",
+                   "Choices":[{"Variable":"$.stock","NumericGreaterThan":0,"Next":"Keep"}]},
+                  "Keep":{"Type":"Pass","End":true},
+                  "Stop":{"Type":"Fail","Error":"Orders.Rejected","Cause":"no stock"}}}}}}""".formatted(executionType);
+    }
+
     /** CloudWatchLogsLogGroup in the API reference: "The ARN must end with :*". */
     @Test
     void aLogGroupArnWithoutItsWildcardIsRefusedAndChangesNothing() {
@@ -220,14 +278,14 @@ class StepFunctionsExecutionLogsIntegrationTest {
                 List.of(Map.of("cloudWatchLogsLogGroup", Map.of("logGroupArn", logGroupArn))));
     }
 
-    /** The lines of the log group once one of type {@code last} is among them. */
-    private List<JsonNode> lines(String last) {
-        return Awaitility.await("a log line of type " + last).atMost(Duration.ofSeconds(SECONDS))
+    /** The lines of the log group once one of each type of {@code last} is among them. */
+    private List<JsonNode> lines(String... last) {
+        return Awaitility.await("log lines of type " + List.of(last)).atMost(Duration.ofSeconds(SECONDS))
                 .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(25))
                 .until(() -> {
                     executionLogs.deliver();
                     return lines();
-                }, lines -> types(lines).contains(last));
+                }, lines -> types(lines).containsAll(List.of(last)));
     }
 
     private List<JsonNode> lines() {
