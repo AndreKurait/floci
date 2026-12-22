@@ -1,11 +1,14 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VpcPeeringConnection;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -58,6 +61,11 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         }
         String account = arn.accountId().isEmpty() ? regionResolver.getAccountId() : arn.accountId();
         String region = arn.region().isEmpty() ? regionResolver.getRegion() : arn.region();
+        if (Ec2ResourceType.INSTANCE.stem().equals(parts[0]) || parts[1].startsWith("i-")) {
+            AwsArnUtils.Arn resolved = AwsArnUtils.Arn.of("ec2", region, account, arn.resource());
+            return arn.partition().equals(resolved.partition())
+                    ? ec2.storedInstanceTags(resolved.toString()) : Map.of();
+        }
         Map<String, String> tags = new LinkedHashMap<>();
         for (Tag tag : ec2.resourceTags(account, region, parts[1])) {
             tags.put(tag.getKey(), tag.getValue() == null ? "" : tag.getValue());
@@ -85,17 +93,44 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
             return List.of();
         }
         return List.of(AwsArnUtils.Arn.of("ec2", accepter.getRegion(), accepter.getOwnerId(),
-                "vpc/" + accepter.getVpcId()).toString());
+                Ec2ResourceType.VPC.prefix() + accepter.getVpcId()).toString());
     }
 
     @Override
     public Optional<String> findByMembers(String type, List<String> names, String region) {
-        if (("instance".equals(type) || "network-interface".equals(type)) && names.size() == 1) {
+        if ((Ec2ResourceType.INSTANCE.stem().equals(type) || Ec2ResourceType.NETWORK_INTERFACE.stem().equals(type))
+                && names.size() == 1) {
+            Ec2ResourceType resourceType = Ec2ResourceType.INSTANCE.stem().equals(type)
+                    ? Ec2ResourceType.INSTANCE : Ec2ResourceType.NETWORK_INTERFACE;
             return ec2.networkInterfaceAttachmentArns(region, names.getFirst()).stream()
-                    .filter(arn -> AwsArnUtils.parse(arn).resource().startsWith(type + "/"))
+                    .filter(arn -> AwsArnUtils.parse(arn).resource().startsWith(resourceType.prefix()))
                     .findFirst();
         }
         return find(type, names, region);
+    }
+
+    /**
+     * A security group a request acts on by {@code GroupName} (the table's {@code find}), as the call resolves it: the
+     * group {@code accountId}'s default VPC holds under that name, read as IAM's reads must and recorded for the
+     * request ({@link Ec2Service#authorizationGroupIdByName}), so the ARN checked is the group the call acts on and the
+     * one IAM's derived {@code GroupId} names. A name naming no group leaves the ARN open, and the call refuses the
+     * name. A group the request makes (CreateSecurityGroup) is never an existing one: a name is unique only in its
+     * VPC, and the create may name another VPC, so its ARN stays open.
+     */
+    @Override
+    public Optional<String> findByMembers(String type, List<String> members, List<String> names, String region,
+                                          String accountId, boolean made) {
+        if (Ec2ResourceType.SECURITY_GROUP.stem().equals(type) && List.of("GroupName").equals(members)
+                && names.size() == 1) {
+            if (made || accountId == null) {
+                return Optional.empty();
+            }
+            String name = names.getFirst();
+            return RequestScopes.callAs(accountId, region, () -> ec2.authorizationGroupIdByName(region, name))
+                    .map(id -> AwsArnUtils.Arn.of("ec2", region, accountId,
+                            Ec2ResourceType.SECURITY_GROUP.prefix() + id).toString());
+        }
+        return findByMembers(type, members, names, region);
     }
 
     /**
@@ -123,7 +158,7 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<JsonNode> parameters(String type, Map<String, String> names, Map<String, String> request,
                                          String region) {
-        if (!"launch-template".equals(type)) {
+        if (!Ec2ResourceType.LAUNCH_TEMPLATE.stem().equals(type)) {
             return Optional.empty();
         }
         MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
@@ -194,10 +229,11 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
             used.put("security-group", ec2.launchDefaultSecurityGroupId(region, placed.subnetId(),
                     placed.availabilityZone(), null).map(Used::new).stream().toList());
         }
-        List<Object> volumes = fleetMappings(launch).<List<Object>>map(mappings -> List.copyOf(ec2.launchVolumesBeside(
+        List<Object> volumes = fleetMappings(launch).<List<Object>>map(mappings -> ec2.launchVolumesBeside(
                 region, fleetImageId(launch), mappings,
                 placement.map(Ec2Service.LaunchPlacement::availabilityZone).orElse(null),
-                launch.override().blockDeviceMappings()))).orElse(List.of());
+                launch.override().blockDeviceMappings()).stream()
+                .<Object>map(Ec2Service::iamReadVolume).toList()).orElse(List.of());
         if (!volumes.isEmpty()) {
             used.put("volume", List.of(Used.made()));
             made.put("volume", volumes);
@@ -222,22 +258,23 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
     @Override
     public List<Used> used(String operation, String type, Map<String, String> request, String region) {
         if ("ec2:CreateFleet".equals(operation)) {
-            return "volume".equals(type) && !fleetVolumes(request, region).isEmpty() ? List.of(Used.made()) : List.of();
+            return Ec2ResourceType.VOLUME.stem().equals(type) && !fleetVolumes(request, region).isEmpty()
+                    ? List.of(Used.made()) : List.of();
         }
         if (!"ec2:RunInstances".equals(operation)) {
             return List.of();
         }
         Launch launch = launch(request, region);
-        return switch (type) {
-            case "volume" -> List.of(Used.made());
-            case "network-interface" -> launch.existingInterface() != null ? List.of() : List.of(Used.made());
-            case "security-group" -> launch.existingInterface() != null
+        return switch (ArnResourcePrefix.forStem(Ec2ResourceType.values(), type)) {
+            case VOLUME -> List.of(Used.made());
+            case NETWORK_INTERFACE -> launch.existingInterface() != null ? List.of() : List.of(Used.made());
+            case SECURITY_GROUP -> launch.existingInterface() != null
                     || !Ec2LaunchTemplateInputs.requestSecurityGroupIds(launch.sent()).isEmpty()
                     || launch.taken() != null && !launch.taken().getSecurityGroupIds().isEmpty() ? List.of()
                     : ec2.launchDefaultSecurityGroupId(region, launch.subnetId(),
                             request.get("Placement.AvailabilityZone"), request.get("Placement.HostId"))
                             .map(Used::new).stream().toList();
-            default -> List.of();
+            case null, default -> List.of();
         };
     }
 
@@ -247,21 +284,25 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
      * them, in the zone it is placed in ({@link Ec2Service#launchPlacement}), of the tenancy it names
      * ({@link Ec2Service#launchInstance}), one standing for them all as each holds the same keys; the network interface
      * it makes where it is placed on none, in the subnet, VPC and zone it is placed in; and each volume its image and
-     * block device mappings give it, in that zone
-     * ({@link Ec2Service#launchVolumes}); and the instances a CreateFleet request launches ({@link #fleetInstances})
-     * and the volumes its overrides define ({@link #fleetVolumes}). None for another operation, or another type.
+     * block device mappings give it, in that zone ({@link Ec2Service#launchVolumes}); the volume a CreateVolume
+     * makes; and the instances a CreateFleet request launches ({@link #fleetInstances}) and the volumes its overrides
+     * define ({@link #fleetVolumes}). None for another operation, or another type.
      */
     @Override
     public List<Object> made(String operation, String type, Map<String, String> request, String region) {
+        if ("ec2:CreateVolume".equals(operation) && Ec2ResourceType.VOLUME.stem().equals(type)) {
+            return createdVolume(request, region);
+        }
         if ("ec2:CreateFleet".equals(operation)) {
-            return switch (type) {
-                case "instance" -> fleetInstances(request, region);
-                case "volume" -> fleetVolumes(request, region);
-                default -> List.of();
+            return switch (ArnResourcePrefix.forStem(Ec2ResourceType.values(), type)) {
+                case INSTANCE -> fleetInstances(request, region);
+                case VOLUME -> fleetVolumes(request, region);
+                case null, default -> List.of();
             };
         }
-        if (!"ec2:RunInstances".equals(operation)
-                || !"instance".equals(type) && !"volume".equals(type) && !"network-interface".equals(type)) {
+        if (!"ec2:RunInstances".equals(operation) || !Ec2ResourceType.INSTANCE.stem().equals(type)
+                && !Ec2ResourceType.VOLUME.stem().equals(type)
+                && !Ec2ResourceType.NETWORK_INTERFACE.stem().equals(type)) {
             return List.of();
         }
         Launch launch = launch(request, region);
@@ -273,7 +314,7 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         Optional<Ec2Service.LaunchPlacement> placement = refused ? Optional.empty()
                 : ec2.launchPlacement(region, held.orElse(launch.subnetId()), request.get("Placement.AvailabilityZone"),
                         request.get("Placement.HostId"));
-        if ("instance".equals(type)) {
+        if (Ec2ResourceType.INSTANCE.stem().equals(type)) {
             // A launch onto a host it names is of host tenancy unless it names its tenancy (Ec2Service#runInstances).
             String tenancy = isSet(request.get("Placement.Tenancy")) ? request.get("Placement.Tenancy")
                     : isSet(request.get("Placement.HostId")) ? "host" : null;
@@ -285,10 +326,11 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
                     Ec2LaunchTemplateInputs.launchMetadataOptions(launch.template(),
                             Ec2LaunchTemplateInputs.metadataOptions(launch.sent(), "MetadataOptions."))));
         }
-        if ("network-interface".equals(type) && launch.existingInterface() != null || refused) {
+        if (Ec2ResourceType.NETWORK_INTERFACE.stem().equals(type) && launch.existingInterface() != null
+                || refused) {
             return List.of();
         }
-        if ("network-interface".equals(type)) {
+        if (Ec2ResourceType.NETWORK_INTERFACE.stem().equals(type)) {
             return placement.<List<Object>>map(found -> List.of(Ec2Service.launchInterface(found))).orElse(List.of());
         }
         Optional<List<LaunchTemplateData.BlockDeviceMapping>> mappings = Ec2LaunchTemplateInputs.appliedMappings(
@@ -298,8 +340,42 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         }
         String imageId = isSet(request.get("ImageId")) ? request.get("ImageId")
                 : launch.taken() == null ? null : launch.taken().getImageId();
-        return List.copyOf(ec2.launchVolumes(region, imageId, mappings.get(),
-                placement.map(Ec2Service.LaunchPlacement::availabilityZone).orElse(null)));
+        List<Object> made = new ArrayList<>();
+        for (Volume volume : ec2.launchVolumes(region, imageId, mappings.get(),
+                placement.map(Ec2Service.LaunchPlacement::availabilityZone).orElse(null))) {
+            made.add(Ec2Service.iamReadVolume(volume));
+        }
+        return List.copyOf(made);
+    }
+
+    /**
+     * The volume a CreateVolume makes, as EC2 will hold it ({@link Ec2Service#plannedVolume}), from its parameters as
+     * its handler reads them, and as IAM reads it ({@link Ec2Service#iamReadVolume}); none where the handler or the
+     * create refuses them, which then make nothing.
+     */
+    private List<Object> createdVolume(Map<String, String> request, String region) {
+        Integer size;
+        Integer iops;
+        Integer throughput;
+        try {
+            size = handlerInt(request.get("Size"));
+            iops = handlerInt(request.get("Iops"));
+            throughput = handlerInt(request.get("Throughput"));
+        } catch (NumberFormatException refused) {
+            return List.of();
+        }
+        if (size != null && size <= 0 || iops != null && iops <= 0) {
+            return List.of();
+        }
+        return ec2.plannedVolume(region, request.get("AvailabilityZone"), request.get("VolumeType"),
+                        size == null ? 0 : size, "true".equalsIgnoreCase(request.get("Encrypted")),
+                        request.get("KmsKeyId"), iops == null ? 0 : iops, throughput, request.get("SnapshotId"))
+                .<List<Object>>map(volume -> List.of(Ec2Service.iamReadVolume(volume))).orElse(List.of());
+    }
+
+    /** A Query integer as the handler reads it: null for none, refused when it is not one. */
+    private static Integer handlerInt(String value) {
+        return value == null || value.isBlank() ? null : Integer.valueOf(Integer.parseInt(value));
     }
 
     /**
@@ -334,8 +410,10 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
             if (mappings.isEmpty()) {
                 return List.of();
             }
-            volumes.addAll(ec2.launchVolumes(region, fleetImageId(launch), mappings.get(), fleetZone(launch, region),
-                    override.blockDeviceMappings()));
+            for (Volume volume : ec2.launchVolumes(region, fleetImageId(launch), mappings.get(),
+                    fleetZone(launch, region), override.blockDeviceMappings())) {
+                volumes.add(Ec2Service.iamReadVolume(volume));
+            }
         }
         return List.copyOf(volumes);
     }
@@ -444,7 +522,7 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
 
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        return "launch-template".equals(type) && names.size() == 1
+        return Ec2ResourceType.LAUNCH_TEMPLATE.stem().equals(type) && names.size() == 1
                 ? ec2.findLaunchTemplateArn(region, names.getFirst()) : Optional.empty();
     }
 }
