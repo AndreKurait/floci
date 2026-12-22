@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshift.RedshiftEventCatalog.EventInfo;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
@@ -93,10 +94,15 @@ public class RedshiftQueryHandler {
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params) {
-        return handle(action, params, null);
+        return handle(action, params, null, null);
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String authorizationHeader) {
+        return handle(action, params, authorizationHeader, Caller.signer(authorizationHeader));
+    }
+
+    private Response handle(String action, MultivaluedMap<String, String> params, String authorizationHeader,
+                            Caller caller) {
         switch (action) {
         case "CreateCluster" -> {
             String identifier = params.getFirst("ClusterIdentifier");
@@ -120,13 +126,10 @@ public class RedshiftQueryHandler {
             Boolean publiclyAccessible = booleanParam(params, "PubliclyAccessible");
             Cluster cluster;
             if (manageMasterPassword) {
-                cluster = automatedRetention == null
-                        ? service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
-                                params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn)
-                        : service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
-                                params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn, automatedRetention);
+                cluster = service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
+                        clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
+                        params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn,
+                        automatedRetention, caller);
             } else {
                 cluster = automatedRetention == null
                         ? service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
@@ -991,7 +994,7 @@ public class RedshiftQueryHandler {
             Cluster cluster = service.modifyCluster(clusterIdentifier, nodeType, numberOfNodes,
                     masterUserPassword, clusterParameterGroupName, vpcSecurityGroupIds,
                     multiAz == null ? null : Boolean.valueOf(multiAz), automatedRetention,
-                    booleanParam(params, "PubliclyAccessible"));
+                    booleanParam(params, "PubliclyAccessible"), caller);
             String xml = new XmlBuilder()
                     .start("ModifyClusterResponse")
                       .start("ModifyClusterResult")

@@ -704,6 +704,25 @@ Warehouse:
 
 For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyClusterParameterGroup` on both create and update. `Description` and `ParameterGroupFamily` are replacement properties, matching AWS: changing either creates a new parameter group instead of reusing the prior one.
 
+### Managed passwords under IAM enforcement
+
+With [IAM enforcement](iam.md) on, the caller of a `CreateCluster` with `ManageMasterPassword` needs
+[the permissions AWS documents](https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-secrets-manager-integration.html#redshift-secrets-manager-integration-permissions)
+next to those for Redshift itself:
+
+- `secretsmanager:CreateSecret`, `TagResource`, `RotateSecret`, `DescribeSecret`, `UpdateSecret` and `DeleteSecret` on
+  the secret, and `secretsmanager:GetRandomPassword` on `*`.
+- To name a KMS key in `MasterPasswordSecretKmsKeyId`: also `kms:Decrypt`, `kms:GenerateDataKey`, `kms:CreateGrant` and
+  `kms:RetireGrant` on it.
+
+A missing one is refused with `DependentServiceAccessDenied` (403), and no cluster is created. A `ModifyCluster` that
+sets the password of a cluster whose password is managed needs `secretsmanager:UpdateSecret` on the secret and
+`kms:GenerateDataKey` on its key, and is refused with `UnauthorizedOperation` (400) without them. The checks do not
+cover clusters CloudFormation creates.
+
+Floci names the secret `redshift/` and the cluster identifier, or `redshift-serverless/` and the namespace ID, so a
+policy on the secret has to match that name.
+
 ### Table restore
 
 `RestoreTableFromClusterSnapshot` lifts the table's `CREATE TABLE` statement and its rows out of the snapshot's dump and replays them, renamed, in one transaction. The cluster must be `available` and the snapshot must be an available snapshot of it. Floci differs from AWS in these ways:

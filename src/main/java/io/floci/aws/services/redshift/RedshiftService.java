@@ -24,6 +24,7 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.rds.proxy.PasswordValidator;
@@ -132,6 +133,7 @@ public class RedshiftService implements ManagedSecretRotator {
     private final DockerHostResolver dockerHostResolver;
     private final RedshiftCredentialBroker credentialBroker;
     private final SecretsManagerService secretsManagerService;
+    private final RedshiftManagedSecretAccess secretAccess;
     private final ObjectMapper objectMapper;
     private final DynamoDbStreamReader streamReader;
     private final RedshiftAuditLogPublisher auditLogPublisher;
@@ -237,7 +239,8 @@ public class RedshiftService implements ManagedSecretRotator {
                             RedshiftEventService events, RedshiftIntegrationEventPublisher integrationEvents,
                             Ec2Service ec2Service, RedshiftZeroEtlEndpoints zeroEtlEndpoints,
                             S3Service s3Service, ServiceCallAuthorizer serviceCallAuthorizer,
-                            RedshiftS3AutoCopyConsumer autoCopyConsumer) {
+                            RedshiftS3AutoCopyConsumer autoCopyConsumer, RedshiftManagedSecretAccess secretAccess) {
+        this.secretAccess = secretAccess;
         this.clusters = storageFactory.create("redshift", "redshift-clusters.json", new TypeReference<Map<String, Cluster>>() {});
         this.snapshots = storageFactory.create("redshift", "redshift-snapshots.json", new TypeReference<Map<String, Snapshot>>() {});
         this.snapshotCopies = storageFactory.create("redshift", "redshift-snapshot-copies.json", new TypeReference<Map<String, Snapshot>>() {});
@@ -281,7 +284,7 @@ public class RedshiftService implements ManagedSecretRotator {
                            S3Service s3Service, ServiceCallAuthorizer serviceCallAuthorizer) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
                 credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
-                integrationEvents, ec2Service, zeroEtlEndpoints, s3Service, serviceCallAuthorizer, null);
+                integrationEvents, ec2Service, zeroEtlEndpoints, s3Service, serviceCallAuthorizer, null, null);
     }
 
     RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
@@ -294,7 +297,7 @@ public class RedshiftService implements ManagedSecretRotator {
                     Ec2Service ec2Service, RedshiftZeroEtlEndpoints zeroEtlEndpoints) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
                 credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
-                integrationEvents, ec2Service, zeroEtlEndpoints, null, null, null);
+                integrationEvents, ec2Service, zeroEtlEndpoints, null, null, null, null);
     }
 
     // Hand-built test constructions need not supply EC2; a null ec2Service skips subnet resolution.
@@ -306,7 +309,7 @@ public class RedshiftService implements ManagedSecretRotator {
                     RedshiftEventService events, RedshiftIntegrationEventPublisher integrationEvents) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
                 credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
-                integrationEvents, null, null, null, null, null);
+                integrationEvents, null, null, null, null, null, null);
     }
 
     // Hand-built test constructions that create integrations in the AWS form need the endpoints.
@@ -331,7 +334,7 @@ public class RedshiftService implements ManagedSecretRotator {
                     RedshiftZeroEtlEndpoints zeroEtlEndpoints, RedshiftS3AutoCopyConsumer autoCopyConsumer) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
                 credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
-                integrationEvents, null, zeroEtlEndpoints, null, null, autoCopyConsumer);
+                integrationEvents, null, zeroEtlEndpoints, null, null, autoCopyConsumer, null);
     }
 
     RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
@@ -603,17 +606,32 @@ public class RedshiftService implements ManagedSecretRotator {
             String identifier, String nodeType, String username, String clusterSubnetGroupName,
             List<String> vpcSecurityGroupIds, List<String> iamRoleArns,
             String kmsKeyId, String region, String defaultIamRoleArn, Integer automatedRetention) {
+        return createClusterWithManagedMasterPassword(identifier, nodeType, username, clusterSubnetGroupName,
+                vpcSecurityGroupIds, iamRoleArns, kmsKeyId, region, defaultIamRoleArn, automatedRetention, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public Cluster createClusterWithManagedMasterPassword(
+            String identifier, String nodeType, String username, String clusterSubnetGroupName,
+            List<String> vpcSecurityGroupIds, List<String> iamRoleArns,
+            String kmsKeyId, String region, String defaultIamRoleArn, Integer automatedRetention, Caller caller) {
         validateAutomatedRetention(nodeType, automatedRetention == null ? 1 : automatedRetention);
         return mutateCluster(identifier, () -> createClusterWithManagedMasterPasswordLocked(identifier,
                 nodeType, username, clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, kmsKeyId, region,
-                defaultIamRoleArn, automatedRetention));
+                defaultIamRoleArn, automatedRetention, caller));
     }
 
     private Cluster createClusterWithManagedMasterPasswordLocked(
             String identifier, String nodeType, String username, String clusterSubnetGroupName,
             List<String> vpcSecurityGroupIds, List<String> iamRoleArns,
-            String kmsKeyId, String region, String defaultIamRoleArn, Integer automatedRetention) {
+            String kmsKeyId, String region, String defaultIamRoleArn, Integer automatedRetention, Caller caller) {
         requireSecretsManager();
+        if (checks(caller)) {
+            refusedAs("DependentServiceAccessDenied", 403, () -> {
+                secretAccess.requireCallerMayCreate(caller, managedSecretName(identifier), kmsKeyId, region);
+                return null;
+            });
+        }
         String password = RandomPasswordGenerator.generate(objectMapper.createObjectNode());
         // Runs under the cluster lock taken by the caller, which also covers the event recorded below.
         Cluster cluster = createClusterLocked(identifier, nodeType, username, password,
@@ -622,12 +640,27 @@ public class RedshiftService implements ManagedSecretRotator {
             cluster.setSnapshotRegion(region);
         }
         try {
-            Cluster created = createManagedMasterSecret(cluster, kmsKeyId, region);
+            Cluster created = createManagedMasterSecret(cluster, kmsKeyId, region, caller);
             emitClusterCreated(identifier);
             return created;
         } catch (RuntimeException e) {
             rollbackManagedMasterPasswordCluster(cluster);
             throw e;
+        }
+    }
+
+    /** Whether {@code caller} is checked for the secret of a managed password. */
+    private boolean checks(Caller caller) {
+        return caller != null && secretAccess.checks(caller);
+    }
+
+    /** What {@code request} gives, a refusal of the caller for the managed secret answered with {@code code}. */
+    private static <T> T refusedAs(String code, int status, Supplier<T> request) {
+        try {
+            return request.get();
+        } catch (AwsException e) {
+            throw RedshiftManagedSecretAccess.ACCESS_DENIED.equals(e.getErrorCode())
+                    ? new AwsException(code, e.getMessage(), status) : e;
         }
     }
 
@@ -645,13 +678,20 @@ public class RedshiftService implements ManagedSecretRotator {
         });
     }
 
-    private Cluster createManagedMasterSecret(Cluster cluster, String kmsKeyId, String region) {
+    private static String managedSecretName(String clusterIdentifier) {
+        return "redshift/" + clusterIdentifier;
+    }
+
+    private Cluster createManagedMasterSecret(Cluster cluster, String kmsKeyId, String region, Caller caller) {
         String identifier = cluster.getClusterIdentifier();
-        String secretName = "redshift/" + identifier;
+        String secretName = managedSecretName(identifier);
         String secretString = managedMasterSecret(cluster, cluster.getMasterPassword());
-        Secret secret = secretsManagerService.createSecret(secretName, secretString, null,
-                "Managed master user secret for Redshift cluster " + identifier,
-                kmsKeyId, List.of(), "redshift", region);
+        String description = "Managed master user secret for Redshift cluster " + identifier;
+        Secret secret = checks(caller)
+                ? refusedAs("DependentServiceAccessDenied", 403, () -> secretAccess.create(caller, secretName,
+                        secretString, description, kmsKeyId, region))
+                : secretsManagerService.createSecret(secretName, secretString, null, description, kmsKeyId,
+                        List.of(), "redshift", region);
         cluster.setMasterPasswordSecretArn(secret.getArn());
         cluster.setMasterPasswordSecretKmsKeyId(kmsKeyId);
         storeCluster(cluster);
@@ -1400,10 +1440,19 @@ public class RedshiftService implements ManagedSecretRotator {
                                  String masterUserPassword, String clusterParameterGroupName,
                                  List<String> vpcSecurityGroupIds, Boolean multiAZ, Integer automatedRetention,
                                  Boolean publiclyAccessible) {
+        return modifyCluster(clusterIdentifier, nodeType, numberOfNodes, masterUserPassword, clusterParameterGroupName,
+                vpcSecurityGroupIds, multiAZ, automatedRetention, publiclyAccessible, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public Cluster modifyCluster(String clusterIdentifier, String nodeType, Integer numberOfNodes,
+                                 String masterUserPassword, String clusterParameterGroupName,
+                                 List<String> vpcSecurityGroupIds, Boolean multiAZ, Integer automatedRetention,
+                                 Boolean publiclyAccessible, Caller caller) {
         return withResourceLock(RedshiftResourceType.CLUSTER.stem(), clusterIdentifier, () -> {
             Cluster cluster = mutate(() -> modifyClusterLocked(clusterIdentifier, nodeType,
                     numberOfNodes, masterUserPassword, clusterParameterGroupName, vpcSecurityGroupIds, multiAZ,
-                    automatedRetention, publiclyAccessible));
+                    automatedRetention, publiclyAccessible, caller));
             if (automatedRetention != null) {
                 expireAutomatedSnapshots(clusters.accountId(), clusterIdentifier, cluster, Instant.now());
             }
@@ -1414,7 +1463,8 @@ public class RedshiftService implements ManagedSecretRotator {
     private Cluster modifyClusterLocked(String clusterIdentifier, String nodeType, Integer numberOfNodes,
                                                String masterUserPassword, String clusterParameterGroupName,
                                                List<String> vpcSecurityGroupIds, Boolean multiAZ,
-                                               Integer automatedRetention, Boolean publiclyAccessible) {
+                                               Integer automatedRetention, Boolean publiclyAccessible,
+                                               Caller caller) {
         Cluster cluster = requireCluster(clusterIdentifier);
         rejectPausedCluster(cluster);
         validateAutomatedRetention(nodeType == null ? cluster.getNodeType() : nodeType,
@@ -1428,13 +1478,18 @@ public class RedshiftService implements ManagedSecretRotator {
         boolean securityGroupsChanged = vpcSecurityGroupIds != null && !vpcSecurityGroupIds.isEmpty();
         // alterUserPassword runs before any mutation of the cluster object (a live reference
         // from HybridStorage, not a copy); if it throws, no metadata has been changed yet.
-        if (passwordChanged) {
-            containerManager.alterUserPassword(clusters.accountId(), clusterIdentifier,
-                    cluster.getMasterUsername(), masterUserPassword);
-            cluster.setMasterPassword(masterUserPassword);
-            // Keep the proxy's password check in sync so new connections use the new secret.
-            proxyManager.updateMasterPassword(
-                    relayKey(clusters.accountId(), clusterIdentifier), masterUserPassword);
+        if (passwordChanged && cluster.getMasterPasswordSecretArn() != null && checks(caller)) {
+            String previousPassword = cluster.getMasterPassword();
+            refusedAs("UnauthorizedOperation", 400, () -> {
+                secretAccess.replaceValue(caller, cluster.getMasterPasswordSecretArn(), regionResolver.getRegion(),
+                        () -> {
+                            changeMasterPassword(cluster, masterUserPassword);
+                            return managedMasterSecret(cluster, masterUserPassword);
+                        }, () -> changeMasterPassword(cluster, previousPassword));
+                return null;
+            });
+        } else if (passwordChanged) {
+            changeMasterPassword(cluster, masterUserPassword);
             updateManagedMasterSecret(cluster, masterUserPassword);
         }
 
@@ -1543,6 +1598,15 @@ public class RedshiftService implements ManagedSecretRotator {
         if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
             throw new AwsException("InvalidParameterValue", "Not an IAM role ARN: " + arn, 400);
         }
+    }
+
+    private void changeMasterPassword(Cluster cluster, String password) {
+        String clusterIdentifier = cluster.getClusterIdentifier();
+        containerManager.alterUserPassword(clusters.accountId(), clusterIdentifier, cluster.getMasterUsername(),
+                password);
+        cluster.setMasterPassword(password);
+        // Keep the proxy's password check in sync so new connections use the new secret.
+        proxyManager.updateMasterPassword(relayKey(clusters.accountId(), clusterIdentifier), password);
     }
 
     private void updateManagedMasterSecret(Cluster cluster, String password) {
@@ -2790,7 +2854,7 @@ public class RedshiftService implements ManagedSecretRotator {
                         if (manageMasterPassword) {
                             String password = RandomPasswordGenerator.generate(objectMapper.createObjectNode());
                             modifyCluster(clusterIdentifier, null, null, password, null, List.of());
-                            return createManagedMasterSecret(cluster, kmsKeyId, region);
+                            return createManagedMasterSecret(cluster, kmsKeyId, region, null);
                         }
                         storeCluster(cluster);
                         return cluster;

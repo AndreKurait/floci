@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
 import io.floci.aws.services.redshift.model.ClusterSubnetGroup;
@@ -474,9 +475,9 @@ class RedshiftQueryHandlerTest {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("ClusterIdentifier", "c1");
         params.putSingle("NodeType", "ra3.large");
-        when(service.modifyCluster("c1", "ra3.large", null, null, null, List.of(), null, null, null))
+        when(service.modifyCluster("c1", "ra3.large", null, null, null, List.of(), null, null, null, null))
                 .thenReturn(publicCluster("c1"));
-        when(service.modifyCluster("c1", "ra3.large", null, null, null, List.of(), null, null, false))
+        when(service.modifyCluster("c1", "ra3.large", null, null, null, List.of(), null, null, false, null))
                 .thenReturn(availableCluster("c1"));
 
         String unchanged = (String) handler.handle("ModifyCluster", params).getEntity();
@@ -501,8 +502,8 @@ class RedshiftQueryHandlerTest {
         cluster.setClusterStatus("available");
         cluster.setMasterPasswordSecretArn("arn:aws:secretsmanager:us-east-1:acc:secret:redshift-managed");
         cluster.setMasterPasswordSecretKmsKeyId("arn:aws:kms:us-east-1:acc:key/key-1");
-        when(service.createClusterWithManagedMasterPassword(any(), any(), any(), any(), any(), any(), any(), any(), any()))
-                .thenReturn(cluster);
+        when(service.createClusterWithManagedMasterPassword(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any())).thenReturn(cluster);
 
         Response response = handler.handle("CreateCluster", params,
                 "AWS4-HMAC-SHA256 Credential=test/20260918/us-east-1/redshift/aws4_request");
@@ -514,7 +515,8 @@ class RedshiftQueryHandlerTest {
         assertFalse(xml.contains("<MasterUserSecret>"));
         verify(service).createClusterWithManagedMasterPassword(eq("managed-cluster"), eq("dc2.large"),
                 eq("admin"), isNull(), eq(List.of()), eq(List.of()),
-                eq("arn:aws:kms:us-east-1:acc:key/key-1"), eq("us-east-1"), isNull());
+                eq("arn:aws:kms:us-east-1:acc:key/key-1"), eq("us-east-1"), isNull(), isNull(),
+                eq(Caller.signer("AWS4-HMAC-SHA256 Credential=test/20260918/us-east-1/redshift/aws4_request")));
     }
 
     @Test

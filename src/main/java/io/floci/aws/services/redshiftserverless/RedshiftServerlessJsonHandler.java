@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshift.RedshiftIamDbUserResolver;
 import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.redshift.model.TableRestoreStatus;
@@ -71,17 +72,22 @@ public class RedshiftServerlessJsonHandler {
     }
 
     public Response handle(String action, JsonNode request, String region) {
-        return handle(action, request, region, null);
+        return handle(action, request, region, null, null);
     }
 
     public Response handle(String action, JsonNode request, String region, String authorizationHeader) {
+        return handle(action, request, region, authorizationHeader, Caller.signer(authorizationHeader));
+    }
+
+    private Response handle(String action, JsonNode request, String region, String authorizationHeader,
+                            Caller caller) {
         LOG.debugv("Redshift Serverless action: {0}", action);
         try {
             Supplier<Response> operation = switch (action) {
-                case "CreateNamespace" -> () -> handleCreateNamespace(request, region);
+                case "CreateNamespace" -> () -> handleCreateNamespace(request, region, caller);
                 case "GetNamespace" -> () -> handleGetNamespace(request, region);
                 case "ListNamespaces" -> () -> handleListNamespaces(request, region);
-                case "UpdateNamespace" -> () -> handleUpdateNamespace(request, region);
+                case "UpdateNamespace" -> () -> handleUpdateNamespace(request, region, caller);
                 case "DeleteNamespace" -> () -> handleDeleteNamespace(request, region);
                 case "CreateWorkgroup" -> () -> handleCreateWorkgroup(request, region);
                 case "GetWorkgroup" -> () -> handleGetWorkgroup(request, region);
@@ -93,7 +99,7 @@ public class RedshiftServerlessJsonHandler {
                 case "ListSnapshots" -> () -> handleListSnapshots(request, region);
                 case "UpdateSnapshot" -> () -> handleUpdateSnapshot(request, region);
                 case "DeleteSnapshot" -> () -> handleDeleteSnapshot(request, region);
-                case "RestoreFromSnapshot" -> () -> handleRestoreFromSnapshot(request, region);
+                case "RestoreFromSnapshot" -> () -> handleRestoreFromSnapshot(request, region, caller);
                 case "RestoreTableFromSnapshot" -> () -> handleRestoreTableFromSnapshot(request, region);
                 case "GetTableRestoreStatus" -> () -> handleGetTableRestoreStatus(request, region);
                 case "ListTableRestoreStatus" -> () -> handleListTableRestoreStatus(request, region);
@@ -124,7 +130,7 @@ public class RedshiftServerlessJsonHandler {
         }
     }
 
-    private Response handleCreateNamespace(JsonNode request, String region) {
+    private Response handleCreateNamespace(JsonNode request, String region, Caller caller) {
         Namespace namespace = service.createNamespace(
                 ServerlessSupport.text(request, "namespaceName"),
                 ServerlessSupport.text(request, "adminUsername"),
@@ -137,7 +143,7 @@ public class RedshiftServerlessJsonHandler {
                 parseTagList(request.path("tags"), "tags"),
                 ServerlessSupport.bool(request, "manageAdminPassword"),
                 ServerlessSupport.text(request, "adminPasswordSecretKmsKeyId"),
-                region);
+                region, caller);
         return namespaceResponse(namespace);
     }
 
@@ -157,7 +163,7 @@ public class RedshiftServerlessJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleUpdateNamespace(JsonNode request, String region) {
+    private Response handleUpdateNamespace(JsonNode request, String region, Caller caller) {
         Namespace namespace = service.updateNamespace(
                 ServerlessSupport.text(request, "namespaceName"),
                 ServerlessSupport.text(request, "adminUsername"),
@@ -168,7 +174,7 @@ public class RedshiftServerlessJsonHandler {
                 ServerlessSupport.stringList(request, "logExports"),
                 ServerlessSupport.bool(request, "manageAdminPassword"),
                 ServerlessSupport.text(request, "adminPasswordSecretKmsKeyId"),
-                region);
+                region, caller);
         return namespaceResponse(namespace);
     }
 
@@ -372,7 +378,7 @@ public class RedshiftServerlessJsonHandler {
         return snapshotResponse(service.deleteSnapshot(ServerlessSupport.text(request, "snapshotName"), region));
     }
 
-    private Response handleRestoreFromSnapshot(JsonNode request, String region) {
+    private Response handleRestoreFromSnapshot(JsonNode request, String region, Caller caller) {
         String ownerAccount = ServerlessSupport.text(request, "ownerAccount");
         boolean shared = service.isOtherAccount(ownerAccount);
         String snapshotName = snapshotNameOf(request, region, shared ? ownerAccount : null);
@@ -382,9 +388,9 @@ public class RedshiftServerlessJsonHandler {
         String kmsKeyId = ServerlessSupport.text(request, "adminPasswordSecretKmsKeyId");
         RedshiftServerlessService.RestoreResult result = shared
                 ? service.restoreFromSharedSnapshot(namespaceName, workgroupName, snapshotName, ownerAccount,
-                        manageAdminPassword, kmsKeyId, region)
+                        manageAdminPassword, kmsKeyId, region, caller)
                 : service.restoreFromSnapshot(namespaceName, workgroupName, snapshotName, ownerAccount,
-                        manageAdminPassword, kmsKeyId, region);
+                        manageAdminPassword, kmsKeyId, region, caller);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("namespace", namespaceNode(result.namespace()));
         response.put("ownerAccount", result.snapshot().getOwnerAccount());

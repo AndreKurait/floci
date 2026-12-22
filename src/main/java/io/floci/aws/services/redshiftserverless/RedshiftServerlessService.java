@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.VpcResources;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.redshift.RedshiftAuditTarget;
 import io.floci.aws.services.redshift.SnapshotDumpCopier;
@@ -347,6 +348,18 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                                   List<String> logExports, Map<String, String> tags,
                                                   Boolean manageAdminPassword, String adminPasswordSecretKmsKeyId,
                                                   String region) {
+        return createNamespace(namespaceName, adminUsername, adminUserPassword, dbName, kmsKeyId,
+                defaultIamRoleArn, iamRoles, logExports, tags, manageAdminPassword, adminPasswordSecretKmsKeyId,
+                region, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public synchronized Namespace createNamespace(String namespaceName, String adminUsername,
+                                                  String adminUserPassword, String dbName, String kmsKeyId,
+                                                  String defaultIamRoleArn, List<String> iamRoles,
+                                                  List<String> logExports, Map<String, String> tags,
+                                                  Boolean manageAdminPassword, String adminPasswordSecretKmsKeyId,
+                                                  String region, Caller caller) {
         validateManagedPassword(manageAdminPassword, adminUserPassword, adminPasswordSecretKmsKeyId);
         validateNamespaceName(namespaceName);
         String key = storageKey(region, namespaceName);
@@ -372,7 +385,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         if (Boolean.TRUE.equals(manageAdminPassword)) {
             namespace.setAdminUsername(adminUserOf(namespace));
             namespace.setAdminUserPassword(runtime.generatePassword());
-            requireAdminSecrets().create(namespace, adminPasswordSecretKmsKeyId, region);
+            requireAdminSecrets().create(namespace, adminPasswordSecretKmsKeyId, region, caller);
         }
         try {
             namespaces.put(key, namespace);
@@ -415,7 +428,8 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                                   String defaultIamRoleArn, List<String> iamRoles,
                                                   List<String> logExports, String region) {
         return applyNamespaceUpdate(namespaceName, adminUsername, adminUserPassword, kmsKeyId,
-                defaultIamRoleArn, iamRoles, logExports, null, null, region, false, false);
+                defaultIamRoleArn, iamRoles, logExports, null, null, region, false, false,
+                null);
     }
 
     public synchronized Namespace updateNamespace(String namespaceName, String adminUsername,
@@ -423,9 +437,19 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                                   String defaultIamRoleArn, List<String> iamRoles,
                                                   List<String> logExports, Boolean manageAdminPassword,
                                                   String adminPasswordSecretKmsKeyId, String region) {
+        return updateNamespace(namespaceName, adminUsername, adminUserPassword, kmsKeyId, defaultIamRoleArn, iamRoles,
+                logExports, manageAdminPassword, adminPasswordSecretKmsKeyId, region, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public synchronized Namespace updateNamespace(String namespaceName, String adminUsername,
+                                                  String adminUserPassword, String kmsKeyId,
+                                                  String defaultIamRoleArn, List<String> iamRoles,
+                                                  List<String> logExports, Boolean manageAdminPassword,
+                                                  String adminPasswordSecretKmsKeyId, String region, Caller caller) {
         return applyNamespaceUpdate(namespaceName, adminUsername, adminUserPassword, kmsKeyId,
                 defaultIamRoleArn, iamRoles, logExports, manageAdminPassword, adminPasswordSecretKmsKeyId, region, false,
-                false);
+                false, caller);
     }
 
     /**
@@ -438,7 +462,8 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                                      String defaultIamRoleArn, List<String> iamRoles,
                                                      List<String> logExports, String region) {
         return applyNamespaceUpdate(namespaceName, adminUsername, adminUserPassword, kmsKeyId,
-                defaultIamRoleArn, iamRoles, logExports, null, null, region, true, false);
+                defaultIamRoleArn, iamRoles, logExports, null, null, region, true, false,
+                null);
     }
 
     public synchronized Namespace reconcileNamespace(String namespaceName, String adminUsername,
@@ -448,7 +473,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                                      String adminPasswordSecretKmsKeyId, String region) {
         return applyNamespaceUpdate(namespaceName, adminUsername, adminUserPassword, kmsKeyId,
                 defaultIamRoleArn, iamRoles, logExports, manageAdminPassword, adminPasswordSecretKmsKeyId, region, true,
-                false);
+                false, null);
     }
 
     /**
@@ -461,7 +486,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                            String defaultIamRoleArn, List<String> iamRoles,
                                            List<String> logExports, Boolean manageAdminPassword,
                                            String adminPasswordSecretKmsKeyId, String region, boolean resetOmitted,
-                                           boolean forceManagedPasswordRotation) {
+                                           boolean forceManagedPasswordRotation, Caller caller) {
         validateManagedPassword(manageAdminPassword, adminUserPassword, adminPasswordSecretKmsKeyId);
         String key = storageKey(region, namespaceName);
         Namespace current = getNamespace(namespaceName, region);
@@ -511,11 +536,17 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                 && (!Objects.equals(current.getAdminUsername(), updated.getAdminUsername())
                 || !Objects.equals(current.getAdminPasswordSecretKmsKeyId(), updated.getAdminPasswordSecretKmsKeyId())
                 || !Objects.equals(current.getAdminUserPassword(), updated.getAdminUserPassword()));
+        boolean callerChecked = secretUpdated && requireAdminSecrets().checks(caller);
+        // An update for a checked caller changes the secret whole or not at all; any other may stop halfway.
+        boolean secretChanged = !callerChecked;
         boolean backendChanged = false;
         boolean storeAttempted = false;
         try {
             if (managed && !wasManaged) {
-                requireAdminSecrets().create(updated, adminPasswordSecretKmsKeyId, region);
+                requireAdminSecrets().create(updated, adminPasswordSecretKmsKeyId, region, caller);
+            } else if (secretUpdated && callerChecked) {
+                requireAdminSecrets().update(current, updated, region, caller);
+                secretChanged = true;
             } else if (secretUpdated) {
                 requireAdminSecrets().update(updated, region);
             }
@@ -541,7 +572,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             }
             if (managed && !wasManaged && updated.getAdminPasswordSecretArn() != null) {
                 compensate(() -> requireAdminSecrets().delete(updated, region), failure, "delete orphaned admin secret");
-            } else if (secretUpdated) {
+            } else if (secretUpdated && secretChanged) {
                 compensate(() -> requireAdminSecrets().update(current, region), failure, "restore managed admin secret");
             }
             throw failure;
@@ -1044,6 +1075,16 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                                           String snapshotName, String ownerAccount,
                                                           Boolean manageAdminPassword,
                                                           String adminPasswordSecretKmsKeyId, String region) {
+        return restoreFromSnapshot(namespaceName, workgroupName, snapshotName, ownerAccount, manageAdminPassword,
+                adminPasswordSecretKmsKeyId, region, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public synchronized RestoreResult restoreFromSnapshot(String namespaceName, String workgroupName,
+                                                          String snapshotName, String ownerAccount,
+                                                          Boolean manageAdminPassword,
+                                                          String adminPasswordSecretKmsKeyId, String region,
+                                                          Caller caller) {
         validateManagedPassword(manageAdminPassword, null, adminPasswordSecretKmsKeyId);
         validateNamespaceName(namespaceName);
         RedshiftServerlessSnapshot snapshot = getSnapshot(snapshotName, region);
@@ -1052,7 +1093,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             throw snapshotNotFound(snapshotName);
         }
         return restoreFrom(namespaceName, workgroupName, snapshot, workgroups.accountId(), manageAdminPassword,
-                adminPasswordSecretKmsKeyId, region);
+                adminPasswordSecretKmsKeyId, region, caller);
     }
 
     /**
@@ -1063,13 +1104,23 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                                                 String snapshotName, String snapshotAccountId,
                                                                 Boolean manageAdminPassword,
                                                                 String adminPasswordSecretKmsKeyId, String region) {
+        return restoreFromSharedSnapshot(namespaceName, workgroupName, snapshotName, snapshotAccountId,
+                manageAdminPassword, adminPasswordSecretKmsKeyId, region, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public synchronized RestoreResult restoreFromSharedSnapshot(String namespaceName, String workgroupName,
+                                                                String snapshotName, String snapshotAccountId,
+                                                                Boolean manageAdminPassword,
+                                                                String adminPasswordSecretKmsKeyId, String region,
+                                                                Caller caller) {
         validateManagedPassword(manageAdminPassword, null, adminPasswordSecretKmsKeyId);
         validateNamespaceName(namespaceName);
         RedshiftServerlessSnapshot snapshot = findSnapshotOfAccount(snapshotAccountId, snapshotName, region)
                 .orElseThrow(() -> snapshotNotFound(snapshotName));
         requireAvailableSnapshot(snapshot);
         return restoreFrom(namespaceName, workgroupName, snapshot, snapshotAccountId, manageAdminPassword,
-                adminPasswordSecretKmsKeyId, region);
+                adminPasswordSecretKmsKeyId, region, caller);
     }
 
     /** Whether {@code ownerAccount} names an account other than the caller's. */
@@ -1182,7 +1233,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
 
     private RestoreResult restoreFrom(String namespaceName, String workgroupName, RedshiftServerlessSnapshot snapshot,
                                       String snapshotAccountId, Boolean manageAdminPassword,
-                                      String adminPasswordSecretKmsKeyId, String region) {
+                                      String adminPasswordSecretKmsKeyId, String region, Caller caller) {
         String snapshotName = snapshot.getSnapshotName();
         Workgroup workgroup = getWorkgroup(workgroupName, region);
         if (!namespaceName.equals(workgroup.getNamespaceName())) {
@@ -1190,8 +1241,12 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                     + namespaceName + ".");
         }
         Namespace namespace = getNamespace(namespaceName, region);
+        if (Boolean.TRUE.equals(manageAdminPassword)) {
+            // Before the workgroup's data is replaced, which a refusal after it would have to put back.
+            requireAdminSecrets().requireCallerMayManage(namespace, adminPasswordSecretKmsKeyId, region, caller);
+        }
         Runnable restoreCredentials = () -> restoreSnapshotCredentials(namespace, snapshot, manageAdminPassword,
-                adminPasswordSecretKmsKeyId, region);
+                adminPasswordSecretKmsKeyId, region, caller);
         if (snapshot.getSqlDump() != null && hasLiveRuntime(workgroup)) {
             Path dump = trustedDump(snapshot, snapshotAccountId, region).filter(Files::exists).orElseThrow(() -> new AwsException(
                     "InternalServerException", "The data of snapshot " + snapshotName + " is no longer available.",
@@ -1206,13 +1261,13 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
 
     private void restoreSnapshotCredentials(Namespace namespace, RedshiftServerlessSnapshot snapshot,
                                             Boolean manageAdminPassword, String adminPasswordSecretKmsKeyId,
-                                            String region) {
+                                            String region, Caller caller) {
         if (Boolean.TRUE.equals(manageAdminPassword)) {
             applyNamespaceUpdate(namespace.getNamespaceName(), null, null, null, null, null, null,
-                    true, adminPasswordSecretKmsKeyId, region, false, true);
+                    true, adminPasswordSecretKmsKeyId, region, false, true, caller);
         } else if (snapshot.getAdminUserPassword() != null) {
             applyNamespaceUpdate(namespace.getNamespaceName(), snapshot.getAdminUsername(), snapshot.getAdminUserPassword(),
-                    null, null, null, null, false, null, region, false, false);
+                    null, null, null, null, false, null, region, false, false, caller);
         } else {
             Namespace restored = new Namespace(namespace);
             restored.setStatus("AVAILABLE");
