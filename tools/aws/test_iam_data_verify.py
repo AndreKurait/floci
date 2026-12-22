@@ -459,7 +459,10 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["iam-tagging-api-actions-verify", "tagging-api-exceptions-verify"], calls, path)
+            # The descriptions fetcher reads the file for the actions a type also needs, whose request keys it holds.
+            readers = ["service-authorization-tagging-verify"] if path.endswith(".json") else []
+            self.assertEqual(["iam-tagging-api-actions-verify", *readers, "tagging-api-exceptions-verify"], calls,
+                             path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
 

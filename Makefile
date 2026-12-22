@@ -1315,7 +1315,8 @@ SCHEDULER_TEMPLATED_TARGETS_PATHS := tools/aws/sources/scheduler-templated-targe
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 SERVICE_AUTHORIZATION_TAGGING_PATHS := tools/aws/sources/service-authorization-tagging-actions.json \
 	tools/aws/fetch_service_authorization_tagging.py tools/aws/test_fetch_service_authorization_tagging.py \
-	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py src/main/resources/aws/iam-request-resources.json
+	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py src/main/resources/aws/iam-request-resources.json \
+	tools/aws/sources/tagging-api-permissions.json tools/aws/sources/tagging-api-exceptions.json
 TAGGING_API_EXCEPTIONS_PATHS := tools/aws/sources/tagging-api-exceptions.json \
 	tools/aws/fetch_tagging_api_exceptions.py tools/aws/test_fetch_tagging_api_exceptions.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py

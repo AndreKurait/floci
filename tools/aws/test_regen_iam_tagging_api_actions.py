@@ -8,6 +8,7 @@ import json
 
 import pytest
 
+import fetch_service_authorization_tagging as f
 import regen_iam_tagging_api_actions as g
 
 REQUEST_TAG = "aws:RequestTag/${TagKey}"
@@ -57,7 +58,9 @@ DOCUMENTS = [
                                   action("UntagResource", keys=(TAG_KEYS,))]),
     document("apigateway", [action("PUT", "Tags", keys=(REQUEST_TAG, TAG_KEYS), tagging=False),
                             action("POST", keys=(REQUEST_TAG, TAG_KEYS), tagging=False),
-                            action("DELETE", "Tags", keys=(REQUEST_TAG, TAG_KEYS), tagging=False)],
+                            action("DELETE", "Tags", keys=(REQUEST_TAG, TAG_KEYS), tagging=False),
+                            action("PATCH", "RestApi", keys=(TAG_KEYS,), tagging=False)],
+             {"Tags": [REQUEST_TAG]},
              operations=[operation("TagResource", "apigateway:PATCH", "apigateway:POST", "apigateway:PUT",
                                    clients=("apigateway", "apigatewayv2")),
                          operation("UntagResource", "apigateway:DELETE", "apigateway:PATCH",
@@ -140,7 +143,8 @@ SAID = {
 
 
 def described(documents: list[dict]) -> dict:
-    """The descriptions of every tagging-only action of `documents`: `SAID`'s, or one adding or removing tags."""
+    """The descriptions of every tagging-only action of `documents`: `SAID`'s, or one adding or removing tags; and the
+    request-tag keys of the actions and types of the mapped ones, as the fetcher vendors them."""
     actions = []
     for each in documents:
         for listed in each["Actions"]:
@@ -148,7 +152,9 @@ def described(documents: list[dict]) -> dict:
                 full = f"{each['Name']}:{listed['Name']}"
                 words = SAID.get(full) or (REMOVE if listed["Name"].startswith(("Untag", "Remove", "Delete")) else ADD)
                 actions.append({"action": full, "page": f"list_{each['Name']}", "description": words})
-    return {"pages": [], "actions": actions}
+    mapped = {each["Name"]: each for each in documents if each["Name"] in ARN_FORMATS}
+    keys = f.request_keys(mapped, f.also_actions(PERMISSIONS, EXCEPTIONS), set(g.method_types(ARN_FORMATS)))
+    return {"pages": [], "actions": actions, "requestKeys": keys}
 
 
 def record(kind: str, **fields) -> dict:
@@ -295,6 +301,51 @@ def test_request_keys_come_from_the_action_or_its_type(built):
     assert "s3:PutBucketTagging" not in built["namespaces"]["s3"]["bucket"]["requestKeys"]
 
 
+def test_an_action_api_gateway_also_needs_takes_its_own_request_keys_alone(built):
+    # PATCH is checked on the resource itself, so the Tags type's keys are not its own.
+    keys = built["namespaces"]["apigateway"]["*"]["requestKeys"]
+    assert keys["apigateway:PATCH"] == [TAG_KEYS]
+    assert keys["apigateway:PUT"] == [REQUEST_TAG, TAG_KEYS]
+
+
+def test_the_check_fails_when_an_entry_drops_an_action_s_request_keys(built):
+    # Without aws:TagKeys, a ForAllValues condition on the keys an UntagResources request removes would pass.
+    edited = copy.deepcopy(built)
+    edited["namespaces"]["sqs"]["queue"]["requestKeys"].pop("sqs:UntagQueue")
+    assert any(problem.startswith("sqs queue gives the request keys") for problem in g.derive(edited, inputs()))
+
+
+@pytest.mark.parametrize("action, keys", [
+    ("sqs:TagQueue", [REQUEST_TAG]),  # aws:TagKeys dropped from one action
+    ("sqs:UntagQueue", [REQUEST_TAG]),  # a key replaced by another
+    ("sqs:UntagQueue", [REQUEST_TAG, TAG_KEYS]),  # a key the reference does not list added
+])
+def test_the_check_fails_when_an_entry_alters_a_request_key(built, action, keys):
+    edited = copy.deepcopy(built)
+    edited["namespaces"]["sqs"]["queue"]["requestKeys"][action] = keys
+    assert any(problem.startswith("sqs queue gives the request keys") for problem in g.derive(edited, inputs()))
+
+
+def test_the_check_fails_on_the_request_keys_of_an_action_api_gateway_also_needs(built):
+    edited = copy.deepcopy(built)
+    edited["namespaces"]["apigateway"]["*"]["requestKeys"]["apigateway:PATCH"] = [REQUEST_TAG, TAG_KEYS]
+    assert any(problem.startswith("apigateway * gives the request keys") for problem in g.derive(edited, inputs()))
+
+
+def test_the_check_fails_on_an_action_whose_request_keys_are_not_vendored(built):
+    descriptions = described(DOCUMENTS)
+    del descriptions["requestKeys"]["actions"]["sqs:UntagQueue"]
+    assert any("names ['sqs:UntagQueue'], whose request keys" in problem
+               for problem in g.derive(built, inputs(descriptions=descriptions)))
+
+
+def test_the_check_derives_request_keys_from_the_type_too(built):
+    descriptions = described(DOCUMENTS)
+    descriptions["requestKeys"]["types"]["ec2"]["instance"] = [TAG_KEYS]
+    assert any(problem.startswith("ec2 instance gives the request keys")
+               for problem in g.derive(built, inputs(descriptions=descriptions)))
+
+
 def test_a_type_with_several_candidates_is_any_of_them_where_a_page_says_each_does(built):
     log_group = built["namespaces"]["logs"]["log-group"]
     assert log_group["tag"] == ["logs:TagLogGroup", "logs:TagResource"]
@@ -408,7 +459,8 @@ def test_untagging_a_bucket_also_needs_reading_its_tags_until_measured():
 def test_a_candidate_record_naming_an_action_the_reference_does_not_mark_as_tagging_stops_the_sync():
     documents = [d for d in DOCUMENTS if d["Name"] != "s3"] + [
         document("s3", [action("TagResource", "bucket"), action("UntagResource", "bucket"),
-                        action("PutBucketTagging", "bucket", tagging=False)],
+                        action("PutBucketTagging", "bucket", tagging=False),
+                        action("GetBucketTagging", "bucket", tagging=False)],
                  operations=[operation("DeleteBucketTagging", "s3:UntagResource")])]
     _, _, problems = g.build_namespaces(documents, inputs(descriptions=described(documents)))
     assert any("makes s3:PutBucketTagging a untag candidate of s3 bucket, which the reference does not list" in problem
