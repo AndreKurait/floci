@@ -459,6 +459,7 @@ class ElbV2BackendTlsIntegrationTest {
                 .targets(TargetDescription.builder().id("127.0.0.1").port(port).build()));
         await().atMost(Duration.ofSeconds(5))
                 .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .ignoreExceptionsInstanceOf(IOException.class)
                 .untilAsserted(() -> {
                     try (Socket socket = new Socket()) {
                         socket.connect(new InetSocketAddress("127.0.0.1", listenerPort), 1000);

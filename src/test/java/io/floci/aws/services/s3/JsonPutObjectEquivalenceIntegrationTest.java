@@ -7,6 +7,8 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.s3.model.ChecksumAlgorithm;
 import io.floci.aws.services.s3.model.S3Object;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
+import io.restassured.config.EncoderConfig;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
@@ -68,8 +70,12 @@ class JsonPutObjectEquivalenceIntegrationTest {
         return name;
     }
 
+    /** Sends its Content-Type as written: RestAssured would add a charset to it, which the object then keeps. */
     private RequestSpecification direct() {
-        return given().body(BODY);
+        return given()
+                .config(RestAssured.config().encoderConfig(
+                        EncoderConfig.encoderConfig().appendDefaultContentCharsetToContentTypeIfUndefined(false)))
+                .body(BODY);
     }
 
     private S3Object taskPut(String key, ObjectNode members) {
