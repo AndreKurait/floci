@@ -10,6 +10,7 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.testing.NoResourceKeys;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -57,7 +58,7 @@ class RedshiftTargetAuthorizerTest {
         scps = mock(ScpProvider.class);
         when(iamService.effectiveScpLevels(anyString())).thenAnswer(inv -> scps.effectiveScpLevels(inv.getArgument(0)));
         ServiceRoleAuthorizer serviceRoleAuthorizer = new ServiceRoleAuthorizer(config, iamService, evaluator,
-                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator));
+                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), NoResourceKeys.resolver());
         authorizer = new RedshiftTargetAuthorizer(config, serviceRoleAuthorizer);
     }
 

@@ -29,6 +29,7 @@ import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.testing.NoResourceKeys;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -145,7 +146,7 @@ class EventBridgeLambdaPermissionTest {
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         EventBridgeTargetAccess access = new EventBridgeTargetAccess(config,
                 new ServiceRoleAuthorizer(config, roleService, evaluator,
-                        new AssumeRolePolicyEvaluator(mapper, evaluator)),
+                        new AssumeRolePolicyEvaluator(mapper, evaluator), NoResourceKeys.resolver()),
                 new RoleResourceAccessAuthorizer(roleService, evaluator, providers, scpInstance,
                         new ResourceArnBuilder(), mock(IamConditionContextResolver.class)),
                 new ServiceRoleCallAuthorizer(config, roleService, new AssumeRolePolicyEvaluator(mapper, evaluator),

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.testing.NoResourceKeys;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
@@ -31,7 +32,7 @@ class ServiceRoleSourceAccountTest {
         IamService iam = mock(IamService.class);
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         ServiceRoleAuthorizer authorizer = new ServiceRoleAuthorizer(config, iam, evaluator,
-                new AssumeRolePolicyEvaluator(mapper, evaluator));
+                new AssumeRolePolicyEvaluator(mapper, evaluator), NoResourceKeys.resolver());
         IamRole role = new IamRole("owned", "receiver", "/", roleArn, """
                 {"Statement":[{"Effect":"Allow","Principal":{"Service":"logs.amazonaws.com"},
                 "Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"111111111111"},

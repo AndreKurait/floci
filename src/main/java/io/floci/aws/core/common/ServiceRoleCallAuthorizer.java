@@ -17,6 +17,7 @@ import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -31,6 +32,8 @@ import java.util.function.Function;
 /** Evaluates a service's configured execution role, separately from direct service-principal calls. */
 @ApplicationScoped
 public class ServiceRoleCallAuthorizer {
+
+    private static final Logger LOG = Logger.getLogger(ServiceRoleCallAuthorizer.class);
 
     private final SecureRandom random = new SecureRandom();
     private final Clock clock;
@@ -128,12 +131,25 @@ public class ServiceRoleCallAuthorizer {
 
     /**
      * Evaluates service trust without asserting service-specific source condition keys.
-     * The owning account still constrains which execution role the service may use.
+     * The owning account still constrains which execution role the service may use. The role's policies see the
+     * condition keys the stored resource gives the same call made directly, its tags and record; a resource whose
+     * keys cannot be read is refused, as a check that cannot be decided does not allow the call.
      */
     public Decision authorizeWithoutSourceContext(String service, String roleArn, String action,
                                                   String resourceArn, String ownerAccount, String ownerPartition) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return Decision.ALLOW;
+        }
+        Map<String, List<String>> resourceContext;
+        try {
+            resourceContext = conditions.withResourceContext(Map.of(), action, resourceArn);
+        } catch (RuntimeException unreadable) {
+            LOG.warnv(unreadable, "The condition keys of {0} could not be read, so {1} may not {2} it", resourceArn,
+                    roleArn, action);
+            return Decision.DENY;
+        }
         return authorizeWithoutSourceContext(service, roleArn, action, resourceArn,
-                ownerAccount, ownerPartition, Map.of());
+                ownerAccount, ownerPartition, resourceContext);
     }
 
     /** Includes resource conditions obtained by the calling service from its stored resource. */

@@ -20,6 +20,7 @@ import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
+import io.floci.aws.testing.NoResourceKeys;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
@@ -105,7 +106,8 @@ class EventBridgeCrossTenantTargetsTest {
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> List.of(buses).iterator());
         AssumeRolePolicyEvaluator trust = new AssumeRolePolicyEvaluator(mapper, evaluator);
-        ServiceRoleAuthorizer serviceRoles = new ServiceRoleAuthorizer(config, iamService, evaluator, trust);
+        ServiceRoleAuthorizer serviceRoles = new ServiceRoleAuthorizer(config, iamService, evaluator, trust,
+                NoResourceKeys.resolver());
         ServiceRoleCallAuthorizer roleSessions = new ServiceRoleCallAuthorizer(config, iamService, trust, evaluator,
                 providers, scps, mock(IamConditionContextResolver.class), clock);
         RoleResourceAccessAuthorizer roleAccess = new RoleResourceAccessAuthorizer(iamService, evaluator, providers,

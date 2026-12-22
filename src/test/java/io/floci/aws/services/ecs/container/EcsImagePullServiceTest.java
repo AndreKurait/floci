@@ -24,6 +24,7 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
+import io.floci.aws.testing.NoResourceKeys;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -89,7 +90,7 @@ class EcsImagePullServiceTest {
         EcrService ecr = mock(EcrService.class);
         when(ecr.registryRepository("image", ACCOUNT, REGION)).thenReturn(Optional.of(new Repository()));
         ServiceRoleAuthorizer roles = new ServiceRoleAuthorizer(config, iam, evaluator,
-                new AssumeRolePolicyEvaluator(mapper, evaluator));
+                new AssumeRolePolicyEvaluator(mapper, evaluator), NoResourceKeys.resolver());
         service = new EcsImagePullService(config, ec2, iam, roles, new EcrWorkloadImagePull(ecr, authorization));
         executionRole = role("execution", "ecs-tasks.amazonaws.com");
         task = new EcsTask();

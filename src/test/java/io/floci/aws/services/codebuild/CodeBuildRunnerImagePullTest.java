@@ -27,6 +27,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.NoResourceKeys;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -247,7 +248,7 @@ class CodeBuildRunnerImagePullTest {
                 new InMemoryStorageFactory("000000000000"), mock(IamService.class), evaluator,
                 mock(RequestContext.class), config);
         ServiceRoleAuthorizer roles = new ServiceRoleAuthorizer(config, mock(IamService.class), evaluator,
-                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator));
+                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), NoResourceKeys.resolver());
         return new CodeBuildImagePullService(config, roles, new EcrWorkloadImagePull(ecr, authorization));
     }
 

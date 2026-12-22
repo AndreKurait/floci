@@ -18,6 +18,7 @@ import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.NoResourceKeys;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -79,7 +80,7 @@ class LambdaImagePullServiceTest {
         when(iam.findRole(ACCOUNT, "pull")).thenReturn(Optional.of(role));
         when(iam.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(READ)));
         ServiceRoleAuthorizer roles = new ServiceRoleAuthorizer(config, iam, evaluator,
-                new AssumeRolePolicyEvaluator(mapper, evaluator));
+                new AssumeRolePolicyEvaluator(mapper, evaluator), NoResourceKeys.resolver());
         auth = new EcrRegistryAuthorization(new InMemoryStorageFactory(ACCOUNT), iam, evaluator, request, config);
         pulls = new LambdaImagePullService(config, roles, new EcrWorkloadImagePull(ecr, auth));
         repository = new Repository();

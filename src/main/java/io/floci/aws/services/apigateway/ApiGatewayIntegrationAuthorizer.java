@@ -104,7 +104,7 @@ public class ApiGatewayIntegrationAuthorizer {
                 sourceArn, List.of());
         if (refusal.isEmpty()) {
             if (roleCalls == null) {
-                refusal = roleAccess.refusal(credentials, action, resourceArn, region, Map.of());
+                refusal = roleAccess.failClosedResourceRefusal(credentials, action, resourceArn, region, Map.of());
             } else {
                 Decision decision = !AwsArnUtils.isArn(sourceArn) ? Decision.DENY
                         : "*".equals(resourceArn)

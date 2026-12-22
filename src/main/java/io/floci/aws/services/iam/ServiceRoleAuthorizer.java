@@ -11,6 +11,7 @@ import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import java.util.List;
 import java.util.Map;
@@ -28,6 +29,8 @@ import java.util.Optional;
 @ApplicationScoped
 public class ServiceRoleAuthorizer {
 
+    private static final Logger LOG = Logger.getLogger(ServiceRoleAuthorizer.class);
+
     /** One IAM action the role needs, on the resource it acts on. */
     public record Permission(String action, String resourceArn) {
     }
@@ -36,15 +39,18 @@ public class ServiceRoleAuthorizer {
     private final IamService iamService;
     private final IamPolicyEvaluator evaluator;
     private final AssumeRolePolicyEvaluator trustEvaluator;
+    private final IamConditionContextResolver conditions;
 
     @Inject
     public ServiceRoleAuthorizer(EmulatorConfig config, IamService iamService,
                                  IamPolicyEvaluator evaluator,
-                                 AssumeRolePolicyEvaluator trustEvaluator) {
+                                 AssumeRolePolicyEvaluator trustEvaluator,
+                                 IamConditionContextResolver conditions) {
         this.config = config;
         this.iamService = iamService;
         this.evaluator = evaluator;
         this.trustEvaluator = trustEvaluator;
+        this.conditions = conditions;
     }
 
     /**
@@ -103,6 +109,11 @@ public class ServiceRoleAuthorizer {
         return Optional.empty();
     }
 
+    /**
+     * The decision on {@code permission}, with the global keys of the call and the keys the stored resource gives the
+     * same call made directly, its tags and record. A resource whose keys cannot be read is denied: a check that
+     * cannot be decided does not allow the call.
+     */
     private Decision evaluate(CallerContext caller, String roleArn, String accountId, Permission permission) {
         AwsArnUtils.Arn resource = AwsArnUtils.isArn(permission.resourceArn())
                 ? AwsArnUtils.parse(permission.resourceArn()) : null;
@@ -111,6 +122,14 @@ public class ServiceRoleAuthorizer {
         Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
                 Map.of(IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ARN), List.of(roleArn)),
                 permission.resourceArn(), region, accountId, resourceAccount, permission.action());
-        return evaluator.evaluate(caller, List.of(), permission.action(), permission.resourceArn(), context);
+        Map<String, List<String>> withResource;
+        try {
+            withResource = conditions.withResourceContext(context, permission.action(), permission.resourceArn());
+        } catch (RuntimeException unreadable) {
+            LOG.warnv(unreadable, "The condition keys of {0} could not be read, so {1} may not {2} it",
+                    permission.resourceArn(), roleArn, permission.action());
+            return Decision.DENY;
+        }
+        return evaluator.evaluate(caller, List.of(), permission.action(), permission.resourceArn(), withResource);
     }
 }

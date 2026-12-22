@@ -20,6 +20,7 @@ import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.testing.NoResourceKeys;
 import io.floci.aws.testing.StorageFactories;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.io.TempDir;
@@ -118,7 +119,8 @@ class ApiGatewayUnscopedRoleConditionsTest {
             ResolvedServiceCatalog catalog = mock(ResolvedServiceCatalog.class);
             when(catalog.canonicalCredentialScope("acm")).thenReturn("acm");
             ApiGatewayIntegrationAuthorizer authorizer = new ApiGatewayIntegrationAuthorizer(config,
-                    mock(ServiceCallAuthorizer.class), new ServiceRoleAuthorizer(config, iam, evaluator, assume),
+                    mock(ServiceCallAuthorizer.class), new ServiceRoleAuthorizer(config, iam, evaluator, assume,
+                            NoResourceKeys.resolver()),
                     access, sessions, catalog, new RegionResolver(REGION, ACCOUNT));
             ObjectNode request = JacksonConfig.jsonMapper().createObjectNode()
                     .put("DomainName", "example.test").put("ValidationMethod", "DNS");

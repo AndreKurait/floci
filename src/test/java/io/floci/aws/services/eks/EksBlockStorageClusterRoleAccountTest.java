@@ -13,6 +13,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.testing.NoResourceKeys;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.ws.rs.core.Response;
@@ -80,7 +81,7 @@ class EksBlockStorageClusterRoleAccountTest {
         AssumeRolePolicyEvaluator trust = Mockito.mock(AssumeRolePolicyEvaluator.class);
         when(trust.allowsService(any(IamRole.class), anyString(), anyString(), anyString())).thenReturn(true);
         ServiceRoleAuthorizer authorizer = new ServiceRoleAuthorizer(config, iamService,
-                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), trust);
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), trust, NoResourceKeys.resolver());
         tokens = new EksBlockStorageCredentials();
         controller = new EksPodIdentityCredentialsController(eksService, Mockito.mock(EksOidcService.class),
                 Mockito.mock(EksPodIdentityAssociationService.class), iamService,

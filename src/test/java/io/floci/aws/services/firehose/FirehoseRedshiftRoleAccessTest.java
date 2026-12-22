@@ -15,6 +15,7 @@ import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.secretsmanager.RoleSecretReader;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.testing.NoResourceKeys;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -65,7 +66,7 @@ class FirehoseRedshiftRoleAccessTest {
         iamService = mock(IamService.class);
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         ServiceRoleAuthorizer authorizer = new ServiceRoleAuthorizer(config, iamService, evaluator,
-                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator));
+                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), NoResourceKeys.resolver());
         delivery = new FirehoseRedshiftDelivery(new RedshiftJdbcTargets(mock(RedshiftService.class),
                 mock(RedshiftServerlessService.class), mock(SecretsManagerService.class), JacksonConfig.jsonMapper(),
                 config, mock(RoleSecretReader.class)), authorizer, iamService, (url, user, password, sql) -> { });
