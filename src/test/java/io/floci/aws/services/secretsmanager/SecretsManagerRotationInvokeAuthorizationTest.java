@@ -8,6 +8,7 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.storage.InMemoryStorage;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -45,6 +46,11 @@ class SecretsManagerRotationInvokeAuthorizationTest {
     private InMemoryStorage<String, Secret> store;
     private LambdaService lambda;
     private SecretsManagerService service;
+
+    @AfterEach
+    void shutdownRotationExecutor() {
+        service.shutdown();
+    }
 
     @BeforeEach
     void setUp() {

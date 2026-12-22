@@ -7,8 +7,10 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
+import io.floci.aws.testing.ThreadStates;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
@@ -16,6 +18,8 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Duration;
 import java.util.AbstractMap;
 import java.util.AbstractSet;
+import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -50,7 +54,14 @@ class SecretsManagerRotationLockTest {
     private static final String LAMBDA_ARN = "arn:aws:lambda:us-east-1:000000000000:function:rotate";
 
     private SecretsManagerService service;
+    private final List<SecretsManagerService> additionalServices = new ArrayList<>();
     private Secret secret;
+
+    @AfterEach
+    void shutdownService() {
+        service.shutdown();
+        additionalServices.forEach(SecretsManagerService::shutdown);
+    }
 
     @BeforeEach
     void setUp() {
@@ -84,6 +95,7 @@ class SecretsManagerRotationLockTest {
                 service.rotateSecret(SECRET_NAME, SECOND_TOKEN, LAMBDA_ARN, null, true, REGION));
         assertMonitorBlocked(rotator.thread, Duration.ofSeconds(5),
                 "RotateSecret did not wait for the in-flight PutSecretValue");
+        assertTrue(rotator.awaitBlocked(), "RotateSecret did not wait for the in-flight PutSecretValue");
 
         versions.release();
         writer.awaitSuccess();
@@ -109,6 +121,7 @@ class SecretsManagerRotationLockTest {
                 service.putSecretValue(SECRET_NAME, "later-value", null, THIRD_TOKEN, REGION, null));
         assertMonitorBlocked(writer.thread, Duration.ofSeconds(5),
                 "PutSecretValue did not wait for the in-flight label move");
+        assertTrue(writer.awaitBlocked(), "PutSecretValue did not wait for the in-flight label move");
 
         current.release();
         mover.awaitSuccess();
@@ -130,6 +143,7 @@ class SecretsManagerRotationLockTest {
         // thread. That service has no Lambda, so the lifecycle runs its steps as no-ops and
         // reaches the retirement directly.
         SecretsManagerService lambdaless = new SecretsManagerService(new InMemoryStorage<>(), 30);
+        additionalServices.add(lambdaless);
         lambdaless.createSecret(SECRET_NAME, "current-value", null, null, null, null, REGION);
         Secret target = lambdaless.describeSecret(SECRET_NAME, REGION);
         SecretVersion current = target.getVersions().get(target.getCurrentVersionId());
@@ -147,6 +161,7 @@ class SecretsManagerRotationLockTest {
                 lambdaless.putSecretValue(SECRET_NAME, "staged-value", null, THIRD_TOKEN, REGION, List.of("AWSPENDING")));
         assertMonitorBlocked(writer.thread, Duration.ofSeconds(5),
                 "PutSecretValue did not wait for the rotation lifecycle");
+        assertTrue(writer.awaitBlocked(), "PutSecretValue did not wait for the rotation lifecycle");
 
         parking.release();
         writer.awaitSuccess();
@@ -245,6 +260,12 @@ class SecretsManagerRotationLockTest {
                 }
             }, name);
             this.thread.setDaemon(true);
+        }
+
+        /** Waits for the thread to sit on a monitor rather than for a fixed interval to pass. */
+        boolean awaitBlocked() {
+            return ThreadStates.awaitState(thread, EnumSet.of(Thread.State.BLOCKED, Thread.State.TERMINATED),
+                    Duration.ofSeconds(5), thread.getName()) == Thread.State.BLOCKED;
         }
 
         void awaitTermination() throws InterruptedException {
