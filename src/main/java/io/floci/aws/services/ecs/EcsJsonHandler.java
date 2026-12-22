@@ -70,7 +70,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.function.BiFunction;
 
 @ApplicationScoped
 public class EcsJsonHandler {
@@ -295,7 +294,8 @@ public class EcsJsonHandler {
             "executionRoleArn", "requiresCompatibilities", "volumes", "runtimePlatform",
             "ephemeralStorage", "pidMode", "ipcMode", "tags");
 
-    private Response handleRegisterTaskDefinition(JsonNode req, String region) {
+    /** Parses a RegisterTaskDefinition request. Reused by CloudFormation's {@code AWS::ECS::TaskDefinition}. */
+    public RegisterTaskDefinitionRequest parseTaskDefinition(JsonNode req) {
         RegisterTaskDefinitionRequest request = new RegisterTaskDefinitionRequest();
         request.setFamily(JsonNodes.asText(req.path("family")));
         request.setContainerDefinitions(parseContainerDefinitions(req.path("containerDefinitions")));
@@ -314,8 +314,11 @@ public class EcsJsonHandler {
         request.setIpcMode(parseChoice(req, "ipcMode", IPC_MODES));
         request.setTags(parseTagMap(req.path("tags")));
         request.setUnparsed(EcsJsonPassthrough.capture(req, objectMapper, TASK_DEFINITION_CONSUMED));
+        return request;
+    }
 
-        TaskDefinition td = service.registerTaskDefinition(request, region);
+    private Response handleRegisterTaskDefinition(JsonNode req, String region) {
+        TaskDefinition td = service.registerTaskDefinition(parseTaskDefinition(req), region);
 
         ObjectNode resp = objectMapper.createObjectNode();
         resp.set("taskDefinition", writer.taskDefinitionNode(td));
@@ -1261,7 +1264,7 @@ public class EcsJsonHandler {
             if (item.has("secrets")) {
                 def.setSecrets(parseSecrets(item.path("secrets")));
             }
-            def.setMountPoints(parseMountPoints(item.path("mountPoints"), EcsJsonHandler::deserializedBoolean));
+            def.setMountPoints(parseMountPoints(item.path("mountPoints")));
             def.setVolumesFrom(parseVolumesFrom(item.path("volumesFrom")));
             if (item.has("dependsOn")) {
                 def.setDependsOn(parseDependsOn(item.path("dependsOn"), def.getName()));
@@ -1610,7 +1613,7 @@ public class EcsJsonHandler {
         }
     }
 
-    public static void validateMountSources(List<ContainerDefinition> containers, List<Volume> volumes) {
+    private static void validateMountSources(List<ContainerDefinition> containers, List<Volume> volumes) {
         if (containers == null) {
             return;
         }
@@ -1664,12 +1667,7 @@ public class EcsJsonHandler {
                 JsonNodes.asText(auth.path("iam"), null));
     }
 
-    public List<MountPoint> parseMountPoints(JsonNode node) {
-        return parseMountPoints(node, JsonNodes::asBoolean);
-    }
-
-    /** The mount points, each {@code readOnly} read by {@code readOnly}, false where it holds no boolean. */
-    private static List<MountPoint> parseMountPoints(JsonNode node, BiFunction<JsonNode, Boolean, Boolean> readOnly) {
+    private static List<MountPoint> parseMountPoints(JsonNode node) {
         List<MountPoint> result = new ArrayList<>();
         if (!node.isArray()) {
             return result;
@@ -1678,7 +1676,7 @@ public class EcsJsonHandler {
             result.add(new MountPoint(
                     JsonNodes.asText(item.path("sourceVolume")),
                     JsonNodes.asText(item.path("containerPath")),
-                    item.hasNonNull("readOnly") ? readOnly.apply(item.get("readOnly"), false) : null));
+                    item.hasNonNull("readOnly") ? deserializedBoolean(item.get("readOnly"), false) : null));
         }
         return result;
     }
