@@ -147,6 +147,7 @@ import fetch_query_member_names
 import fetch_rds_tag_actions
 import fetch_s3tables_tag_keys
 import fetch_tag_member_descriptions
+import http_fetch
 from regen_iam_authorized_actions import fetch_references
 from regen_iam_request_resources import API_RE, apis_of
 from regen_iam_passed_roles import (BODY_LOCATIONS, MEMBER_PATH_RE, NAMESPACE_RE, OPERATION_RE, _shown, load_models,
@@ -1852,4 +1853,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(http_fetch.run_main(main))

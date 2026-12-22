@@ -56,12 +56,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 import fetch_iam_account_property_namespaces
 import fetch_iam_condition_key_members
+import http_fetch
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
 
@@ -522,10 +521,9 @@ def main(argv=None):
         if args.source:
             reference = json.loads(args.source.read_text())
         else:
-            with urllib.request.urlopen(URL, timeout=30) as response:
-                reference = json.load(response)
-    except urllib.error.URLError as error:
-        print(f"could not read {URL}: {error}", file=sys.stderr)
+            reference = json.loads(http_fetch.get(URL, timeout=30))
+    except http_fetch.FetchError as error:
+        print(f"error: {error}", file=sys.stderr)
         return 2
     pairs, types = action_keys(reference)
     if args.verify:
@@ -580,4 +578,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

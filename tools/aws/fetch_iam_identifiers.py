@@ -46,10 +46,11 @@ import json
 import re
 import sys
 import urllib.parse
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+
+import http_fetch
 
 IDENTIFIERS_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html"
 OPERATIONS_PAGE = "https://docs.aws.amazon.com/IAM/latest/APIReference/API_Operations.html"
@@ -182,9 +183,7 @@ def build(identifiers_page: str, operations_page: str, reference_pages: dict[str
 
 
 def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple[str, str, dict[str, str]]:
@@ -229,4 +228,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

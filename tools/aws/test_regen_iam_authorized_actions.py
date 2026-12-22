@@ -51,7 +51,6 @@ LAMBDA_INVOKE = {"Name": "lambda", "Operations": [], "Actions": [
                                                           "lambda:FunctionArn", "lambda:FunctionUrlAuthType"]}]}
 
 
-
 def connect(namespace: str, formats: dict[str, str]) -> dict:
     """A namespace's Connect action, on the resource types `formats` gives the ARN formats of, as the reference lists
     the action an IAM authentication token needs."""
@@ -147,7 +146,6 @@ BEDROCK_ANCHOR = {**BEDROCK_BEARER, "Operations": [
     {"Name": "ApplyGuardrail", "Resources": [{"Name": "guardrail"}, {"Name": "guardrail-profile"}]},
     {"Name": "GetGuardrail", "Resources": [{"Name": "guardrail"}]}]}
 ORGANIZATIONS_ANCHOR = {"Name": "organizations", "Operations": [], "Actions": [{"Name": "DescribeOrganization"}]}
-
 
 
 def with_resource(document: dict, action: str, kind: str, arn_format: str) -> dict:

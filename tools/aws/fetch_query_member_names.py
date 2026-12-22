@@ -30,6 +30,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
 from regen_rest_routes import fetch_bytes, model_at
@@ -186,4 +187,4 @@ def main(argv: list[str] | None = None, fetch=fetch_bytes) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

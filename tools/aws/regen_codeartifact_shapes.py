@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 import fetch_codeartifact_token_lifetimes
+import http_fetch
 import request_shapes
 from fetch_codeartifact_token_lifetimes import PERIOD
 from fetch_iam_identifiers import text
@@ -92,4 +93,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

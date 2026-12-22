@@ -46,11 +46,11 @@ import json
 import re
 import subprocess
 import sys
-import urllib.error
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+
+import http_fetch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RESOURCES = REPO_ROOT / "src/main/resources/iam"
@@ -171,14 +171,16 @@ def parse_attachability(html: str) -> bool | None:
 
 
 def read_reference_page(name: str, purpose: str) -> str | None:
-    """The policy's reference page, or None when it cannot be read: a policy AWS no longer
-    documents has none, and it must not stop the other policies."""
-    request = urllib.request.Request(REFERENCE_PAGE.format(name=name), headers={"User-Agent": "floci-regen"})
+    """The policy's reference page, or None when AWS has no page for it (a 404): a policy AWS no longer documents has
+    none, and it must not stop the other policies. Any other failure stops the run, since a policy left undated or
+    unattachable because its page could not be read would be written down as if AWS had said so."""
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.read().decode("utf-8", "replace")
-    except (urllib.error.URLError, TimeoutError) as e:
-        print(f"warning: no {purpose} for {name}: its reference page could not be read ({e})", file=sys.stderr)
+        return http_fetch.get(REFERENCE_PAGE.format(name=name), headers={"User-Agent": "floci-regen"},
+                              timeout=30).decode("utf-8", "replace")
+    except http_fetch.FetchError as e:
+        if e.status != 404:
+            raise
+        print(f"warning: no {purpose} for {name}: its reference page is not there (HTTP 404)", file=sys.stderr)
         return None
 
 
@@ -427,4 +429,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

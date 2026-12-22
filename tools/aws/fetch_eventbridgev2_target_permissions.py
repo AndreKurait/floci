@@ -34,11 +34,11 @@ from __future__ import annotations
 import html
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+import http_fetch
 import vendored_sources
 
 GUIDE = "https://docs.aws.amazon.com/eventbridge/latest/userguide/"
@@ -153,9 +153,7 @@ def build(fetch: Callable[[str], str]) -> dict:
 
 
 def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
 
 
 def stale(vendored: dict, fetch: Callable[[str], str] = fetch_url) -> bool:
@@ -171,4 +169,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

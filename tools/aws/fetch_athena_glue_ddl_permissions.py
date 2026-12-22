@@ -28,10 +28,11 @@ import argparse
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
+
+import http_fetch
 
 PAGE = "https://docs.aws.amazon.com/athena/latest/ug/fine-grained-access-to-glue-resources.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -141,9 +142,7 @@ def build(page: str) -> dict:
 
 
 def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-aws-data-generator"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
+    return http_fetch.get(url, headers={"User-Agent": "floci-aws-data-generator"}, timeout=60).decode("utf-8")
 
 
 def stale(vendored: dict, page: str) -> bool:
@@ -182,4 +181,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(http_fetch.run_main(main))
