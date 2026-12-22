@@ -1,5 +1,6 @@
 package io.floci.aws.services.glue;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
@@ -360,5 +361,48 @@ class GlueTableResolverTest {
         assertThat(GlueTableResolver.strptimeFormat("yyyy'unclosed"), nullValue());
         assertThat(GlueTableResolver.strptimeFormat("EEE, dd MMM yyyy"), nullValue());
         assertThat(GlueTableResolver.strptimeFormat(" "), nullValue());
+    }
+
+    /**
+     * A location floci-duck may not read is refused before any SQL naming it is built: floci-duck reads what Floci's
+     * setup SQL names from its own network position as it binds the view, with no egress check.
+     */
+    @Test
+    void aTableOrIcebergLocationFlociDuckMayNotReadIsRefused() {
+        for (String location : List.of("https://example.com/events", "file:///data", "/data",
+                "s3://bucket/events?s3_region=us-west-2", "s3://bucket/events#x", "s3://bucket/ev\nents")) {
+            assertThrows(AwsException.class, () -> GlueTableResolver.readPlan(table(
+                    "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat", location,
+                    List.of(column("id", "int")))), location);
+            assertThrows(AwsException.class, () -> GlueTableResolver.readPlan(table(
+                    "org.apache.hadoop.mapred.TextInputFormat", location, List.of(column("id", "int")))), location);
+            Table iceberg = table(null, "s3://bucket/iceberg/", List.of(column("id", "int")));
+            iceberg.setParameters(Map.of("table_type", "ICEBERG", "metadata_location", location + "/v1.json"));
+            assertThrows(AwsException.class, () -> GlueTableResolver.readPlan(iceberg), location);
+        }
+    }
+
+    /** A listed object whose key S3 allows but floci-duck would read as settings is refused, not read elsewhere. */
+    @Test
+    void aListedObjectFlociDuckMayNotReadIsRefused() {
+        Table table = table("org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat", "s3://bucket/events/",
+                List.of(column("id", "int")));
+        List<String> objects = List.of("s3://bucket/events/a.parquet", "s3://bucket/events/b?s3_region=us-west-2");
+
+        assertThrows(AwsException.class, () -> GlueTableResolver.readPlan(table, objects));
+        assertThrows(AwsException.class, () -> GlueTableResolver.parquetSchemaSql(objects));
+        assertThat(GlueTableResolver.parquetSchemaSql(objects.subList(0, 1)),
+                containsString("'s3://bucket/events/a.parquet'"));
+    }
+
+    /** A quote in a column name stays inside its identifier, so it cannot add SQL to the read Floci builds. */
+    @Test
+    void aQuoteInAColumnNameStaysInsideItsIdentifier() {
+        Table table = table("org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat", "s3://bucket/events/",
+                List.of(column("x\" FROM t --", "string")));
+
+        String projection = GlueTableResolver.buildProjection(table);
+
+        assertThat(projection, containsString("\"x\"\" FROM t --\""));
     }
 }
