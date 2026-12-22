@@ -56,9 +56,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -78,7 +80,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     private final ObjectMapper mapper;
     private final VpcAwsApiBridge awsApi;
     private final ContainerReachableEndpoint reachable;
-    private final Map<String, Endpoint> endpoints = new LinkedHashMap<>();
+    /** Changed and walked with the monitor held; safe for a single lookup without it. */
+    private final Map<String, Endpoint> endpoints = Collections.synchronizedMap(new LinkedHashMap<>());
+    /** New namespaces whose guard is installed, waiting for the next pass to route them all at once. */
+    private final Queue<Arrival> arrivals = new ConcurrentLinkedQueue<>();
+    /** What {@link #publicInstanceAddresses} answers. */
+    private volatile Set<String> publicInstances = Set.of();
     private final Map<String, PublicAddress> publicAddresses = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<String, NatRuntime> nats = new LinkedHashMap<>();
     private final Set<String> deletingNats = new HashSet<>();
@@ -86,7 +93,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     private final Set<String> unavailableNamespaces = ConcurrentHashMap.newKeySet();
     private static final List<String> TRANSPORT_SUBNETS = List.of("198.18.0.0/16", "198.19.0.0/16");
     private String publicNetwork;
-    private boolean draining;
+    private volatile boolean draining;
     @Inject
     RelayLogs relayLogs;
 
@@ -123,12 +130,18 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         return config.network().vpcRouting().enabled();
     }
 
-    /** Public destinations remain subject to the independently installed native route policy. */
-    public synchronized Set<String> publicInstanceAddresses() {
-        if (!enabled() || draining) {
-            return Set.of();
-        }
-        return activeEndpoints().stream().map(endpoint -> endpoint.publicAddress)
+    /**
+     * Public destinations remain subject to the independently installed native route policy. Read without the
+     * monitor, which a pass holds across its Docker I/O: whatever changes them publishes the new set before it returns.
+     */
+    public Set<String> publicInstanceAddresses() {
+        return publicInstances;
+    }
+
+    /** Called with the monitor held, after any change to the endpoints, their public addresses or their availability. */
+    private void publishPublicInstances() {
+        publicInstances = !enabled() || draining ? Set.of()
+                : activeEndpoints().stream().map(endpoint -> endpoint.publicAddress)
                 .filter(address -> address != null && address.transport() != null)
                 .map(NativePublicAddress::address).collect(Collectors.toUnmodifiableSet());
     }
@@ -148,13 +161,14 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                         vpc.equals(attachment.getVpcId()) && "available".equals(attachment.getState())));
     }
 
-    /** Called while the namespace still has its initial security-group deny policy. */
-    public synchronized void register(SecurityGroupNftCompiler.Endpoint identity, String helper,
-                                      List<String> resolvers) {
+    /**
+     * Called before the namespace's workload starts. Returns once its routes are installed: a burst of new namespaces
+     * finds its devices side by side, and one pass then writes all their routes.
+     */
+    public void register(SecurityGroupNftCompiler.Endpoint identity, String helper, List<String> resolvers) {
         if (!enabled()) {
             return;
         }
-        requireActive();
         validateConfiguration();
         RequestScopes.runAs(identity.accountId(), identity.region(), () -> {
             NetworkInterface eni = ec2.describeNetworkInterfaces(identity.accountId(), identity.region(),
@@ -164,31 +178,73 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 throw new IllegalStateException("Protected namespace does not match its native network interface");
             }
             String key = key(identity.accountId(), identity.region(), identity.eniId());
-            Endpoint previous = endpoints.get(key);
-            if (previous != null && previous.helper.equals(helper)) {
-                if (!previous.identity.accountId().equals(identity.accountId())
-                        || !previous.identity.region().equals(identity.region())
-                        || !previous.identity.eniId().equals(identity.eniId())
-                        || !previous.subnet.equals(eni.getSubnetId())
-                        || !previous.identity.vpcId().equals(identity.vpcId())
-                        || !previous.identity.logicalAddress().equals(identity.logicalAddress())
-                        || !previous.identity.transportAddress().equals(identity.transportAddress())) {
-                    throw new IllegalStateException("Retained VPC endpoint identity changed on the same namespace");
+            requireActive();
+            if (holds(key, helper)) {
+                synchronized (this) {
+                    requireActive();
+                    if (holds(key, helper)) {
+                        registerRetained(key, endpoints.get(key), identity, eni.getSubnetId(), resolvers);
+                        return;
+                    }
                 }
-                // The guard can succeed even if interface discovery subsequently fails.
-                previous.applied = null;
             }
-            String script = VpcRoutingCommands.guardedEndpoint(List.of(), "ip -j -4 address");
-            String device = deviceFor(helper, identity.logicalAddress(), new String[]{"sh", "-c", script}, 30);
-            Endpoint endpoint = new Endpoint(identity, eni.getSubnetId(), helper, device, List.copyOf(resolvers));
-            if (previous != null && previous.helper.equals(helper)) {
-                endpoint.publicAddress = previous.publicAddress;
-                endpoint.gatewayDevice = previous.gatewayDevice;
-                endpoint.transportNetwork = previous.transportNetwork;
+            // Nothing else names a new namespace yet, so guarding it and finding its device need no monitor, and do not
+            // wait for a pass in progress.
+            Endpoint endpoint = new Endpoint(identity, eni.getSubnetId(), helper,
+                    guardedDevice(helper, identity.logicalAddress()), List.copyOf(resolvers));
+            arrivals.add(new Arrival(key, endpoint));
+            synchronized (this) {
+                admitArrivals();
+                if (draining) {
+                    endpoints.remove(key, endpoint);
+                }
+                requireActive();
+                if (endpoint.applied == null) {
+                    reconcile();
+                }
             }
-            endpoints.put(key, endpoint);
-            reconcile();
         });
+    }
+
+    private boolean holds(String key, String helper) {
+        Endpoint endpoint = endpoints.get(key);
+        return endpoint != null && endpoint.helper.equals(helper);
+    }
+
+    /** A namespace that may already run its workload: guarded again and routed again with the monitor held. */
+    private void registerRetained(String key, Endpoint previous, SecurityGroupNftCompiler.Endpoint identity,
+                                  String subnet, List<String> resolvers) {
+        if (!previous.identity.accountId().equals(identity.accountId())
+                || !previous.identity.region().equals(identity.region())
+                || !previous.identity.eniId().equals(identity.eniId())
+                || !previous.subnet.equals(subnet)
+                || !previous.identity.vpcId().equals(identity.vpcId())
+                || !previous.identity.logicalAddress().equals(identity.logicalAddress())
+                || !previous.identity.transportAddress().equals(identity.transportAddress())) {
+            throw new IllegalStateException("Retained VPC endpoint identity changed on the same namespace");
+        }
+        // The guard can succeed even if interface discovery subsequently fails.
+        previous.applied = null;
+        Endpoint endpoint = new Endpoint(identity, subnet, previous.helper,
+                guardedDevice(previous.helper, identity.logicalAddress()), List.copyOf(resolvers));
+        endpoint.publicAddress = previous.publicAddress;
+        endpoint.gatewayDevice = previous.gatewayDevice;
+        endpoint.transportNetwork = previous.transportNetwork;
+        endpoints.put(key, endpoint);
+        reconcile();
+    }
+
+    /** Installs the namespace's deny-first route policy and finds the device that holds {@code address}. */
+    private String guardedDevice(String helper, String address) {
+        String script = VpcRoutingCommands.guardedEndpoint(List.of(), "ip -j -4 address");
+        return deviceFor(helper, address, new String[]{"sh", "-c", script}, 30);
+    }
+
+    /** Called with the monitor held. */
+    private void admitArrivals() {
+        for (Arrival arrival = arrivals.poll(); arrival != null; arrival = arrivals.poll()) {
+            endpoints.put(arrival.key(), arrival.endpoint());
+        }
     }
 
     /** Stops routing to an owner's captured helper before Docker removal can interrupt a policy command. */
@@ -297,6 +353,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             String nativeDevice = deviceFor(helper, publicIp);
             endpoint.publicAddress = new NativePublicAddress(publicIp, transportNetwork, publicDevice,
                     transport, true, apiNetwork, internal ? publicDevice : nativeDevice, nativeDevice, nativeNetwork);
+            publishPublicInstances();
             reconcile();
         } catch (RuntimeException failure) {
             try {
@@ -325,6 +382,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             }
         }
         endpoint.publicAddress = null;
+        publishPublicInstances();
     }
 
     public synchronized String attachPublicFrontend(String account, String region, NetworkInterface eni,
@@ -561,6 +619,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
         long started = System.nanoTime();
         int attempts = 0;
+        admitArrivals();
         try {
             while (true) {
                 try {
@@ -596,6 +655,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             }
             throw failure;
         } finally {
+            publishPublicInstances();
             LOG.debugv("VPC routing reconciliation held its monitor for {0} ms across {1} attempt(s)",
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), attempts);
         }
@@ -1387,6 +1447,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     @Override
     public synchronized void beginTeardown() {
         draining = true;
+        publishPublicInstances();
     }
 
     @Override
@@ -1429,6 +1490,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     @Override
     public synchronized void afterReset() {
         draining = false;
+        publishPublicInstances();
     }
 
     private void requireActive() {
@@ -1507,6 +1569,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     }
 
     private record EndpointPolicy(Endpoint endpoint, String script) {}
+
+    private record Arrival(String key, Endpoint endpoint) {}
 
     private record NativePublicAddress(String address, String network, String device, String transport,
                                        boolean separateTransport, String apiNetwork, String apiDevice,

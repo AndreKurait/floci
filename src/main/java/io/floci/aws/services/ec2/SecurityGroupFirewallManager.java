@@ -1051,9 +1051,29 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         }
     }
 
-    private synchronized void registerQueued(SecurityGroupNftCompiler.Endpoint endpoint, String helperId,
-                                             Map<String, List<String>> prefixLists, boolean awaitPeers,
-                                             Arrival arrival) {
+    private void registerQueued(SecurityGroupNftCompiler.Endpoint endpoint, String helperId,
+                                Map<String, List<String>> prefixLists, boolean awaitPeers, Arrival arrival) {
+        Registration registration = admitRegistration(endpoint, helperId, prefixLists, awaitPeers, arrival);
+        try {
+            if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
+                // Outside this monitor: VPC routing has its own and holds it across Docker I/O, so one registration's
+                // routes would otherwise hold up every other registration and policy pass. The workload starts only
+                // once this returns, so nothing sends by the routes before they are complete.
+                vpcRouting.get().register(endpoint, helperId, vpcResolvers());
+            }
+            completeRegistration(registration);
+        } catch (RuntimeException e) {
+            revertRegistration(registration);
+            throw e;
+        }
+    }
+
+    /** One admitted registration, until its routes are installed too. */
+    private record Registration(ProtectedEndpoint registered, ProtectedEndpoint previous, List<String> addresses) {}
+
+    private synchronized Registration admitRegistration(SecurityGroupNftCompiler.Endpoint endpoint, String helperId,
+                                                        Map<String, List<String>> prefixLists, boolean awaitPeers,
+                                                        Arrival arrival) {
         // The monitor is held from here until admit() has installed this endpoint's own policy.
         currentArrival = arrival;
         requireRunning();
@@ -1089,54 +1109,69 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
                         new ClientVpc(endpoint.accountId(), endpoint.region(), endpoint.vpcId()),
                         addresses, nativeNetwork, endpoint.transportAddress(), routeAddresses(endpoint)));
         ProtectedEndpoint previous = endpoints.put(endpoint.eniId(), registered);
+        Registration registration = new Registration(registered, previous, addresses);
         // Indexed before its policy admits anyone, so no load balancer of another VPC dials it meanwhile.
         addRouteOrigin(registered.dnsOrigin());
         try {
             admit(endpoint.eniId(), awaitPeers);
-            if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
-                vpcRouting.get().register(endpoint, helperId, vpcResolvers());
-            }
-            if (previous != null) {
-                removeDnsOrigin(previous);
-                if (!previous.helperId().equals(helperId) && endpoints.values().stream()
-                        .noneMatch(current -> current.helperId().equals(previous.helperId()))) {
-                    // The replaced helper stays the ENI owner's to remove.
-                    pendingHelperCleanup.computeIfAbsent(endpoint.eniId(), ignored -> new HashSet<>())
-                            .add(previous.helperId());
-                    quarantine(previous.helperId());
-                }
-            }
-            ProtectedEndpoint admitted = endpoints.get(endpoint.eniId());
-            if (admitted != null) {
-                addresses.forEach(address -> dnsOrigins.put(address, admitted.dnsOrigin()));
-                forgetHelperCleanup(helperId);
-            }
+            return registration;
         } catch (RuntimeException e) {
-            removeRouteOrigin(registered.dnsOrigin());
-            // Revert only this registration: a concurrent one for the same ENI may have replaced it.
-            if (endpoints.get(endpoint.eniId()) == registered) {
-                if (previous == null) {
-                    endpoints.remove(endpoint.eniId());
-                    applied.remove(endpoint.eniId());
-                } else {
-                    endpoints.put(endpoint.eniId(), previous);
-                }
-                if (endpoints.values().stream().noneMatch(current -> current.helperId().equals(helperId))) {
-                    // Registration may have reserved a public address before route reconciliation failed.
-                    pendingHelperCleanup.computeIfAbsent(endpoint.eniId(), ignored -> new HashSet<>()).add(helperId);
-                }
-            }
-            if (shuttingDown) {
-                // The launch that failed here removes its helper, and nothing else is written.
-                throw e;
-            }
-            try {
-                quarantine(helperId);
-            } finally {
-                // Peers may still enforce the reverted identity; refresh even when retirement failed.
-                schedulePeerRefresh();
-            }
+            revertRegistration(registration);
             throw e;
+        }
+    }
+
+    /** Publishes the endpoint to DNS and retires the helper it replaced, once both its policy and its routes are in place. */
+    private synchronized void completeRegistration(Registration registration) {
+        ProtectedEndpoint registered = registration.registered();
+        String eniId = registered.endpoint().eniId();
+        String helperId = registered.helperId();
+        ProtectedEndpoint admitted = endpoints.get(eniId);
+        if (admitted == null || admitted.dnsOrigin() != registered.dnsOrigin()) {
+            throw new IllegalStateException("Protected endpoint " + eniId + " was retired before its routes were ready");
+        }
+        ProtectedEndpoint previous = registration.previous();
+        if (previous != null) {
+            removeDnsOrigin(previous);
+            if (!previous.helperId().equals(helperId) && endpoints.values().stream()
+                    .noneMatch(current -> current.helperId().equals(previous.helperId()))) {
+                // The replaced helper stays the ENI owner's to remove.
+                pendingHelperCleanup.computeIfAbsent(eniId, ignored -> new HashSet<>()).add(previous.helperId());
+                quarantine(previous.helperId());
+            }
+        }
+        registration.addresses().forEach(address -> dnsOrigins.put(address, admitted.dnsOrigin()));
+        forgetHelperCleanup(helperId);
+    }
+
+    private synchronized void revertRegistration(Registration registration) {
+        ProtectedEndpoint registered = registration.registered();
+        String eniId = registered.endpoint().eniId();
+        String helperId = registered.helperId();
+        removeRouteOrigin(registered.dnsOrigin());
+        ProtectedEndpoint holder = endpoints.get(eniId);
+        // Revert only this registration: a concurrent one for the same ENI may have replaced it.
+        if (holder != null && holder.dnsOrigin() == registered.dnsOrigin()) {
+            if (registration.previous() == null) {
+                endpoints.remove(eniId);
+                applied.remove(eniId);
+            } else {
+                endpoints.put(eniId, registration.previous());
+            }
+            if (endpoints.values().stream().noneMatch(current -> current.helperId().equals(helperId))) {
+                // Registration may have reserved a public address before route reconciliation failed.
+                pendingHelperCleanup.computeIfAbsent(eniId, ignored -> new HashSet<>()).add(helperId);
+            }
+        }
+        if (shuttingDown) {
+            // The launch that failed here removes its helper, and nothing else is written.
+            return;
+        }
+        try {
+            quarantine(helperId);
+        } finally {
+            // Peers may still enforce the reverted identity; refresh even when retirement failed.
+            schedulePeerRefresh();
         }
     }
 
