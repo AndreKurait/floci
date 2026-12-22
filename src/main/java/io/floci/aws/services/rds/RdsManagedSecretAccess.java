@@ -1,23 +1,16 @@
 package io.floci.aws.services.rds;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.core.common.IamEnforcementFilter;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kms.KmsResourceType;
-import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.secretsmanager.ManagedSecretCallerAccess;
 import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
-import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -31,24 +24,24 @@ import java.util.Set;
 @ApplicationScoped
 public class RdsManagedSecretAccess {
 
-    private static final String RDS_PRINCIPAL = ServicePrincipals.of("rds");
+    private static final String RDS = "rds";
+    private static final List<String> CREATE_ACTIONS =
+            List.of("secretsmanager:TagResource", "secretsmanager:CreateSecret");
+    /** {@link SecretKeyAuthorizer} checks the use of the key as the value is stored. */
+    private static final List<String> KEY_ACTIONS = List.of("kms:DescribeKey", "kms:CreateGrant");
     private static final String DEFAULT_KEY = KmsResourceType.ALIAS.resource("aws/secretsmanager");
     private static final Set<String> KEY_REFUSALS = Set.of("AccessDenied", "AccessDeniedException", "EncryptionFailure");
 
-    private final IamEnforcementFilter enforcement;
+    private final ManagedSecretCallerAccess callerAccess;
     private final SecretKeyAuthorizer secretKeys;
     private final SecretsManagerService secrets;
-    private final KmsService kms;
-    private final RegionResolver regionResolver;
 
     @Inject
-    public RdsManagedSecretAccess(IamEnforcementFilter enforcement, SecretKeyAuthorizer secretKeys,
-                                  SecretsManagerService secrets, KmsService kms, RegionResolver regionResolver) {
-        this.enforcement = enforcement;
+    public RdsManagedSecretAccess(ManagedSecretCallerAccess callerAccess, SecretKeyAuthorizer secretKeys,
+                                  SecretsManagerService secrets) {
+        this.callerAccess = callerAccess;
         this.secretKeys = secretKeys;
         this.secrets = secrets;
-        this.kms = kms;
-        this.regionResolver = regionResolver;
     }
 
     /**
@@ -59,27 +52,13 @@ public class RdsManagedSecretAccess {
      *         for the key's
      */
     void requireCallerMayCreate(String name, List<Secret.Tag> tags, String kmsKeyId, String region) {
-        if (!enforcement.enforces()) {
-            return;
-        }
-        // The secret's random suffix is not assigned yet, and a policy's -?????? matches this one.
-        String secretArn = regionResolver.buildArn("secretsmanager", region,
-                SecretsManagerResourceType.SECRET.prefix() + name + "-??????");
-        Map<String, List<String>> request = new HashMap<>();
-        request.put("aws:TagKeys", tags.stream().map(Secret.Tag::key).toList());
-        tags.forEach(tag -> request.put("aws:RequestTag/" + tag.key(), List.of(tag.value())));
-        requireCallerMay("secretsmanager:TagResource", secretArn, request);
-        request.put("secretsmanager:Name", List.of(name));
-        requireCallerMay("secretsmanager:CreateSecret", secretArn, request);
+        callerAccess.requireMayCreate(RDS, CREATE_ACTIONS, name, tags, region);
         requireCallerMayGiveKey(kmsKeyId, region);
     }
 
     /** Refuses a caller that may not rotate the secret {@code secretArn}, with {@code AccessDenied}. */
     void requireCallerMayRotate(String secretArn) {
-        if (enforcement.enforces()) {
-            requireCallerMay("secretsmanager:RotateSecret", secretArn,
-                    Map.of("secretsmanager:SecretId", List.of(secretArn)));
-        }
+        callerAccess.requireMay(RDS, "secretsmanager:RotateSecret", secretArn);
     }
 
     /**
@@ -89,7 +68,7 @@ public class RdsManagedSecretAccess {
      */
     Secret create(Caller caller, String name, String value, String description, String kmsKeyId,
                   List<Secret.Tag> tags, String owningService, String region) {
-        if (!enforcement.enforces()) {
+        if (!callerAccess.enforces()) {
             return secrets.createSecret(name, value, null, description, kmsKeyId, tags, owningService, region);
         }
         try {
@@ -107,7 +86,7 @@ public class RdsManagedSecretAccess {
      * @throws AwsException {@code KMSKeyNotAccessibleFault} when the caller may not use the key; nothing changes then
      */
     void changeKey(Caller caller, String secretArn, String kmsKeyId, String region, Runnable storeOwner) {
-        if (!enforcement.enforces()) {
+        if (!callerAccess.enforces()) {
             secrets.updateManagedSecretKey(secretArn, kmsKeyId, region, storeOwner);
             return;
         }
@@ -125,29 +104,11 @@ public class RdsManagedSecretAccess {
      */
     private void requireCallerMayGiveKey(String kmsKeyId, String region) {
         String named = kmsKeyId == null ? DEFAULT_KEY : kmsKeyId;
-        String keyArn;
         try {
-            keyArn = kms.describeKey(named, region).getArn();
+            callerAccess.requireMayUseKey(RDS, KEY_ACTIONS, named, region);
         } catch (AwsException e) {
             throw RdsService.kmsKeyNotAccessible(named);
         }
-        Map<String, List<String>> request = new HashMap<>();
-        request.put("kms:ViaService", List.of("rds." + region + "." + AwsRegions.dnsSuffixFor(region)));
-        request.put("kms:CallerAccount", List.of(regionResolver.getAccountId()));
-        try {
-            requireCallerMay("kms:DescribeKey", keyArn, request);
-            if (!kms.isAwsManagedKey(keyArn)) {
-                request.put("kms:GrantIsForAWSResource", List.of("true"));
-                requireCallerMay("kms:CreateGrant", keyArn, request);
-            }
-        } catch (AwsException e) {
-            throw keyRefusal(e, named);
-        }
-    }
-
-    private void requireCallerMay(String action, String resource, Map<String, List<String>> request) {
-        enforcement.authorizeDelegatedResource(action, resource,
-                IamEnforcementFilter.withForwardedCall(request, RDS_PRINCIPAL));
     }
 
     /** RDS's answer for a key the caller may not use or KMS no longer encrypts with; any other error is itself. */
