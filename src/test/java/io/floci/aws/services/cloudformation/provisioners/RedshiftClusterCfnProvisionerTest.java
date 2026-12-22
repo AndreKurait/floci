@@ -399,6 +399,72 @@ class RedshiftClusterCfnProvisionerTest {
         assertDoesNotThrow(() -> p.delete("AWS::Redshift::ClusterSecurityGroup", r.getPhysicalId(), "us-east-1"));
     }
 
+    private static final String PUBLIC_TEMPLATE = """
+            {"ClusterIdentifier":"warehouse","NodeType":"ra3.large","MasterUsername":"admin",
+             "MasterUserPassword":"Passw0rd!","PubliclyAccessible":true}""";
+
+    @Test
+    void aCreatedClusterIsMadePublicWhenTheTemplateSaysSo() {
+        RedshiftService service = service();
+        when(service.createCluster("warehouse", "ra3.large", "admin", "Passw0rd!", null, List.of()))
+                .thenReturn(availableCluster("warehouse"));
+        when(service.modifyCluster("warehouse", null, null, null, null, null, null, null, true))
+                .thenReturn(publicCluster("warehouse"));
+
+        new RedshiftClusterCfnProvisioner(service).provision(cluster("Warehouse"), json(PUBLIC_TEMPLATE), ctx(null));
+
+        verify(service).modifyCluster("warehouse", null, null, null, null, null, null, null, true);
+    }
+
+    @Test
+    void aRestoredClusterIsMadePublicWhenTheTemplateSaysSoAndGoesWhenThatFails() {
+        RedshiftService service = service();
+        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1"))
+                .thenReturn(availableCluster("restored"));
+        when(service.modifyCluster("restored", null, null, null, null, null, null, null, true))
+                .thenThrow(new AwsException("InternalFailure", "The cluster could not be stored", 500));
+        RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(cluster("Warehouse"), json("""
+                {"ClusterIdentifier":"restored","SnapshotIdentifier":"backup","NodeType":"ra3.large",
+                 "PubliclyAccessible":"true"}"""), ctx(null)));
+
+        verify(service).deleteCluster("restored");
+    }
+
+    @Test
+    void anUpdateThatDropsPubliclyAccessibleMakesTheClusterPrivate() {
+        RedshiftService service = service();
+        Cluster stored = publicCluster("warehouse");
+        when(service.describeClusters("warehouse")).thenReturn(List.of(stored));
+        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList()))
+                .thenReturn(stored);
+        when(service.modifyCluster("warehouse", null, null, null, null, null, null, null, false))
+                .thenReturn(availableCluster("warehouse"));
+        RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
+
+        provisioner.provision(cluster("Warehouse"), json(PUBLIC_TEMPLATE), ctx("warehouse"));
+        verify(service, never()).modifyCluster("warehouse", null, null, null, null, null, null, null, false);
+        provisioner.provision(cluster("Warehouse"),
+                json(PUBLIC_TEMPLATE.replace(",\"PubliclyAccessible\":true", "")), ctx("warehouse"));
+
+        verify(service).modifyCluster("warehouse", null, null, null, null, null, null, null, false);
+    }
+
+    private static StackResource cluster(String logicalId) {
+        StackResource resource = new StackResource();
+        resource.setResourceType("AWS::Redshift::Cluster");
+        resource.setLogicalId(logicalId);
+        return resource;
+    }
+
+    private Cluster publicCluster(String identifier) {
+        Cluster cluster = availableCluster(identifier);
+        cluster.setMasterUsername("admin");
+        cluster.setPubliclyAccessible(true);
+        return cluster;
+    }
+
     @Test
     void snapshotPrivateAttributesUseHiddenKeys() {
         RedshiftService service = service();

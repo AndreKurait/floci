@@ -427,13 +427,64 @@ class RedshiftQueryHandlerTest {
         params.putSingle("MasterUserPassword", "pw");
         params.putSingle("ClusterParameterGroupName", "custom-pg");
         when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(new Cluster());
-        when(service.modifyCluster("c1", null, null, null, "custom-pg", null, null)).thenThrow(
+        when(service.modifyCluster("c1", null, null, null, "custom-pg", null, null, null, null)).thenThrow(
                 new AwsException("ClusterParameterGroupNotFound", "Cluster parameter group custom-pg not found", 404));
 
         AwsException refused = assertThrows(AwsException.class, () -> handler.handle("CreateCluster", params));
 
         assertEquals("ClusterParameterGroupNotFound", refused.getErrorCode());
         verify(service).deleteCluster("c1");
+    }
+
+    @Test
+    void createClusterRecordsThatItIsPubliclyAccessible() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("PubliclyAccessible", "true");
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(availableCluster("c1"));
+        when(service.modifyCluster("c1", null, null, null, null, null, null, null, true))
+                .thenReturn(publicCluster("c1"));
+
+        String xml = (String) handler.handle("CreateCluster", params).getEntity();
+
+        assertTrue(xml.contains("<PubliclyAccessible>true</PubliclyAccessible>"), xml);
+    }
+
+    @Test
+    void createClusterRefusesAPubliclyAccessibleThatIsNoBooleanBeforeCreatingAnything() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("PubliclyAccessible", "yes");
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle("CreateCluster", params));
+
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void modifyClusterPassesPubliclyAccessibleOnlyWhenTheRequestNamesIt() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "ra3.large");
+        when(service.modifyCluster("c1", "ra3.large", null, null, null, List.of(), null, null, null))
+                .thenReturn(publicCluster("c1"));
+        when(service.modifyCluster("c1", "ra3.large", null, null, null, List.of(), null, null, false))
+                .thenReturn(availableCluster("c1"));
+
+        String unchanged = (String) handler.handle("ModifyCluster", params).getEntity();
+        params.putSingle("PubliclyAccessible", "false");
+        String madePrivate = (String) handler.handle("ModifyCluster", params).getEntity();
+
+        assertTrue(unchanged.contains("<PubliclyAccessible>true</PubliclyAccessible>"), unchanged);
+        assertTrue(madePrivate.contains("<PubliclyAccessible>false</PubliclyAccessible>"), madePrivate);
     }
 
     @Test
@@ -821,6 +872,44 @@ class RedshiftQueryHandlerTest {
     }
 
     @Test
+    void restoreFromClusterSnapshotRecordsThatTheClusterIsPubliclyAccessible() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "restored");
+        params.putSingle("SnapshotIdentifier", "snap");
+        params.putSingle("PubliclyAccessible", "true");
+        when(service.restoreFromClusterSnapshot("restored", "snap", null, null, null))
+                .thenReturn(availableCluster("restored"));
+        when(service.modifyCluster("restored", null, null, null, null, null, null, null, true))
+                .thenReturn(publicCluster("restored"));
+
+        String xml = (String) handler.handle("RestoreFromClusterSnapshot", params).getEntity();
+
+        assertTrue(xml.contains("<PubliclyAccessible>true</PubliclyAccessible>"), xml);
+    }
+
+    @Test
+    void restoreFromClusterSnapshotThatCannotRecordTheSettingLeavesNoCluster() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "restored");
+        params.putSingle("SnapshotIdentifier", "snap");
+        params.putSingle("PubliclyAccessible", "true");
+        when(service.restoreFromClusterSnapshot("restored", "snap", null, null, null))
+                .thenReturn(availableCluster("restored"));
+        when(service.modifyCluster("restored", null, null, null, null, null, null, null, true))
+                .thenThrow(new AwsException("InternalFailure", "The cluster could not be stored", 500));
+
+        assertThrows(AwsException.class, () -> handler.handle("RestoreFromClusterSnapshot", params));
+
+        verify(service).deleteCluster("restored");
+    }
+
+    private Cluster publicCluster(String identifier) {
+        Cluster cluster = availableCluster(identifier);
+        cluster.setPubliclyAccessible(true);
+        return cluster;
+    }
+
+    @Test
     void clusterXmlCarriesDefaultParameterGroupAndMultiAZ() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("ClusterIdentifier", "c1");
@@ -829,6 +918,7 @@ class RedshiftQueryHandlerTest {
         String xml = (String) handler.handle("DescribeClusters", params).getEntity();
         assertTrue(xml.contains("<ParameterGroupName>default.redshift-1.0</ParameterGroupName>"));
         assertTrue(xml.contains("<MultiAZ>disabled</MultiAZ>"));
+        assertTrue(xml.contains("<PubliclyAccessible>false</PubliclyAccessible>"));
     }
 
     @Test

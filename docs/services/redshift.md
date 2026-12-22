@@ -178,7 +178,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `DescribeSnapshotSchedules` | List schedules filtered by `ScheduleIdentifier`, `ClusterIdentifier`, `TagKeys` and `TagValues`, paged with `MaxRecords` and `Marker`, with their associated clusters |
 | `DeleteSnapshotSchedule` | Remove a schedule; refused with `InvalidClusterSnapshotScheduleState` while a cluster uses it |
 | `ModifyClusterSnapshotSchedule` | Associate a cluster with a schedule, or disassociate it with `DisassociateSchedule` |
-| `ModifyCluster` | Update node type, parameter group, security groups, Multi-AZ flag, or the master password |
+| `ModifyCluster` | Update node type, parameter group, security groups, Multi-AZ flag, `PubliclyAccessible`, or the master password |
 | `DescribeClusterVersions` | Return the single emulated engine version and its parameter group family |
 | `DescribeOrderableClusterOptions` | Return the static node types and cluster types, optionally filtered by `NodeType` or `ClusterVersion` |
 | `ModifyClusterIamRoles` | Add or remove associated IAM roles and set `DefaultIamRoleArn`; COPY and UNLOAD see the change on new connections |
@@ -278,6 +278,11 @@ state. The reset response returns a descriptive `ParameterGroupStatus` message.
 Sources are persisted with parameter values. For older stored groups without a source, Floci
 reports `engine-default` when the value matches its catalog and `user` otherwise. The old format
 cannot distinguish an explicit assignment of a default value from an unchanged default.
+
+### Public accessibility
+
+`CreateCluster`, `ModifyCluster` and `RestoreFromClusterSnapshot` accept `PubliclyAccessible`, which
+is false for a new or restored cluster unless the request says otherwise. `DescribeClusters` returns it.
 
 ### Default IAM role for COPY and UNLOAD
 
@@ -670,7 +675,7 @@ For `AWS::Redshift::Cluster`:
 - `Ref` returns the cluster identifier.
 - `Fn::GetAtt` exposes `Endpoint.Address`, `Endpoint.Port`, and `ClusterNamespaceArn` (synthesised, stable).
 
-Replacement occurs if `ClusterIdentifier`, `DBName`, `MasterUsername`, or `ClusterSubnetGroupName` changes. Other properties (such as `NodeType`, `MasterUserPassword`, `ClusterParameterGroupName`, and `VpcSecurityGroupIds`) update in place.
+Replacement occurs if `ClusterIdentifier`, `DBName`, `MasterUsername`, or `ClusterSubnetGroupName` changes. Other properties (such as `NodeType`, `MasterUserPassword`, `ClusterParameterGroupName`, `VpcSecurityGroupIds`, and `PubliclyAccessible`) update in place.
 
 `SnapshotIdentifier` restores the snapshot's SQL dump into the new cluster rather than creating
 an empty database. The snapshot must exist in the current account. The restored cluster inherits

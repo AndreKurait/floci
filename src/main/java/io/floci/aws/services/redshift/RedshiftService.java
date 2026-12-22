@@ -1385,10 +1385,19 @@ public class RedshiftService implements ManagedSecretRotator {
     public Cluster modifyCluster(String clusterIdentifier, String nodeType, Integer numberOfNodes,
                                  String masterUserPassword, String clusterParameterGroupName,
                                  List<String> vpcSecurityGroupIds, Boolean multiAZ, Integer automatedRetention) {
+        return modifyCluster(clusterIdentifier, nodeType, numberOfNodes, masterUserPassword, clusterParameterGroupName,
+                vpcSecurityGroupIds, multiAZ, automatedRetention, null);
+    }
+
+    /** Changes what is given and leaves the rest of the cluster as it is. */
+    public Cluster modifyCluster(String clusterIdentifier, String nodeType, Integer numberOfNodes,
+                                 String masterUserPassword, String clusterParameterGroupName,
+                                 List<String> vpcSecurityGroupIds, Boolean multiAZ, Integer automatedRetention,
+                                 Boolean publiclyAccessible) {
         return withResourceLock(RedshiftResourceType.CLUSTER.stem(), clusterIdentifier, () -> {
             Cluster cluster = mutate(() -> modifyClusterLocked(clusterIdentifier, nodeType,
                     numberOfNodes, masterUserPassword, clusterParameterGroupName, vpcSecurityGroupIds, multiAZ,
-                    automatedRetention));
+                    automatedRetention, publiclyAccessible));
             if (automatedRetention != null) {
                 expireAutomatedSnapshots(clusters.accountId(), clusterIdentifier, cluster, Instant.now());
             }
@@ -1399,7 +1408,7 @@ public class RedshiftService implements ManagedSecretRotator {
     private Cluster modifyClusterLocked(String clusterIdentifier, String nodeType, Integer numberOfNodes,
                                                String masterUserPassword, String clusterParameterGroupName,
                                                List<String> vpcSecurityGroupIds, Boolean multiAZ,
-                                               Integer automatedRetention) {
+                                               Integer automatedRetention, Boolean publiclyAccessible) {
         Cluster cluster = requireCluster(clusterIdentifier);
         rejectPausedCluster(cluster);
         validateAutomatedRetention(nodeType == null ? cluster.getNodeType() : nodeType,
@@ -1438,6 +1447,9 @@ public class RedshiftService implements ManagedSecretRotator {
         }
         if (multiAZ != null) {
             cluster.setMultiAZ(multiAZ);
+        }
+        if (publiclyAccessible != null) {
+            cluster.setPubliclyAccessible(publiclyAccessible);
         }
         if (automatedRetention != null) {
             if (cluster.getAutomatedSnapshotRetentionPeriod() == 0 && automatedRetention > 0) {

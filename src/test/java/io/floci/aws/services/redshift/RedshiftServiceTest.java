@@ -3551,6 +3551,28 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void modifyClusterStoresPubliclyAccessibleAndKeepsItWhenNotNamed() {
+        Cluster cluster = new Cluster();
+        cluster.setClusterIdentifier("my-cluster");
+        when(clusterBackend.get("my-cluster")).thenReturn(Optional.of(cluster));
+
+        assertTrue(service.modifyCluster("my-cluster", null, null, null, null, null, null, null, true)
+                .isPubliclyAccessible());
+        assertTrue(service.modifyCluster("my-cluster", "ra3.large", null, null, null, null).isPubliclyAccessible());
+        assertFalse(service.modifyCluster("my-cluster", null, null, null, null, null, null, null, false)
+                .isPubliclyAccessible());
+    }
+
+    @Test
+    void aClusterStoredWithoutThePubliclyAccessibleSettingIsPrivate() {
+        Cluster stored = JacksonConfig.jsonMapper().readValue("""
+                {"clusterIdentifier":"my-cluster","multiAZ":true}""", Cluster.class);
+
+        assertTrue(stored.isMultiAZ());
+        assertFalse(stored.isPubliclyAccessible());
+    }
+
+    @Test
     void describeDefaultParameterGroupIsSynthesized() {
         when(parameterGroupBackend.get(regionalKey("default.redshift-1.0"))).thenReturn(Optional.empty());
 

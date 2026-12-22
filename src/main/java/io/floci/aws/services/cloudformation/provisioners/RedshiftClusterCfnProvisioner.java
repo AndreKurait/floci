@@ -195,8 +195,14 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                     subnetGroup, securityGroups);
         }
 
+        // A template without the property means a private cluster, on an update too.
+        boolean publiclyAccessible = Boolean.parseBoolean(ctx.resolveOptional(props, "PubliclyAccessible"));
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         try {
+            if (publiclyAccessible != cluster.isPubliclyAccessible()) {
+                cluster = redshiftService.modifyCluster(id, null, null, null, null, null, null, null,
+                        publiclyAccessible);
+            }
             reconcileTags(redshiftService.clusterArn(id), cluster.getTags(), tags);
         } catch (RuntimeException failure) {
             if (snapshotIdentifier != null && !ctx.reusesPriorEntity(id)) {
