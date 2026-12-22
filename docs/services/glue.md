@@ -247,6 +247,11 @@ deleted. A `JdbcTarget` whose connection's `JDBC_CONNECTION_URL` names a Redshif
 - The data store is read in the background, and the crawler stays `RUNNING` until the read finishes. A
   missing connection or database, an unreachable endpoint, or refused credentials ends the crawl `FAILED`
   with nothing written. A crawl stopped while it reads writes nothing.
+- With IAM enforcement on, the secret of a connection (`SECRET_ID`, or the `SecretArn` of its
+  `AuthenticationConfiguration`) is read as the crawler's `Role`, which must trust `glue.amazonaws.com` and be
+  [allowed to retrieve it](https://docs.aws.amazon.com/glue/latest/dg/connection-properties-secrets-manager.html)
+  (`secretsmanager:GetSecretValue`), by its own policies and by the secret's resource policy, and to use a customer
+  managed key the secret is under (`kms:Decrypt`). A crawl whose role may not read the secret ends `FAILED`.
 
 `GetCrawlerMetrics` reports the tables the last crawl created and updated. Other JDBC engines, partitions,
 custom classifiers and `RecrawlPolicy` are not implemented.

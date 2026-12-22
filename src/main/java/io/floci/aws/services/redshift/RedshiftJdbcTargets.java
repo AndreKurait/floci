@@ -136,11 +136,6 @@ public class RedshiftJdbcTargets {
         }
     }
 
-    /** The username and password stored in a secret, whoever they are read for. */
-    public DatabaseSecretCredentials credentialsFromSecret(String secretId, String region) {
-        return uncheckedCredentials(secretId, region);
-    }
-
     private DatabaseSecretCredentials uncheckedCredentials(String secretId, String region) {
         SecretVersion secret = secretsManagerService.getSecretValue(secretId, null, null, region);
         return DatabaseSecretCredentials.parse(mapper, secret.getSecretString())

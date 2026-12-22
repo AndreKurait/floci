@@ -1,8 +1,10 @@
 package io.floci.aws.services.glue;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.Utf8;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.glue.JdbcCatalogReader.JdbcColumn;
@@ -14,6 +16,8 @@ import io.floci.aws.services.glue.model.Crawler;
 import io.floci.aws.services.glue.model.JdbcTarget;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets;
 import io.floci.aws.services.redshift.RedshiftJdbcUrl;
@@ -65,20 +69,22 @@ public class JdbcCrawlRunner implements CrawlRunner {
     private final RedshiftJdbcTargets jdbcTargets;
     private final KmsService kmsService;
     private final RegionResolver regionResolver;
+    private final IamService iamService;
     private final JdbcCatalogReader reader;
 
     @Inject
     public JdbcCrawlRunner(GlueService glueService, RedshiftJdbcTargets jdbcTargets, KmsService kmsService,
-                           RegionResolver regionResolver) {
-        this(glueService, jdbcTargets, kmsService, regionResolver, new PostgresCatalogReader());
+                           RegionResolver regionResolver, IamService iamService) {
+        this(glueService, jdbcTargets, kmsService, regionResolver, iamService, new PostgresCatalogReader());
     }
 
     JdbcCrawlRunner(GlueService glueService, RedshiftJdbcTargets jdbcTargets, KmsService kmsService,
-                    RegionResolver regionResolver, JdbcCatalogReader reader) {
+                    RegionResolver regionResolver, IamService iamService, JdbcCatalogReader reader) {
         this.glueService = glueService;
         this.jdbcTargets = jdbcTargets;
         this.kmsService = kmsService;
         this.regionResolver = regionResolver;
+        this.iamService = iamService;
         this.reader = reader;
     }
 
@@ -145,7 +151,7 @@ public class JdbcCrawlRunner implements CrawlRunner {
                     + includePath.database() + ", but connection " + connectionName + " reaches "
                     + backend.description() + ", whose only database is " + backend.database() + ".");
         }
-        DatabaseSecretCredentials credentials = credentials(connection, properties, region);
+        DatabaseSecretCredentials credentials = credentials(crawler, connection, properties, region);
         String jdbcUrl = JdbcConnections.postgresUrl(backend.host(), backend.port(), backend.database(),
                 "preferQueryMode=simple");
         List<JdbcTableSchema> schemas;
@@ -180,14 +186,14 @@ public class JdbcCrawlRunner implements CrawlRunner {
     }
 
     /** The secret the connection names wins over a username and password stored on it. */
-    private DatabaseSecretCredentials credentials(Connection connection, Map<String, String> properties,
-                                                  String region) {
+    private DatabaseSecretCredentials credentials(Crawler crawler, Connection connection,
+                                                  Map<String, String> properties, String region) {
         AuthenticationConfiguration authentication = connection.getAuthenticationConfiguration();
         String secretId = authentication != null && authentication.getSecretArn() != null
                 ? authentication.getSecretArn()
                 : properties.get("SECRET_ID");
         if (secretId != null && !secretId.isBlank()) {
-            return jdbcTargets.credentialsFromSecret(secretId, region);
+            return jdbcTargets.credentialsFromSecret(crawlerRole(crawler, region), secretId, region);
         }
         String user = properties.get("USERNAME");
         String password = properties.get("PASSWORD");
@@ -200,6 +206,20 @@ public class JdbcCrawlRunner implements CrawlRunner {
                     + " has no credentials: set SECRET_ID, or USERNAME and PASSWORD.");
         }
         return new DatabaseSecretCredentials(user, password);
+    }
+
+    /**
+     * The role a crawl runs as, given by name or ARN: the Glue developer guide's crawler prerequisites have the
+     * crawler assume its permissions, among them reading the secret of a connection.
+     */
+    private ServiceRole crawlerRole(Crawler crawler, String region) {
+        String account = regionResolver.getAccountId();
+        String role = AwsArnUtils.looksLikeArn(crawler.getRole()) ? crawler.getRole()
+                : GlueRoles.arnOfName(iamService, regionResolver.partitionForRegion(region), account,
+                        crawler.getRole());
+        return new ServiceRole(role, account, ServicePrincipals.of("glue"),
+                AwsArnUtils.Arn.of("glue", region, account, GlueResourceType.CRAWLER.prefix() + crawler.getName())
+                        .toString());
     }
 
     private static Table catalogTable(Crawler crawler, String connectionName, String database,
