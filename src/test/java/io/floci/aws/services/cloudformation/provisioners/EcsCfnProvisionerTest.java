@@ -41,12 +41,12 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -120,14 +120,6 @@ class EcsCfnProvisionerTest {
             return values;
         });
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
-    }
-
-    private StackResource resource(String type, String logicalId) {
-        StackResource r = new StackResource();
-        r.setLogicalId(logicalId);
-        r.setResourceType(type);
-        r.setAttributes(new HashMap<>());
-        return r;
     }
 
     private EcsCluster cluster(String name) {

@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -12,13 +11,13 @@ import io.floci.aws.services.iam.model.IamUser;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -45,7 +44,6 @@ class IamManagedPolicyCfnProvisionerTest {
 
     private final IamService iam = mock(IamService.class);
     private final IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(iam);
-    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void createPublishesTheArnAndAttachesRoles() throws Exception {
@@ -322,10 +320,6 @@ class IamManagedPolicyCfnProvisionerTest {
             return out;
         });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
-    }
-
-    private JsonNode props(String json) throws Exception {
-        return mapper.readTree(json);
     }
 
     private static StackResource resource() {

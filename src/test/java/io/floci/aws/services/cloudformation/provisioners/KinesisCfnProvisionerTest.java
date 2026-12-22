@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalMatchers.not;
@@ -51,14 +52,6 @@ class KinesisCfnProvisionerTest {
         });
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
         when(kinesis.listTagsForStream(anyString(), anyString())).thenReturn(Map.of());
-    }
-
-    private static JsonNode props(String json) {
-        try {
-            return MAPPER.readTree(json);
-        } catch (Exception e) {
-            throw new IllegalArgumentException(e);
-        }
     }
 
     private static KinesisStream stream(String arn, int retentionHours) {

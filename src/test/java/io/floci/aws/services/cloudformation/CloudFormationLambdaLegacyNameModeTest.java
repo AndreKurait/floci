@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.logging.LogRecord;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -172,13 +173,5 @@ class CloudFormationLambdaLegacyNameModeTest {
                 ACCOUNT_ID, REGION, STACK_NAME, "stack/id",
                 Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), mapper,
                 (Function<String, String>) name -> null);
-    }
-
-    private JsonNode props(String json) {
-        try {
-            return mapper.readTree(json);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
     }
 }

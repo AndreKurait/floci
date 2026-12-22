@@ -17,13 +17,14 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
 import static io.floci.aws.services.cloudformation.provisioners.DynamoDbCreateCalls.onDemandCreate;
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -99,14 +100,6 @@ class DynamoDbCfnProvisionerTest {
                 create.stackName(), priorPhysicalId, event -> { }, props(priorProperties));
     }
 
-    private StackResource resource(String type, String logicalId) {
-        StackResource r = new StackResource();
-        r.setLogicalId(logicalId);
-        r.setResourceType(type);
-        r.setAttributes(new HashMap<>());
-        return r;
-    }
-
     private TableDefinition table(boolean streamed) {
         TableDefinition table = new TableDefinition();
         table.setTableName(TABLE_NAME);
@@ -118,10 +111,6 @@ class DynamoDbCfnProvisionerTest {
             table.setStreamViewType("NEW_AND_OLD_IMAGES");
         }
         return table;
-    }
-
-    private JsonNode props(String json) throws Exception {
-        return mapper.readTree(json);
     }
 
     @Test

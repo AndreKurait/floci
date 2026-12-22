@@ -28,6 +28,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -72,13 +73,6 @@ class CfnStableNameUpdatePathTest {
         return priorPhysicalId == null
                 ? new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack")
                 : new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
-    }
-
-    private StackResource resource(String type, String logicalId) {
-        StackResource r = new StackResource();
-        r.setResourceType(type);
-        r.setLogicalId(logicalId);
-        return r;
     }
 
     @Test

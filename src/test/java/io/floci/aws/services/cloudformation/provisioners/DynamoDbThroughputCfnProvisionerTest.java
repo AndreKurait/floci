@@ -23,6 +23,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.HashMap;
 import java.util.List;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -110,10 +111,6 @@ class DynamoDbThroughputCfnProvisionerTest {
 
     private ProvisionContext updateCtx(String priorProperties) throws Exception {
         return ProvisionContexts.update(REGION, "000000000000", "my-stack", TABLE_NAME, priorProperties);
-    }
-
-    private JsonNode props(String json) throws Exception {
-        return mapper.readTree(json);
     }
 
     private StackResource resource(String type) {

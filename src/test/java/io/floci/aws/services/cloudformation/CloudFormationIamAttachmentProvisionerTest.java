@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -737,14 +738,6 @@ class CloudFormationIamAttachmentProvisionerTest {
                 ACCOUNT_ID, "us-east-1", "test-stack", "stack/id",
                 Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), mapper,
                 (Function<String, String>) name -> null);
-    }
-
-    private JsonNode props(String json) {
-        try {
-            return mapper.readTree(json);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
     }
 
     private static IamRole role(String name) {

@@ -15,6 +15,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.Map;
 import java.util.function.Function;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -161,14 +162,6 @@ class CloudFormationLambdaHotReloadCodeTest {
                 ACCOUNT_ID, REGION, STACK_NAME, "stack/id",
                 Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), mapper,
                 (Function<String, String>) name -> null);
-    }
-
-    private JsonNode props(String json) {
-        try {
-            return mapper.readTree(json);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
     }
 
     private static LambdaFunction hotReloadFunction(String hostPath) {

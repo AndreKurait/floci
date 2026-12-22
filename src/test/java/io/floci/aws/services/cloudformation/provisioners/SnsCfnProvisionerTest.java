@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -90,14 +91,6 @@ class SnsCfnProvisionerTest {
         when(sns.subscribe(anyString(), anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(subscription("arn:prior"));
         ctx = new ProvisionContext(engine, REGION, "000000000000", "my-stack");
-    }
-
-    private static JsonNode props(String json) {
-        try {
-            return MAPPER.readTree(json);
-        } catch (Exception e) {
-            throw new IllegalArgumentException(e);
-        }
     }
 
     private StackResource provision(String type, String json) {
