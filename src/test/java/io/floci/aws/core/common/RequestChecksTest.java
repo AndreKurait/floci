@@ -305,9 +305,9 @@ class RequestChecksTest {
         String bucket = "arn:aws:s3:::b1";
         Map<String, List<String>> tagged = Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team"));
         assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
-                        new RequestChecks.Check("sqs:TagQueue", queue, tagged, null, "tag " + queue, null),
-                        new RequestChecks.Check("s3:PutBucketTagging", bucket, Map.of(), null, "tag " + bucket, null),
-                        new RequestChecks.Check("s3:TagResource", bucket, tagged, null, "tag " + bucket, null),
+                        new RequestChecks.Check("sqs:TagQueue", queue, tagged, null, "tag " + queue),
+                        new RequestChecks.Check("s3:PutBucketTagging", bucket, Map.of(), null, "tag " + bucket),
+                        new RequestChecks.Check("s3:TagResource", bucket, tagged, null, "tag " + bucket),
                         new RequestChecks.Check("s3:GetBucketTagging", bucket, Map.of())),
                 checks("tag:TagResources", "{\"ResourceARNList\":[\"" + queue + "\",\"" + bucket + "\"],"
                         + "\"Tags\":{\"team\":\"a\"}}"));
@@ -319,7 +319,7 @@ class RequestChecksTest {
         String queue = "arn:aws:sqs:us-east-1:000000000000:q1";
         assertEquals(List.of(new RequestChecks.Check("tag:UntagResources", "*", Map.of()),
                         new RequestChecks.Check("sqs:UntagQueue", queue, Map.of("aws:TagKeys", List.of("team")),
-                                null, "untag " + queue, null)),
+                                null, "untag " + queue)),
                 checks("tag:UntagResources", "{\"ResourceARNList\":[\"" + queue + "\"],\"TagKeys\":[\"team\"]}"));
     }
 
@@ -336,11 +336,11 @@ class RequestChecksTest {
                 checks("tag:TagResources", "{\"ResourceARNList\":{\"a\":\"" + queue + "\"},\"Tags\":{\"team\":\"a\"}}"));
         assertEquals(List.of(new RequestChecks.Check("tag:UntagResources", "*", Map.of()),
                         new RequestChecks.Check("sqs:UntagQueue", queue, Map.of("aws:TagKeys", List.of()), null,
-                                "untag " + queue, null)),
+                                "untag " + queue)),
                 checks("tag:UntagResources", "{\"ResourceARNList\":[\"" + queue + "\"],\"TagKeys\":{\"k\":\"team\"}}"));
         assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
                         new RequestChecks.Check("sqs:TagQueue", queue, Map.of("aws:TagKeys", List.of()), null,
-                                "tag " + queue, null)),
+                                "tag " + queue)),
                 checks("tag:TagResources", "{\"ResourceARNList\":[\"" + queue + "\"],\"Tags\":[\"team\"]}"));
         assertNull(TaggingApiMembers.tagsOrNull(MAPPER.readTree("[\"team\"]")));
         assertEquals(Map.of("team", "a"), TaggingApiMembers.tagsOrNull(MAPPER.readTree("{\"team\":\"a\"}")));
@@ -358,24 +358,20 @@ class RequestChecksTest {
                 + "arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Fapis%2Fd4e5f6";
         Map<String, List<String>> tagged = Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team"));
         assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
-                        new RequestChecks.Check("apigateway:POST", tags, tagged, null, "tag " + api, null),
+                        new RequestChecks.Check("apigateway:POST", tags, tagged, null, "tag " + api),
                         new RequestChecks.Check("apigateway:PATCH", api, tagged)),
                 checks("tag:TagResources", "{\"ResourceARNList\":[\"" + api + "\"],\"Tags\":{\"team\":\"a\"}}"));
     }
 
-    /**
-     * A resource whose tagging permission the tables do not give, or that the tagging API does not tag, is a check
-     * the tables cannot resolve, so the call is refused rather than allowed on the write's own action alone.
-     */
+    /** A resource the table gives no action for is checked for the write's own action alone, as its handler checks it. */
     @Test
-    void aTaggingApiWriteOnAResourceTheTablesCannotMapIsUnresolved() throws Exception {
-        String unmapped = "arn:aws:nosuchservice:us-east-1:000000000000:thing/t1";
-        String object = "arn:aws:s3:::b1/key.txt";
-        List<String> reasons = checks("tag:TagResources", "{\"ResourceARNList\":[\"" + unmapped + "\",\"" + object
-                + "\"],\"Tags\":{\"k\":\"v\"}}").stream().map(RequestChecks.Check::unresolved)
-                .filter(reason -> reason != null).toList();
-        assertEquals(List.of("the generated IAM tables give no tagging action for " + unmapped,
-                "the Resource Groups Tagging API does not tag the resource type of " + object), reasons);
+    void aTaggingApiWriteOnAResourceTheTableHasNoActionForIsCheckedForItsOwnActionAlone() throws Exception {
+        String arns = "\"ResourceARNList\":[\"arn:aws:nosuchservice:us-east-1:000000000000:thing/t1\","
+                + "\"arn:aws:s3:::b1/key.txt\"]";
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of())),
+                checks("tag:TagResources", "{" + arns + ",\"Tags\":{\"k\":\"v\"}}"));
+        assertEquals(List.of(new RequestChecks.Check("tag:UntagResources", "*", Map.of())),
+                checks("tag:UntagResources", "{" + arns + ",\"TagKeys\":[\"k\"]}"));
     }
 
     /**

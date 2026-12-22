@@ -462,17 +462,21 @@ class RoleResourceAccessAuthorizerTest {
     }
 
     /**
-     * A resource the tables give no tagging permission for refuses the whole call, which the same request made
-     * directly answers in that resource's entry of {@code FailedResourcesMap}: the role path is never looser.
+     * A resource the table gives no action for needs only the write's own action, as the same request made directly
+     * does: a role allowed the tagging API's own actions tags it, and one that is not is refused.
      */
     @Test
-    void aTaggingApiWriteAsARoleIsRefusedForAResourceTheTablesCannotMap() {
-        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}""")));
+    void aTaggingApiWriteAsARoleNeedsItsOwnActionAloneForAResourceTheTableHasNoActionFor() {
         String unmapped = "arn:aws:nosuchservice:us-east-1:" + ACCOUNT + ":thing/t1";
-
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY)));
         assertThat(taggingRefusal("tag:TagResources", unmapped, "\"Tags\":{\"k\":\"v\"}"),
-                equalTo(Optional.of("the generated IAM tables give no tagging action for " + unmapped)));
+                equalTo(Optional.empty()));
+
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"nosuchservice:*","Resource":"*"}]}""")));
+        assertThat(taggingRefusal("tag:TagResources", unmapped, "\"Tags\":{\"k\":\"v\"}").orElseThrow(),
+                containsString("tag:TagResources"));
     }
 
     private Optional<String> taggingRefusal(String operation, String arn, String member) {

@@ -1,7 +1,6 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.core.common.TaggingApiActions.Needed;
-import io.floci.aws.core.common.TaggingApiActions.Refusal;
 import io.floci.aws.core.common.TaggingApiActions.Side;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -11,9 +10,9 @@ import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -73,35 +72,27 @@ class TaggingApiActionsTest {
         assertNeeds(connection, Side.TAG, List.of("glue:TagResource"), List.of());
     }
 
-    @Test
-    void anObjectAndAScheduleAreNotTaggableAndAnUnknownNamespaceIsUnknown() {
-        assertEquals(Refusal.NOT_TAGGABLE, TaggingApiActions.needed("arn:aws:s3:::my-bucket/key.txt", Side.TAG)
-                .refusal());
-        assertEquals(Refusal.NOT_TAGGABLE, TaggingApiActions.needed(
-                "arn:aws:scheduler:us-east-1:000000000000:schedule/default/nightly", Side.TAG).refusal());
-        assertEquals(Refusal.UNKNOWN, TaggingApiActions.needed("arn:aws:nosuchservice:us-east-1:000000000000:x/y",
-                Side.TAG).refusal());
-        assertEquals(Refusal.UNKNOWN, TaggingApiActions.needed("not-an-arn", Side.TAG).refusal());
-    }
-
     /**
-     * An ARN in the tagging API's own namespace names no owning service, so it is unknown on both sides: it is refused
-     * under enforcement rather than written on the {@code tag:} permission alone.
+     * The table gives nothing for a resource it has no action for, so the write needs its own {@code tag:} permission
+     * alone: a type of a namespace the table does not have, one the tagging API does not tag (an S3 object, a
+     * schedule), an ARN of the tagging API's own namespace, and what is no ARN.
      */
-    @Test
-    void anArnOfTheTaggingApisOwnNamespaceIsUnknown() {
-        String own = "arn:aws:tag:us-east-1:000000000000:anything";
-
-        assertEquals(Refusal.UNKNOWN, TaggingApiActions.needed(own, Side.TAG).refusal());
-        assertEquals(Refusal.UNKNOWN, TaggingApiActions.needed(own, Side.UNTAG).refusal());
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:nosuchservice:us-east-1:000000000000:x/y", "arn:aws:s3:::my-bucket/key.txt",
+            "arn:aws:scheduler:us-east-1:000000000000:schedule/default/nightly",
+            "arn:aws:tag:us-east-1:000000000000:anything", "not-an-arn"})
+    void aResourceTheTableHasNoActionForNeedsNothingBesideTheWritesOwn(String arn) {
+        for (Side side : Side.values()) {
+            assertEquals(Optional.empty(), TaggingApiActions.needed(arn, side), side.key());
+        }
     }
 
-    /** A type with no untag action, MemoryDB's reserved node, is unknown on that side alone. */
+    /** A type with no untag action, MemoryDB's reserved node, needs nothing on that side alone. */
     @Test
-    void aOneSidedTypeIsUnknownOnItsMissingSide() {
+    void aOneSidedTypeNeedsNothingOnItsMissingSide() {
         String node = "arn:aws:memorydb:us-east-1:000000000000:reservednode/r1";
         assertNeeds(node, Side.TAG, List.of("memorydb:TagResource"), List.of());
-        assertEquals(Refusal.UNKNOWN, TaggingApiActions.needed(node, Side.UNTAG).refusal());
+        assertEquals(Optional.empty(), TaggingApiActions.needed(node, Side.UNTAG));
     }
 
     /**
@@ -110,8 +101,8 @@ class TaggingApiActionsTest {
      */
     @Test
     void aKmsAliasIsNotMatchedUnderEvents() {
-        Needed alias = TaggingApiActions.needed("arn:aws:kms:us-east-1:000000000000:alias/app", Side.TAG);
-        assertEquals(Refusal.UNKNOWN, alias.refusal());
+        assertEquals(Optional.empty(),
+                TaggingApiActions.needed("arn:aws:kms:us-east-1:000000000000:alias/app", Side.TAG));
         assertNeeds("arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab", Side.TAG,
                 List.of("kms:TagResource"), List.of());
     }
@@ -124,17 +115,17 @@ class TaggingApiActionsTest {
     void apiGatewayIsCheckedByItsClientsMethodOnTheTagsResource() {
         String restApi = "arn:aws:apigateway:us-east-1::/restapis/a1b2c3";
         String httpApi = "arn:aws:apigateway:us-east-1::/apis/d4e5f6";
-        Needed rest = TaggingApiActions.needed(restApi, Side.TAG);
+        Needed rest = need(restApi, Side.TAG);
         assertEquals(List.of("apigateway:PUT"), rest.candidates());
         assertEquals("arn:aws:apigateway:us-east-1::/tags/arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Frestapis%2Fa1b2c3",
                 rest.checkedOn());
-        assertEquals(List.of("apigateway:POST"), TaggingApiActions.needed(httpApi, Side.TAG).candidates());
-        assertEquals(List.of("apigateway:DELETE"), TaggingApiActions.needed(httpApi, Side.UNTAG).candidates());
-        assertEquals(List.of("apigateway:DELETE"), TaggingApiActions.needed(restApi, Side.UNTAG).candidates());
+        assertEquals(List.of("apigateway:POST"), need(httpApi, Side.TAG).candidates());
+        assertEquals(List.of("apigateway:DELETE"), need(httpApi, Side.UNTAG).candidates());
+        assertEquals(List.of("apigateway:DELETE"), need(restApi, Side.UNTAG).candidates());
         // A portal and a portal product are apigatewayv2's too, whose TagResource is a POST.
         for (String resource : List.of("arn:aws:apigateway:us-east-1::/portals/p1a2b3",
                 "arn:aws:apigateway:us-east-1::/portalproducts/q4r5s6")) {
-            assertEquals(List.of("apigateway:POST"), TaggingApiActions.needed(resource, Side.TAG).candidates());
+            assertEquals(List.of("apigateway:POST"), need(resource, Side.TAG).candidates());
         }
     }
 
@@ -150,12 +141,12 @@ class TaggingApiActionsTest {
         String httpApi = "arn:aws:apigateway:us-east-1::/apis/d4e5f6";
         for (String api : List.of(restApi, httpApi)) {
             for (Side side : Side.values()) {
-                Needed needed = TaggingApiActions.needed(api, side);
+                Needed needed = need(api, side);
                 assertEquals(List.of("apigateway:PATCH"), needed.also(), api + " " + side);
                 assertEquals(api, needed.alsoOn(), api + " " + side);
             }
         }
-        Needed bucket = TaggingApiActions.needed(BUCKET, Side.TAG);
+        Needed bucket = need(BUCKET, Side.TAG);
         assertEquals(List.of("s3:GetBucketTagging"), bucket.also());
         assertEquals(bucket.checkedOn(), bucket.alsoOn());
     }
@@ -163,8 +154,7 @@ class TaggingApiActionsTest {
     /** Cloud Map's tagging actions name no resource type, so they are checked on {@code *} for any of its ARNs. */
     @Test
     void aNamespaceWhoseTaggingNamesNoTypeIsCheckedOnAnyResource() {
-        Needed needed = TaggingApiActions.needed("arn:aws:servicediscovery:us-east-1:000000000000:namespace/ns-1",
-                Side.TAG);
+        Needed needed = need("arn:aws:servicediscovery:us-east-1:000000000000:namespace/ns-1", Side.TAG);
         assertEquals(List.of("servicediscovery:TagResource"), needed.candidates());
         assertEquals("*", needed.checkedOn());
     }
@@ -178,33 +168,29 @@ class TaggingApiActionsTest {
     void eachActionTakesTheRequestTagKeysListedForIt() {
         Map<String, String> tags = Map.of("team", "a");
         assertEquals(Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team")),
-                TaggingApiActions.needed(QUEUE, Side.TAG).conditions("sqs:TagQueue", tags, null));
+                need(QUEUE, Side.TAG).conditions("sqs:TagQueue", tags, null));
         assertEquals(Map.of("aws:TagKeys", List.of("team")),
-                TaggingApiActions.needed(QUEUE, Side.UNTAG).conditions("sqs:UntagQueue", null, List.of("team")));
+                need(QUEUE, Side.UNTAG).conditions("sqs:UntagQueue", null, List.of("team")));
         assertEquals(Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team")),
-                TaggingApiActions.needed(INSTANCE, Side.TAG).conditions("ec2:CreateTags", tags, null));
-        assertEquals(Map.of(), TaggingApiActions.needed(BUCKET, Side.TAG).conditions("s3:PutBucketTagging", tags, null));
+                need(INSTANCE, Side.TAG).conditions("ec2:CreateTags", tags, null));
+        assertEquals(Map.of(), need(BUCKET, Side.TAG).conditions("s3:PutBucketTagging", tags, null));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {
         "{}",
-        "{\"namespaces\": {\"sqs\": {}}, \"notTaggable\": {}}",
-        "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [], \"untag\": []}}}, \"notTaggable\": {}}",
-        "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"TagQueue\"], \"untag\": []}}}, \"notTaggable\": {}}",
-        "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"sqs:TagQueue\"], \"untag\": [], \"extra\": 1}}},"
-                + " \"notTaggable\": {}}",
+        "{\"namespaces\": {\"sqs\": {}}}",
+        "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [], \"untag\": []}}}}",
+        "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"TagQueue\"], \"untag\": []}}}}",
+        "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"sqs:TagQueue\"], \"untag\": [], \"extra\": 1}}}}",
         "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"sqs:TagQueue\"], \"untag\": [],"
-                + " \"requestKeys\": {\"sqs:TagQueue\": [\"sqs:QueueName\"]}}}}, \"notTaggable\": {}}",
-        "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"sqs:TagQueue\"], \"untag\": [], \"on\": \"queue\"}}},"
-                + " \"notTaggable\": {}}",
+                + " \"requestKeys\": {\"sqs:TagQueue\": [\"sqs:QueueName\"]}}}}}",
+        "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"sqs:TagQueue\"], \"untag\": [], \"on\": \"queue\"}}}}",
         "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"sqs:TagQueue\"], \"untag\": [],"
-                + " \"also\": {\"both\": [\"sqs:GetQueueUrl\"]}}}}, \"notTaggable\": {}}",
-        "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"sqs:TagQueue\"], \"untag\": [], \"alsoOn\": \"arn\"}}},"
-                + " \"notTaggable\": {}}",
+                + " \"also\": {\"both\": [\"sqs:GetQueueUrl\"]}}}}}",
+        "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"sqs:TagQueue\"], \"untag\": [], \"alsoOn\": \"arn\"}}}}",
         "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"sqs:TagQueue\"], \"untag\": [],"
-                + " \"also\": {\"tag\": [\"sqs:GetQueueUrl\"]}, \"alsoOn\": \"tags\"}}}, \"notTaggable\": {}}",
-        "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"sqs:TagQueue\"], \"untag\": []}}}}",
+                + " \"also\": {\"tag\": [\"sqs:GetQueueUrl\"]}, \"alsoOn\": \"tags\"}}}}",
     })
     void aMalformedTableFailsToLoad(String document) {
         assertThrows(IllegalStateException.class, () -> TaggingApiActions.parse(
@@ -212,9 +198,12 @@ class TaggingApiActionsTest {
     }
 
     private static void assertNeeds(String arn, Side side, List<String> candidates, List<String> also) {
-        Needed needed = TaggingApiActions.needed(arn, side);
-        assertNull(needed.refusal(), arn + " " + side);
+        Needed needed = need(arn, side);
         assertEquals(candidates, needed.candidates(), arn + " " + side);
         assertEquals(also, needed.also(), arn + " " + side);
+    }
+
+    private static Needed need(String arn, Side side) {
+        return TaggingApiActions.needed(arn, side).orElseThrow(() -> new AssertionError(arn + " " + side));
     }
 }

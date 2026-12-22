@@ -23,18 +23,13 @@ import java.util.Optional;
  * ("AccessDeniedException - This can mean that you need permission to call the tagging operations in the AWS service
  * that contains the resource"), with IAM's own sentence.
  *
- * <p>A resource whose permission the tables do not give is never allowed on the operation's own action alone: a type
- * the tagging API does not tag is answered {@code InternalServiceException}, which {@code FailureInfo} gives for "the
- * resource type in the request is not supported", and any other as {@code AccessDeniedException}. Nothing is checked
- * with IAM enforcement off, nor for a caller the filter lets act unchecked ({@link IamEnforcementFilter#checksCaller}).
- * The caller is the one the filter verified, found by the request's credential.
+ * <p>The table gives a type an action only where an AWS source says which action it is, so a resource of any other type
+ * is checked for the operation's own action alone. Nothing is checked with IAM enforcement off, nor for a caller the
+ * filter lets act unchecked ({@link IamEnforcementFilter#checksCaller}). The caller is the one the filter verified,
+ * found by the request's credential.
  */
 @ApplicationScoped
 public class ResourceGroupsTaggingAuthorizer {
-
-    static final String UNKNOWN_PERMISSION = "Floci cannot determine the permission the owning service requires to "
-            + "tag this resource, so it was not tagged.";
-    static final String NOT_SUPPORTED = "The resource type is not supported by the Resource Groups Tagging API.";
 
     private final IamEnforcementFilter filter;
 
@@ -60,13 +55,9 @@ public class ResourceGroupsTaggingAuthorizer {
         }
         List<TaggingApiActions.Side> sides = IamAuthorizedActions.taggingSides(operation);
         return arn -> {
-            // A table regenerated without the operation's per-entry row says nothing a resource needs: refuse it.
-            if (sides.isEmpty()) {
-                return Optional.of(unknown());
-            }
             for (TaggingApiActions.Side side : sides) {
-                Optional<AwsException> refused = refusal(authorization, TaggingApiActions.needed(arn, side), tags,
-                        keys);
+                Optional<AwsException> refused = TaggingApiActions.needed(arn, side)
+                        .flatMap(needed -> refusal(authorization, needed, tags, keys));
                 if (refused.isPresent()) {
                     return refused;
                 }
@@ -77,12 +68,6 @@ public class ResourceGroupsTaggingAuthorizer {
 
     private Optional<AwsException> refusal(String authorization, TaggingApiActions.Needed needed,
                                            Map<String, String> tags, List<String> keys) {
-        if (needed.refusal() == TaggingApiActions.Refusal.NOT_TAGGABLE) {
-            return Optional.of(new AwsException("InternalServiceException", NOT_SUPPORTED, 500));
-        }
-        if (needed.refusal() != null) {
-            return Optional.of(unknown());
-        }
         // Any one candidate will do, each decided with its own keys and the Denies that name it.
         Optional<IamEnforcementFilter.CallerRefusal> first = Optional.empty();
         boolean allowed = false;
@@ -112,9 +97,5 @@ public class ResourceGroupsTaggingAuthorizer {
 
     private static AwsException accessDenied(IamEnforcementFilter.CallerRefusal refusal) {
         return new AwsException("AccessDeniedException", refusal.message(), 403);
-    }
-
-    private static AwsException unknown() {
-        return new AwsException("AccessDeniedException", UNKNOWN_PERMISSION, 403);
     }
 }

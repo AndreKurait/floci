@@ -8,9 +8,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -28,9 +28,9 @@ import java.util.regex.Pattern;
  * top, every one of them ("to tag an Amazon S3 bucket, you must also have the s3:GetBucketTagging permission"),
  * checked where the candidates are unless the entry's {@code alsoOn} is {@code arn}: on the resource itself, with its
  * own {@code aws:ResourceTag} keys (API Gateway: "To update the tags for a resource, the user must have PATCH
- * permissions for that resource"). A type
- * the file gives no action for the side is {@link Refusal#UNKNOWN}, and one the tagging API does not tag
- * {@link Refusal#NOT_TAGGABLE}: neither is ever allowed on the {@code tag:} permission alone.
+ * permissions for that resource"). The file gives an action a side only where a vendored AWS source says which it is, so
+ * it does not know every type's: a write on a resource it gives no action for is checked for its own {@code tag:}
+ * permission alone.
  *
  * <p>A missing or malformed resource is a build defect, so loading fails with {@link IllegalStateException} rather
  * than leaving every resource unchecked.
@@ -46,7 +46,7 @@ public final class TaggingApiActions {
     private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Za-z0-9]+");
     private static final String ALSO_ON_ARN = "arn";
     private static final Set<String> ENTRY_KEYS = Set.of("tag", "untag", "requestKeys", "also", "alsoOn", "on",
-            "unmeasured", "byPath", "sources");
+            "byPath");
 
     /** The side of a resource's tagging a write needs: adding tags, or removing them. */
     public enum Side {
@@ -73,18 +73,9 @@ public final class TaggingApiActions {
         }
     }
 
-    /** Why the file gives no action for a resource. */
-    public enum Refusal {
-        /** The file gives its type no action for the side, or the ARN fits no type the file reads. */
-        UNKNOWN,
-        /** The tagging API does not tag its type, which AWS answers as a resource type it does not support. */
-        NOT_TAGGABLE
-    }
-
     /**
      * What a write needs on one side of one resource: any one of {@code candidates}, each checked on
-     * {@code checkedOn}, and every one of {@code also}, each checked on {@code alsoOn}; or why the file gives none
-     * ({@code refusal}).
+     * {@code checkedOn}, and every one of {@code also}, each checked on {@code alsoOn}.
      *
      * @param checkedOn   the resource the candidates are checked on: the ARN itself, {@code *} for a namespace whose
      *                    tagging actions name no resource type, or another resource the service authorizes tagging
@@ -95,11 +86,7 @@ public final class TaggingApiActions {
      *                    {@code aws:RequestTag/${TagKey}} and {@code aws:TagKeys}
      */
     public record Needed(Side side, String checkedOn, List<String> candidates, List<String> also, String alsoOn,
-                         Map<String, List<String>> requestKeys, Refusal refusal) {
-
-        static Needed refused(Side side, Refusal refusal) {
-            return new Needed(side, null, List.of(), List.of(), null, Map.of(), refusal);
-        }
+                         Map<String, List<String>> requestKeys) {
 
         /**
          * The condition keys the write gives {@code action}: for a tag, {@code aws:RequestTag/<key>} for each tag and
@@ -127,8 +114,11 @@ public final class TaggingApiActions {
     private TaggingApiActions() {
     }
 
-    /** What a write on {@code side} needs on the resource {@code arn} names. */
-    public static Needed needed(String arn, Side side) {
+    /**
+     * What a write on {@code side} needs on the resource {@code arn} names; empty where the file gives its type no
+     * action for the side, or the ARN fits no type the file reads.
+     */
+    public static Optional<Needed> needed(String arn, Side side) {
         return Holder.TABLE.needed(arn, side);
     }
 
@@ -145,23 +135,20 @@ public final class TaggingApiActions {
                  Map<String, Map<Side, List<String>>> byPath, Map<String, List<String>> requestKeys) {
     }
 
-    /** The file's entries by namespace and type, and the types the tagging API does not tag. */
-    record Table(Map<String, Map<String, Entry>> namespaces, Map<String, Set<String>> notTaggable) {
+    /** The file's entries by namespace and type. */
+    record Table(Map<String, Map<String, Entry>> namespaces) {
 
-        Needed needed(String arn, Side side) {
+        Optional<Needed> needed(String arn, Side side) {
             if (arn == null || !AwsArnUtils.isArn(arn)) {
-                return Needed.refused(side, Refusal.UNKNOWN);
+                return Optional.empty();
             }
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
             String namespace = parsed.service();
             String type = IamConditionContextResolver.resourceType(namespace, arn);
-            if (type != null && notTaggable.getOrDefault(namespace, Set.of()).contains(type)) {
-                return Needed.refused(side, Refusal.NOT_TAGGABLE);
-            }
             Map<String, Entry> types = namespaces.getOrDefault(namespace, Map.of());
             Entry entry = type != null && types.containsKey(type) ? types.get(type) : types.get(ANY_TYPE);
             if (entry == null) {
-                return Needed.refused(side, Refusal.UNKNOWN);
+                return Optional.empty();
             }
             List<String> candidates = entry.sides().getOrDefault(side, List.of());
             String path = parsed.resource();
@@ -171,11 +158,11 @@ public final class TaggingApiActions {
                 }
             }
             if (candidates.isEmpty()) {
-                return Needed.refused(side, Refusal.UNKNOWN);
+                return Optional.empty();
             }
             String checked = checkedOn(entry.on(), parsed, arn);
-            return new Needed(side, checked, candidates, entry.also().getOrDefault(side, List.of()),
-                    entry.alsoOnArn() ? arn : checked, entry.requestKeys(), null);
+            return Optional.of(new Needed(side, checked, candidates, entry.also().getOrDefault(side, List.of()),
+                    entry.alsoOnArn() ? arn : checked, entry.requestKeys()));
         }
 
         /**
@@ -213,21 +200,7 @@ public final class TaggingApiActions {
                     types.put(type.getKey(), entry(namespace.getKey() + " " + type.getKey(), type.getValue())));
             entries.put(namespace.getKey(), Map.copyOf(types));
         });
-        JsonNode notTaggable = document.path("notTaggable");
-        if (!notTaggable.isObject()) {
-            throw new IllegalStateException(RESOURCE_NAME + " carries no notTaggable");
-        }
-        Map<String, Set<String>> untaggable = new LinkedHashMap<>();
-        notTaggable.properties().forEach(namespace -> {
-            if (!namespace.getValue().isObject()) {
-                throw new IllegalStateException(RESOURCE_NAME + " gives notTaggable " + namespace.getKey()
-                        + " as something other than a map of types");
-            }
-            Set<String> types = new LinkedHashSet<>();
-            namespace.getValue().properties().forEach(type -> types.add(type.getKey()));
-            untaggable.put(namespace.getKey(), Set.copyOf(types));
-        });
-        return new Table(Map.copyOf(entries), Map.copyOf(untaggable));
+        return new Table(Map.copyOf(entries));
     }
 
     private static Entry entry(String where, JsonNode node) {

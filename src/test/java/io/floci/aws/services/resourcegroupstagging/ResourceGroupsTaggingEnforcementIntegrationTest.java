@@ -229,24 +229,24 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     }
 
     /**
-     * A resource whose tagging permission the tables do not give is refused, never allowed on the tagging API's own
-     * permission alone; one the tagging API does not tag, an S3 object, is answered as an unsupported type.
+     * A resource whose tagging action the table does not give is written on the tagging API's own permission alone: an
+     * Auto Scaling group, of a namespace the table does not have, and an S3 object.
      */
     @Test
-    void anUnmappedResourceIsRefusedAndAnObjectIsUnsupported() {
-        String group = "arn:aws:autoscaling:us-east-1:" + ACCOUNT
-                + ":autoScalingGroup:6d6b9f9b-0000-0000-0000-000000000000:autoScalingGroupName/tagging";
+    void aResourceTheTableHasNoActionForIsWrittenOnTheTaggingApisOwnPermission() {
+        String group = "arn:aws:autoscaling:us-east-1:" + ACCOUNT + ":autoScalingGroup:" + UUID.randomUUID()
+                + ":autoScalingGroupName/tagging";
         String object = "arn:aws:s3:::tagging-" + UUID.randomUUID() + "/key.txt";
-        String caller = user(ACCOUNT, statement("*", "*"));
+        String caller = user(ACCOUNT);
 
-        JsonNode failed = tag(caller, List.of(group, object), Map.of("team", "a"));
-
-        assertEquals("AccessDeniedException", failed.path(group).path("ErrorCode").asString());
-        assertEquals(403, failed.path(group).path("StatusCode").asInt());
-        assertEquals(ResourceGroupsTaggingAuthorizer.UNKNOWN_PERMISSION,
-                failed.path(group).path("ErrorMessage").asString());
-        assertEquals("InternalServiceException", failed.path(object).path("ErrorCode").asString());
-        assertEquals(500, failed.path(object).path("StatusCode").asInt());
+        assertTrue(tag(caller, List.of(group, object), Map.of("team", "a")).isEmpty());
+        for (String arn : List.of(group, object)) {
+            assertEquals(Map.of("team", "a"), listedTags(arn), arn);
+        }
+        assertTrue(untag(caller, List.of(group, object), List.of("team")).isEmpty());
+        for (String arn : List.of(group, object)) {
+            assertEquals(Map.of(), listedTags(arn), arn);
+        }
     }
 
     /** A caller without the tagging API's own permission is refused the whole call, as before. */

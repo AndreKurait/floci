@@ -83,8 +83,8 @@ class ResourceGroupsTaggingIntegrationTest {
 
     /**
      * With IAM enforcement off, an ARN whose owning service's tagging permission Floci does not know is still kept in
-     * the tagging store, as it always was: only an enforcing Floci refuses it. It runs last and leaves the store as it
-     * found it, so the ordered tests that read the store see none of its writes.
+     * the tagging store, as it always was. It runs last and leaves the store as it found it, so the ordered tests that
+     * read the store see none of its writes.
      */
     @Test
     @Order(32)

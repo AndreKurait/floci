@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
@@ -21,7 +23,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * Each resource a tagging API write names is checked for the tagging permission of the service that owns it: any one
- * of its type's candidates, every action it also needs, and a refusal for a type whose permission is not known.
+ * of its type's candidates and every action it also needs, and nothing for a type whose permission is not known.
  */
 class ResourceGroupsTaggingAuthorizerTest {
 
@@ -111,25 +113,18 @@ class ResourceGroupsTaggingAuthorizerTest {
         verify(filter, never()).entryRefusal(eq(AUTHORIZATION), eq("s3:GetBucketTagging"), anyString(), any());
     }
 
-    /** A type the tagging API does not tag is answered as one it does not support, and nothing is checked. */
-    @Test
-    void anObjectIsAnUnsupportedResourceType() {
-        AwsException refused = authorizer.forTagging(AUTHORIZATION, Map.of("k", "v"))
-                .refusal("arn:aws:s3:::my-bucket/key.txt").orElseThrow();
+    /**
+     * A resource the table gives no action for needs only the operation's own action, which the filter has checked: one
+     * of a namespace the table does not have, and an S3 object.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:nosuchservice:us-east-1:000000000000:thing/t1", "arn:aws:s3:::my-bucket/key.txt"})
+    void aResourceTheTableHasNoActionForIsNotRefused(String arn) {
+        when(filter.entryRefusal(eq(AUTHORIZATION), anyString(), anyString(), any())).thenReturn(Optional.of(REFUSED));
 
-        assertEquals("InternalServiceException", refused.getErrorCode());
-        assertEquals(500, refused.getHttpStatus());
-    }
-
-    /** A type whose permission the tables do not give is refused, never allowed on tag:TagResources alone. */
-    @Test
-    void anUnmappedResourceIsRefused() {
-        AwsException refused = authorizer.forTagging(AUTHORIZATION, Map.of("k", "v"))
-                .refusal("arn:aws:nosuchservice:us-east-1:000000000000:thing/t1").orElseThrow();
-
-        assertEquals("AccessDeniedException", refused.getErrorCode());
-        assertEquals(403, refused.getHttpStatus());
-        assertEquals(ResourceGroupsTaggingAuthorizer.UNKNOWN_PERMISSION, refused.getMessage());
+        assertEquals(Optional.empty(), authorizer.forTagging(AUTHORIZATION, Map.of("k", "v")).refusal(arn));
+        assertEquals(Optional.empty(), authorizer.forUntagging(AUTHORIZATION, List.of("k")).refusal(arn));
+        verify(filter, never()).entryRefusal(anyString(), anyString(), anyString(), any());
     }
 
     /** A caller IAM does not evaluate, as with enforcement off, is not checked for any resource. */

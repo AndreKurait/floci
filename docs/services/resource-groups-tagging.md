@@ -96,16 +96,12 @@ apply to each check, as they do to the owning service's own request.
 
 An ARN is checked whether or not an emulated service holds it, and before the
 owning service sees it, so an unauthorized caller gets `AccessDeniedException`
-rather than that service's validation error. An ARN whose resource type has no
-known tagging permission is refused with `AccessDeniedException`, "Floci
-cannot determine the permission the owning service requires to tag this
-resource, so it was not tagged.", rather than allowed on `tag:TagResources`
-alone; that includes every ARN of a service the generated IAM tables give no
-ARN formats, such as Auto Scaling. An S3 object or an EventBridge Scheduler
-schedule, which the tagging API does not tag, is reported with
-`InternalServiceException`, status 500. With IAM enforcement off, or for a
-caller IAM does not evaluate (the default `test` credentials), none of this is
-checked. An account's root is checked even where no service control policy
+rather than that service's validation error. An ARN whose resource type the
+table gives no tagging action for needs `tag:TagResources` (or
+`tag:UntagResources`) alone; that includes every ARN of a service the generated
+IAM tables give no ARN formats, such as Auto Scaling. With IAM enforcement off,
+or for a caller IAM does not evaluate (the default `test` credentials), none of
+this is checked. An account's root is checked even where no service control policy
 limits it: its identity allows every action, and a resource's own policy, such
 as a bucket policy, still refuses it an ARN by an explicit Deny.
 
@@ -248,7 +244,10 @@ print(resources["ResourceTagMappingList"])
 
 - Validation that a `TagResources` ARN names an existing resource: an ARN that
   no emulated service lists is accepted and kept in the tagging store.
+- Checking, under IAM enforcement, the owning service's tagging permission of a
+  resource type `src/main/resources/aws/iam-tagging-api-actions.json` gives no
+  action for: such a type needs the tagging API's own permission alone.
 - Restricting `TagResources` and `UntagResources` to the resource types AWS
-  lists as supported by the tagging API, beyond refusing, under IAM
-  enforcement, the types whose tagging permission is not known.
+  lists as supported by the tagging API: an S3 object or an EventBridge
+  Scheduler schedule is accepted too.
 - AWS Organizations tag policy enforcement.
