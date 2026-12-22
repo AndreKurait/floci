@@ -40,6 +40,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
@@ -56,6 +57,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.stream.IntStream;
 
 import static org.awaitility.Awaitility.await;
@@ -1288,6 +1290,33 @@ class MskServiceTest {
         Mockito.verify(brokerAddresses).serve(Mockito.any(), Mockito.eq("172.17.0.9"));
     }
 
+    // Catches: a restored cluster's relays left forwarding once the broker the restart started exits, as only a
+    // cluster created in this run had its exit watched.
+    @Test
+    @SuppressWarnings("unchecked")
+    void aRestoredClustersBrokerExitStopsItsRelaysForwarding() {
+        brokersRun();
+        when(redpandaManager.startNodeExporter(Mockito.any())).thenReturn("exporter-1", "exporter-2");
+        when(redpandaManager.siblingBroker(Mockito.any()))
+                .thenReturn(Optional.of(new RedpandaManager.SiblingBroker("broker", 9092, "172.17.0.4")),
+                        Optional.of(new RedpandaManager.SiblingBroker("broker", 9092, "172.17.0.9")));
+        when(brokerAddresses.inVpc(Mockito.any())).thenReturn(true);
+        MskCluster cluster = mskService.createCluster(monitoredRequest("monitored", 2, List.of("subnet-aaa")));
+        Mockito.clearInvocations(redpandaManager, brokerAddresses);
+
+        mskService.restorePersistedRuntime().join();
+
+        ArgumentCaptor<MskCluster> watched = ArgumentCaptor.forClass(MskCluster.class);
+        ArgumentCaptor<BiConsumer<MskCluster, String>> onExit = ArgumentCaptor.forClass(BiConsumer.class);
+        InOrder restored = Mockito.inOrder(brokerAddresses, redpandaManager);
+        restored.verify(brokerAddresses).serve(Mockito.any(), Mockito.eq("172.17.0.9"));
+        restored.verify(redpandaManager).onBrokerExit(watched.capture(), onExit.capture());
+        assertEquals(cluster.getClusterArn(), watched.getValue().getClusterArn());
+        Mockito.verify(brokerAddresses, Mockito.never()).brokerExited(Mockito.any(), Mockito.anyString());
+        onExit.getValue().accept(watched.getValue(), "restored-broker");
+        Mockito.verify(brokerAddresses).brokerExited(watched.getValue(), "restored-broker");
+    }
+
     @Test
     void aResetDuringTheRestoreStartsNoFurtherBroker() {
         runningCluster("first");
@@ -1367,9 +1396,10 @@ class MskServiceTest {
                 () -> mskService.listNodes(provisioned.getClusterArn(), 101, null)).getErrorCode());
     }
 
-    // Catches: open monitoring stored but no node exporter run, its brokers left out of their VPC, or a deleted
-    // cluster's relays outliving its broker.
+    // Catches: open monitoring stored but no node exporter run, its brokers left out of their VPC, their relays left
+    // forwarding once the broker container exits, or a deleted cluster's relays outliving its broker.
     @Test
+    @SuppressWarnings("unchecked")
     void aClusterWhoseOpenMonitoringRunsTheNodeExporterServesItsBrokersInTheirVpcUntilDeleted() {
         brokersRun();
         when(redpandaManager.startNodeExporter(Mockito.any())).thenReturn("exporter-1");
@@ -1380,7 +1410,12 @@ class MskServiceTest {
         MskCluster cluster = mskService.createCluster(monitoredRequest("monitored", 2, List.of("subnet-aaa")));
 
         assertEquals("exporter-1", cluster.getNodeExporterContainerId());
-        Mockito.verify(brokerAddresses).serve(cluster, "172.17.0.4");
+        ArgumentCaptor<BiConsumer<MskCluster, String>> onExit = ArgumentCaptor.forClass(BiConsumer.class);
+        InOrder served = Mockito.inOrder(brokerAddresses, redpandaManager);
+        served.verify(brokerAddresses).serve(cluster, "172.17.0.4");
+        served.verify(redpandaManager).onBrokerExit(Mockito.eq(cluster), onExit.capture());
+        onExit.getValue().accept(cluster, "broker-container");
+        Mockito.verify(brokerAddresses).brokerExited(cluster, "broker-container");
         mskService.deleteCluster(cluster.getClusterArn());
         InOrder order = Mockito.inOrder(brokerAddresses, redpandaManager);
         order.verify(brokerAddresses).discard(Mockito.any());
@@ -1424,6 +1459,7 @@ class MskServiceTest {
         assertNull(cluster.getNodeExporterContainerId());
         assertNotNull(mskService.describeCluster(cluster.getClusterArn()));
         Mockito.verify(brokerAddresses, Mockito.never()).serve(Mockito.any(), Mockito.anyString());
+        Mockito.verify(redpandaManager, Mockito.never()).onBrokerExit(Mockito.any(), Mockito.any());
     }
 
     private void brokersRun() {

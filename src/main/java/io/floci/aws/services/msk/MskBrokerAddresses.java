@@ -50,6 +50,10 @@ import java.util.stream.IntStream;
  * broker's without {@code b-<n>.}, with every served broker's, as the AMP user guide has a scraper find all brokers
  * through "the cluster's base DNS name". A relay's id follows from the cluster and the broker, so nothing is kept
  * beyond the relays' placements.
+ *
+ * <p>A relay forwards only while the broker container it was served for runs. Once that container exits, each of the
+ * cluster's relays keeps its address and its name with nothing forwarded ({@link #brokerExited}), until
+ * {@link #serve} forwards it to the broker's address again.
  */
 @ApplicationScoped
 public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeardown, Resettable,
@@ -72,8 +76,12 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
     private final VpcAddressRelays.Placements placements;
     /** The relays behind each served name, lowercase: a broker's name has its own, the cluster's name every one. */
     private final Map<String, List<String>> relayIdsByHost = new ConcurrentHashMap<>();
+    /** The broker container each cluster's relays forward to, by cluster ARN, while they forward to it. */
+    private final Map<String, String> forwardingTo = new ConcurrentHashMap<>();
     /** Locks by cluster, striped so they stay bounded: one cluster's brokers are served or discarded at a time. */
     private final Object[] locks = new Object[LOCK_STRIPES];
+    /** Set as the relays are torn down, after which no broker's exit serves a relay; cleared as a reset ends. */
+    private volatile boolean tornDown;
 
     @Inject
     public MskBrokerAddresses(EmulatorConfig config, Ec2Service ec2Service, RegionResolver regionResolver,
@@ -214,19 +222,17 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
     /**
      * Serves each broker of the cluster at an address of its subnet, relayed to the cluster's broker at
      * {@code brokerAddress} on Floci's network, and makes the names of those served known. A broker whose subnet has
-     * no address to give is left out, and logged, as is one Docker does not serve.
+     * no address to give is left out, and logged, as is one Docker does not serve. The relays forward while the
+     * cluster's broker container, the one it names now, runs ({@link #brokerExited}).
      */
     public void serve(MskCluster cluster, String brokerAddress) {
-        String region = AwsArnUtils.parse(cluster.getClusterArn()).region();
-        String accountId = cluster.getAccountId() != null ? cluster.getAccountId()
-                : AwsArnUtils.accountOrDefault(cluster.getClusterArn(), regionResolver.getAccountId());
         synchronized (lock(cluster.getClusterArn())) {
             List<String> served = new ArrayList<>();
             for (int brokerId : brokerIds(cluster)) {
                 String relayId = relayId(cluster.getClusterArn(), brokerId);
-                String name = "broker b-" + brokerId + " of cluster " + cluster.getClusterName();
+                String name = brokerName(cluster, brokerId);
                 try {
-                    relays.serve(new VpcAddressRelays.Relay(relayId, accountId, region, null,
+                    relays.serve(new VpcAddressRelays.Relay(relayId, accountId(cluster), region(cluster), null,
                             subnetOf(cluster, brokerId), NODE_EXPORTER_PORT, brokerAddress, NODE_EXPORTER_PORT,
                             name), null);
                     relayIdsByHost.put(brokerHost(cluster, brokerId).toLowerCase(Locale.ROOT), List.of(relayId));
@@ -238,7 +244,65 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
             if (!served.isEmpty()) {
                 relayIdsByHost.put(clusterHost(cluster).toLowerCase(Locale.ROOT), List.copyOf(served));
             }
+            if (!served.isEmpty() && cluster.getContainerId() != null) {
+                forwardingTo.put(cluster.getClusterArn(), cluster.getContainerId());
+            } else {
+                forwardingTo.remove(cluster.getClusterArn());
+            }
         }
+    }
+
+    /**
+     * Stops the cluster's relays forwarding, as its broker container {@code containerId} exited: each keeps its address
+     * and its name, with nothing listening behind it, until {@link #serve} forwards it to the broker's address again.
+     * Nothing happens for a container other than the one the relays forward to, for a discarded cluster, or once the
+     * relays are torn down. A relay Docker does not replace is removed instead, and one Docker does not confirm removed
+     * is logged.
+     */
+    public void brokerExited(MskCluster cluster, String containerId) {
+        String clusterArn = cluster.getClusterArn();
+        synchronized (lock(clusterArn)) {
+            if (tornDown || containerId == null || !forwardingTo.remove(clusterArn, containerId)) {
+                return;
+            }
+            for (int brokerId : brokerIds(cluster)) {
+                holdWithNothingForwarded(cluster, brokerId);
+            }
+        }
+    }
+
+    private void holdWithNothingForwarded(MskCluster cluster, int brokerId) {
+        String relayId = relayId(cluster.getClusterArn(), brokerId);
+        Optional<String> address = relays.address(relayId);
+        if (address.isEmpty()) {
+            return;
+        }
+        String name = brokerName(cluster, brokerId);
+        try {
+            relays.serve(new VpcAddressRelays.Relay(relayId, accountId(cluster), region(cluster), null,
+                    subnetOf(cluster, brokerId), List.of(), null, name), address.get());
+            LOG.infov("MSK {0} keeps {1} with nothing forwarded: its broker container exited", name, address.get());
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "MSK {0} could not keep its address with nothing forwarded; its relay is removed", name);
+            try {
+                relays.stop(relayId);
+            } catch (RuntimeException removal) {
+                LOG.errorv(removal, "MSK broker relay {0} stays until Docker confirms it removed", relayId);
+            }
+        }
+    }
+
+    private static String brokerName(MskCluster cluster, int brokerId) {
+        return "broker b-" + brokerId + " of cluster " + cluster.getClusterName();
+    }
+
+    private static String region(MskCluster cluster) {
+        return AwsArnUtils.parse(cluster.getClusterArn()).region();
+    }
+
+    private String accountId(MskCluster cluster) {
+        return cluster.getAccountId() != null ? cluster.getAccountId()
+                : AwsArnUtils.accountOrDefault(cluster.getClusterArn(), regionResolver.getAccountId());
     }
 
     /**
@@ -247,6 +311,7 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
      */
     public void discard(MskCluster cluster) {
         synchronized (lock(cluster.getClusterArn())) {
+            forwardingTo.remove(cluster.getClusterArn());
             relayIdsByHost.remove(clusterHost(cluster).toLowerCase(Locale.ROOT));
             for (int brokerId : brokerIds(cluster)) {
                 relayIdsByHost.remove(brokerHost(cluster, brokerId).toLowerCase(Locale.ROOT));
@@ -317,8 +382,18 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
         relays.vpcChanged(accountId, region, vpcId);
     }
 
+    /**
+     * Removes every relay. A broker's exit reported from here on serves none ({@link #brokerExited}): one under way
+     * finishes first, as each cluster's lock is taken once before the relays go.
+     */
     @Override
     public void stopManagedContainers() {
+        tornDown = true;
+        for (Object lock : locks) {
+            synchronized (lock) {
+                forwardingTo.clear();
+            }
+        }
         relays.stopAll();
         relayIdsByHost.clear();
     }
@@ -329,10 +404,14 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
         relayIdsByHost.clear();
     }
 
-    /** Writes down again the relays a reset could not remove, whose placements the storage wipe took. */
+    /**
+     * Writes down again the relays a reset could not remove, whose placements the storage wipe took, and has the
+     * exit of a broker served from here on stop its relays forwarding again ({@link #brokerExited}).
+     */
     @Override
     public void afterReset() {
         relays.rewritePlacements();
+        tornDown = false;
     }
 
     private Object lock(String clusterArn) {

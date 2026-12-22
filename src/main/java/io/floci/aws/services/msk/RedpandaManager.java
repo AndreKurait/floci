@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerExitWatcher;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -42,6 +43,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 
 @ApplicationScoped
 public class RedpandaManager {
@@ -342,6 +344,19 @@ public class RedpandaManager {
         LOG.infov("Node exporter {0} of MSK cluster {1} started on port {2}", containerId, cluster.getClusterName(),
                 String.valueOf(MskBrokerAddresses.NODE_EXPORTER_PORT));
         return containerId;
+    }
+
+    /**
+     * Calls {@code onExit} with the cluster and the id of its broker container, the one it names now, once that
+     * container exits, as Docker reports it ({@link ContainerExitWatcher}); a removal by Floci is an exit too.
+     */
+    public void onBrokerExit(MskCluster cluster, BiConsumer<MskCluster, String> onExit) {
+        String containerId = cluster.getContainerId();
+        if (containerId == null) {
+            return;
+        }
+        ContainerExitWatcher.watch(lifecycleManager.getDockerClient(), lifecycleManager.getStreamingDockerClient(),
+                containerId, status -> onExit.accept(cluster, containerId));
     }
 
     public void stopContainer(MskCluster cluster) {
