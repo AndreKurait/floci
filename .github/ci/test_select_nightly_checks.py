@@ -246,7 +246,7 @@ class SelectNightlyChecksTest(unittest.TestCase):
 
 
 WORKFLOWS = PATH.parent.parent / 'workflows'
-MAVEN_KEY = "maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}"
+MAVEN_KEY = "maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}"
 
 
 def checks_steps():
@@ -289,26 +289,16 @@ class NightlyWorkflowTest(unittest.TestCase):
             self.assertIn('python3 .github/ci/maven_compile.py', steps[name])
             self.assertNotIn(' -o ', steps[name])
 
-    def test_theMavenCacheIsSavedUnderTheKeyCiSavesAndItsPruneJobKeeps(self):
+    def test_theGroupsRestoreTheCopyTheMavenCacheJobSavedAndCiPruneKeeps(self):
         steps = checks_steps()
-        save = steps['Save the Maven repository']
-        self.assertIn('uses: actions/cache/save@', save)
-        self.assertIn('path: ~/.m2/repository', save)
-        self.assertIn('key: ' + MAVEN_KEY, save)
         self.assertIn('key: ' + MAVEN_KEY, steps['actions/cache/restore ~/.m2/repository'])
+        self.assertNotIn('cache/save', '\n'.join(steps))
+        nightly = (WORKFLOWS / 'nightly-checks.yml').read_text()
+        self.assertIn('    needs: [select, maven-cache]\n', nightly.split('\n  checks:\n', 1)[1].split('\n    steps:\n', 1)[0])
+        # The prune job lists main's entries by this prefix and keeps the entry of the current pom.xml.
         ci = (WORKFLOWS / 'ci.yml').read_text()
-        self.assertIn('key: ' + MAVEN_KEY, ci)
-        # The prune job lists main's entries by this prefix and keeps the entry of the current pom.xml, the nightly's too.
-        self.assertIn("KEEP: maven-Linux-${{ hashFiles('pom.xml') }}", ci)
-        self.assertIn('--key maven-Linux-', ci)
-
-    def test_theMavenCacheIsSavedOnlyByAScheduledOrManualRunOnTheDefaultBranch(self):
-        condition = re.search(r'if: >-\n((?:          .*\n)+)', checks_steps()['Save the Maven repository']).group(1)
-        condition = ' '.join(condition.split())
-        self.assertEqual("success() && matrix.group == 'standard' && steps.maven-cache.outputs.cache-hit != 'true' && "
-                         "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && "
-                         "github.ref_name == github.event.repository.default_branch", condition)
-        self.assertNotIn('pull_request', condition)
+        self.assertIn("KEEP: maven-all-Linux-${{ hashFiles('pom.xml') }}", ci)
+        self.assertIn('--key maven-all-Linux-', ci)
 
 
 ROOT = Path(__file__).resolve().parents[2]

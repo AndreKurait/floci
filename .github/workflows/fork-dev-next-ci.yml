@@ -68,9 +68,17 @@ jobs:
             echo "dev is at $GITHUB_SHA: its Fork dev image run is this commit's CI run, so CI is not repeated here." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  # dev-next reads its own caches and main's, never dev's: one job fills its copy for the jobs below.
+  maven-cache:
+    name: Maven cache
+    if: github.repository == 'AndreKurait/floci'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/maven-cache.yml
+
   ci:
     name: CI
-    needs: coverage
+    needs: [coverage, maven-cache]
     if: github.repository == 'AndreKurait/floci' && needs.coverage.outputs.covered != 'true'
     # ci.yml's prune-maven-cache job declares actions: write (it only runs on main). A caller must
     # grant at least what a called job declares, exactly as fork-dev-image.yml does.
@@ -81,9 +89,10 @@ jobs:
 
   checkstyle:
     name: Checkstyle
+    needs: maven-cache
     if: github.repository == 'AndreKurait/floci'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -97,19 +106,21 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+          key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
           restore-keys: |
-            maven-${{ runner.os }}-
+            maven-all-${{ runner.os }}-
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.m2/wrapper/dists
-          key: maven-wrapper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Test Maven bootstrap
         run: python3 -m unittest discover -s .github/ci -p test_bootstrap_maven.py
       - name: Bootstrap Maven distribution
         run: bash .github/ci/bootstrap-maven.sh
       - name: Run Checkstyle
-        run: ./mvnw -B checkstyle:check
+        env:
+          MAVEN_RETRY_BUDGET_SECONDS: '300'
+        run: python3 .github/ci/maven_compile.py -B checkstyle:check
       - name: Test import-order rules
         run: python3 tools/checkstyle/test_import_order.py
       - name: Test that each suppression matches exactly one file
@@ -217,7 +228,7 @@ jobs:
   # ran this commit's CI, the name says so, and the CI job reads skipped instead of success.
   gate:
     name: dev-next gate${{ needs.coverage.outputs.covered == 'true' && ' (CI run by Fork dev image)' || '' }}
-    needs: [gate-parity, coverage, ci, checkstyle, partition-literals, aws-data, docs, arn-prefix-ownership]
+    needs: [gate-parity, coverage, maven-cache, ci, checkstyle, partition-literals, aws-data, docs, arn-prefix-ownership]
     if: always() && github.repository == 'AndreKurait/floci'
     runs-on: ubuntu-latest
     timeout-minutes: 5

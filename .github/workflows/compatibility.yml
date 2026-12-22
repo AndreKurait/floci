@@ -176,12 +176,12 @@ jobs:
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ~/.m2/repository
-        key: maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}
-        restore-keys: maven-${{ runner.os }}-
+        key: maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}
+        restore-keys: maven-all-${{ runner.os }}-
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
-        path: ~/.m2/wrapper/dists
-        key: maven-wrapper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+        path: ~/.m2/wrapper
+        key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
     - name: Bootstrap Maven distribution
       run: bash .github/ci/bootstrap-maven.sh
     # The job's native build takes up to 13 minutes of its 30: a throttle that outlasts five minutes of
@@ -191,7 +191,9 @@ jobs:
         MAVEN_RETRY_BUDGET_SECONDS: '300'
       run: python3 .github/ci/maven_compile.py -f compatibility-tests/clock/pom.xml clean install -B -ntp
     - name: Build native executable (quick build)
-      run: ./mvnw clean package -Pcompat-clock -Dnative -Dmaven.test.skip=true -B -Dquarkus.native.additional-build-args-append="-Ob,-H:-AOTSingleCallsiteInline"
+      env:
+        MAVEN_RETRY_BUDGET_SECONDS: '300'
+      run: python3 .github/ci/maven_compile.py clean package -Pcompat-clock -Dnative -Dmaven.test.skip=true -B -Dquarkus.native.additional-build-args-append="-Ob,-H:-AOTSingleCallsiteInline"
     - name: Record native build size
       run: |
         python3 - "$GITHUB_STEP_SUMMARY" "${{ matrix.arch }}" <<'PY'

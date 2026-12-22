@@ -53,6 +53,14 @@ These limits reduce competition for hosted runners; they do not reserve runner
 capacity against other repositories or reduce the work needed for a full test
 run. Ordinary PRs can take longer to finish.
 
+## Maven cache
+
+`maven-cache.yml` is the one job that saves `~/.m2/repository`, under
+`maven-all-<os>-<pom.xml hash>`. CI, Nightly checks and the dev-next gate call it before their builds; every other job
+only restores. It ends at once when the run can read a copy for its `pom.xml`. GitHub lets a run read the caches of its
+own ref, a pull request's base branch and `main`: a scratch branch never reads dev's, so its first run fills a copy of
+its own. A goal added to a job that restores the cache belongs in its fetch step too.
+
 ## Maintaining fork main
 
 AndreKurait/floci's `main` retains these scheduling controls and the bounded
