@@ -35,9 +35,15 @@ final class VpcListenerAudience implements ConnectionAdmission {
         this.resource = resource;
     }
 
-    /** Admits a peer known to be no container; every other waits for {@link #admits}, which asks for the resource. */
+    /**
+     * Admits a peer known to be no container; every other waits for {@link #admits}, which asks for the resource. The
+     * bridge gateway relay's address, a loopback one, is a container's whose client was not looked up: it is refused.
+     */
     @Override
     public Verdict verdict(InetAddress local, InetAddress peer) {
+        if (BridgeGatewayRelay.isRelay(peer)) {
+            return Verdict.REFUSE;
+        }
         String literal = peer.getHostAddress();
         boolean noContainer = peer.isLoopbackAddress() || addresses.knownHost(literal)
                 || addresses.subnets().gateway(literal)
@@ -47,8 +53,9 @@ final class VpcListenerAudience implements ConnectionAdmission {
 
     @Override
     public boolean admits(InetAddress local, InetAddress peer) {
-        if (verdict(local, peer) == Verdict.ADMIT) {
-            return true;
+        Verdict known = verdict(local, peer);
+        if (known != Verdict.READ_DOCKER) {
+            return known == Verdict.ADMIT;
         }
         VpcResource current = resource();
         String literal = peer.getHostAddress();

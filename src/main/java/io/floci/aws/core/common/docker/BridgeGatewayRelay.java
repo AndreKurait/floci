@@ -9,6 +9,7 @@ import io.quarkus.runtime.StartupEvent;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.net.NetClient;
+import io.vertx.core.net.NetClientOptions;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetSocket;
 import io.vertx.core.net.SocketAddress;
@@ -18,9 +19,11 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.Config;
 import org.jboss.logging.Logger;
 
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -51,11 +54,20 @@ import java.util.concurrent.TimeUnit;
  * routes the gateway address through this host could reach the listener. Each connection is
  * therefore relayed only when its source lies in one of Docker's network subnets; anything else
  * is closed, as the loopback bind would have refused it.
+ *
+ * <p>It connects to Floci from {@value #ADDRESS}, so that a container's connection never passes for one of
+ * this host's, which comes from {@code 127.0.0.1}. {@link #clientOf} tells the container.
  */
 @ApplicationScoped
 public class BridgeGatewayRelay {
 
     private static final Logger LOG = Logger.getLogger(BridgeGatewayRelay.class);
+
+    /**
+     * The address the relay connects to Floci from. Linux holds all of 127.0.0.0/8, and picks 127.0.0.1 for whoever
+     * names no address, whichever of them it connects to.
+     */
+    static final String ADDRESS = "127.0.45.66";
 
     static final String DEFAULT_BRIDGE = "bridge";
     /** Docker's bridge driver, whose networks' ranges live behind this host. */
@@ -77,6 +89,12 @@ public class BridgeGatewayRelay {
     private final List<GatewayServer> servers = new CopyOnWriteArrayList<>();
     /** Made by the first listener; guarded by this object's monitor. */
     private NetClient client;
+    /** Where the relay's connections come from and the ports they go to; null until the first listener. */
+    private volatile Outgoing outgoing;
+
+    private record Outgoing(InetAddress from, Set<Integer> ports) {
+    }
+
     private volatile boolean stopped;
     private final Set<String> dockerSubnets = ConcurrentHashMap.newKeySet();
     private volatile long admissionRefreshedAt;
@@ -254,9 +272,21 @@ public class BridgeGatewayRelay {
     /** The client connections are relayed with, or null once Floci stops. */
     private synchronized NetClient client() {
         if (client == null && !stopped) {
-            client = vertx.createNetClient();
+            InetAddress from = addressFor(NetworkExposureGuard.publicHost(mpConfig));
+            client = vertx.createNetClient(new NetClientOptions().setLocalAddress(from.getHostAddress()));
+            outgoing = new Outgoing(from, Set.copyOf(relayPorts()));
         }
         return stopped ? null : client;
+    }
+
+    /** The relay's address towards {@code target}: IPv6 has the one loopback address, which is this host's too. */
+    private static InetAddress addressFor(String target) {
+        try {
+            InetAddress api = InetAddress.getByName(target);
+            return api instanceof Inet6Address ? api : InetAddress.getByName(ADDRESS);
+        } catch (UnknownHostException e) {
+            throw new IllegalStateException("Floci's address " + target + " does not resolve", e);
+        }
     }
 
     /**
@@ -392,13 +422,38 @@ public class BridgeGatewayRelay {
         }
     }
 
+    /** Whether the relay carries connections to {@code port} of Floci's. */
+    public boolean relaysTo(int port) {
+        Outgoing current = outgoing;
+        return current != null && current.ports().contains(port);
+    }
+
     /**
-     * Who a connection accepted from {@code peer} comes from: the relay's client when the relay made it, otherwise
-     * {@code peer}. Callers pass the connection's actual address, never one read from a header.
+     * Who a connection to a port the relay carries ({@link #relaysTo}), accepted from {@code peer}, comes from: the
+     * relay's client when the relay made it, otherwise {@code peer}. Null when {@code peer} is the relay's address and
+     * nothing tells the client: a request may be handled after its connection closed, and with that its record. With
+     * the API on {@code ::1}, the relay's address is this host's as well, whose own connections are then unknown too.
+     * Callers pass the connection's actual address, never one read from a header.
      */
     public SocketAddress clientOf(SocketAddress peer) {
-        SocketAddress client = peer == null || peer.hostAddress() == null ? null : clients.get(Endpoint.of(peer));
-        return client == null ? peer : client;
+        if (peer == null || peer.hostAddress() == null) {
+            return peer;
+        }
+        SocketAddress client = clients.get(Endpoint.of(peer));
+        if (client != null) {
+            return client;
+        }
+        Outgoing current = outgoing;
+        return current != null && isAt(current.from(), peer.hostAddress()) ? null : peer;
+    }
+
+    /** Whether {@code peer} is at the address the relay connects from, which does not tell whose connection it is. */
+    static boolean isRelay(InetAddress peer) {
+        return ADDRESS.equals(peer.getHostAddress());
+    }
+
+    private static boolean isAt(InetAddress address, String host) {
+        return Arrays.equals(address.getAddress(), literal(host));
     }
 
     private void relay(NetSocket front, NetClient netClient, String target, int port) {

@@ -122,6 +122,16 @@ class VpcListenerAudienceTest {
         assertEquals(0, networkReads.get() + containerReads.get());
     }
 
+    // Catches: the bridge gateway relay's address, a loopback one, taken for this host's own.
+    @Test
+    void aContainerThatComesThroughTheRelayIsNoClientOnThisHost() {
+        ConnectionAdmission admission = listener(() -> IN_X);
+        assertTrue(admission.admits(ip("127.0.0.1"), ip("127.0.0.1")));
+        assertEquals(ConnectionAdmission.Verdict.REFUSE,
+                admission.verdict(ip("127.0.0.1"), ip(BridgeGatewayRelay.ADDRESS)));
+        assertFalse(admission.admits(ip("127.0.0.1"), ip(BridgeGatewayRelay.ADDRESS)));
+    }
+
     // Catches: a listener of X's that another VPC's workload reaches, at docker0 or at Floci's address on its own
     // network, where the bridge-side guard alone admits it.
     @Test

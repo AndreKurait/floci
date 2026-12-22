@@ -1078,9 +1078,9 @@ where public DNS answers it the public endpoint's addresses: it reaches the API 
   client on the Docker host itself connecting to the published port on `localhost`, and every client on Docker
   Desktop, arrives from Docker's gateway, so a list without that address refuses them. A container that
   reaches a Floci running natively on Linux bound to loopback arrives through its bridge gateway relay, which
-  connects from `127.0.0.1`: it is checked as `127.0.0.1`, as the Docker host itself is, whatever its own
-  address, so a list without a loopback block refuses every such container and the host, and a list with one
-  lets them all through. A connection carried by the managed public API bridge or by a load balancer's proxy
+  connects from `127.0.45.66`: it is checked as `127.0.45.66`, whatever its own address, so a list without a block
+  that holds that address refuses every such container, and `127.0.0.0/8` lets them all through. The Docker host
+  itself is checked as `127.0.0.1`. A connection carried by the managed public API bridge or by a load balancer's proxy
   is never passed to a cluster: it goes where that bridge sends it. Every list lets a client
   through by a block of its own address family. As on EKS, the default is `0.0.0.0/0`, and `0.0.0.0/0` with `::/0`
   for an IPv6 cluster (`kubernetesNetworkConfig.ipFamily`), so `0.0.0.0/0` alone lets no IPv6 client through. An

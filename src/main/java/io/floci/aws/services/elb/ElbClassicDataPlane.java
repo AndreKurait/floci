@@ -169,7 +169,8 @@ public class ElbClassicDataPlane {
 
     /**
      * Who a request's connection comes from: the client of the TLS proxy and the bridge gateway relay in front of
-     * the API, when one is. A forwarding header never changes it.
+     * the API, when one is. A forwarding header never changes it. Null, which is refused, when the relay tells no
+     * client.
      */
     private SocketAddress transportPeer(HttpServerRequest request) {
         HttpConnection connection = request.connection();

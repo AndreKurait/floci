@@ -97,6 +97,16 @@ class ElbClassicInternalAdmissionTest {
                 "subnet-2"))), admission.resources);
     }
 
+    // Catches: a container whose connection to the relay already closed taken for a client on Floci's own host.
+    @Test
+    void aClientTheRelayCannotTellIsRefused() throws IOException {
+        balancer.setScheme("internal");
+        when(plane.bridgeGatewayRelay.clientOf(any())).thenReturn(null);
+
+        assertEquals("", get());
+        assertEquals(List.of(), admission.peers);
+    }
+
     @Test
     void anInternetFacingLoadBalancerServesEveryVpc() throws IOException {
         balancer.setScheme("internet-facing");

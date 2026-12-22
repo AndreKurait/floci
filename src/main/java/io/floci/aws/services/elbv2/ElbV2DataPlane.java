@@ -2012,12 +2012,18 @@ public class ElbV2DataPlane implements Resettable {
 
     /**
      * Who a request's connection comes from: the client of the TLS proxy and the bridge gateway relay in front of
-     * this server, when one is. A forwarding header never changes it.
+     * this server, when one is. A forwarding header never changes it. Null, which is refused, when the relay tells
+     * no client.
      */
     private SocketAddress transportPeer(HttpServerRequest request) {
-        HttpConnection connection = request.connection();
-        SocketAddress peer = peerAddresses.resolve(connection.remoteAddress(), connection.localAddress());
+        SocketAddress peer = acceptedPeer(request);
         return bridgeGatewayRelay == null ? peer : bridgeGatewayRelay.clientOf(peer);
+    }
+
+    /** {@link #transportPeer}, on a port the relay does not carry. */
+    private SocketAddress acceptedPeer(HttpServerRequest request) {
+        HttpConnection connection = request.connection();
+        return peerAddresses.resolve(connection.remoteAddress(), connection.localAddress());
     }
 
     /**
@@ -2284,7 +2290,10 @@ public class ElbV2DataPlane implements Resettable {
         }
         RoutedListener chosen = listener;
         SocketAddress from = client;
-        admittedTo(chosen, behindProxy ? this::proxiedPeer : this::transportPeer, admitted -> {
+        boolean relayed = bridgeGatewayRelay != null && bridgeGatewayRelay.relaysTo(port);
+        Function<HttpServerRequest, SocketAddress> peer = behindProxy ? this::proxiedPeer
+                : relayed ? this::transportPeer : this::acceptedPeer;
+        admittedTo(chosen, peer, admitted -> {
             if (behindProxy && proxyConfig != null) {
                 // Check forwarding headers against the peer accepted by the TLS proxy, while
                 // retaining the listener selected by SNI for this connection.

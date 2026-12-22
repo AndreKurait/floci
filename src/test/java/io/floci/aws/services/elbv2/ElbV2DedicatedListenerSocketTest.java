@@ -416,6 +416,7 @@ class ElbV2DedicatedListenerSocketTest {
         SocketAddress accepted = SocketAddress.inetSocketAddress(4000, "172.17.0.1");
         doReturn(accepted).when(peerAddresses).resolve(any(), any());
         plane.bridgeGatewayRelay = mock(BridgeGatewayRelay.class);
+        when(plane.bridgeGatewayRelay.relaysTo(sharedPort)).thenReturn(true);
         when(plane.bridgeGatewayRelay.clientOf(accepted))
                 .thenReturn(SocketAddress.inetSocketAddress(5000, "172.17.0.9"));
         RecordingVpcAdmission admission = guard();
@@ -426,6 +427,14 @@ class ElbV2DedicatedListenerSocketTest {
 
         assertEquals("", unanswered(sharedPort));
         assertEquals(List.of("172.17.0.9"), admission.peers);
+
+        when(plane.bridgeGatewayRelay.clientOf(accepted)).thenReturn(null);
+        assertEquals("", unanswered(sharedPort));
+        assertEquals(List.of("172.17.0.9"), admission.peers, "the relay does not tell the second one's client");
+
+        when(plane.bridgeGatewayRelay.relaysTo(sharedPort)).thenReturn(false);
+        assertEquals("", unanswered(sharedPort));
+        assertEquals(List.of("172.17.0.9", "172.17.0.1"), admission.peers, "the relay does not carry the port");
     }
 
     // Catches: a client whose record the TLS proxy already dropped taken for the proxy itself, on this host.
