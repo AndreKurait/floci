@@ -1264,10 +1264,12 @@ public class ElbV2DataPlane implements Resettable {
         if (prepared == null) {
             return true;
         }
+        // Its key material is built before the listener is recorded, so a listener that cannot serve TLS leaves none.
+        PemKeyCertOptions keyCert = tlsKeyCertOptions(prepared.port(), List.of(prepared));
         tlsListeners.put(arn, new NetworkTlsListener(prepared, region,
                 new AtomicReference<>(compileRules(rules.get()))));
         if (vpcNetworks != null && vpcNetworks.frontendsEnabled()) {
-            startOwnedNetworkTlsStream(arn, prepared);
+            startOwnedNetworkTlsStream(arn, prepared, keyCert);
             selectFrontend(arn, prepared);
         }
         return true;
@@ -1280,11 +1282,10 @@ public class ElbV2DataPlane implements Resettable {
         return true;
     }
 
-    private void startOwnedNetworkTlsStream(String arn, ListenerBinding binding) {
+    private void startOwnedNetworkTlsStream(String arn, ListenerBinding binding, PemKeyCertOptions keyCert) {
         closeOwnedListener(arn);
         NetServerOptions options = new NetServerOptions().setHost("127.0.0.1").setPort(0)
-                .setUseProxyProtocol(true).setTcpKeepAlive(true).setSsl(true)
-                .setKeyCertOptions(tlsKeyCertOptions(binding.port(), List.of(binding)));
+                .setUseProxyProtocol(true).setTcpKeepAlive(true).setSsl(true).setKeyCertOptions(keyCert);
         NetServer server = vertx.createNetServer(options);
         OwnedListener selected = new OwnedListener(binding.port(), true, server::close, null);
         ownedListeners.put(arn, selected);
@@ -1408,7 +1409,8 @@ public class ElbV2DataPlane implements Resettable {
                     if (tls != null && !stopping && vpcNetworks != null && vpcNetworks.frontendsEnabled()) {
                         onPort(tls.binding().port(), state -> {
                             if (tlsListeners.get(arn) == tls && !ownedListeners.containsKey(arn)) {
-                                startOwnedNetworkTlsStream(arn, tls.binding());
+                                startOwnedNetworkTlsStream(arn, tls.binding(),
+                                        tlsKeyCertOptions(tls.binding().port(), List.of(tls.binding())));
                             }
                             return null;
                         });
