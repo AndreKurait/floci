@@ -5,16 +5,17 @@ import io.floci.aws.services.dms.migration.TableTransformations.TargetColumn;
 import io.floci.aws.services.dms.migration.TableTransformations.TargetTable;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import org.h2.Driver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
+import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 
@@ -37,16 +38,25 @@ class RedshiftTableLoaderTest {
     @BeforeEach
     void setUp() throws SQLException {
         loader = new RedshiftTableLoader(mock(ServiceRoleAuthorizer.class), mock(IamService.class),
-                (url, properties) -> DriverManager.getConnection(url));
+                (url, properties) -> h2(url));
         options = RedshiftEndpointOptions.from(new FakeMigrationRun(TaskSettings.defaults(), Set.of())
                 .targetEndpoint());
-        connection = DriverManager.getConnection("jdbc:h2:mem:loader_" + UUID.randomUUID() + ";MODE=PostgreSQL");
+        connection = h2("jdbc:h2:mem:loader_" + UUID.randomUUID() + ";MODE=PostgreSQL");
         execute("CREATE SCHEMA IF NOT EXISTS \"dw\"");
     }
 
     @AfterEach
     void tearDown() throws SQLException {
         connection.close();
+    }
+
+    /**
+     * A connection through H2's driver itself. DriverManager hands a caller only a driver its own class loader
+     * defines, and finds drivers once: after an earlier Quarkus test in this JVM did that under its class loader,
+     * it has no H2 driver for this class.
+     */
+    private static Connection h2(String url) throws SQLException {
+        return new Driver().connect(url, new Properties());
     }
 
     @Test
