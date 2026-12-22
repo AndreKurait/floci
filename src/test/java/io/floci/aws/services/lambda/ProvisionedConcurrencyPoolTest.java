@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda;
 
+import com.github.dockerjava.api.exception.InternalServerErrorException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -1969,7 +1970,7 @@ class ProvisionedConcurrencyPoolTest {
         public ContainerHandle launchProvisioned(LambdaFunction fn) {
             if (transientLaunchFailures.getAndUpdate(value -> Math.max(0, value - 1)) > 0) {
                 throw new IllegalStateException("Cannot prepare protected network namespace",
-                        new com.github.dockerjava.api.exception.InternalServerErrorException("daemon hiccup"));
+                        new InternalServerErrorException("daemon hiccup"));
             }
             try {
                 Environment environment = new Environment(starts.incrementAndGet(), fn);

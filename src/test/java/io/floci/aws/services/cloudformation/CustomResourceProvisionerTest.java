@@ -19,9 +19,13 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -140,7 +144,7 @@ class CustomResourceProvisionerTest {
 
     @Test
     void aHandlerThatAnswersAfterItsInvocationReturnedIsWaitedForUntilServiceTimeout() throws Exception {
-        java.util.concurrent.ScheduledExecutorService later = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        ScheduledExecutorService later = Executors.newSingleThreadScheduledExecutor();
         try {
             when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
                     .thenAnswer(inv -> {
@@ -148,7 +152,7 @@ class CustomResourceProvisionerTest {
                         String responseUrl = event.get("ResponseURL").asString();
                         String token = responseUrl.substring(responseUrl.lastIndexOf('/') + 1);
                         later.schedule(() -> store.complete(token, success("late-1", Map.of("K", "v"))),
-                                1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+                                1500, TimeUnit.MILLISECONDS);
                         return new InvokeResult(200, null, "null".getBytes(), null, "req-1");
                     });
             ObjectNode withTimeout = props();
@@ -179,7 +183,7 @@ class CustomResourceProvisionerTest {
         assertTrue(failed.getStatusReason().contains("did not receive a response from your Custom Resource")
                         && failed.getStatusReason().contains("ServiceTimeout of 1 seconds")
                         && failed.getStatusReason().contains("requestId ["), failed.getStatusReason());
-        assertTrue(java.time.Duration.ofNanos(System.nanoTime() - started).toSeconds() < 8,
+        assertTrue(Duration.ofNanos(System.nanoTime() - started).toSeconds() < 8,
                 "the wait is the 1 s ServiceTimeout, not the default hour");
     }
 
