@@ -446,7 +446,7 @@ final class CfnProvisionerFixture {
             }
             if (customResourceResponseStore != null) {
                 discovered.add(new CustomResourceCfnProvisioner(lambdaService, objectMapper,
-                        customResourceResponseStore, reachableEndpoint));
+                        customResourceResponseStore, reachableEndpoint, snsService));
             }
             if (waitConditionSignals != null) {
                 WaitConditionCfnProvisioner wait = s3Service == null
