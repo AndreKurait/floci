@@ -22,6 +22,7 @@ import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -68,6 +69,7 @@ class RdsDataSecretKeyIamIntegrationTest {
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     private String key;
+    private String secret;
     private String request;
 
     @BeforeEach
@@ -78,7 +80,7 @@ class RdsDataSecretKeyIamIntegrationTest {
                 SecretsManagerClient secrets = AwsTestClients.create(SecretsManagerClient.builder(), "test",
                         Region.US_EAST_1, endpoint)) {
             key = kms.createKey().keyMetadata().arn();
-            String secret = secrets.createSecret(r -> r.name("rds-data-" + UUID.randomUUID()).kmsKeyId(key)
+            secret = secrets.createSecret(r -> r.name("rds-data-" + UUID.randomUUID()).kmsKeyId(key)
                     .secretString("{\"username\":\"app\",\"password\":\"pw\"}")).arn();
             cleanup.register(() -> {
                 try (SecretsManagerClient admin = AwsTestClients.create(SecretsManagerClient.builder(), "test",
@@ -86,8 +88,7 @@ class RdsDataSecretKeyIamIntegrationTest {
                     admin.deleteSecret(r -> r.secretId(secret).forceDeleteWithoutRecovery(true));
                 }
             });
-            request = "{\"resourceArn\":\"" + CLUSTER + "\",\"secretArn\":\"" + secret + "\",\"database\":\"app\","
-                    + "\"sql\":\"select 1\"}";
+            request = request(secret);
         }
     }
 
@@ -105,16 +106,90 @@ class RdsDataSecretKeyIamIntegrationTest {
         }
     }
 
-    /** AppSync and Step Functions call the Data API as a role, which they have checked for the secret itself. */
+    /**
+     * The secret is found first and its full ARN checked: a name or an ARN without the random suffix reaches the same
+     * secret, so it takes the same permission and meets the same Deny, for a signer and for a role.
+     */
+    @Test
+    void aSecretIsCheckedOnItsFullArnHoweverTheRequestNamesIt() {
+        String decrypt = statement("Allow", "kms:Decrypt", key);
+        String read = statement("Allow", "secretsmanager:GetSecretValue", "*");
+        String denied = statement("Deny", "secretsmanager:GetSecretValue", secret);
+        String partial = secret.substring(0, secret.length() - "-AbCdEf".length());
+
+        for (String named : List.of(secret, partial, partial.substring(partial.lastIndexOf(':') + 1))) {
+            request = request(named);
+            for (String statements : List.of(decrypt, decrypt + "," + read + "," + denied)) {
+                send(user(statement("Allow", "rds-data:*", "*") + "," + statements), "Execute")
+                        .body(containsString("secretsmanager:GetSecretValue"));
+                String refused = execute(Caller.role(role(statements)));
+                assertTrue(refused.startsWith("SecretsErrorException")
+                        && refused.contains("secretsmanager:GetSecretValue on resource: " + secret), refused);
+            }
+            send(user(statement("Allow", "rds-data:*", "*") + "," + decrypt + "," + read), "Execute")
+                    .body(containsString(CONNECTED));
+            assertTrue(execute(Caller.role(role(decrypt + "," + read))).contains(CONNECTED));
+        }
+    }
+
+    @Test
+    void aDenyInTheSecretsPolicyRefusesTheSignerAndTheRole() {
+        String statements = statement("Allow", "rds-data:*", "*") + "," + statement("Allow", "secretsmanager:*", "*")
+                + "," + statement("Allow", "kms:Decrypt", key);
+        String user = user(statements);
+        Caller role = Caller.role(role(statements));
+        String partial = secret.substring(0, secret.length() - "-AbCdEf".length());
+        request = request(partial);
+        send(user, "Execute").body(containsString(CONNECTED));
+        assertTrue(execute(role).contains(CONNECTED));
+
+        try (SecretsManagerClient secrets = AwsTestClients.create(SecretsManagerClient.builder(), "test",
+                Region.US_EAST_1, endpoint)) {
+            secrets.putResourcePolicy(r -> r.secretId(secret).resourcePolicy("""
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*",
+                      "Action":"secretsmanager:GetSecretValue","Resource":"*"}]}"""));
+        }
+
+        send(user, "Execute").statusCode(400).body("__type", equalTo("SecretsErrorException"))
+                .body("message", containsString("secretsmanager:GetSecretValue"));
+        String refused = execute(role);
+        assertTrue(refused.startsWith("SecretsErrorException")
+                && refused.contains("secretsmanager:GetSecretValue"), refused);
+    }
+
+    /** A service acting on its own behalf has no policies of its own. */
+    @Test
+    void aServiceNeedsTheSecretsPolicyToAllowIt() {
+        String refused = execute(Caller.service("apigateway.amazonaws.com", null, null));
+        assertTrue(refused.startsWith("SecretsErrorException")
+                && refused.contains("secretsmanager:GetSecretValue"), refused);
+    }
+
+    @Test
+    void aMissingSecretIsReportedToARoleAllowedToReadItAlone() {
+        request = request("missing-" + UUID.randomUUID());
+        String refused = execute(Caller.role(role(statement("Allow", "kms:Decrypt", key))));
+        assertTrue(refused.contains("secretsmanager:GetSecretValue"), refused);
+        String missing = execute(Caller.role(role(statement("Allow", "secretsmanager:GetSecretValue", "*"))));
+        assertTrue(missing.contains("can't find the specified secret"), missing);
+    }
+
+    /** AppSync and Step Functions call the Data API as a role. */
     @Test
     void aRoleNeedsTheKeyOfTheSecretItNames() {
         String refused = execute(Caller.role(role(statement("Allow", "secretsmanager:*", "*"))));
         assertTrue(refused.startsWith("SecretsErrorException") && refused.contains("kms:Decrypt"), refused);
         assertTrue(execute(Caller.role(null)).startsWith("SecretsErrorException"));
 
-        String connected = execute(Caller.role(role(statement("Allow", "kms:Decrypt", key))));
+        String connected = execute(Caller.role(role(statement("Allow", "secretsmanager:GetSecretValue", secret) + ","
+                + statement("Allow", "kms:Decrypt", key))));
         assertTrue(connected.contains(CONNECTED), connected);
         assertEquals(connected, execute(SIGNER));
+    }
+
+    private static String request(String secret) {
+        return "{\"resourceArn\":\"" + CLUSTER + "\",\"secretArn\":\"" + secret + "\",\"database\":\"app\","
+                + "\"sql\":\"select 1\"}";
     }
 
     private String execute(Caller caller) {

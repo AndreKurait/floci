@@ -1,7 +1,6 @@
 package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.redshift.RedshiftCredentialBroker;
@@ -50,7 +49,7 @@ class RedshiftDataResourceResolverTest {
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT);
         when(regionResolver.getDefaultRegion()).thenReturn(REGION);
         return new RedshiftDataResourceResolver(redshift, secrets, mapper, broker, regionResolver, serverless,
-                SecretKeyAuthorizers.unchecked(secrets), mock(IamEnforcementFilter.class));
+                SecretKeyAuthorizers.unchecked(secrets));
     }
 
     @Test

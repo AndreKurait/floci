@@ -348,8 +348,30 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     SecretVersion getSecretValue(String secretId, String versionId, String versionStage, String region,
                                  SecretKeyAccess access) {
         Secret secret = resolveSecret(secretId, region);
-        throwIfPendingDeletion(secret);
+        SecretVersion version = readableVersion(secret, versionId, versionStage, access);
 
+        // AWS records the access as the UTC day, truncated to midnight.
+        Instant accessedDay = clock.instant().truncatedTo(ChronoUnit.DAYS);
+        version.setLastAccessedDate(accessedDay);
+        secret.setLastAccessedDate(accessedDay);
+        // Deliberately not persist(): reading a secret is not a change to replicate, and pushing
+        // the primary out to every replica on each read would rebuild them constantly and
+        // clobber each replica's own last-accessed bookkeeping.
+        putSecret(region, secret);
+
+        return version;
+    }
+
+    /** Refuses what {@link #getSecretValue(String, String, String, String, SecretKeyAccess)} does, reading nothing. */
+    void requireReadable(String secretId, String versionId, String versionStage, String region,
+                         SecretKeyAccess access) {
+        readableVersion(resolveSecret(secretId, region), versionId, versionStage, access);
+    }
+
+    /** The version of {@code secret} the selectors name, the current one for none, once {@code access} decrypts it. */
+    private SecretVersion readableVersion(Secret secret, String versionId, String versionStage,
+                                          SecretKeyAccess access) {
+        throwIfPendingDeletion(secret);
         SecretVersion version;
         if (versionId != null && !versionId.isEmpty()) {
             version = secret.getVersions().get(versionId);
@@ -372,18 +394,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                         "Secrets Manager can't find the specified secret value for staging label: " + stage, 400);
             }
         }
-
         access.decrypt(encrypted(secret, version));
-
-        // AWS records the access as the UTC day, truncated to midnight.
-        Instant accessedDay = clock.instant().truncatedTo(ChronoUnit.DAYS);
-        version.setLastAccessedDate(accessedDay);
-        secret.setLastAccessedDate(accessedDay);
-        // Deliberately not persist(): reading a secret is not a change to replicate, and pushing
-        // the primary out to every replica on each read would rebuild them constantly and
-        // clobber each replica's own last-accessed bookkeeping.
-        putSecret(region, secret);
-
         return version;
     }
 
@@ -1424,8 +1435,15 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                     throw new AwsException("InvalidParameterException",
                             "You can't replicate a secret into its own Region.", 400);
                 }
+                Secret.ReplicaStatus replicated = replicateInto(primary, target, forceOverwrite, region, access);
+                // One refused changes nothing in a Region that already holds a replica: it keeps its key, and new
+                // values keep reaching it.
+                if (STATUS_FAILED.equals(replicated.status()) && statuses.stream().anyMatch(held ->
+                        held.region().equals(target.region()) && STATUS_IN_SYNC.equals(held.status()))) {
+                    continue;
+                }
                 statuses.removeIf(s -> s.region().equals(target.region()));
-                statuses.add(replicateInto(primary, target, forceOverwrite, region, access));
+                statuses.add(replicated);
             }
 
             primary.setReplicationStatus(statuses);
@@ -2593,24 +2611,9 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         return new EncryptedValue(secret.getArn(), version.getVersionId(), encryptionKeys(secret, version));
     }
 
-    /** What decrypting the version of {@code secret} {@code selector} names, as {@link #findVersion} does, needs. */
-    Optional<EncryptedValue> encryptedValue(Secret secret, String selector) {
-        return findVersion(secret, selector).map(version -> encrypted(secret, version));
-    }
-
     /** Whether KMS still decrypts {@code version} of {@code secret} with one of its keys. */
     private boolean decryptable(Secret secret, SecretVersion version) {
         return encryptionKeys(secret, version).stream().anyMatch(key -> !unusable(key, secret.getArn()));
-    }
-
-    /** The version of {@code secret} {@code selector} names, a version ID or a staging label; the current for null. */
-    private Optional<SecretVersion> findVersion(Secret secret, String selector) {
-        if (secret.getVersions() == null) {
-            return Optional.empty();
-        }
-        String label = selector == null ? AWSCURRENT : selector;
-        SecretVersion named = secret.getVersions().get(label);
-        return Optional.ofNullable(named != null ? named : findVersionByStage(secret, label));
     }
 
     /**

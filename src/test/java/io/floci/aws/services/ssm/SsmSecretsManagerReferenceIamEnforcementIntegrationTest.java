@@ -1,5 +1,7 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.ssm.model.Parameter;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -9,6 +11,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -23,6 +26,8 @@ import java.util.UUID;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Parameter Store reads a reference with the caller's own {@code secretsmanager:GetSecretValue}
@@ -35,6 +40,12 @@ class SsmSecretsManagerReferenceIamEnforcementIntegrationTest {
 
     @TestHTTPResource("/")
     static URI baseUri;
+
+    @Inject
+    SsmService parameters;
+
+    @Inject
+    SsmSecureStringReads secureStrings;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -116,8 +127,7 @@ class SsmSecretsManagerReferenceIamEnforcementIntegrationTest {
     /** Reading a secret on a customer managed key through a reference takes the key as reading it directly does. */
     @Test
     void aCallerTheSecretsKeyRefusesIsRefusedTheReference() {
-        String key = json(ACCOUNT_ID, "kms", "TrentService.CreateKey", "{}").statusCode(200)
-                .extract().path("KeyMetadata.Arn");
+        String key = createKey();
         String secret = "ref-key-" + UUID.randomUUID();
         json(ACCOUNT_ID, "secretsmanager", "secretsmanager.CreateSecret", "{\"Name\": \"" + secret
                 + "\", \"KmsKeyId\": \"" + key + "\", \"SecretString\": \"secret-value\"}").statusCode(200);
@@ -140,6 +150,81 @@ class SsmSecretsManagerReferenceIamEnforcementIntegrationTest {
                 .statusCode(200)
                 .body("Parameter.Value", equalTo("secret-value"));
         }
+    }
+
+    /** A version keeps the key it was stored with, so a reference selecting it takes that key, not the secret's. */
+    @Test
+    void aReferenceSelectingAVersionTakesThatVersionsKey() {
+        MovedSecret moved = secretWhoseKeyMoved();
+        String caller = createUserWithPolicy("ref-version", moved.oldKeyDenied());
+
+        for (String selector : List.of("AWSPREVIOUS", moved.oldVersion())) {
+            ssm(caller, "GetParameter", "{\"Name\": \"" + PREFIX + moved.name() + ":" + selector
+                    + "\", \"WithDecryption\": true}")
+                .statusCode(400)
+                .body("message", equalTo(DEPENDENCY_FAILED));
+        }
+        for (String selector : List.of("", ":AWSCURRENT", ":" + moved.newVersion())) {
+            ssm(caller, "GetParameter", "{\"Name\": \"" + PREFIX + moved.name() + selector
+                    + "\", \"WithDecryption\": true}")
+                .statusCode(200)
+                .body("Parameter.Value", equalTo("next"));
+        }
+    }
+
+    /** The label may move, or the secret go, between the read and the check of its key. */
+    @Test
+    void theKeyCheckedIsThatOfTheVersionReadAndASecretThatIsGoneIsRefused() {
+        MovedSecret moved = secretWhoseKeyMoved();
+        SsmCaller caller = SsmCaller.signer(auth(createUserWithPolicy("ref-race", moved.oldKeyDenied()), "ssm"));
+        Parameter read = parameters.getParameter(PREFIX + moved.name() + ":AWSPREVIOUS", true, "us-east-1");
+        assertEquals("secret-value", read.getValue());
+        read.setSelector(null);
+        assertEquals("AccessDeniedException", refused(caller, read));
+
+        Parameter current = parameters.getParameter(PREFIX + moved.name(), true, "us-east-1");
+        secureStrings.authorizeReferencedValue(caller, current, "us-east-1");
+        json(ACCOUNT_ID, "secretsmanager", "secretsmanager.DeleteSecret", "{\"SecretId\": \"" + moved.name()
+                + "\", \"ForceDeleteWithoutRecovery\": true}").statusCode(200);
+        assertEquals("ResourceNotFoundException", refused(caller, current));
+    }
+
+    private String refused(SsmCaller caller, Parameter read) {
+        return assertThrows(AwsException.class,
+                () -> secureStrings.authorizeReferencedValue(caller, read, "us-east-1")).getErrorCode();
+    }
+
+    /** A secret holding "secret-value" under {@code oldKey}, then "next" under another key. */
+    private record MovedSecret(String name, String oldKey, String oldVersion, String newVersion) {
+
+        private String oldKeyDenied() {
+            return """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":["ssm:*","secretsmanager:*","kms:*"],"Resource":"*"},
+                      {"Effect":"Deny","Action":"kms:Decrypt","Resource":"%s"}
+                    ]}""".formatted(oldKey);
+        }
+    }
+
+    private static MovedSecret secretWhoseKeyMoved() {
+        String oldKey = createKey();
+        String newKey = createKey();
+        String name = "ref-moved-" + UUID.randomUUID();
+        json(ACCOUNT_ID, "kms", "TrentService.CreateAlias", "{\"AliasName\": \"alias/" + name
+                + "\", \"TargetKeyId\": \"" + oldKey + "\"}").statusCode(200);
+        String oldVersion = json(ACCOUNT_ID, "secretsmanager", "secretsmanager.CreateSecret", "{\"Name\": \"" + name
+                + "\", \"KmsKeyId\": \"alias/" + name + "\", \"SecretString\": \"secret-value\"}").statusCode(200)
+                .extract().path("VersionId");
+        json(ACCOUNT_ID, "kms", "TrentService.UpdateAlias", "{\"AliasName\": \"alias/" + name
+                + "\", \"TargetKeyId\": \"" + newKey + "\"}").statusCode(200);
+        String newVersion = json(ACCOUNT_ID, "secretsmanager", "secretsmanager.PutSecretValue", "{\"SecretId\": \""
+                + name + "\", \"SecretString\": \"next\"}").statusCode(200).extract().path("VersionId");
+        return new MovedSecret(name, oldKey, oldVersion, newVersion);
+    }
+
+    private static String createKey() {
+        return json(ACCOUNT_ID, "kms", "TrentService.CreateKey", "{}").statusCode(200)
+                .extract().path("KeyMetadata.Arn");
     }
 
     @ParameterizedTest

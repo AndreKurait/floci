@@ -3,7 +3,6 @@ package io.floci.aws.services.redshiftdata;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
-import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -32,15 +31,13 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 
 @ApplicationScoped
 class RedshiftDataResourceResolver {
 
     private static final Logger LOG = Logger.getLogger(RedshiftDataResourceResolver.class);
-    private static final String READ_SECRET = "secretsmanager:GetSecretValue";
-    /** The code IAM enforcement refuses a signer with, and the one the check of the secret's key does. */
-    private static final Set<String> REFUSALS = Set.of("AccessDenied", "AccessDeniedException");
+    /** The error Secrets Manager answers a caller that may not read a secret, or use its key, with. */
+    private static final String ACCESS_DENIED = "AccessDeniedException";
 
     private final RedshiftService redshiftService;
     private final SecretsManagerService secretsManagerService;
@@ -51,7 +48,6 @@ class RedshiftDataResourceResolver {
     private final RedshiftIamDbUserResolver iamDbUserResolver;
     private final RequestContext requestContext;
     private final SecretKeyAuthorizer secretKeys;
-    private final IamEnforcementFilter iamEnforcementFilter;
 
     RedshiftDataResourceResolver(RedshiftService redshiftService,
                                  SecretsManagerService secretsManagerService,
@@ -59,9 +55,9 @@ class RedshiftDataResourceResolver {
                                  RedshiftCredentialBroker credentialBroker,
                                  RegionResolver regionResolver,
                                  RedshiftServerlessService serverlessService,
-                                 SecretKeyAuthorizer secretKeys, IamEnforcementFilter iamEnforcementFilter) {
+                                 SecretKeyAuthorizer secretKeys) {
         this(redshiftService, secretsManagerService, objectMapper, credentialBroker,
-                regionResolver, serverlessService, null, null, secretKeys, iamEnforcementFilter);
+                regionResolver, serverlessService, null, null, secretKeys);
     }
 
     @Inject
@@ -72,8 +68,7 @@ class RedshiftDataResourceResolver {
                                  RegionResolver regionResolver,
                                  RedshiftServerlessService serverlessService,
                                  RedshiftIamDbUserResolver iamDbUserResolver,
-                                 RequestContext requestContext, SecretKeyAuthorizer secretKeys,
-                                 IamEnforcementFilter iamEnforcementFilter) {
+                                 RequestContext requestContext, SecretKeyAuthorizer secretKeys) {
         this.redshiftService = redshiftService;
         this.secretsManagerService = secretsManagerService;
         this.objectMapper = objectMapper;
@@ -83,7 +78,6 @@ class RedshiftDataResourceResolver {
         this.iamDbUserResolver = iamDbUserResolver;
         this.requestContext = requestContext;
         this.secretKeys = secretKeys;
-        this.iamEnforcementFilter = iamEnforcementFilter;
     }
 
     /** The ARN of the serverless workgroup a request names by its name or ARN, as {@link #resolve} reads it. */
@@ -181,21 +175,16 @@ class RedshiftDataResourceResolver {
     /**
      * The credentials the secret holds, read as {@code caller}: it needs {@code secretsmanager:GetSecretValue} on the
      * secret, which the managed policy {@code AmazonRedshiftDataFullAccess} grants "for secrets tagged with the key
-     * RedshiftDataFullAccess", and {@code kms:Decrypt} on its key. Whoever makes a request as a role has checked the
-     * first for it ({@link RedshiftDataTargetSubmitter#permissions}).
+     * RedshiftDataFullAccess", and {@code kms:Decrypt} on its key ({@link SecretKeyAuthorizer#getSecretValue}).
      */
     private DatabaseSecretCredentials secretCredentials(String secretArn, String region, Caller caller) {
         validateSecretRegion(secretArn, region);
         SecretVersion secret;
         try {
-            if (caller instanceof Caller.Signer signer) {
-                iamEnforcementFilter.authorizeAdditionalResource(signer.authorization(), READ_SECRET,
-                        secretsManagerService.describeSecret(secretArn, region).getArn());
-            }
             secret = secretKeys.getSecretValue(caller, secretArn, null, null, region);
         } catch (AwsException e) {
-            if (REFUSALS.contains(e.getErrorCode())) {
-                throw new AwsException("AccessDeniedException", e.getMessage(), 400);
+            if (ACCESS_DENIED.equals(e.getErrorCode())) {
+                throw e;
             }
             throw validation("SecretArn does not resolve to a local secret: " + secretArn);
         }

@@ -51,15 +51,14 @@ public class SsmSecureStringReads {
     }
 
     /**
-     * Checks {@code caller} for the key the value {@code reference} holds, of the secret {@code reference} was read
-     * from, is encrypted with, as Secrets Manager checks one reading the secret itself ({@link SecretKeyAuthorizer}).
+     * Checks {@code caller} for the key the value {@code reference} holds is encrypted with, that of the very version
+     * it was read from, as Secrets Manager checks one reading the secret itself ({@link SecretKeyAuthorizer}). A secret
+     * or version that is no longer there is refused.
      */
     void authorizeReferencedValue(SsmCaller caller, Parameter reference, String region) {
-        String selector = reference.getSelector();
         Caller reader = caller.roleArn() == null ? Caller.signer(caller.authorization())
                 : Caller.role(caller.roleArn());
-        secretKeys.requireSecretReadable(reader, reference.getArn(), selector == null ? null : selector.substring(1),
-                region);
+        secretKeys.requireDecryptable(reader, reference.getArn(), reference.getSecretVersionId(), null, region);
     }
 
     /**

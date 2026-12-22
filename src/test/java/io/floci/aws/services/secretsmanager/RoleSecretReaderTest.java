@@ -5,8 +5,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.secretsmanager.RoleSecretReader.Failure;
 import io.floci.aws.services.secretsmanager.RoleSecretReader.RoleSecret;
 import io.floci.aws.services.secretsmanager.RoleSecretReader.SecretReadException;
@@ -14,17 +14,14 @@ import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.JsonNodeFactory;
 
-import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -39,15 +36,15 @@ class RoleSecretReaderTest {
     private static final String SECRET = "arn:aws:secretsmanager:eu-west-1:000000000000:secret:db-AbCdEf";
 
     private SecretsManagerService secretsManager;
-    private ServiceRoleAuthorizer authorizer;
+    private ServiceRoleRequestAuthorizer authorizer;
     private SecretKeyAuthorizer keys;
     private RoleSecretReader reader;
 
     @BeforeEach
     void setUp() {
         secretsManager = mock(SecretsManagerService.class);
-        authorizer = mock(ServiceRoleAuthorizer.class);
-        when(authorizer.refusal(any(), any(), any(), isNull(), anyList())).thenReturn(Optional.empty());
+        authorizer = mock(ServiceRoleRequestAuthorizer.class);
+        when(authorizer.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
         keys = mock(SecretKeyAuthorizer.class);
         reader = new RoleSecretReader(secretsManager, authorizer, JacksonConfig.jsonMapper(), keys);
     }
@@ -71,8 +68,8 @@ class RoleSecretReaderTest {
         assertEquals("db.local", read.value().path("host").asString());
         assertEquals(new DatabaseSecretCredentials("svc", "pw"), read.credentials());
         assertFalse(read.toString().contains("pw"));
-        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq(PRINCIPAL), isNull(),
-                eq(List.of(new Permission("secretsmanager:GetSecretValue", SECRET))));
+        verify(authorizer).refusal(new ServiceRole(ROLE, ACCOUNT, PRINCIPAL, null), "secretsmanager:GetSecretValue",
+                JsonNodeFactory.instance.objectNode().put("SecretId", SECRET), ACCOUNT, REGION);
     }
 
     @Test
@@ -87,7 +84,7 @@ class RoleSecretReaderTest {
     @Test
     void aRefusedRoleIsAccessDeniedBeforeTheValueIsRead() {
         secret("db", REGION, "{}");
-        when(authorizer.refusal(any(), any(), any(), isNull(), anyList())).thenReturn(Optional.of("not authorized"));
+        when(authorizer.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.of("not authorized"));
 
         SecretReadException error = assertThrows(SecretReadException.class,
                 () -> reader.read(ROLE, ACCOUNT, PRINCIPAL, "db", REGION));
@@ -138,5 +135,29 @@ class RoleSecretReaderTest {
                 () -> reader.read(ROLE, ACCOUNT, PRINCIPAL, "db", REGION));
 
         assertEquals(Failure.ACCESS_DENIED, refused.failure());
+    }
+
+    @Test
+    void theCheckAloneTakesTheKeyOfTheVersionSelectedAndReadsNothing() {
+        secret("db", REGION, "{}");
+
+        assertEquals(SECRET, reader.requireReadable(new ServiceRole(ROLE, ACCOUNT, PRINCIPAL, null), "db", null,
+                "AWSPREVIOUS", REGION));
+
+        verify(keys).requireDecryptable(Caller.role(ROLE), SECRET, null, "AWSPREVIOUS", REGION);
+        verify(keys, never()).getSecretValue(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aMissingSecretIsReportedToARoleAllowedToReadItAlone() {
+        ServiceRole role = new ServiceRole(ROLE, ACCOUNT, PRINCIPAL, null);
+        when(secretsManager.describeSecret("db", REGION))
+                .thenThrow(new AwsException("ResourceNotFoundException", "Secret not found", 400));
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> reader.readVersion(role, "db", null, null, REGION)).getErrorCode());
+
+        when(authorizer.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.of("not authorized"));
+        assertEquals("AccessDeniedException", assertThrows(AwsException.class,
+                () -> reader.readVersion(role, "db", null, null, REGION)).getErrorCode());
     }
 }

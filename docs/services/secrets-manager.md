@@ -111,21 +111,28 @@ where it gives none (`PutSecretValue`):
 - An API Gateway integration is checked as the role its credentials name, or as the caller where they pass it through.
   One without credentials calls as `apigateway.amazonaws.com`, which has no policies of its own, so the secret's
   resource policy and the key policy both have to allow that principal. That follows from how key policies work; the AWS
-  pages do not say it for this case.
+  pages do not say it for this case. The policy of the AWS managed key cannot be changed, so such an integration never
+  reads a secret encrypted with that key.
 - A new value of a replicated secret is copied to its replicas without checking the caller on their keys: AWS's pages do
-  not say whose permission that copy needs.
+  not say whose permission that copy needs. Replicating a secret that has no value yet does not check
+  the caller on the replica's key either.
 
-These services read a secret for their caller, or as a role they check `secretsmanager:GetSecretValue` for, and check
-that caller or role for `kms:Decrypt` on the secret's key too:
+These services read a secret for their caller or as a role. They check that caller or role for
+`secretsmanager:GetSecretValue` on the full ARN of the secret found, however the request names it, with the secret's
+tags and resource policy, and for `kms:Decrypt` on its key:
 
 - Parameter Store's [references](ssm.md#secrets-manager-references), for the signer or an API Gateway integration's role.
 - The [RDS Data API](rds-data.md) and the [Redshift Data API](redshift-data.md), for the signer of a request, the role
   of a Step Functions task or AppSync data source, and the role an EventBridge rule, a pipe or a schedule delivers as.
 - DMS endpoints and Redshift federated queries, for the role they read the secret with.
 
-Not checked yet, for the secret or its key: the secrets of an ECS container definition and of a CodeBuild project's
-environment, CloudFormation's dynamic references and its secret resources, Firehose deliveries to Redshift, Glue JDBC
-crawlers, the SCRAM secrets of an MSK cluster, and the connection secret an EventBridge event source stores.
+**Not covered.** These still read a secret without checking the role or caller for `secretsmanager:GetSecretValue` or
+for the secret's key, and still get a value whose key is disabled or deleted: ECS container secrets, the
+`secrets-manager` variables of a CodeBuild buildspec, CloudFormation dynamic references and secret resources, Firehose
+deliveries to Redshift, Glue JDBC crawlers, MSK SCRAM secrets, and EventBridge event source connection secrets. ECS,
+CodeBuild and CloudFormation can also reach a secret this way through a Parameter Store reference. RDS, Redshift and
+Redshift Serverless store a managed password under the key a request names without checking the caller for that key,
+which AWS [requires](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html).
 
 A refusal is answered as `AccessDeniedException`, in the response's `Errors` for a secret of a `BatchGetSecretValue`.
 The message AWS gives was not measured; Floci gives KMS's, naming the action and the key. A replica the caller may not
@@ -136,6 +143,9 @@ the replication", the words of AWS's
 A key KMS no longer uses, disabled, pending deletion or deleted, is answered as Secrets Manager answers it with IAM
 enforcement on or off: reading a value encrypted with it fails with `DecryptionFailure`, storing one with
 `EncryptionFailure`, and replicating one leaves the Region `Failed`, "The KMS key is disabled or not found".
+
+A replication refused for a Region that already holds a replica changes nothing there: the replica keeps its key and its
+`InSync` status, and new values keep reaching it. AWS's pages do not say what it answers then.
 
 ## Secret write events
 

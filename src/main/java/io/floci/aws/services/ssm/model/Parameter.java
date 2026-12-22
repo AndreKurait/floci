@@ -78,6 +78,10 @@ public class Parameter {
     @JsonIgnore
     private String sourceResult;
 
+    // Only set on a Secrets Manager reference: the ID of the secret's version the value was read from.
+    @JsonIgnore
+    private String secretVersionId;
+
     public Parameter() {}
 
     public Parameter(String name, String value, String type) {
@@ -151,4 +155,7 @@ public class Parameter {
 
     public String getSourceResult() { return sourceResult; }
     public void setSourceResult(String sourceResult) { this.sourceResult = sourceResult; }
+
+    public String getSecretVersionId() { return secretVersionId; }
+    public void setSecretVersionId(String secretVersionId) { this.secretVersionId = secretVersionId; }
 }
