@@ -1529,6 +1529,57 @@ class MskServiceTest {
             order.verify(redpandaManager)
                     .stopContainer(Mockito.argThat(cluster -> name.equals(cluster.getClusterName())));
         }
+        // The volume made for the cluster that was not created goes; the restored one's holds its topics.
+        Mockito.verify(redpandaManager, Mockito.times(1)).removeClusterStorage(Mockito.any());
+        Mockito.verify(redpandaManager)
+                .removeClusterStorage(Mockito.argThat(cluster -> "unreached".equals(cluster.getClusterName())));
+    }
+
+    // Catches: a create retried while the first one still starts its brokers making a second cluster of that name, or
+    // the readiness poller taking the first one's cluster for a failed one.
+    @Test
+    void aClusterHoldsItsNameWhileItsBrokerStarts() {
+        when(mskConfig.mock()).thenReturn(false);
+        List<ClusterState> seen = new ArrayList<>();
+        List<String> retried = new ArrayList<>();
+        when(redpandaManager.hasBrokerExited(Mockito.any())).thenReturn(true);
+        Mockito.doAnswer(invocation -> {
+            MskCluster starting = invocation.getArgument(0, MskCluster.class);
+            retried.add(assertThrows(AwsException.class, () -> mskService.createCluster("retried")).getErrorCode());
+            mskService.checkReadiness(starting);
+            seen.add(mskService.describeCluster(starting.getClusterArn()).getState());
+            return true;
+        }).when(redpandaManager).tryStartContainer(Mockito.any());
+
+        MskCluster cluster = mskService.createCluster("retried");
+
+        assertEquals(List.of("ConflictException"), retried);
+        assertEquals(List.of(ClusterState.CREATING), seen);
+        assertEquals(List.of(cluster), mskService.listClusters());
+        when(redpandaManager.isReady(Mockito.any())).thenReturn(true);
+        mskService.checkReadiness(cluster);
+        assertEquals(ClusterState.ACTIVE, mskService.describeCluster(cluster.getClusterArn()).getState(),
+                "the poller takes the cluster over once its broker started");
+    }
+
+    // Catches: the volume of a cluster that was not created left behind with nothing to remove it by, its name left
+    // taken, or a volume that cannot be removed hiding why the create failed.
+    @Test
+    void aFailedCreateLeavesNeitherItsVolumeNorItsName() {
+        brokersRun();
+        IllegalStateException failure = new IllegalStateException("Docker is busy");
+        Mockito.doThrow(failure).when(redpandaManager).tryStartContainer(Mockito.any());
+        Mockito.doThrow(new IllegalStateException("volume in use")).when(redpandaManager)
+                .removeClusterStorage(Mockito.any());
+
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> mskService.createCluster("again")));
+
+        assertTrue(mskService.listClusters().isEmpty());
+        InOrder order = Mockito.inOrder(redpandaManager);
+        order.verify(redpandaManager).stopContainer(Mockito.any());
+        order.verify(redpandaManager).removeClusterStorage(Mockito.any());
+        Mockito.doReturn(true).when(redpandaManager).tryStartContainer(Mockito.any());
+        assertEquals("again", mskService.createCluster("again").getClusterName());
     }
 
     // Catches: relays that could not be started failing the cluster, whose broker serves Kafka all the same.

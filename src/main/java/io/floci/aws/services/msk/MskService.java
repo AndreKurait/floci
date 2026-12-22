@@ -284,10 +284,7 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
     public MskCluster createCluster(CreateClusterRequest request) {
         validateCreateRequest(request);
         String clusterName = request.getClusterName();
-        if (storage.scan(k -> true).stream().anyMatch(c -> isCurrentRegion(c)
-                && c.getClusterName().equals(clusterName))) {
-            throw new AwsException("ConflictException", "Cluster already exists: " + clusterName, 409);
-        }
+        requireNameIsFree(clusterName);
 
         String accountId = regionResolver.getAccountId();
         String clusterArn = AwsArnUtils.Arn.of("kafka", regionResolver.getRegion(), accountId,
@@ -384,17 +381,32 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
         String clusterArn = cluster.getClusterArn();
         if (config.services().msk().mock()
                 || !(redpandaManager.needsImagePull(cluster) || brokerAddresses.needsImagePull(cluster))) {
+            // Stored before its broker and its relays start, which can take longer than a client waits: its retry
+            // finds the name taken.
+            restoringClusters.add(clusterArn);
             try {
-                startBroker(cluster);
-            } catch (RuntimeException e) {
-                removeStartedBroker(cluster, e);
-                throw e;
+                synchronized (clusterLocks.lockFor(clusterArn)) {
+                    storeNewCluster(cluster);
+                    try {
+                        startBroker(cluster);
+                    } catch (RuntimeException e) {
+                        undoCreate(cluster, e);
+                        throw e;
+                    }
+                    putCluster(cluster);
+                }
+            } finally {
+                restoringClusters.remove(clusterArn);
             }
-            storage.put(clusterArn, cluster);
             return;
         }
         restoringClusters.add(clusterArn);
-        storage.put(clusterArn, cluster);
+        try {
+            storeNewCluster(cluster);
+        } catch (RuntimeException e) {
+            restoringClusters.remove(clusterArn);
+            throw e;
+        }
         CompletableFuture.runAsync(() -> {
             try {
                 redpandaManager.pullImages(cluster);
@@ -408,6 +420,37 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
                 restoringClusters.remove(clusterArn);
             }
         }, Thread::startVirtualThread);
+    }
+
+    /** Stores a cluster being created, unless another create took its name since its request was checked. */
+    private void storeNewCluster(MskCluster cluster) {
+        synchronized (clusterWrites) {
+            requireNameIsFree(cluster.getClusterName());
+            storage.put(cluster.getClusterArn(), cluster);
+        }
+    }
+
+    private void requireNameIsFree(String clusterName) {
+        if (storage.scan(k -> true).stream().anyMatch(c -> isCurrentRegion(c)
+                && c.getClusterName().equals(clusterName))) {
+            throw new AwsException("ConflictException", "Cluster already exists: " + clusterName, 409);
+        }
+    }
+
+    /**
+     * Leaves nothing of a cluster whose create fails: its relays, its broker, the volume made for it and its record.
+     * A stored cluster that does not start again keeps its volume, which holds its topics.
+     */
+    private void undoCreate(MskCluster cluster, RuntimeException failure) {
+        removeStartedBroker(cluster, failure);
+        try {
+            redpandaManager.removeClusterStorage(cluster);
+        } catch (RuntimeException e) {
+            failure.addSuppressed(e);
+        }
+        synchronized (clusterWrites) {
+            storage.delete(cluster.getClusterArn());
+        }
     }
 
     private void failCluster(String clusterArn) {
@@ -595,10 +638,7 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
             throw badRequest("clusterName",
                     "clusterName must be between 1 and " + MAX_CLUSTER_NAME_LENGTH + " characters.");
         }
-        if (storage.scan(k -> true).stream().anyMatch(c -> isCurrentRegion(c)
-                && c.getClusterName().equals(clusterName))) {
-            throw new AwsException("ConflictException", "Cluster already exists: " + clusterName, 409);
-        }
+        requireNameIsFree(clusterName);
 
         String accountId = regionResolver.getAccountId();
         String clusterArn = AwsArnUtils.Arn.of("kafka", regionResolver.getRegion(), accountId,
