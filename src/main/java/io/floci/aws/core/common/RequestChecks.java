@@ -7,7 +7,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -149,11 +148,7 @@ public final class RequestChecks {
         if (!TAGGING_API_WRITES.containsKey(operation)) {
             return List.of();
         }
-        List<TaggingApiActions.Side> sides = IamAuthorizedActions.perEntry(operation).stream()
-                .map(IamAuthorizedActions.PerEntry::byResourceType)
-                .map(TaggingApiActions.Side::of)
-                .filter(Objects::nonNull)
-                .toList();
+        List<TaggingApiActions.Side> sides = IamAuthorizedActions.taggingSides(operation);
         if (sides.isEmpty()) {
             return List.of(Check.unresolved(operation, "*", "the generated IAM tables give " + operation
                     + " no tagging action of the service owning each resource"));

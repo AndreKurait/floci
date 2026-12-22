@@ -9,7 +9,6 @@ import jakarta.inject.Inject;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -59,11 +58,7 @@ public class ResourceGroupsTaggingAuthorizer {
         if (!filter.checksCaller(authorization)) {
             return ResourceGroupsTaggingService.ArnAuthorizer.NONE;
         }
-        List<TaggingApiActions.Side> sides = IamAuthorizedActions.perEntry(operation).stream()
-                .map(IamAuthorizedActions.PerEntry::byResourceType)
-                .map(TaggingApiActions.Side::of)
-                .filter(Objects::nonNull)
-                .toList();
+        List<TaggingApiActions.Side> sides = IamAuthorizedActions.taggingSides(operation);
         return arn -> {
             // A table regenerated without the operation's per-entry row says nothing a resource needs: refuse it.
             if (sides.isEmpty()) {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.TaggingApiActions;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
@@ -53,6 +54,14 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(IamAuthorizedActions.PerEntry.byResourceType("untag")),
                 IamAuthorizedActions.perEntry("tag:UntagResources"));
         assertEquals(List.of(), IamAuthorizedActions.perEntry("tag:GetResources"));
+    }
+
+    /** The handler and the role path read a tagging write's sides of the tagging API action table from one place. */
+    @Test
+    void eachTaggingApiWriteChecksTheSideItsPerEntryRowNames() {
+        assertEquals(List.of(TaggingApiActions.Side.TAG), IamAuthorizedActions.taggingSides("tag:TagResources"));
+        assertEquals(List.of(TaggingApiActions.Side.UNTAG), IamAuthorizedActions.taggingSides("tag:UntagResources"));
+        assertEquals(List.of(), IamAuthorizedActions.taggingSides("tag:GetResources"));
     }
 
     /** A per-entry action chosen from no side of the tagging API action table, or with an action beside it, fails. */
