@@ -1,5 +1,6 @@
 package io.floci.aws.services.firehose;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
@@ -7,6 +8,7 @@ import io.floci.aws.services.firehose.model.RedshiftDestination;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets.Backend;
 import io.floci.aws.services.redshift.RedshiftJdbcUrl;
@@ -100,16 +102,18 @@ public class FirehoseRedshiftDelivery {
     }
 
     /**
-     * Runs the destination's COPY for the object at {@code s3://bucket/key}.
+     * Runs the destination's COPY for the object at {@code s3://bucket/key}, for the stream {@code streamArn}.
      *
      * Throws {@code AwsException} when the cluster, the workgroup or the secret cannot be resolved.
      *
-     * @throws IllegalStateException when the statement itself fails; the message carries the table and SQL state
+     * @throws IllegalStateException when the role Firehose reads the destination's secret with may not read it, or
+     *         when the statement itself fails; the message then carries the table and SQL state
      */
-    public void copy(String accountId, String region, RedshiftDestination destination, String bucket, String key) {
+    public void copy(String streamArn, String region, RedshiftDestination destination, String bucket, String key) {
+        String accountId = AwsArnUtils.parse(streamArn).accountId();
         RedshiftJdbcUrl target = RedshiftJdbcUrl.parse(destination.getClusterJdbcUrl());
         Backend backend = jdbcTargets.resolve(accountId, region, target);
-        String[] credentials = credentials(destination, backend, region);
+        String[] credentials = credentials(streamArn, accountId, destination, backend, region);
         RedshiftDestination.CopyCommand command = destination.getCopyCommand();
         String jdbcUrl = JdbcConnections.postgresUrl(backend.host(), backend.port(), backend.database(),
                 "preferQueryMode=simple");
@@ -141,10 +145,18 @@ public class FirehoseRedshiftDelivery {
                 : null;
     }
 
-    private String[] credentials(RedshiftDestination destination, Backend backend, String region) {
+    /**
+     * What Firehose signs in with. A secret is read as the {@code RoleARN} of its {@code SecretsManagerConfiguration},
+     * which, as the Firehose API reference has it, "overrides any destination specific role defined in the destination
+     * configuration", else as the destination's.
+     */
+    private String[] credentials(String streamArn, String accountId, RedshiftDestination destination, Backend backend,
+                                 String region) {
         RedshiftDestination.SecretsManagerConfiguration secrets = destination.getSecretsManagerConfiguration();
         if (secrets != null && Boolean.TRUE.equals(secrets.getEnabled())) {
-            DatabaseSecretCredentials credentials = jdbcTargets.credentialsFromSecret(secrets.getSecretArn(), region);
+            String role = secrets.getRoleArn() != null ? secrets.getRoleArn() : destination.getRoleArn();
+            DatabaseSecretCredentials credentials = jdbcTargets.credentialsFromSecret(
+                    new ServiceRole(role, accountId, FIREHOSE_PRINCIPAL, streamArn), secrets.getSecretArn(), region);
             return new String[] {credentials.username(), credentials.password()};
         }
         if (destination.getPassword() == null) {
