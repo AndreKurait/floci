@@ -1,5 +1,6 @@
 package io.floci.aws.services.appconfig;
 
+import io.floci.aws.config.ClockProducer;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -15,6 +16,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +42,12 @@ import static org.mockito.Mockito.when;
 
 class AppConfigDataServiceTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    /** Only a test stands in for it: the clock Floci times a session's poll interval by is the system's. */
+    @Test
+    void theDataPlaneTimesPollIntervalsByTheSystemClock() {
+        assertEquals(Clock.systemUTC(), new ClockProducer().appConfigDataClock());
+    }
 
     @Test
     void concurrentPollsConsumeAConfigurationTokenOnlyOnce() throws Exception {
