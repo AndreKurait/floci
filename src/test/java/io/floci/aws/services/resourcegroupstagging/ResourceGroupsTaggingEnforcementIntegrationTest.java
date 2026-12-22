@@ -15,6 +15,7 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.core.SdkClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
@@ -33,6 +34,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
@@ -514,11 +516,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         String name = "tagging-" + UUID.randomUUID().toString().substring(0, 12);
         try (SqsClient sqs = sqs(account)) {
             String url = sqs.createQueue(r -> r.queueName(name)).queueUrl();
-            cleanup.register(() -> {
-                try (SqsClient owner = sqs(account)) {
-                    owner.deleteQueue(r -> r.queueUrl(url));
-                }
-            });
+            registerDelete(() -> sqs(account), owner -> owner.deleteQueue(r -> r.queueUrl(url)));
         }
         return "arn:aws:sqs:us-east-1:" + account + ":" + name;
     }
@@ -537,12 +535,8 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
                 baseUri)) {
             String id = apigateway.createRestApi(r -> r.name("tagging-" + UUID.randomUUID().toString().substring(0, 8))
                     .tags(tags)).id();
-            cleanup.register(() -> {
-                try (ApiGatewayClient owner = AwsTestClients.create(ApiGatewayClient.builder(), ACCOUNT,
-                        Region.US_EAST_1, baseUri)) {
-                    owner.deleteRestApi(r -> r.restApiId(id));
-                }
-            });
+            registerDelete(() -> AwsTestClients.create(ApiGatewayClient.builder(), ACCOUNT, Region.US_EAST_1, baseUri),
+                    owner -> owner.deleteRestApi(r -> r.restApiId(id)));
             return "arn:aws:apigateway:us-east-1::/restapis/" + id;
         }
     }
@@ -556,11 +550,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         try (S3Client s3 = s3()) {
             s3.createBucket(r -> r.bucket(name));
         }
-        cleanup.register(() -> {
-            try (S3Client s3 = s3()) {
-                s3.deleteBucket(r -> r.bucket(name));
-            }
-        });
+        registerDelete(this::s3, owner -> owner.deleteBucket(r -> r.bucket(name)));
         return name;
     }
 
@@ -593,10 +583,14 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         return AwsTestClients.create(S3Client.builder().forcePathStyle(true), ACCOUNT, Region.US_EAST_1, baseUri);
     }
 
-    /** One EC2 delete, run after the test on a client of its own, so a failed delete skips no other. */
     private void registerEc2Delete(Consumer<Ec2Client> delete) {
+        registerDelete(() -> AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, baseUri), delete);
+    }
+
+    /** One delete, run after the test on a client of its own, so a failed delete skips no other. */
+    private <C extends SdkClient> void registerDelete(Supplier<C> client, Consumer<C> delete) {
         cleanup.register(() -> {
-            try (Ec2Client owner = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, baseUri)) {
+            try (C owner = client.get()) {
                 delete.accept(owner);
             }
         });
