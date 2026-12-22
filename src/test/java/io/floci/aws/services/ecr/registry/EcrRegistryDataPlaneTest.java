@@ -1447,8 +1447,9 @@ class EcrRegistryDataPlaneTest {
             assertEquals(403, response.status());
             assertEquals("registry/2.0", response.apiVersion());
             if (!"HEAD".equals(method)) {
-                assertEquals("DENIED",
-                        new JsonObject(response.body()).getJsonArray("errors").getJsonObject(0).getString("code"));
+                JsonObject error = new JsonObject(response.body()).getJsonArray("errors").getJsonObject(0);
+                assertEquals("DENIED", error.getString("code"));
+                assertEquals("The repository's storage does not belong to this registry", error.getString("message"));
             }
             assertEquals(0, registryRequests.get());
             Mockito.verify(ecrService, Mockito.never()).claimImmutableTag(anyString());
@@ -1498,8 +1499,9 @@ class EcrRegistryDataPlaneTest {
             RegistryResponse response = request(dataPlane.actualPort(), HttpMethod.valueOf(method), path);
 
             assertEquals(403, response.status());
-            assertEquals("DENIED",
-                    new JsonObject(response.body()).getJsonArray("errors").getJsonObject(0).getString("code"));
+            JsonObject error = new JsonObject(response.body()).getJsonArray("errors").getJsonObject(0);
+            assertEquals("DENIED", error.getString("code"));
+            assertEquals("The repository's storage belongs to another repository", error.getString("message"));
             assertEquals(0, registryRequests.get());
             Mockito.verify(ecrService, Mockito.never()).claimImmutableTag(anyString());
             Mockito.verify(ecrService, Mockito.never()).tryLockRepositoryWrites(anyString());

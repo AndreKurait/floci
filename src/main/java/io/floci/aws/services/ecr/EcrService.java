@@ -654,6 +654,13 @@ public class EcrService implements ResourceProvider, Resettable {
                             "The repository with name '" + repositoryName + "' already exists in the registry with id '"
                                     + account + "'", 400);
                 }
+                String storage = registryManager.internalRepoName(account, region, repositoryName);
+                if (registryRepository(storage, account, region)
+                        .filter(older -> usesStorageNamedLikeItself(older, region)).isPresent()) {
+                    throw new AwsException("InvalidParameterException", "The repository '" + repositoryName
+                            + "' cannot be created while the repository '" + storage + "' of the registry with id '"
+                            + account + "' still uses the storage it would take", 400);
+                }
 
                 Repository repo = new Repository();
                 repo.setRepositoryGeneration(UUID.randomUUID().toString());
@@ -3132,6 +3139,27 @@ public class EcrService implements ResourceProvider, Resettable {
         }
         return migrating ? repositoryInAccount(account, key(region, account, owner)).isPresent()
                 : registryRepository(owner, account, region).isPresent();
+    }
+
+    /**
+     * Whether the repository keeps its images in the storage its own name spells, as one from before storage was
+     * namespaced does: by the registry name stored for it, or, with none stored, by the registry holding that bare
+     * name and no namespaced one. A repository of that name made since has its namespaced storage, and a registry
+     * that cannot be read holds nothing the repository could be found by.
+     */
+    private boolean usesStorageNamedLikeItself(Repository repo, String region) {
+        String stored = repo.getRegistryRepositoryName();
+        if (stored != null && !stored.isBlank()) {
+            return stored.equals(repo.getRepositoryName());
+        }
+        try {
+            return repo.getRepositoryName().equals(resolveRegistryRepoName(repo.getRegistryId(), region,
+                    repo.getRepositoryName(), registryManager.httpClient().catalogStrict()));
+        } catch (Exception e) {
+            LOG.debugv("Could not read the registry catalog to tell where {0} keeps its images: {1}",
+                    repo.getRepositoryName(), e.getMessage());
+            return false;
+        }
     }
 
     /**

@@ -212,6 +212,68 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
+    @MethodSource("sameScopeScenes")
+    void aRepositoryIsNotCreatedWhileAnOlderBareRepositoryStillStoresImagesUnderItsName(Scene scene) {
+        service.createRepository(scene.ownerStorage(), scene.callerRegistryId(), null, null, null, null, null,
+                scene.callerRegion());
+        registry.create(scene.ownerStorage());
+        String older = registry.put(scene.ownerStorage(), "older", manifest("bare"));
+        service.recordImagePush(scene.callerAccount(), scene.callerRegion(), scene.ownerStorage(), older, PUSHED);
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createRepository(APP,
+                scene.callerRegistryId(), null, null, null, null, null, scene.callerRegion()));
+
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals(List.of(scene.ownerStorage()),
+                names(service.describeRepositories(null, scene.callerRegistryId(), scene.callerRegion())));
+        assertEquals(Set.of("older"), tagsOf(service.listImages(scene.ownerStorage(), scene.callerRegistryId(),
+                scene.callerRegion(), null, null).items()));
+    }
+
+    @ParameterizedTest
+    @MethodSource("sameScopeScenes")
+    void aRepositoryIsNotCreatedWhileAnOlderBareRepositoryHasItsNameStoredAsItsStorage(Scene scene) {
+        service.createRepository(scene.ownerStorage(), scene.callerRegistryId(), null, null, null, null, null,
+                scene.callerRegion());
+        storeOlderMapping(scene);
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createRepository(APP,
+                scene.callerRegistryId(), null, null, null, null, null, scene.callerRegion()));
+
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals(List.of(scene.ownerStorage()),
+                names(service.describeRepositories(null, scene.callerRegistryId(), scene.callerRegion())));
+    }
+
+    @ParameterizedTest
+    @MethodSource("sameScopeScenes")
+    void aRepositoryIsCreatedWhenTheRepositoryNamedLikeItsStorageKeepsItsImagesElsewhere(Scene scene) {
+        service.createRepository(scene.ownerStorage(), scene.callerRegistryId(), null, null, null, null, null,
+                scene.callerRegion());
+        registry.create(scene.callerStorage());
+        registry.put(scene.callerStorage(), "own", manifest("namespaced"));
+
+        Repository created = service.createRepository(APP, scene.callerRegistryId(), null, null, null, null, null,
+                scene.callerRegion());
+
+        assertEquals(APP, created.getRepositoryName());
+        assertEquals(List.of(scene.ownerStorage(), APP),
+                names(service.describeRepositories(null, scene.callerRegistryId(), scene.callerRegion())));
+    }
+
+    @ParameterizedTest
+    @MethodSource("sameScopeScenes")
+    void aRepositoryIsCreatedWhenNothingNamedLikeItsStorageHoldsImagesUnderThatName(Scene scene) {
+        service.createRepository(scene.ownerStorage(), scene.callerRegistryId(), null, null, null, null, null,
+                scene.callerRegion());
+
+        Repository created = service.createRepository(APP, scene.callerRegistryId(), null, null, null, null, null,
+                scene.callerRegion());
+
+        assertEquals(APP, created.getRepositoryName());
+    }
+
+    @ParameterizedTest
     @MethodSource("allScenes")
     void putImageToSuchARepositoryWritesOnlyItsOwnStorage(Scene scene) {
         arrange(scene);

@@ -233,29 +233,34 @@ public class EcrRegistryDataPlane {
     /**
      * Answers a request whose repository resolved to the storage of another repository, of another account or
      * Region or of another repository of its own: a repository name never reaches storage that is not its own,
-     * whatever mapping was stored for it.
+     * whatever mapping was stored for it. The answer says whose storage it was: another account's or Region's, or
+     * another repository's of the same account and Region.
      */
     private void refuseForeignStorage(RoutingContext context, RegistryRequest registryRequest,
-                                      boolean writeAdmissionHeld) {
+                                      boolean writeAdmissionHeld, boolean ofAnotherAccountOrRegion) {
         if (writeAdmissionHeld) {
             registryManager.releaseWriteAdmission();
         }
         context.request().resume();
-        LOG.warnv("Refused ECR repository {0} in registry {1}: it resolved to storage of another account or Region",
-                registryRequest.repositoryName(), registryRequest.accountId());
+        LOG.warnv("Refused ECR repository {0} in registry {1}: it resolved to storage of {2}",
+                registryRequest.repositoryName(), registryRequest.accountId(),
+                ofAnotherAccountOrRegion ? "another account or Region" : "another repository");
         if (!context.response().ended() && !context.response().closed()) {
             context.response().putHeader("Docker-Distribution-API-Version", "registry/2.0");
-            registryError(context, 403, "DENIED", "The repository's storage does not belong to this registry");
+            registryError(context, 403, "DENIED", ofAnotherAccountOrRegion
+                    ? "The repository's storage does not belong to this registry"
+                    : "The repository's storage belongs to another repository");
         }
     }
 
     /** Takes a resolved request on to its immutable-tag claim, its repository write lock and the registry. */
     private void admit(RoutingContext context, RegistryRequest registryRequest, boolean writeAdmitted) {
-        if (EcrStorageNames.belongsToAnother(registryRequest.storageRepositoryName(), registryRequest.accountId(),
-                registryRequest.region())
+        boolean ofAnotherAccountOrRegion = EcrStorageNames.belongsToAnother(registryRequest.storageRepositoryName(),
+                registryRequest.accountId(), registryRequest.region());
+        if (ofAnotherAccountOrRegion
                 || ecrService.storageOfAnotherRepository(registryRequest.storageRepositoryName(),
                         registryRequest.accountId(), registryRequest.region(), registryRequest.repositoryName())) {
-            refuseForeignStorage(context, registryRequest, writeAdmitted);
+            refuseForeignStorage(context, registryRequest, writeAdmitted, ofAnotherAccountOrRegion);
             return;
         }
         boolean writeAdmissionHeld = writeAdmitted;
