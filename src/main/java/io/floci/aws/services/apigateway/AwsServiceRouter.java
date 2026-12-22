@@ -165,7 +165,9 @@ public class AwsServiceRouter {
                         ? stepFunctionsHandler.handle(action, requestBody, region, caller.authorization())
                         : stepFunctionsHandler.handleAsRole(action, requestBody, region, caller.roleArn());
                 case "dynamodb" -> dynamoDbHandler.handle(action, requestBody, region, caller.caller());
-                case "sqs" -> sqsHandler.handle(action, requestBody, region);
+                case "sqs" -> caller.roleArn() == null
+                        ? sqsHandler.handle(action, requestBody, region, caller.authorization())
+                        : sqsHandler.handleAsRole(action, requestBody, region, caller.roleArn());
                 case "sns" -> snsHandler.handle(action, requestBody, region);
                 case "events" -> eventBridgeHandler.handle(action, requestBody, region);
                 case "ssm" -> caller.roleArn() == null
@@ -205,9 +207,12 @@ public class AwsServiceRouter {
      * @param service the AWS service name from the URI, one {@link #speaksQuery} accepts (e.g., "sqs", "sns")
      * @param params  the parsed form parameters, including {@code Action}
      * @param region  the AWS region
+     * @param caller  who the integration calls the service as, which SQS checks on the customer managed key of a
+     *                queue the request sends to or receives from
      * @return the service response (query-protocol XML)
      */
-    public Response invokeQuery(String service, MultivaluedMap<String, String> params, String region) {
+    public Response invokeQuery(String service, MultivaluedMap<String, String> params, String region,
+                                IntegrationCaller caller) {
         String action = params.getFirst("Action");
         LOG.debugv("AWS query integration dispatch: {0}:{1} in {2}", service, action, region);
 
@@ -218,7 +223,9 @@ public class AwsServiceRouter {
 
         try {
             return switch (service) {
-                case "sqs" -> sqsQueryHandler.handle(action, params, region);
+                case "sqs" -> caller.roleArn() == null
+                        ? sqsQueryHandler.handle(action, params, region, caller.authorization())
+                        : sqsQueryHandler.handleAsRole(action, params, region, caller.roleArn());
                 case "sns" -> snsQueryHandler.handle(action, params, region);
                 default -> throw new AwsException("UnknownService",
                         "Unsupported AWS query-protocol service integration: " + service, 400);

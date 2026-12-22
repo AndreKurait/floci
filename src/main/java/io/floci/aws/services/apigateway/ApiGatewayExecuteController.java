@@ -2831,15 +2831,15 @@ public class ApiGatewayExecuteController {
                 if (refusal.isPresent()) {
                     serviceResponse = IamEnforcementFilter.accessDeniedAnswer(target.service(),
                             query ? WireProtocol.AWS_QUERY : WireProtocol.AWS_JSON_1_1, refusal.get().reason());
-                } else if (query) {
-                    serviceResponse = serviceRouter.invokeQuery(target.service(), formParams, backendRegion);
                 } else {
                     String sourceArn = buildMethodArn(scope.region(), scope.apiId(), stageName, httpMethod, path);
                     IntegrationCaller caller = IntegrationCaller.of(StageVariables.substitute(
                             integration.getCredentials(), scope.stage() == null ? null : scope.stage().getVariables()),
                             verifiedCredential, sourceArn, AwsArnUtils.parse(sourceArn).accountId());
-                    serviceResponse = serviceRouter.invoke(target.service(), target.action(), requestJson, backendRegion,
-                            caller);
+                    serviceResponse = query
+                            ? serviceRouter.invokeQuery(target.service(), formParams, backendRegion, caller)
+                            : serviceRouter.invoke(target.service(), target.action(), requestJson, backendRegion,
+                                    caller);
                 }
             }
         } catch (AwsException e) {

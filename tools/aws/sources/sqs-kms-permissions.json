@@ -1,0 +1,104 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-key-management.html",
+      "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-server-side-encryption.html",
+      "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/troubleshooting-access-denied.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html"
+    ],
+    "fetcher": "tools/aws/fetch_sqs_kms_permissions.py",
+    "retrieved": "2026-12-22",
+    "note": "What the pages say a caller of an Amazon SQS queue encrypted with a customer managed key needs of AWS KMS, as they stand: what a producer and a consumer need, the key policy statement and service principals of the AWS services sending to it, how long a data key is reused, which messages are encrypted and for how long they stay so, and what a Lambda execution role needs."
+  },
+  "producer": {
+    "sentence": "When the data key reuse period expires, the producer's next call to SendMessage or SendMessageBatch also triggers calls to kms:Decrypt and kms:GenerateDataKey. The call to kms:Decrypt is to verify the integrity of the new data key before using it. Therefore, the producer must have the kms:Decrypt and kms:GenerateDataKey permissions for the KMS key.",
+    "operations": [
+      "SendMessage",
+      "SendMessageBatch"
+    ],
+    "triggered": [
+      "kms:Decrypt",
+      "kms:GenerateDataKey"
+    ],
+    "needed": [
+      "kms:Decrypt",
+      "kms:GenerateDataKey"
+    ]
+  },
+  "consumer": {
+    "sentence": "When the data key reuse period expires, the consumer's next call to ReceiveMessage also triggers a call to kms:Decrypt, to verify the integrity of the new data key before using it. Therefore, the consumer must have the kms:Decrypt permission for any KMS key that is used to encrypt the messages in the specified queue. If the queue acts as a dead-letter queue, the consumer must also have the kms:Decrypt permission for any KMS key that is used to encrypt the messages in the source queue.",
+    "operations": [
+      "ReceiveMessage"
+    ],
+    "triggered": [
+      "kms:Decrypt"
+    ],
+    "needed": [
+      "kms:Decrypt"
+    ],
+    "deadLetter": {
+      "sentence": "If the queue acts as a dead-letter queue, the consumer must also have the kms:Decrypt permission for any KMS key that is used to encrypt the messages in the source queue.",
+      "needed": [
+        "kms:Decrypt"
+      ]
+    }
+  },
+  "eventSources": {
+    "actions": [
+      "kms:Decrypt",
+      "kms:GenerateDataKey"
+    ],
+    "sources": {
+      "Amazon CloudWatch Events": "events.amazonaws.com",
+      "Amazon S3 event notifications": "s3.amazonaws.com",
+      "Amazon SNS topic subscriptions": "sns.amazonaws.com"
+    }
+  },
+  "reuse": {
+    "defines": "The data key reuse period defines the maximum duration for Amazon SQS to reuse the same data key.",
+    "cachedSeparately": "Although the data key is cached separately for encryption and for decryption, the reuse period applies to both copies of the data key.",
+    "nextCalls": "When the data key reuse period ends, the next call to SendMessage or SendMessageBatch typically triggers a call to the AWS KMS GenerateDataKey method to get a new data key. Also, the next calls to SendMessage and ReceiveMessage will each trigger a call to AWS KMS Decrypt to verify the integrity of the data key before using it.",
+    "notShared": "Principals (AWS accounts or users) don't share data keys (messages sent by unique principals always get unique data keys)."
+  },
+  "oldKey": {
+    "sentence": "When changing the KMS key for encrypting your Amazon SQS messages, be aware that existing messages encrypted with the old KMS key will remain encrypted with that key. To decrypt these messages, you must retain the old KMS key and ensure that its key policy grants Amazon SQS the permissions for kms:Decrypt and kms:GenerateDataKey.",
+    "needed": [
+      "kms:Decrypt",
+      "kms:GenerateDataKey"
+    ]
+  },
+  "encryption": {
+    "reusePeriod": {
+      "sentence": "The length of time, in seconds, for which Amazon SQS can reuse a data key to encrypt or decrypt messages before calling AWS KMS again. An integer representing seconds, between 60 seconds (1 minute) and 86,400 seconds (24 hours). The default is 300 (5 minutes).",
+      "minimumSeconds": 60,
+      "maximumSeconds": 86400,
+      "defaultSeconds": 300
+    },
+    "cachedWhenUnreachable": "In the unlikely event of being unable to reach AWS KMS, Amazon SQS continues to use the cached data key until a connection is reestablished.",
+    "sentAfter": "A message is encrypted only if it is sent after the encryption of a queue is enabled. Amazon SQS doesn't encrypt backlogged messages.",
+    "remains": "Any encrypted message remains encrypted even if the encryption of its queue is disabled.",
+    "movedToDeadLetter": {
+      "encrypted to unencrypted": {
+        "sentence": "When Amazon SQS moves a message from an encrypted source queue to an unencrypted dead-letter queue, the message remains encrypted.",
+        "stays": "encrypted"
+      },
+      "unencrypted to encrypted": {
+        "sentence": "When Amazon SQS moves a message from an unencrypted source queue to an encrypted dead-letter queue, the message remains unencrypted.",
+        "stays": "unencrypted"
+      }
+    },
+    "anonymous": "With SSE enabled, anonymous SendMessage and ReceiveMessage requests to the encrypted queue will be rejected."
+  },
+  "accessDenied": {
+    "code": "KMS.AccessDeniedException",
+    "operation": "SendMessage",
+    "message": "User: arn:aws:iam::xxxxx:user/xxxx is not authorized to perform: kms:GenerateDataKey on resource: arn:aws:kms:us-east-1:xxxx:key/xxxx with an explicit deny.",
+    "action": "kms:GenerateDataKey"
+  },
+  "lambda": {
+    "sentence": "Optionally, if you're using an encrypted queue, you also need to add the following permission to your execution role:",
+    "needed": [
+      "kms:Decrypt"
+    ]
+  }
+}

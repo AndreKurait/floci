@@ -40,6 +40,7 @@ import io.floci.aws.services.sns.model.SentSms;
 import io.floci.aws.services.sns.model.SmsSandboxPhoneNumber;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.core.json.CoreJackson;
@@ -48,6 +49,7 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -216,6 +218,14 @@ public class SnsService implements Resettable, ResourceProvider {
     private final LambdaService lambdaService;
     private final ServiceCallAuthorizer serviceCallAuthorizer;
     private final FirehoseService firehoseService;
+
+    /**
+     * Decides whether SNS may use the key an encrypted queue it delivers to is encrypted with. Absent in the
+     * constructors tests build, where the key is not checked, as with no {@link #serviceCallAuthorizer}.
+     */
+    @Inject
+    Instance<SqsKeyAuthorizer> sqsKeyAuthorizers;
+
     private final String baseUrl;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
@@ -3559,7 +3569,21 @@ public class SnsService implements Resettable, ResourceProvider {
         List<String> actions = IamAuthorizedActions.grantedTo("sns", namespace);
         String topicAccount = AwsArnUtils.parse(topicArn).accountId();
         return !actions.isEmpty() && actions.stream().allMatch(action -> serviceCallAuthorizer.authorize("sns",
-                action, endpointArn, topicArn, topicAccount) == Decision.ALLOW);
+                action, endpointArn, topicArn, topicAccount) == Decision.ALLOW)
+                && mayUseQueueKey(namespace, endpointArn, topicArn, topicAccount);
+    }
+
+    /**
+     * Whether the policy of the key a queue is encrypted with lets SNS send to it for the topic: the SQS developer
+     * guide gives the key's policy as what allows {@code sns.amazonaws.com}, for a topic's own queue too. An endpoint
+     * that is not a queue, and a queue with no key, have none to check.
+     */
+    private boolean mayUseQueueKey(String namespace, String endpointArn, String topicArn, String topicAccount) {
+        if (!"sqs".equals(namespace) || sqsKeyAuthorizers == null) {
+            return true;
+        }
+        return sqsKeyAuthorizers.isResolvable()
+                && sqsKeyAuthorizers.get().serviceRefusal("sns", endpointArn, topicArn, topicAccount).isEmpty();
     }
 
     /**

@@ -804,6 +804,7 @@ public class EventBridgeV2Delivery {
         ObjectNode request = universalRequest(batch);
         String queueUrl = request.get("QueueUrl").stringValue(null);
         AwsArnUtils.Arn owner = AwsArnUtils.parse(subscriber.getArn());
+        String roleArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("RoleArn"));
         EventBridgeV2DeliveryRole.Access access = role.access(subscriber, SEND_MESSAGE, queueRequest(queueUrl));
         if (access.outcome() == EventBridgeV2DeliveryRole.Access.Outcome.ROLE_NOT_TRUSTED) {
             return accessDenied(JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn")));
@@ -813,7 +814,7 @@ public class EventBridgeV2Delivery {
         }
         try {
             RequestScopes.callAsChecked(owner.accountId(), owner.region(),
-                    () -> sqsJson.handle("SendMessage", request, owner.region()));
+                    () -> sqsJson.handleAsRole("SendMessage", request, owner.region(), roleArn));
             return null;
         } catch (AwsException e) {
             String requestId = UUID.randomUUID().toString();

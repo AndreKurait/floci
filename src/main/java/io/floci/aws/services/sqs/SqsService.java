@@ -23,6 +23,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsQueueLifecycle.Lease;
 import io.floci.aws.services.sqs.SqsResetAdmission.Operation;
@@ -56,6 +57,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -82,6 +84,10 @@ public class SqsService implements Resettable, ResourceProvider {
     private static final int MESSAGE_PERSISTENCE_LOCK_STRIPES = 256;
     private static final int MAX_RECEIVE_WAIT_TIME_SECONDS = 20;
     private static final int MAX_DELAY_SECONDS = 900;
+    /** KmsDataKeyReusePeriodSeconds: "between 60 seconds (1 minute) and 86,400 seconds (24 hours). The default is 300". */
+    private static final int MIN_DATA_KEY_REUSE_PERIOD_SECONDS = 60;
+    private static final int MAX_DATA_KEY_REUSE_PERIOD_SECONDS = 86_400;
+    private static final int DEFAULT_DATA_KEY_REUSE_PERIOD_SECONDS = 300;
     private static final int MAX_VISIBILITY_TIMEOUT_SECONDS = 43_200;
     private static final int MAX_BATCH_ENTRIES = 10;
     private static final int MAX_LIST_QUEUES_RESULTS = 1000;
@@ -309,6 +315,8 @@ public class SqsService implements Resettable, ResourceProvider {
     private final String receiptHandleSecret;
     private final Instance<RequestContext> requestContextInstance;
     private final IamService iamService;
+    /** Names the key a queue encrypts with; null where nothing holds keys, as in tests of the queue alone. */
+    private final KmsService kmsService;
 
     public SqsService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                       SnsService snsService) {
@@ -320,11 +328,18 @@ public class SqsService implements Resettable, ResourceProvider {
         this(storageFactory, config, regionResolver, snsService, clock, null, null);
     }
 
-    @Inject
     public SqsService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                       SnsService snsService, Clock clock,
                       Instance<RequestContext> requestContextInstance,
                       IamService iamService) {
+        this(storageFactory, config, regionResolver, snsService, clock, requestContextInstance, iamService, null);
+    }
+
+    @Inject
+    public SqsService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
+                      SnsService snsService, Clock clock,
+                      Instance<RequestContext> requestContextInstance,
+                      IamService iamService, KmsService kmsService) {
         this(
                 storageFactory.create("sqs", "sqs-queues.json",
                         new TypeReference<Map<String, Queue>>() {
@@ -348,7 +363,9 @@ public class SqsService implements Resettable, ResourceProvider {
                 config.services().sqs().receiptHandleSecret(),
                 requestContextInstance,
                 iamService,
-                config.services().sqs().endpointStrategy()
+                config.services().sqs().endpointStrategy(),
+                SqsTiming.SYSTEM, newMoveTaskExecutor(),
+                kmsService
         );
     }
 
@@ -455,7 +472,7 @@ public class SqsService implements Resettable, ResourceProvider {
                SqsTiming timing, ExecutorService moveTaskExecutor) {
         this(queueStore, null, null, null, defaultVisibilityTimeout, maxMessageSize, baseUrl,
                 new RegionResolver("us-east-1", "000000000000"), false, null, clock, // partition-literal: test-shaped constructor default
-                ReceiptHandle.DEFAULT_SECRET, null, null, EndpointStrategy.FLOCI, timing, moveTaskExecutor);
+                ReceiptHandle.DEFAULT_SECRET, null, null, EndpointStrategy.FLOCI, timing, moveTaskExecutor, null);
     }
 
     SqsService(StorageBackend<String, Queue> queueStore, StorageBackend<String, List<Message>> messageStore,
@@ -466,6 +483,21 @@ public class SqsService implements Resettable, ResourceProvider {
                SnsService snsService, Clock clock, String receiptHandleSecret,
                Instance<RequestContext> requestContextInstance, IamService iamService,
                EndpointStrategy endpointStrategy, SqsTiming timing, ExecutorService moveTaskExecutor) {
+        this(queueStore, messageStore, dedupStore, dedupIdentityStore, defaultVisibilityTimeout, maxMessageSize,
+                baseUrl, regionResolver, clearFifoDeduplicationCacheOnPurge, snsService, clock, receiptHandleSecret,
+                requestContextInstance, iamService, endpointStrategy, timing, moveTaskExecutor, null);
+    }
+
+    SqsService(StorageBackend<String, Queue> queueStore, StorageBackend<String, List<Message>> messageStore,
+               StorageBackend<String, Map<String, Long>> dedupStore,
+               StorageBackend<String, Map<String, Map<String, String>>> dedupIdentityStore,
+               int defaultVisibilityTimeout, int maxMessageSize, String baseUrl,
+               RegionResolver regionResolver, boolean clearFifoDeduplicationCacheOnPurge,
+               SnsService snsService, Clock clock, String receiptHandleSecret,
+               Instance<RequestContext> requestContextInstance, IamService iamService,
+               EndpointStrategy endpointStrategy, SqsTiming timing, ExecutorService moveTaskExecutor,
+               KmsService kmsService) {
+        this.kmsService = kmsService;
         this.timing = timing;
         this.resetAdmission = new SqsResetAdmission(this::recoverResetState, timing);
         this.moveTaskExecutor = moveTaskExecutor;
@@ -1225,6 +1257,7 @@ public class SqsService implements Resettable, ResourceProvider {
             }
             SqsSystemAttributes.checkSize(systemAttributes);
             checkBodyCharacters(body);
+            String kmsKey = queueKey(queue, region).map(QueueKey::keyArn).orElse(null);
 
             if (delaySeconds != null && (delaySeconds < 0 || delaySeconds > MAX_DELAY_SECONDS)) {
                 throw new AwsException("InvalidParameterValue",
@@ -1340,6 +1373,7 @@ public class SqsService implements Resettable, ResourceProvider {
                         message.setMessageDeduplicationId(dedupId);
                         message.setSequenceNumber(sequenceCounter.incrementAndGet());
                         message.setAwsTraceHeader(awsTraceHeader);
+                        message.setKmsKey(kmsKey);
                         if (effectiveDelaySeconds > 0) {
                             message.setVisibleAt(sentAt.plusSeconds(effectiveDelaySeconds));
                         }
@@ -1380,6 +1414,7 @@ public class SqsService implements Resettable, ResourceProvider {
             message.setSenderId(effectiveSenderId);
             message.setMessageGroupId(messageGroupId);
             message.setAwsTraceHeader(awsTraceHeader);
+            message.setKmsKey(kmsKey);
             if (effectiveDelaySeconds > 0) {
                 message.setVisibleAt(sentAt.plusSeconds(effectiveDelaySeconds));
             }
@@ -2728,6 +2763,101 @@ public class SqsService implements Resettable, ResourceProvider {
         String account = accountFromQueueUrl(url);
         return new AwsArnUtils.Arn(partition, "sqs", region, account != null ? account : defaultAccount,
                 path.substring(path.lastIndexOf('/') + 1)).toString();
+    }
+
+    /**
+     * The customer managed KMS key a queue is encrypted with, as its owner's account and Region read the
+     * {@code KmsMasterKeyId} it names: the key's ARN when KMS holds it, the name as given when it holds none.
+     *
+     * @param queueArn            the queue, which the encryption context of a request on the key names
+     * @param keyArn              the key, or the name as given when KMS holds no such key
+     * @param reusePeriodSeconds  how long a data key is kept, {@code KmsDataKeyReusePeriodSeconds}
+     */
+    public record QueueKey(String queueArn, String keyArn, int reusePeriodSeconds) {
+    }
+
+    /**
+     * The key the queue {@code queueUrl} names is encrypted with, as of now. Empty when the queue does not exist or
+     * is not encrypted with a KMS key: unencrypted, or with the SQS-owned key (SSE-SQS), which no one is asked for.
+     */
+    public Optional<QueueKey> queueKey(String queueUrl, String region) {
+        return getQueueByUrl(regionKey(region, queueUrl), queueUrl).flatMap(queue -> queueKey(queue, region));
+    }
+
+    private Optional<QueueKey> queueKey(Queue queue, String region) {
+        String name = queue.getAttributes().get("KmsMasterKeyId");
+        if (name == null || name.isEmpty()) {
+            return Optional.empty();
+        }
+        String account = queue.getAccountId() != null ? queue.getAccountId() : regionResolver.getAccountId();
+        String key = kmsService == null ? name : kmsService.findKeyArnOfAccount(name, account, region).orElse(name);
+        return Optional.of(new QueueKey(queueArnOf(queue, region), key,
+                dataKeyReusePeriodSeconds(queue.getAttributes().get("KmsDataKeyReusePeriodSeconds"))));
+    }
+
+    private String queueArnOf(Queue queue, String region) {
+        String account = queue.getAccountId() != null ? queue.getAccountId() : regionResolver.getAccountId();
+        return regionResolver.buildArn("sqs", region, account, queue.getQueueName());
+    }
+
+    /** The reuse period the attribute gives, within the range AWS documents; five minutes when it names none. */
+    private static int dataKeyReusePeriodSeconds(String value) {
+        if (value == null || value.isBlank()) {
+            return DEFAULT_DATA_KEY_REUSE_PERIOD_SECONDS;
+        }
+        try {
+            return Math.min(MAX_DATA_KEY_REUSE_PERIOD_SECONDS,
+                    Math.max(MIN_DATA_KEY_REUSE_PERIOD_SECONDS, Integer.parseInt(value.trim())));
+        } catch (NumberFormatException ignored) {
+            return DEFAULT_DATA_KEY_REUSE_PERIOD_SECONDS;
+        }
+    }
+
+    /**
+     * As {@link #queueKey(String, String)} for the queue the ARN {@code queueArn} names, read from its own account and
+     * Region whichever account the caller is in.
+     */
+    public Optional<QueueKey> queueKeyOfArn(String queueArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(queueArn);
+        String queueUrl = "sqs://queue/" + arn.accountId() + "/" + arn.resource();
+        return getQueueByUrl(regionKey(arn.region(), queueUrl), queueUrl)
+                .flatMap(queue -> queueKey(queue, arn.region()));
+    }
+
+    /**
+     * What a receive from a queue decrypts with: the KMS keys the messages it can return were encrypted with when they
+     * were sent, which are not always the queue's own key of today, as a message keeps its key through a change of the
+     * queue's and through a dead-letter queue. A queue that can return no message names none, as SQS asks KMS for
+     * nothing then. A message in flight or delayed is not counted: receiving does not decrypt it.
+     *
+     * @param queueArn           the queue, or null when it does not exist
+     * @param reusePeriodSeconds how long a data key is kept, {@code KmsDataKeyReusePeriodSeconds}
+     * @param keyArns            the keys, each as the queue's account and Region name it; empty for a queue that
+     *                           returns nothing stored under a KMS key
+     */
+    public record ReceiveKeys(String queueArn, int reusePeriodSeconds, Set<String> keyArns) {
+    }
+
+    public ReceiveKeys receiveKeys(String queueUrl, String region) {
+        String storageKey = regionKey(region, queueUrl);
+        Optional<Queue> found = getQueueByUrl(storageKey, queueUrl);
+        if (found.isEmpty()) {
+            return new ReceiveKeys(null, DEFAULT_DATA_KEY_REUSE_PERIOD_SECONDS, Set.of());
+        }
+        Queue queue = found.get();
+        Set<String> keys = new LinkedHashSet<>();
+        Instant now = timing.clock().instant();
+        List<Message> stored;
+        try (Operation operation = resetAdmission.enter()) {
+            stored = unexpiredMessages(storageKey, queue).peekAll();
+        }
+        for (Message message : stored) {
+            if (message.getKmsKey() != null && message.isVisible(now)) {
+                keys.add(message.getKmsKey());
+            }
+        }
+        return new ReceiveKeys(queueArnOf(queue, region),
+                dataKeyReusePeriodSeconds(queue.getAttributes().get("KmsDataKeyReusePeriodSeconds")), keys);
     }
 
     /**

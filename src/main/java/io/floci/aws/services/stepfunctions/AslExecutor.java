@@ -2037,7 +2037,8 @@ public class AslExecutor {
         // SQS optimized integration
         if (integration.is("sqs", "sendMessage")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeOptimizedSqsSendMessage(input, region);
+            return invokeOptimizedSqsSendMessage(input, region,
+                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
         }
 
         // HTTP optimized integration
@@ -2049,7 +2050,8 @@ public class AslExecutor {
         // AWS SDK service integration: SQS SendMessage
         if (integration.isSdk("sqs", "sendMessage")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkSqsSendMessage(input, region);
+            return invokeAwsSdkSqsSendMessage(input, region,
+                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
         }
 
         // SNS optimized integration
@@ -3422,13 +3424,13 @@ public class AslExecutor {
         }
     }
 
-    private JsonNode invokeOptimizedSqsSendMessage(JsonNode input, String region) {
+    private JsonNode invokeOptimizedSqsSendMessage(JsonNode input, String region, String roleArn) {
         ObjectNode request = normalizeSqsSendMessageInput(input);
-        return invokeSqsAction("SendMessage", request, region, "SQS.");
+        return invokeSqsAction("SendMessage", request, region, "SQS.", roleArn);
     }
 
-    private JsonNode invokeAwsSdkSqsSendMessage(JsonNode input, String region) {
-        return invokeSqsAction("SendMessage", normalizeSqsSendMessageInput(input), region, "Sqs.", true);
+    private JsonNode invokeAwsSdkSqsSendMessage(JsonNode input, String region, String roleArn) {
+        return invokeSqsAction("SendMessage", normalizeSqsSendMessageInput(input), region, "Sqs.", true, roleArn);
     }
 
     private ObjectNode normalizeSqsSendMessageInput(JsonNode input) {
@@ -3443,14 +3445,17 @@ public class AslExecutor {
         return request;
     }
 
-    private JsonNode invokeSqsAction(String action, JsonNode input, String region, String errorPrefix) {
-        return invokeSqsAction(action, input, region, errorPrefix, false);
+    private JsonNode invokeSqsAction(String action, JsonNode input, String region, String errorPrefix,
+                                    String roleArn) {
+        return invokeSqsAction(action, input, region, errorPrefix, false, roleArn);
     }
 
-    private JsonNode invokeSqsAction(String action, JsonNode input, String region, String errorPrefix, boolean awsSdkStyleErrors) {
+    /** The task sends as {@code roleArn}, its execution role or the role its Credentials name. */
+    private JsonNode invokeSqsAction(String action, JsonNode input, String region, String errorPrefix,
+                                    boolean awsSdkStyleErrors, String roleArn) {
         Response response;
         try {
-            response = sqsJsonHandler.handle(action, input, region);
+            response = sqsJsonHandler.handleAsRole(action, input, region, roleArn);
         } catch (AwsException e) {
             throw new FailStateException(errorPrefix + normalizeSqsErrorCode(e.getErrorCode(), awsSdkStyleErrors), e.getMessage());
         } catch (Exception e) {

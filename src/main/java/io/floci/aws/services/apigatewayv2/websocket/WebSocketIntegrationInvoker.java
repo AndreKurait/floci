@@ -651,6 +651,10 @@ public class WebSocketIntegrationInvoker {
         boolean query = target.action() == null
                 || AwsServiceRouter.speaksQuery(service) && (formBody || !mapped.querystring().isEmpty());
 
+        String verifiedKey = invocation.callerIdentityRequired() && invocation.caller() != null
+                ? invocation.caller().accessKey() : null;
+        IntegrationCaller caller = IntegrationCaller.of(invocation.credentials(), verifiedKey,
+                routeSourceArn(eventJson, apiRegion, routeKey, invocation), regionResolver.getAccountId());
         Response response;
         if (query) {
             MultivaluedMap<String, String> params = formBody
@@ -666,15 +670,11 @@ public class WebSocketIntegrationInvoker {
             requireFormServiceAccess(integration, service, params, region, apiRegion,
                     routeKey, eventJson, stageVariables, invocation);
             response = RequestScopes.callAsService(null, region,
-                    () -> serviceRouter.invokeQuery(service, params, region));
+                    () -> serviceRouter.invokeQuery(service, params, region, caller));
         } else {
             JsonNode request = readServiceRequest(body, service, target.action());
             requireServiceAccess(integration, service, target.action(), request, region, apiRegion, routeKey,
                     eventJson, stageVariables, invocation);
-            String verifiedKey = invocation.callerIdentityRequired() && invocation.caller() != null
-                    ? invocation.caller().accessKey() : null;
-            IntegrationCaller caller = IntegrationCaller.of(invocation.credentials(), verifiedKey,
-                    routeSourceArn(eventJson, apiRegion, routeKey, invocation), regionResolver.getAccountId());
             response = RequestScopes.callAsService(null, region,
                     () -> serviceRouter.invoke(service, target.action(), request, region, caller));
         }

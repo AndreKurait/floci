@@ -228,7 +228,7 @@ class WebSocketUnscopedCallerConditionsTest {
         QUERY_FORM("sns", "CreateTopic", "TagResource") {
             @Override
             String answer(AwsServiceRouter router) {
-                when(router.invokeQuery(eq("sns"), any(), eq(REGION))).thenReturn(Response.ok("created").build());
+                when(router.invokeQuery(eq("sns"), any(), eq(REGION), any())).thenReturn(Response.ok("created").build());
                 return "created";
             }
 
@@ -247,12 +247,12 @@ class WebSocketUnscopedCallerConditionsTest {
 
             @Override
             void verifyInvoked(AwsServiceRouter router) {
-                verify(router).invokeQuery(eq("sns"), any(), eq(REGION));
+                verify(router).invokeQuery(eq("sns"), any(), eq(REGION), any());
             }
 
             @Override
             void verifyNotInvoked(AwsServiceRouter router) {
-                verify(router, never()).invokeQuery(anyString(), any(), anyString());
+                verify(router, never()).invokeQuery(anyString(), any(), anyString(), any());
             }
         };
 

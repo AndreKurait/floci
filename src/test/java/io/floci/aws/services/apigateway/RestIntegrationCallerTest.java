@@ -404,13 +404,13 @@ class RestIntegrationCallerTest {
             return Optional.empty();
         }).when(integrationAuthorizer).serviceFormRequestRefusalAs(any(), any(), any(), any(), any(), any());
         doReturn(Response.ok("ok").build()).when(serviceRouter).invoke(any(), any(), any(), any(), any());
-        doReturn(Response.ok("ok").build()).when(serviceRouter).invokeQuery(any(), any(), any());
+        doReturn(Response.ok("ok").build()).when(serviceRouter).invokeQuery(any(), any(), any(), any());
         invoke();
         if (denied) {
             verify(serviceRouter, never()).invoke(any(), any(), any(), any(), any());
-            verify(serviceRouter, never()).invokeQuery(any(), any(), any());
+            verify(serviceRouter, never()).invokeQuery(any(), any(), any(), any());
         } else if (query) {
-            verify(serviceRouter).invokeQuery(eq("sns"), any(), eq("us-east-1"));
+            verify(serviceRouter).invokeQuery(eq("sns"), any(), eq("us-east-1"), any());
         } else {
             verify(serviceRouter).invoke(eq("sns"), eq("Publish"), any(), eq("us-east-1"), any());
         }

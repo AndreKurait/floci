@@ -173,7 +173,7 @@ class AslExecutorJsonPathVariablesTest {
     @ValueSource(strings = {"Task", "Parallel", "Map"})
     void resultSelectorReadsEntryVariablesAndNextStateReadsAssignments(String type) throws Exception {
         SqsJsonHandler sqs = mock(SqsJsonHandler.class);
-        when(sqs.handle(anyString(), any(), anyString()))
+        when(sqs.handleAsRole(anyString(), any(), anyString(), any()))
                 .thenReturn(Response.ok(mapper.createObjectNode().put("MessageId", "message-1")).build());
         executor = AslExecutorFixture.builder().objectMapper(mapper).sqsJsonHandler(sqs).build();
         String work = "Task".equals(type)

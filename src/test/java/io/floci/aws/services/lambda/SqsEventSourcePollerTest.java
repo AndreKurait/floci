@@ -1,13 +1,16 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
@@ -44,6 +47,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -755,6 +759,45 @@ class SqsEventSourcePollerTest {
         esm.setMaximumBatchingWindowInSeconds(0);
         pollAndExpectInvocation(esm, fn);
         verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m1", "us-east-1");
+    }
+
+    @Test
+    void aFunctionWhoseRoleMayNotUseTheQueuesKeyReadsNothing() {
+        SqsKeyAuthorizer keys = mock(SqsKeyAuthorizer.class);
+        pollerWith(keys);
+        LambdaFunction fn = stubThrowFn();
+        fn.setRole("arn:aws:iam::000000000000:role/reader");
+        EventSourceMapping esm = esm();
+        doThrow(new AwsException("KMS.AccessDeniedException", "kms:Decrypt is not allowed", 400))
+                .when(keys).requireConsumer(Caller.role(fn.getRole()), esm.getQueueUrl(), "us-east-1");
+
+        awaitPoll(poller.pollAndInvoke(esm));
+
+        verify(sqsService, never()).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
+        verify(executorService, never()).invoke(any(), any(), any());
+    }
+
+    @Test
+    void aFunctionWhoseRoleMayUseTheQueuesKeyReadsTheQueue() {
+        SqsKeyAuthorizer keys = mock(SqsKeyAuthorizer.class);
+        pollerWith(keys);
+        LambdaFunction fn = stubThrowFn();
+        fn.setRole("arn:aws:iam::000000000000:role/reader");
+        EventSourceMapping esm = esm();
+        when(sqsService.receiveMessage(eq(esm.getQueueUrl()), anyInt(), anyInt(), anyInt(), eq("us-east-1")))
+                .thenReturn(List.of());
+
+        awaitPoll(poller.pollAndInvoke(esm));
+
+        verify(keys).requireConsumer(Caller.role(fn.getRole()), esm.getQueueUrl(), "us-east-1");
+        verify(sqsService).receiveMessage(
+                eq(esm.getQueueUrl()), anyInt(), anyInt(), anyInt(), eq("us-east-1"));
+    }
+
+    private void pollerWith(SqsKeyAuthorizer keys) {
+        poller =new SqsEventSourcePoller(mock(Vertx.class), sqsService, executorService,
+                new LambdaTargetResolver(functionStore, aliasStore), mock(EsmStore.class), emulatorConfig,
+                OBJECT_MAPPER, new PipesFilterMatcher(OBJECT_MAPPER), polls, keys);
     }
 
     private static final String BODY_PATTERN = "{\"body\":{\"type\":[\"order\"]}}";

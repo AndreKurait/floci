@@ -5613,6 +5613,74 @@
           }
         }
       ]
+    },
+    "sqs": {
+      "ReceiveMessage": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sqs",
+          "calledVia": "sqs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sqs:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "SendMessage": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sqs",
+          "calledVia": "sqs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sqs:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sqs",
+          "calledVia": "sqs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sqs:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "SendMessageBatch": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sqs",
+          "calledVia": "sqs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sqs:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sqs",
+          "calledVia": "sqs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sqs:arn",
+            "arn": "resource"
+          }
+        }
+      ]
     }
   },
   "forwardedKeys": {

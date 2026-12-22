@@ -2,6 +2,7 @@ package io.floci.aws.services.sqs.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.Digests;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -50,6 +51,12 @@ public class Message {
     // The retention period starts over when a message is moved to a FIFO DLQ or by a message
     // move task. A standard DLQ keeps the original enqueue time.
     private Instant retentionStartTimestamp;
+
+    // The ARN of the customer managed KMS key the queue encrypted this message with when it was sent, not an alias
+    // that may since point elsewhere; null when the queue used SSE-SQS or none. It stays with the message through a
+    // dead-letter queue and a move task, as the encryption does, and tells who may receive it.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String kmsKey;
 
     // Persist absolute delivery deadlines and the active receipt with the message.
     private String receiptHandle;
@@ -105,6 +112,7 @@ public class Message {
         copy.originalSourceQueueUrl = originalSourceQueueUrl;
         copy.awsTraceHeader = awsTraceHeader;
         copy.senderId = senderId;
+        copy.kmsKey = kmsKey;
         copy.retentionStartTimestamp = retentionStartTimestamp;
         copy.receiptHandle = receiptHandle;
         copy.visibleAt = visibleAt;
@@ -181,6 +189,9 @@ public class Message {
 
     public String getSenderId() { return senderId; }
     public void setSenderId(String senderId) { this.senderId = senderId; }
+
+    public String getKmsKey() { return kmsKey; }
+    public void setKmsKey(String kmsKey) { this.kmsKey = kmsKey; }
 
     public Instant getRetentionStartTimestamp() { return retentionStartTimestamp; }
     public void setRetentionStartTimestamp(Instant retentionStartTimestamp) { this.retentionStartTimestamp = retentionStartTimestamp; }

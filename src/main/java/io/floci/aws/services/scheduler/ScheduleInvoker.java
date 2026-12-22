@@ -753,7 +753,7 @@ public class ScheduleInvoker {
                 binaryValuesAsText(request.get("MessageAttributes"));
                 binaryValuesAsText(request.get("MessageSystemAttributes"));
                 requireAllowed(schedule, serviceAction, request, region);
-                sendThroughSqsJson(request, region, scheduleAccountId);
+                sendThroughSqsJson(request, region, scheduleAccountId, principal);
                 LOG.debugv("Scheduler delivered to SQS (universal target): {0}", queueUrl);
             }
             case "lambda:invoke" -> {
@@ -920,9 +920,10 @@ public class ScheduleInvoker {
         }
     }
 
-    private void sendThroughSqsJson(JsonNode request, String region, String accountId) {
+    private void sendThroughSqsJson(JsonNode request, String region, String accountId, String roleArn) {
         try {
-            RequestScopes.callAsChecked(accountId, region, () -> sqsJson.handle("SendMessage", request, region));
+            RequestScopes.callAsChecked(accountId, region,
+                    () -> sqsJson.handleAsRole("SendMessage", request, region, roleArn));
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {

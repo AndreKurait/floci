@@ -5621,3 +5621,58 @@ def test_a_volume_key_section_is_held_to_what_a_forwarded_request_is() -> None:
     assert not told()
     keys["ec2"]["Encrypt"][0]["action"] = "ec2:CreateVolume"
     assert len(told()) == 1 and told()[0].startswith("volumeKeys ec2:Encrypt")
+def sqs_documents() -> list[dict]:
+    """The Service Reference's Amazon SQS operations and the AWS KMS actions they have Amazon SQS ask for."""
+    kms_action = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    return [{"Name": "sqs", "Operations": [{"Name": name} for name in (
+                "ReceiveMessage", "SendMessage", "SendMessageBatch", "DeleteMessage")]},
+            {"Name": "kms", "Actions": [{"Name": name, **kms_action} for name in ("Decrypt", "GenerateDataKey")]}]
+
+
+def test_an_sqs_send_asks_kms_for_a_data_key_and_to_decrypt_and_a_receive_to_decrypt_via_sqs() -> None:
+    found = r.sqs_forwarded(sqs_documents(), r.load_sqs_kms_permissions(), r.load_via_services())
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "sqs", "calledVia": "sqs.amazonaws.com",
+           "context": {"member": "EncryptionContext", "key": "aws:sqs:arn", "arn": "resource"}}
+    send = [{"action": "kms:GenerateDataKey", **use}, {"action": "kms:Decrypt", **use}]
+    assert found == {"sqs": {"ReceiveMessage": [{"action": "kms:Decrypt", **use}], "SendMessage": send,
+                             "SendMessageBatch": send}}
+    assert r.sqs_forwarded([document for document in sqs_documents() if document["Name"] != "sqs"],
+                           r.load_sqs_kms_permissions(), r.load_via_services()) == {}
+
+
+def test_sqs_kms_uses_the_pages_do_not_give_are_refused() -> None:
+    source = r.load_sqs_kms_permissions()
+    via = r.load_via_services()
+    # The page saying the consumer needs more than kms:Decrypt fails rather than being ignored.
+    wider = {**source, "consumer": {**source["consumer"], "needed": ["kms:Decrypt", "kms:GenerateDataKey"]}}
+    with pytest.raises(ValueError, match="ReceiveMessage needs"):
+        r.sqs_forwarded(sqs_documents(), wider, via)
+    # An operation no sentence of the page gives a need is refused, an unlisted one is left out.
+    narrower = {**source, "producer": {**source["producer"], "operations": ["SendMessage"]}}
+    with pytest.raises(ValueError, match="does not say what SendMessageBatch needs"):
+        r.sqs_forwarded(sqs_documents(), narrower, via)
+    with pytest.raises(ValueError, match="does not say what DeleteMessage needs"):
+        r.sqs_forwarded(sqs_documents(), source, via, {"DeleteMessage": ("kms:Decrypt",)})
+    assert r.sqs_forwarded(sqs_documents(), source, via, {"PurgeQueue": ("kms:Decrypt",)}) == {}
+
+
+def test_an_sqs_endpoint_the_kms_guide_names_otherwise_or_an_action_without_a_key_is_refused() -> None:
+    source = r.load_sqs_kms_permissions()
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.sqs_forwarded(sqs_documents(), source, {r.SQS_VIA_SERVICE_NAME: "queue.AWS_region.amazonaws.com"})
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.sqs_forwarded(sqs_documents(), source, {})
+    documents = sqs_documents()
+    documents[1]["Actions"][0]["Resources"] = [{"Name": "key"}, {"Name": "alias"}]
+    with pytest.raises(ValueError, match="does not give a key alone"):
+        r.sqs_forwarded(documents, source, r.load_via_services())
+
+
+def test_the_services_that_send_to_a_queue_are_given_the_actions_of_its_producer() -> None:
+    source = r.load_sqs_kms_permissions()
+    via = r.load_via_services()
+    assert set(source["eventSources"]["actions"]) == set(source["producer"]["needed"])
+    for changed in ({"sources": source["eventSources"]["sources"], "actions": ["kms:Decrypt"]},
+                    {"sources": {}, "actions": source["eventSources"]["actions"]}):
+        with pytest.raises(ValueError, match="services that send to a queue"):
+            r.sqs_forwarded(sqs_documents(), {**source, "eventSources": changed}, via)

@@ -12,6 +12,7 @@ import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -59,24 +60,48 @@ public class EventBridgeTargetAccess {
         Optional<String> refusal(String ruleArn, String ruleAccount, String targetArn, String action);
     }
 
+    /**
+     * Why a delivery to the queue {@code queueArn} may not use the key the queue is encrypted with, through
+     * {@code roleArn}, or as EventBridge itself when null, or nothing when it may or the queue has no key.
+     */
+    @FunctionalInterface
+    interface QueueKeyDecision {
+        Optional<String> refusal(String ruleArn, String ruleAccount, String queueArn, String roleArn);
+    }
+
     private final EmulatorConfig config;
     private final RoleDecision decision;
     private final PolicyDecision policyDecision;
+    private final QueueKeyDecision queueKeyDecision;
 
     /** {@code passedRoles} finds the roles a request passes, such as a task definition's, which need iam:PassRole. */
     @Inject
     public EventBridgeTargetAccess(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles,
                                    RoleResourceAccessAuthorizer roleAccess, ServiceRoleCallAuthorizer roleSessions,
+                                   ServiceCallAuthorizer serviceCalls, PassedRoleLookups passedRoles,
+                                   SqsKeyAuthorizer queueKeys) {
+        this(config, iamDecision(Objects.requireNonNull(serviceRoles), Objects.requireNonNull(roleAccess),
+                Objects.requireNonNull(roleSessions), Objects.requireNonNull(passedRoles)),
+                policyDecision(Objects.requireNonNull(serviceCalls)),
+                queueKeyDecision(Objects.requireNonNull(queueKeys)));
+    }
+
+    /** A decision that leaves the key of an encrypted queue to the caller's own checks, as a test builds one. */
+    public EventBridgeTargetAccess(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles,
+                                   RoleResourceAccessAuthorizer roleAccess, ServiceRoleCallAuthorizer roleSessions,
                                    ServiceCallAuthorizer serviceCalls, PassedRoleLookups passedRoles) {
         this(config, iamDecision(Objects.requireNonNull(serviceRoles), Objects.requireNonNull(roleAccess),
                 Objects.requireNonNull(roleSessions), Objects.requireNonNull(passedRoles)),
-                policyDecision(Objects.requireNonNull(serviceCalls)));
+                policyDecision(Objects.requireNonNull(serviceCalls)),
+                (ruleArn, ruleAccount, queueArn, roleArn) -> Optional.empty());
     }
 
-    private EventBridgeTargetAccess(EmulatorConfig config, RoleDecision decision, PolicyDecision policyDecision) {
+    private EventBridgeTargetAccess(EmulatorConfig config, RoleDecision decision, PolicyDecision policyDecision,
+                                    QueueKeyDecision queueKeyDecision) {
         this.config = Objects.requireNonNull(config);
         this.decision = decision;
         this.policyDecision = policyDecision;
+        this.queueKeyDecision = queueKeyDecision;
     }
 
     /**
@@ -88,7 +113,9 @@ public class EventBridgeTargetAccess {
                                                     region) -> Optional.of("Nothing decides the role " + roleArn
                 + " for " + operation + " here."),
                 (ruleArn, ruleAccount, targetArn, action) -> Optional.of("Nothing decides the policy of " + targetArn
-                        + " for " + action + " here."));
+                        + " for " + action + " here."),
+                (ruleArn, ruleAccount, queueArn, roleArn) -> Optional.of("Nothing decides the key of " + queueArn
+                        + " here."));
     }
 
     /**
@@ -108,6 +135,7 @@ public class EventBridgeTargetAccess {
         }
         if (roleArn != null && !roleArn.isBlank()) {
             requireAllowed(ruleArn, ruleAccount, targetArn, roleArn, operation, request, region);
+            requireQueueKey(ruleArn, ruleAccount, targetArn, roleArn);
             return;
         }
         if (ruleArn == null || !AwsArnUtils.isArn(ruleArn) || ruleAccount == null || ruleAccount.isBlank()) {
@@ -118,6 +146,19 @@ public class EventBridgeTargetAccess {
         }
         policyDecision.refusal(ruleArn, ruleAccount, targetArn, action)
                 .ifPresent(reason -> refuse(ruleArn, targetArn, reason));
+        requireQueueKey(ruleArn, ruleAccount, targetArn, null);
+    }
+
+    /**
+     * Refuses a delivery to a queue encrypted with a KMS key that the role, or EventBridge without one, may not use:
+     * the SQS developer guide's "Key management" asks the key's policy to allow {@code events.amazonaws.com} the
+     * actions a service that sends to an encrypted queue needs.
+     */
+    private void requireQueueKey(String ruleArn, String ruleAccount, String targetArn, String roleArn) {
+        if (AwsArnUtils.isArnFor(targetArn, "sqs")) {
+            queueKeyDecision.refusal(ruleArn, ruleAccount, targetArn, roleArn)
+                    .ifPresent(reason -> refuse(ruleArn, targetArn, reason));
+        }
     }
 
     /**
@@ -239,6 +280,7 @@ public class EventBridgeTargetAccess {
         }
         policyDecision.refusal(ruleArn, ruleAccount, queueArn, "sqs:SendMessage")
                 .ifPresent(reason -> refuse(ruleArn, queueArn, reason));
+        requireQueueKey(ruleArn, ruleAccount, queueArn, null);
     }
 
     /** The decision IAM makes for a target with no role: its resource-based policy allows EventBridge the action. */
@@ -248,6 +290,13 @@ public class EventBridgeTargetAccess {
                         ? Optional.empty()
                         : Optional.of("The resource-based policy of " + targetArn + " does not allow " + EVENTS
                                 + " to perform " + action + " for " + ruleArn + ".");
+    }
+
+    /** The decision for a queue's key: the key's policy allows EventBridge, or the role's policies and the key's do. */
+    private static QueueKeyDecision queueKeyDecision(SqsKeyAuthorizer queueKeys) {
+        return (ruleArn, ruleAccount, queueArn, roleArn) -> roleArn == null
+                ? queueKeys.serviceRefusal("events", queueArn, ruleArn, ruleAccount)
+                : queueKeys.roleProducerRefusal(roleArn, queueArn);
     }
 
     /**

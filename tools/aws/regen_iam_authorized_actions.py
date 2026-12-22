@@ -434,6 +434,10 @@ DYNAMODB_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-kms-permissio
 # What the EBS, AWS KMS and Amazon EC2 guides say making and attaching an encrypted volume needs of AWS KMS, whose
 # requests they are and how each fails: tools/aws/fetch_ebs_kms_permissions.py copies them.
 EBS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ebs-kms-permissions.json"
+# The Amazon SQS developer guide's sentences on what a producer and a consumer of a queue encrypted with a customer
+# managed key need of AWS KMS, the service principals of the AWS services sending to one, and how long a data key is
+# reused: tools/aws/fetch_sqs_kms_permissions.py copies them.
+SQS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/sqs-kms-permissions.json"
 # What the AWS KMS developer guide says each KMS condition key holds: tools/aws/fetch_kms_conditions.py copies it.
 KMS_CONDITION_KEYS = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
 # The Systems Manager user guide's and the Amazon ECS developer guide's sentences on a parameter referencing a Secrets
@@ -1497,6 +1501,13 @@ def load_via_services(source: Path = KMS_CONDITION_KEYS) -> dict[str, str]:
     """The value of `kms:ViaService` the AWS KMS developer guide gives each service it lists, by the service's name."""
     return {row["service"]: row["viaService"] for row in
             json.loads(source.read_text(encoding="utf-8"))["managedKeys"]["viaServices"]}
+
+
+def load_sqs_kms_permissions(source: Path = SQS_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon SQS pages' sentences on the AWS KMS permissions a producer and a consumer of a queue
+    encrypted with a customer managed key need (`fetch_sqs_kms_permissions`). The file is required: without it a send to
+    or a receive from such a queue would need nothing beside its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
 
 
 def load_ssm_kms_permissions(source: Path = SSM_KMS_PERMISSIONS) -> dict:
@@ -3998,6 +4009,76 @@ def with_logs_grant(grants: dict | None, source: dict) -> dict | None:
         {"page": source["_source"]["pages"][0], "service": "logs", "actions": source["service"]["encrypting"]}]}
 
 
+# What each Amazon SQS operation has Amazon SQS ask AWS KMS for as the caller, by the operation, checked against the
+# vendored pages (`sqs_forwarded`), in the order AWS refuses them in: its own example of a refused send names
+# kms:GenerateDataKey.
+SQS_KMS_USES = {
+    "ReceiveMessage": ("kms:Decrypt",),
+    "SendMessage": ("kms:GenerateDataKey", "kms:Decrypt"),
+    "SendMessageBatch": ("kms:GenerateDataKey", "kms:Decrypt"),
+}
+SQS_VIA_SERVICE_NAME = "Amazon Simple Queue Service (Amazon SQS)"
+# The principal `aws:CalledVia` names Amazon SQS by in a request it makes for its caller, as the IAM user guide's
+# "Forward access sessions" page names the services that make them.
+SQS_CALLED_VIA = "sqs.amazonaws.com"
+# The pair Amazon SQS sends as the encryption context of its requests to AWS KMS, holding the queue's ARN. No Amazon SQS
+# page names it, as the Amazon SQS developer guide gives no encryption context at all: it is the key Amazon SQS's own
+# requests are recorded under, and is not read from a vendored page.
+SQS_ENCRYPTION_CONTEXT = {"member": "EncryptionContext", "key": "aws:sqs:arn", "arn": "resource"}
+
+
+def sqs_forwarded(documents: list[dict], source: dict, via_services: dict[str, str],
+                  uses: dict[str, tuple[str, ...]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an Amazon SQS operation has Amazon SQS make as the caller, on the customer managed key its
+    queue is encrypted with, from the vendored pages (`source`, `load_sqs_kms_permissions`), for the operations and
+    actions `uses` gives (`SQS_KMS_USES` unless given).
+
+    The producer's operations (SendMessage, SendMessageBatch) must be those the key management page says need
+    kms:Decrypt and kms:GenerateDataKey, "also triggers calls to kms:Decrypt and kms:GenerateDataKey ... the producer
+    must have the kms:Decrypt and kms:GenerateDataKey permissions", and the consumer's (ReceiveMessage) those it says
+    need kms:Decrypt: either page saying otherwise fails rather than dropping a check, as does an operation or action
+    the page does not give. The services that send to a queue for their own account (S3, EventBridge, SNS) are
+    decided as a producer is: the page has a key policy allow them the same actions, which fails if it says otherwise.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key, which the AWS KMS guide gives the value `sqs.<Region>.amazonaws.com` (`via_services`, `load_via_services`),
+    naming Amazon SQS's endpoint, its principal in `aws:CalledVia` (`SQS_CALLED_VIA`), and the one-pair encryption
+    context `SQS_ENCRYPTION_CONTEXT` holding the queue's ARN, which no Amazon SQS page names. An operation the reference
+    does not list is left out; an action it does not give a key alone fails."""
+    by_name = {document.get("Name"): document for document in documents}
+    sqs = by_name.get("sqs")
+    if sqs is None or "kms" not in by_name:
+        return {}
+    uses = SQS_KMS_USES if uses is None else uses
+    listed_operations = {operation.get("Name") for operation in sqs.get("Operations") or []}
+    via = via_services.get(SQS_VIA_SERVICE_NAME)
+    if via != "sqs.AWS_region.amazonaws.com":
+        raise ValueError(f"the AWS KMS guide gives {SQS_VIA_SERVICE_NAME} the ViaService value {via}, not Amazon "
+                         f"SQS's endpoint")
+    sources = source["eventSources"]
+    if set(sources["actions"]) != set(source["producer"]["needed"]) or not sources["sources"]:
+        raise ValueError(f"the Amazon SQS key management page has a key policy allow the services that send to a queue "
+                         f"{sorted(sources['actions'])}, not what its producer needs {sorted(source['producer']['needed'])}")
+    said = {name: source[side] for side in ("producer", "consumer") for name in source[side]["operations"]}
+    found: dict[str, list[dict]] = {}
+    for name, actions in sorted(uses.items()):
+        if name not in listed_operations:
+            continue
+        if name not in said:
+            raise ValueError(f"the Amazon SQS key management page does not say what {name} needs of AWS KMS")
+        if set(actions) != set(said[name]["needed"]):
+            raise ValueError(f"the Amazon SQS key management page says {name} needs {said[name]['needed']} of AWS "
+                             f"KMS, not {sorted(actions)}")
+        for action in actions:
+            listed, kinds = _action_and_types(by_name, action)
+            if listed is None or kinds != ["key"]:
+                raise ValueError(f"Amazon SQS needs {action}, which the Service Reference does not give a key alone")
+            found.setdefault(name, []).append(
+                {**_forwarded_use(action, listed, kinds[0], "sqs"), "calledVia": SQS_CALLED_VIA,
+                 "context": dict(SQS_ENCRYPTION_CONTEXT)})
+    return {"sqs": found} if found else {}
+
+
 def ssm_forwarded(documents: list[dict], source: dict, model: dict | None = None,
                   requests: dict[str, dict[str, dict[str, str | None]]] | None = None
                   ) -> dict[str, dict[str, list[dict]]]:
@@ -5508,7 +5589,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **ssm_forwarded(documents, load_ssm_kms_permissions()),
                       **secretsmanager_forwarded(documents, load_secretsmanager_kms_permissions()),
                       **logs_forwarded(documents, load_logs_kms_permissions()),
-                      **dynamodb_forwarded(documents, load_dynamodb_kms_permissions())},
+                      **dynamodb_forwarded(documents, load_dynamodb_kms_permissions()),
+                      **sqs_forwarded(documents, load_sqs_kms_permissions(), load_via_services())},
         "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
         "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
@@ -6615,6 +6697,12 @@ def main(argv: list[str] | None = None) -> int:
                           f"Amazon EC2 guides do (run tools/aws/fetch_ebs_kms_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_sqs_kms_permissions
+                if fetch_sqs_kms_permissions.stale(load_sqs_kms_permissions(), *fetch_sqs_kms_permissions.fetch_all()):
+                    print(f"error: {SQS_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon SQS "
+                          f"pages do (run tools/aws/fetch_sqs_kms_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_elbv2_access_log_delivery
                 if fetch_elbv2_access_log_delivery.stale(
                         load_elbv2_access_log_delivery(),
@@ -6825,7 +6913,8 @@ def main(argv: list[str] | None = None) -> int:
                                   **ssm_forwarded(documents, ssm_permissions),
                                   **secretsmanager_forwarded(documents, load_secretsmanager_kms_permissions()),
                                   **logs_forwarded(documents, load_logs_kms_permissions()),
-                                  **dynamodb_forwarded(documents, load_dynamodb_kms_permissions())},
+                                  **dynamodb_forwarded(documents, load_dynamodb_kms_permissions()),
+                                  **sqs_forwarded(documents, load_sqs_kms_permissions(), load_via_services())},
                     "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
                     "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),

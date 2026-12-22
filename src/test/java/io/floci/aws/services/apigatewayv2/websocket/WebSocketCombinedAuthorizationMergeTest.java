@@ -109,7 +109,7 @@ class WebSocketCombinedAuthorizationMergeTest {
         AwsServiceRouter router = mock(AwsServiceRouter.class);
         when(router.parseIntegrationUri(anyString())).thenReturn(
                 new AwsServiceRouter.IntegrationTarget(REGION, "sqs", null, OWNER + "/queue"));
-        when(router.invokeQuery(eq("sqs"), any(), eq(REGION))).thenReturn(Response.ok("sent").build());
+        when(router.invokeQuery(eq("sqs"), any(), eq(REGION), any())).thenReturn(Response.ok("sent").build());
         VtlTemplateEngine templates = mock(VtlTemplateEngine.class);
         when(templates.evaluate(anyString(), any())).thenReturn(new VtlTemplateEngine.EvaluateResult("Action=SendMessage&MessageBody=hello", null, Map.of()));
         SqsStoredResourceArns resources = mock(SqsStoredResourceArns.class, CALLS_REAL_METHODS);
@@ -124,14 +124,14 @@ class WebSocketCombinedAuthorizationMergeTest {
             if (legacyAllowed && sharedAllowed) {
                 assertEquals("sent", invoker.invoke(REGION, "api", "live", "send", integration, "{}",
                         Map.of(), Map.of("$default", "form"), Map.of()).body());
-                verify(router).invokeQuery(eq("sqs"), any(), eq(REGION));
+                verify(router).invokeQuery(eq("sqs"), any(), eq(REGION), any());
                 verify(legacy).authorize("apigateway", "sqs:SendMessage", QUEUE, SOURCE, OWNER);
                 verify(sharedCalls).authorize("apigateway", "sqs:SendMessage", QUEUE, SOURCE, OWNER);
             } else {
                 AwsException denied = assertThrows(AwsException.class, () -> invoker.invoke(REGION, "api", "live",
                         "send", integration, "{}", Map.of(), Map.of("$default", "form"), Map.of()));
                 assertEquals("AccessDeniedException", denied.getErrorCode());
-                verify(router, never()).invokeQuery(any(), any(), any());
+                verify(router, never()).invokeQuery(any(), any(), any(), any());
             }
         } finally {
             invoker.shutdown();

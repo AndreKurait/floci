@@ -38,6 +38,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -194,6 +195,112 @@ class SqsServiceTest {
         assertEquals("false",
                 sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("All"), region)
                         .get("SqsManagedSseEnabled"));
+    }
+
+    @Test
+    void sendMessage_recordsTheKeyTheQueueIsEncryptedWithOnTheMessage() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("keyed", Map.of("KmsMasterKeyId", "key-one"), region);
+
+        sqsService.sendMessage(queue.getQueueUrl(), "body", null, region);
+
+        Message received = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, region).getFirst();
+        assertEquals("key-one", received.getKmsKey());
+    }
+
+    @Test
+    void sendMessage_recordsNoKeyOnAQueueWithoutOne() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("unkeyed", null, region);
+
+        sqsService.sendMessage(queue.getQueueUrl(), "body", null, region);
+
+        assertNull(sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, region).getFirst().getKmsKey());
+        assertTrue(sqsService.queueKey(queue.getQueueUrl(), region).isEmpty());
+    }
+
+    @Test
+    void receiveKeys_namesNoKeyForAQueueWithNoMessageToReturn() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("empty-keyed", Map.of("KmsMasterKeyId", "key-one"), region);
+
+        SqsService.ReceiveKeys keys = sqsService.receiveKeys(queue.getQueueUrl(), region);
+
+        assertTrue(keys.keyArns().isEmpty());
+        assertEquals("arn:aws:sqs:us-east-1:000000000000:empty-keyed", keys.queueArn());
+    }
+
+    @Test
+    void receiveKeys_keepsTheKeyAMessageWasSentUnderAfterTheQueuesKeyChanges() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("rekeyed", Map.of("KmsMasterKeyId", "key-one"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "old", null, region);
+
+        sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("KmsMasterKeyId", "key-two"), region);
+
+        assertEquals(Set.of("key-one"), sqsService.receiveKeys(queue.getQueueUrl(), region).keyArns());
+    }
+
+    @Test
+    void receiveKeys_namesEachKeyOfTheMessagesItCouldReturn() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("mixed", Map.of("KmsMasterKeyId", "key-one"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "old", null, region);
+        sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("KmsMasterKeyId", "key-two"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "new", null, region);
+
+        assertEquals(Set.of("key-one", "key-two"), sqsService.receiveKeys(queue.getQueueUrl(), region).keyArns());
+    }
+
+    @Test
+    void receiveKeys_doesNotCountAMessageInFlightOrDelayed() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("busy", Map.of("KmsMasterKeyId", "key-one"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "first", null, region);
+        sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, region);
+        sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("KmsMasterKeyId", "key-two"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "now", null, region);
+        sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("KmsMasterKeyId", "key-three"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "later", 60, region);
+
+        assertEquals(Set.of("key-two"), sqsService.receiveKeys(queue.getQueueUrl(), region).keyArns());
+    }
+
+    @Test
+    void receiveKeys_holdsNothingForAQueueThatDoesNotExist() {
+        SqsService.ReceiveKeys keys = sqsService.receiveKeys(BASE_URL + "/000000000000/missing", "us-east-1");
+
+        assertNull(keys.queueArn());
+        assertTrue(keys.keyArns().isEmpty());
+    }
+
+    @Test
+    void receiveKeys_callerInAnotherAccount_namesTheKeysOfTheQueueOwnersMessages() {
+        RequestContext caller = new RequestContext();
+        SqsService service = accountScopedService(caller);
+        caller.setAccountId("111111111111");
+        Queue queue = service.createQueue("shared-keyed", Map.of("KmsMasterKeyId", "key-one"), "us-east-1");
+        service.sendMessage(queue.getQueueUrl(), "msg", 0, null, null, "us-east-1");
+        caller.setAccountId("222222222222");
+
+        SqsService.ReceiveKeys keys = service.receiveKeys(queue.getQueueUrl(), "us-east-1");
+
+        assertEquals(Set.of("key-one"), keys.keyArns());
+        assertEquals("arn:aws:sqs:us-east-1:111111111111:shared-keyed", keys.queueArn());
+    }
+
+    @ParameterizedTest
+    @CsvSource({",300", "60,60", "30,60", "86400,86400", "90000,86400", "abc,300", "3600,3600"})
+    void queueKey_reuseKeepsTheDocumentedPeriodWithinItsRange(String attribute, int expected) {
+        String region = "us-east-1";
+        Map<String, String> attributes = new HashMap<>();
+        attributes.put("KmsMasterKeyId", "key-one");
+        if (attribute != null) {
+            attributes.put("KmsDataKeyReusePeriodSeconds", attribute);
+        }
+        Queue queue = sqsService.createQueue("reuse-" + attribute, attributes, region);
+
+        assertEquals(expected, sqsService.queueKey(queue.getQueueUrl(), region).orElseThrow().reusePeriodSeconds());
     }
 
     @Test

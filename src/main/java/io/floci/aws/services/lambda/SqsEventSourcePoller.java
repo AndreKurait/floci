@@ -4,12 +4,14 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import io.floci.aws.services.sqs.SqsEventRecordBuilder;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.core.lifecycle.Resettable;
@@ -56,6 +58,7 @@ public class SqsEventSourcePoller implements Resettable {
 
     private final Vertx vertx;
     private final SqsService sqsService;
+    private final SqsKeyAuthorizer keyAuthorizer;
     private final LambdaExecutorService executorService;
     private final LambdaTargetResolver targetResolver;
     private final EsmStore esmStore;
@@ -80,9 +83,10 @@ public class SqsEventSourcePoller implements Resettable {
                                 LambdaTargetResolver targetResolver,
                                 EsmStore esmStore, EmulatorConfig config,
                                 ObjectMapper objectMapper,
-                                PipesFilterMatcher filterMatcher) {
+                                PipesFilterMatcher filterMatcher,
+                                SqsKeyAuthorizer keyAuthorizer) {
         this(vertx, sqsService, executorService, targetResolver, esmStore, config, objectMapper,
-                filterMatcher, newPollExecutor());
+                filterMatcher, newPollExecutor(), keyAuthorizer);
     }
 
     /** Test seam: {@code pollExecutor} runs the polls, so a test can run them inline. */
@@ -93,8 +97,25 @@ public class SqsEventSourcePoller implements Resettable {
                          ObjectMapper objectMapper,
                          PipesFilterMatcher filterMatcher,
                          ExecutorService pollExecutor) {
+        this(vertx, sqsService, executorService, targetResolver, esmStore, config, objectMapper,
+                filterMatcher, pollExecutor, null);
+    }
+
+    /**
+     * {@code keyAuthorizer} checks the function's execution role on the key of an encrypted queue; a test seam may
+     * leave it null, which checks no key.
+     */
+    SqsEventSourcePoller(Vertx vertx, SqsService sqsService,
+                         LambdaExecutorService executorService,
+                         LambdaTargetResolver targetResolver,
+                         EsmStore esmStore, EmulatorConfig config,
+                         ObjectMapper objectMapper,
+                         PipesFilterMatcher filterMatcher,
+                         ExecutorService pollExecutor,
+                         SqsKeyAuthorizer keyAuthorizer) {
         this.vertx = vertx;
         this.sqsService = sqsService;
+        this.keyAuthorizer = keyAuthorizer;
         this.executorService = executorService;
         this.targetResolver = targetResolver;
         this.esmStore = esmStore;
@@ -223,6 +244,17 @@ public class SqsEventSourcePoller implements Resettable {
                 int alreadyBuffered = pending != null ? pending.messages.size() : 0;
                 int wanted = Math.max(1, esm.getBatchSize() - alreadyBuffered);
 
+                // The execution role decrypts what the queue's key encrypted, as the Lambda developer guide asks of
+                // a queue that uses a customer managed key: kms:Decrypt on the function's role.
+                if (keyAuthorizer != null) {
+                    try {
+                        keyAuthorizer.requireConsumer(Caller.role(fn.getRole()), esm.getQueueUrl(), esm.getRegion());
+                    } catch (AwsException e) {
+                        LOG.warnv("ESM {0}: the role of function {1} may not read queue {2}: {3}", esm.getUuid(),
+                                esm.getFunctionName(), esm.getEventSourceArn(), e.getMessage());
+                        return;
+                    }
+                }
                 List<Message> received = sqsService.receiveMessage(
                         esm.getQueueUrl(), Math.min(10, wanted), visibilityTimeout, 0, esm.getRegion());
 

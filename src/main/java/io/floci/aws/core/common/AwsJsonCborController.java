@@ -486,7 +486,8 @@ public class AwsJsonCborController {
                     yield dynamoDbJsonHandler.handle(action, request, region,
                             Caller.signer(AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo)));
                 }
-                case "sqs" -> sqsJsonHandler.handle(action, request, region);
+                case "sqs" -> sqsJsonHandler.handle(action, request, region,
+                        AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo));
                 case "sns" -> snsJsonHandler.handle(action, request, region);
                 case "kinesis" -> kinesisJsonHandler.handle(action, request, region);
                 case "states" -> sfnJsonHandler.handle(action, request, region,
@@ -562,7 +563,8 @@ public class AwsJsonCborController {
                 yield dynamoDbJsonHandler.handle(operation, request, region,
                         Caller.signer(AwsJson11Controller.requestAuthorization(headers, uriInfo)));
             }
-            case "sqs" -> sqsJsonHandler.handle(operation, request, region);
+            case "sqs" -> sqsJsonHandler.handle(operation, request, region,
+                    AwsJson11Controller.requestAuthorization(headers, uriInfo));
             case "sns" -> snsJsonHandler.handle(operation, request, region);
             case "kinesis" -> kinesisJsonHandler.handle(operation, request, region);
             case "states" -> sfnJsonHandler.handle(operation, request, region,

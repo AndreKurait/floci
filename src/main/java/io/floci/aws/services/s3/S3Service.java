@@ -77,6 +77,7 @@ import io.floci.aws.services.s3.model.S3ObjectUpdatedEvent;
 import io.floci.aws.services.s3.model.TopicNotification;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
@@ -487,6 +488,13 @@ public class S3Service implements Resettable, ResourceProvider {
      */
     @Inject
     Instance<ServiceCallAuthorizer> serviceCallAuthorizers;
+
+    /**
+     * Decides whether S3 may use the key an encrypted queue it sends events to is encrypted with. Absent in the
+     * package-private test constructors, where the key is not checked, as with IAM enforcement off.
+     */
+    @Inject
+    Instance<SqsKeyAuthorizer> sqsKeyAuthorizers;
 
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
                      SqsService sqsService, SnsService snsService,
@@ -9688,7 +9696,26 @@ public class S3Service implements Resettable, ResourceProvider {
     private boolean mayDeliverNotification(String namespace, String destinationArn, String bucketArn, String owner) {
         List<String> actions = IamAuthorizedActions.grantedTo("s3", namespace);
         return !actions.isEmpty() && actions.stream().allMatch(action ->
-                serviceDeliveryAllowed(action, destinationArn, bucketArn, owner));
+                serviceDeliveryAllowed(action, destinationArn, bucketArn, owner))
+                && mayUseQueueKey(namespace, destinationArn, bucketArn, owner);
+    }
+
+    /**
+     * Whether the policy of the key an encrypted queue is encrypted with lets S3 send to it, for the bucket and its
+     * owner. A destination that is not a queue, or a queue with no key, has none to check.
+     */
+    private boolean mayUseQueueKey(String namespace, String destinationArn, String bucketArn, String owner) {
+        if (!"sqs".equals(namespace)) {
+            return true;
+        }
+        if (sqsKeyAuthorizers == null || !sqsKeyAuthorizers.isResolvable()) {
+            if (enforceIam) {
+                LOG.errorv("IAM enforcement is on but no queue key authorizer is available: refusing S3 on {0}",
+                        destinationArn);
+            }
+            return !enforceIam;
+        }
+        return sqsKeyAuthorizers.get().serviceRefusal("s3", destinationArn, bucketArn, owner).isEmpty();
     }
 
     private void fireNotifications(String bucketName, String key, String eventName, S3Object obj) {

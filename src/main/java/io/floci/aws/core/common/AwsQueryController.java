@@ -241,7 +241,7 @@ public class AwsQueryController {
                     + version, 404);
         }
         return switch (service) {
-            case "sqs" -> sqsQueryHandler.handle(action, formParams, region);
+            case "sqs" -> sqsQueryHandler.handle(action, formParams, region, authorization);
             case "sns" -> snsQueryHandler.handle(action, formParams, region);
             case "iam" -> iamQueryHandler.handle(action, formParams, authorization);
             case "sts" -> stsQueryHandler.handle(action, formParams);
