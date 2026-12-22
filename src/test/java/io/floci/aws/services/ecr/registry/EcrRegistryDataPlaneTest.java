@@ -27,7 +27,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -43,6 +45,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1405,6 +1408,87 @@ class EcrRegistryDataPlaneTest {
         } finally {
             dataPlane.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
             stub.registry().close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    static Stream<Arguments> foreignStorageRequests() {
+        List<Arguments> cases = new ArrayList<>();
+        for (boolean catalogReconciled : List.of(true, false)) {
+            for (String storage : List.of("111111111111/us-east-1/platform/api", "000000000000/eu-west-1/platform/api")) {
+                cases.add(Arguments.of("GET", "/v2/platform/api/manifests/latest", catalogReconciled, storage));
+                cases.add(Arguments.of("HEAD", "/v2/platform/api/manifests/latest", catalogReconciled, storage));
+                cases.add(Arguments.of("PUT", "/v2/platform/api/manifests/latest", catalogReconciled, storage));
+                cases.add(Arguments.of("POST", "/v2/platform/api/blobs/uploads/", catalogReconciled, storage));
+            }
+        }
+        return cases.stream();
+    }
+
+    @ParameterizedTest
+    @MethodSource("foreignStorageRequests")
+    void aRepositoryResolvedToStorageOfAnotherAccountOrRegionIsRefusedBeforeTheRegistry(
+            String method, String path, boolean catalogReconciled, String foreignStorage) throws Exception {
+        AtomicInteger registryRequests = new AtomicInteger();
+        HttpServer registry = vertx.createHttpServer().requestHandler(request -> {
+                    registryRequests.incrementAndGet();
+                    request.response().setStatusCode(200).end("{}");
+                })
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
+        when(manager.httpClient()).thenReturn(
+                RegistryHttpClient.withoutCredential("http://127.0.0.1:" + registry.actualPort()));
+        HttpServer dataPlane = dataPlane(manager, false, null);
+        when(manager.isCatalogReconciled()).thenReturn(catalogReconciled);
+        when(ecrService.registryRepositoryName("platform/api", "000000000000", "us-east-1"))
+                .thenReturn(foreignStorage);
+        try {
+            RegistryResponse response = request(dataPlane.actualPort(), HttpMethod.valueOf(method), path);
+
+            assertEquals(403, response.status());
+            assertEquals("registry/2.0", response.apiVersion());
+            if (!"HEAD".equals(method)) {
+                assertEquals("DENIED",
+                        new JsonObject(response.body()).getJsonArray("errors").getJsonObject(0).getString("code"));
+            }
+            assertEquals(0, registryRequests.get());
+            Mockito.verify(ecrService, Mockito.never()).claimImmutableTag(anyString());
+            Mockito.verify(ecrService, Mockito.never()).tryLockRepositoryWrites(anyString());
+            if ("PUT".equals(method) || "POST".equals(method)) {
+                Mockito.verify(manager).releaseWriteAdmission();
+            } else {
+                Mockito.verify(manager, Mockito.never()).releaseWriteAdmission();
+            }
+        } finally {
+            dataPlane.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            registry.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRepositoryResolvedToItsOwnScopesStorageNameIsStillServed(boolean catalogReconciled) throws Exception {
+        AtomicInteger registryRequests = new AtomicInteger();
+        HttpServer registry = vertx.createHttpServer().requestHandler(request -> {
+                    registryRequests.incrementAndGet();
+                    request.response().setStatusCode(200).end("{}");
+                })
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        EcrRegistryManager manager = Mockito.mock(EcrRegistryManager.class);
+        when(manager.httpClient()).thenReturn(
+                RegistryHttpClient.withoutCredential("http://127.0.0.1:" + registry.actualPort()));
+        HttpServer dataPlane = dataPlane(manager, false, null);
+        when(manager.isCatalogReconciled()).thenReturn(catalogReconciled);
+        when(ecrService.registryRepositoryName("platform/api", "000000000000", "us-east-1"))
+                .thenReturn("000000000000/us-east-1/platform/api");
+        try {
+            RegistryResponse response = request(dataPlane.actualPort(), HttpMethod.GET,
+                    "/v2/platform/api/manifests/latest");
+
+            assertEquals(200, response.status());
+            assertEquals(1, registryRequests.get());
+        } finally {
+            dataPlane.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            registry.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
         }
     }
 
