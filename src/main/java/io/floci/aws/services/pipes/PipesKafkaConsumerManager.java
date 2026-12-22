@@ -20,6 +20,7 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -109,6 +110,12 @@ public class PipesKafkaConsumerManager {
         throw new AwsException("ValidationException", "Unsupported Kafka source: " + pipe.getSource(), 400);
     }
 
+    /** The listener an MSK source's broker has for its REST proxy; empty for any other source, or without a broker. */
+    private Optional<String> mskBroker(Pipe pipe) {
+        return isManagedSource(pipe)
+                ? mskService.internalBootstrap(mskService.describeCluster(pipe.getSource())) : Optional.empty();
+    }
+
     String resolveTopicName(Pipe pipe) {
         JsonNode params = kafkaParameters(pipe);
         String topic = JsonNodes.asText(params.path("TopicName"), null);
@@ -134,7 +141,8 @@ public class PipesKafkaConsumerManager {
         String groupId = resolveConsumerGroupId(pipe);
         String offsetReset = resolveOffsetReset(kafkaParameters(pipe));
 
-        URI restBaseUri = karapaceManager.ensureStarted(bootstrapServers);
+        URI restBaseUri = mskBroker(pipe).map(karapaceManager::ensureStartedForMsk)
+                .orElseGet(() -> karapaceManager.ensureStarted(bootstrapServers));
         KafkaConsumerHandle consumer = restClient.createConsumer(restBaseUri, groupId, offsetReset);
         try {
             restClient.subscribe(consumer, List.of(topicName));

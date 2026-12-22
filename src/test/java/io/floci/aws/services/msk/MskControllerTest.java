@@ -63,6 +63,17 @@ class MskControllerTest {
         return (Map<String, Object>) response.getEntity();
     }
 
+    // Catches: the bootstrap brokers of a cluster whose brokers have not started, or did not start, answered with a
+    // 500.
+    @Test
+    void aClusterWithoutBrokersHasNoBootstrapBrokers() {
+        assertEquals(Map.of(), entityOf(controller.getBootstrapBrokers("arn")));
+
+        when(mskService.getBootstrapBrokers("arn")).thenReturn("b-1.orders:9092");
+        assertEquals(Map.of("bootstrapBrokerString", "b-1.orders:9092"),
+                entityOf(controller.getBootstrapBrokers("arn")));
+    }
+
     @Test
     void describeConfigurationReturnsLatestRevisionForPreRevisionHistoryEntry() throws Exception {
         MskConfiguration legacy = legacyConfiguration();

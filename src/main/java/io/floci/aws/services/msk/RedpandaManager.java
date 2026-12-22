@@ -5,6 +5,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExitWatcher;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -16,6 +17,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.PublishedPortAddress;
+import io.floci.aws.core.common.docker.SocatTcpRelay;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -49,21 +51,32 @@ import java.util.function.BiConsumer;
 public class RedpandaManager {
 
     private static final Logger LOG = Logger.getLogger(RedpandaManager.class);
-    private static final int KAFKA_PORT = 9092;
-    // Second Kafka listener, only used when Floci runs in a container: published to a host port
-    // and advertised with a host-reachable address, for clients outside the Docker network.
+    /** The service whose backend network the brokers, and what reaches them, are on ({@link BackendNetworks}). */
+    static final String SERVICE = "msk";
+    static final int KAFKA_PORT = 9092;
+    // Second Kafka listener: published to a host port and advertised with a host-reachable
+    // address, for clients outside the Docker network.
     static final int KAFKA_HOST_LISTENER_PORT = 9093;
+    /** Third Kafka listener, advertised by the name the broker is served by in its VPC ({@link MskBrokerAddresses}). */
+    static final int KAFKA_VPC_LISTENER_PORT = 9094;
     static final int ADMIN_PORT = 9644;
     static final String NODE_EXPORTER_SUFFIX = "-node-exporter";
     /** The {@link ContainerStorageHelper#COMPONENT_LABEL} of a node exporter, which shares its broker's identity. */
     static final String NODE_EXPORTER_COMPONENT = "node-exporter";
+    static final String HOST_RELAY_SUFFIX = "-host-listener";
+    /** The {@link ContainerStorageHelper#COMPONENT_LABEL} of a host listener's relay, with its broker's identity. */
+    static final String HOST_RELAY_COMPONENT = "host-listener";
 
     // Redpanda's Admin API exposes readiness at /v1/status/ready. /ready always returns 404
     private static final String ADMIN_READY_PATH = "/v1/status/ready";
     private static final String ADMIN_SCRAM_USERS_PATH = "/v1/security/users";
     private static final String ADMIN_SCRAM_USER_PATH_TEMPLATE = "/v1/security/users/%s";
 
-    private record StartedBroker(int hostPort, ContainerInfo info) {
+    /** Docker's default bridge, by the names a setting may give it: it resolves no container names. */
+    private static final Set<String> DEFAULT_BRIDGE = Set.of("bridge", "default");
+
+    /** A started broker, and the host port its host listener is published on; null when it has none. */
+    private record StartedBroker(Integer hostPort, ContainerInfo info) {
     }
 
     private final ContainerBuilder containerBuilder;
@@ -74,6 +87,8 @@ public class RedpandaManager {
     private final RegionResolver regionResolver;
     private final PortAllocator portAllocator;
     private final ObjectMapper objectMapper;
+    private final BackendNetworks backendNetworks;
+    private final MskBrokerAddresses brokerAddresses;
     private final Map<String, Closeable> logStreams = new ConcurrentHashMap<>();
     // Container mode only, keyed like logStreams: the host port the host listener is published
     // on (not recoverable from the bootstrap string, which may be the Docker-network address).
@@ -88,7 +103,9 @@ public class RedpandaManager {
                            EmulatorConfig config,
                            RegionResolver regionResolver,
                            PortAllocator portAllocator,
-                           ObjectMapper objectMapper) {
+                           ObjectMapper objectMapper,
+                           BackendNetworks backendNetworks,
+                           MskBrokerAddresses brokerAddresses) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
@@ -97,6 +114,8 @@ public class RedpandaManager {
         this.regionResolver = regionResolver;
         this.portAllocator = portAllocator;
         this.objectMapper = objectMapper;
+        this.backendNetworks = backendNetworks;
+        this.brokerAddresses = brokerAddresses;
     }
 
     /**
@@ -136,9 +155,14 @@ public class RedpandaManager {
         return lifecycleManager.isDockerReachable();
     }
 
-    /** Whether the cluster's first start downloads the broker's image, or its node exporter's when it runs one. */
+    /**
+     * Whether the cluster's first start downloads the broker's image, its node exporter's when it runs one, or its
+     * host listener's relay's when it has one.
+     */
     public boolean needsImagePull(MskCluster cluster) {
         return lifecycleManager.needsImagePull(config.services().msk().defaultImage())
+                || (relaysHostListener(cluster)
+                        && lifecycleManager.needsImagePull(config.services().ec2().socatImage()))
                 || (MskBrokerAddresses.runsNodeExporter(cluster)
                         && lifecycleManager.needsImagePull(config.services().msk().nodeExporterImage()));
     }
@@ -149,6 +173,9 @@ public class RedpandaManager {
      */
     public void pullImages(MskCluster cluster) {
         lifecycleManager.pullImage(config.services().msk().defaultImage());
+        if (relaysHostListener(cluster)) {
+            lifecycleManager.pullImage(config.services().ec2().socatImage());
+        }
         if (!MskBrokerAddresses.runsNodeExporter(cluster)) {
             return;
         }
@@ -166,6 +193,7 @@ public class RedpandaManager {
         String containerName = containerName(cluster);
 
         // Cleanup stale container
+        lifecycleManager.removeIfExists(hostRelayName(cluster));
         ContainerStorageHelper.removeStaleContainer(config, lifecycleManager, containerName);
 
         // Redpanda embeds broker addresses in Kafka protocol responses (Metadata,
@@ -177,34 +205,41 @@ public class RedpandaManager {
         // container starts (the flag is a startup arg), so in native mode we
         // pre-allocate it ourselves instead of letting Docker assign one dynamically.
         //
-        // One advertised address cannot serve both sibling containers and the host, so Redpanda
-        // gets two listeners. A Kafka client is always handed the address of the listener it
-        // connected through:
-        //   internal (9092): <containerName>:9092, resolved by sibling containers through
-        //                    Docker's embedded DNS, or mapped to the broker's address
-        //                    ({@link #siblingBroker}) on a network that does not resolve names
+        // One advertised address cannot serve every client, so Redpanda gets up to three listeners. A
+        // Kafka client is always handed the address of the listener it connected through:
+        //   internal (9092): <containerName>:9092, for the containers on the broker's network,
+        //                    which resolve it through Docker's embedded DNS, or map it to the
+        //                    broker's address ({@link #siblingBroker}) where names do not resolve
         //   host     (9093): published to a pre-allocated host port and advertised as
         //                    <bootstrap-hostname or localhost>:<port>, for clients on the Docker host,
-        //                    Floci itself among them when it runs natively
+        //                    Floci itself among them when it runs natively; not every cluster has one
+        //                    ({@link #hasHostListener})
+        //   vpc      (9094): b-1.<the cluster's DNS name>:9092, for clients of the VPC addresses
+        //                    the brokers are served at ({@link MskBrokerAddresses})
+        // The broker is on MSK's backend network, which no workload's container joins. With Floci
+        // in a container that network is internal and carries no published port, so a relay
+        // publishes the host listener then, and forwards nothing else.
         boolean inContainer = containerDetector.isRunningInContainer();
-        // allocate() cannot see a non-Docker process holding a host port when Floci runs in a
-        // container, so Docker can still refuse the port it picked. allocateAndStart then moves on
-        // to the next port in the range, and releases the port when anything else fails before
-        // the container starts, volume setup included. Once it returns, the running container
-        // holds the port until stopContainer releases it.
-        StartedBroker started = portAllocator.allocateAndStart(
-                config.services().msk().kafkaHostPortBase(),
-                config.services().msk().kafkaHostPortMax(),
-                port -> new StartedBroker(port, lifecycleManager.createAndStart(
-                        brokerSpec(cluster, image, containerName, inContainer, port))));
-        int kafkaHostPort = started.hostPort();
+        String network = backendNetworks.network(SERVICE, dockerNetwork());
+        StartedBroker started = hasHostListener(cluster)
+                ? startWithHostListener(cluster, image, containerName, network)
+                : new StartedBroker(null, lifecycleManager.createAndStart(
+                        brokerSpec(cluster, image, containerName, network, false, null)));
+        Integer kafkaHostPort = started.hostPort();
         ContainerInfo info = started.info();
-        String hostListenerAddr = hostListenerHostname() + ":" + kafkaHostPort;
         cluster.setContainerId(info.containerId());
 
-        if (inContainer) {
+        if (kafkaHostPort == null) {
+            // Its brokers' names in their VPC are all a client is given, once they are served
+            // there ({@link #reportInVpc}).
+            cluster.setBootstrapBrokers(null);
+        } else if (inContainer) {
+            String hostListenerAddr = hostListenerHostname() + ":" + kafkaHostPort;
             hostListenerPorts.put(clusterIdentityKey(cluster), kafkaHostPort);
-            // GetBootstrapBrokers reports the internal listener by the name the broker advertises
+            // On MSK's own network the internal listener is out of every client's reach, so
+            // GetBootstrapBrokers reports the host listener, and the brokers' names in their VPC
+            // once they are served there ({@link #reportInVpc}). On a network the operator pinned
+            // the backends to, it reports the internal listener by the name the broker advertises
             // for it, a hostname as on AWS: a client that bootstrapped from the container IP would
             // be handed that name by the first Metadata response anyway. When the host listener
             // was asked for explicitly, both listeners are listed: a client connects through
@@ -212,10 +247,14 @@ public class RedpandaManager {
             // address. The container name fails fast on the host, where it does not resolve,
             // while an unroutable IP would wait for a connect timeout. It goes first for callers
             // that read only the first entry.
-            String internalListenerAddr = containerName + ":" + KAFKA_PORT;
-            cluster.setBootstrapBrokers(explicitBootstrapHostname().isPresent()
-                    ? internalListenerAddr + "," + hostListenerAddr
-                    : internalListenerAddr);
+            if (onOwnNetwork()) {
+                cluster.setBootstrapBrokers(hostListenerAddr);
+            } else {
+                String internalListenerAddr = containerName + ":" + KAFKA_PORT;
+                cluster.setBootstrapBrokers(explicitBootstrapHostname().isPresent()
+                        ? internalListenerAddr + "," + hostListenerAddr
+                        : internalListenerAddr);
+            }
             LOG.infov("Redpanda host listener for MSK cluster {0} published at {1}",
                     cluster.getClusterName(), hostListenerAddr);
         } else {
@@ -240,46 +279,200 @@ public class RedpandaManager {
         }
     }
 
+    /** The network the operator named for the brokers, {@code floci.services.msk.docker-network}. */
+    private Optional<String> dockerNetwork() {
+        return config.services().msk().dockerNetwork();
+    }
+
+    /** Whether the brokers are on MSK's own backend network, rather than one the operator pinned them to. */
+    private boolean onOwnNetwork() {
+        return backendNetworks.pinnedNetwork(dockerNetwork()).isEmpty();
+    }
+
+    /**
+     * Whether the cluster's broker has a listener for clients on the Docker host. One published there answers every
+     * container that reaches the host, whatever its account or VPC, so with Floci in a container a cluster whose
+     * brokers are served in their VPC has it only when it is asked for, by the hostname it advertises: as on AWS, its
+     * brokers are reached from their VPC. Natively it always has one, on loopback while Floci itself is, and on a
+     * network the operator chose the broker keeps every listener it had there.
+     */
+    private boolean hasHostListener(MskCluster cluster) {
+        return !containerDetector.isRunningInContainer() || !onOwnNetwork()
+                || explicitBootstrapHostname().isPresent() || !brokerAddresses.inVpc(cluster);
+    }
+
+    /**
+     * Whether a relay publishes the cluster's host listener: when it has one and Floci's container joins the brokers'
+     * network, which is internal then. Everywhere else the broker publishes the port itself.
+     */
+    private boolean relaysHostListener(MskCluster cluster) {
+        return hasHostListener(cluster) && backendNetworks.joinsBackendNetwork(dockerNetwork());
+    }
+
+    /** The network the brokers are on, by name, whether or not it is made yet. */
+    private String brokerNetwork() {
+        return backendNetworks.pinnedNetwork(dockerNetwork())
+                .orElseGet(() -> backendNetworks.networkName(SERVICE));
+    }
+
+    /**
+     * Starts a broker whose host listener is published. allocate() cannot see a non-Docker process holding a host port
+     * when Floci runs in a container, so Docker can still refuse the port it picked. allocateAndStart then moves on to
+     * the next port in the range, and releases the port when anything else fails before the container starts, volume
+     * setup included. Once it returns, the running container holds the port until stopContainer releases it.
+     */
+    private StartedBroker startWithHostListener(MskCluster cluster, String image, String containerName,
+                                                String network) {
+        String publishingNetwork = relaysHostListener(cluster) ? backendNetworks.publishingNetwork(SERVICE) : null;
+        return portAllocator.allocateAndStart(
+                config.services().msk().kafkaHostPortBase(),
+                config.services().msk().kafkaHostPortMax(),
+                port -> startOnHostPort(cluster, network, publishingNetwork, port,
+                        brokerSpec(cluster, image, containerName, network, publishingNetwork == null, port)));
+    }
+
+    /**
+     * Starts the broker for one candidate host port. Its host listener's relay, when it has one, starts first: it holds
+     * the port, so a port Docker refuses is found before the broker runs, and {@link PortAllocator#allocateAndStart}
+     * moves on to the next.
+     */
+    private StartedBroker startOnHostPort(MskCluster cluster, String network, String publishingNetwork,
+                                          int kafkaHostPort, ContainerSpec broker) {
+        if (publishingNetwork == null) {
+            return new StartedBroker(kafkaHostPort, lifecycleManager.createAndStart(broker));
+        }
+        String relay = lifecycleManager.createAndStart(
+                hostRelaySpec(cluster, network, publishingNetwork, kafkaHostPort)).containerId();
+        try {
+            return new StartedBroker(kafkaHostPort, lifecycleManager.createAndStart(broker));
+        } catch (RuntimeException e) {
+            lifecycleManager.stopAndRemove(relay, null, 0);
+            throw e;
+        }
+    }
+
+    /**
+     * The relay that publishes the broker's host listener: it forwards {@value #KAFKA_HOST_LISTENER_PORT} to the same
+     * port of the broker, by its container's name, and nothing else. It is on the broker's network, where it reaches
+     * the broker, and on MSK's publishing network, whose published port Docker carries, and routes nothing between.
+     */
+    private ContainerSpec hostRelaySpec(MskCluster cluster, String network, String publishingNetwork,
+                                        int kafkaHostPort) {
+        return containerBuilder.newContainer(config.services().ec2().socatImage())
+                .withName(hostRelayName(cluster))
+                .withNetworkMode(publishingNetwork)
+                .withJoinedNetwork(network)
+                .withNetworkSysctl("net.ipv4.ip_forward", "0")
+                .withEntrypoint(List.of("socat"))
+                .withCmd(List.of(SocatTcpRelay.listen(KAFKA_HOST_LISTENER_PORT),
+                        SocatTcpRelay.connect(containerName(cluster), KAFKA_HOST_LISTENER_PORT)))
+                .withPortBinding(KAFKA_HOST_LISTENER_PORT, kafkaHostPort)
+                .withLabels(identityLabels(cluster))
+                .withLabels(Map.of(ContainerStorageHelper.COMPONENT_LABEL, HOST_RELAY_COMPONENT))
+                .withLabels(BackendNetworks.publisherLabels(SERVICE))
+                .withLogRotation()
+                .build();
+    }
+
+    private Map<String, String> identityLabels(MskCluster cluster) {
+        return ContainerStorageHelper.resourceIdentityLabels("msk", cluster.getClusterName(),
+                AwsArnUtils.accountOrDefault(cluster.getClusterArn(), regionResolver.getAccountId()),
+                regionResolver.regionOf(cluster.getClusterArn()));
+    }
+
+    /**
+     * Adds the names the brokers are served by in their VPC ({@link MskBrokerAddresses#bootstrap}) to the cluster's
+     * bootstrap brokers. A client connects through whichever entry it can reach. The names are first, as a client in
+     * the VPC gets them from AWS, except where an address that reached the cluster before is, for callers that read
+     * only the first entry. With Floci in a container the host listener is listed after them when the broker has one
+     * ({@link #hasHostListener}).
+     */
+    public void reportInVpc(MskCluster cluster, List<String> names) {
+        if (names.isEmpty()) {
+            return;
+        }
+        String inVpc = String.join(",", names);
+        String reported = cluster.getBootstrapBrokers();
+        if (!containerDetector.isRunningInContainer() || !onOwnNetwork()) {
+            cluster.setBootstrapBrokers(reported + "," + inVpc);
+        } else {
+            cluster.setBootstrapBrokers(reported == null ? inVpc : inVpc + "," + reported);
+        }
+        LOG.infov("MSK cluster {0} is served in its VPC. Bootstrap: {1}", cluster.getClusterName(),
+                cluster.getBootstrapBrokers());
+    }
+
+    /**
+     * Whether the cluster's broker was started and no client has an address of it: it has no host listener
+     * ({@link #hasHostListener}), and none of the brokers' names in their VPC was reported ({@link #reportInVpc}).
+     */
+    public boolean isOutOfReach(MskCluster cluster) {
+        return cluster.getContainerId() != null && cluster.getBootstrapBrokers() == null;
+    }
+
+    /**
+     * The cluster's internal listener, which a container on the brokers' network, such as its Kafka REST bridge,
+     * bootstraps from; empty while the cluster has no broker container, as in mock mode.
+     */
+    public Optional<String> internalBootstrap(MskCluster cluster) {
+        return cluster.getContainerId() == null ? Optional.empty()
+                : Optional.of(containerName(cluster) + ":" + KAFKA_PORT);
+    }
+
     /**
      * Builds the broker's container spec for one candidate host port. The port is part of the
      * Redpanda startup args, so the spec is rebuilt for each port {@link PortAllocator#allocateAndStart}
-     * tries.
+     * tries; null for a broker without a host listener.
      */
-    private ContainerSpec brokerSpec(MskCluster cluster, String image, String containerName,
-                                     boolean inContainer, int kafkaHostPort) {
-        // A natively running Floci dials the host listener where the port is published, so it
-        // advertises that address and not a configured bootstrap hostname.
-        String hostListenerAddr = (inContainer ? hostListenerHostname() : publishedHostname()) + ":" + kafkaHostPort;
+    private ContainerSpec brokerSpec(MskCluster cluster, String image, String containerName, String network,
+                                     boolean publishesHostListener, Integer kafkaHostPort) {
+        boolean inContainer = containerDetector.isRunningInContainer();
+        String hostListener = "";
+        String advertisedHostListener = "";
+        if (kafkaHostPort != null) {
+            hostListener = ",host://0.0.0.0:" + KAFKA_HOST_LISTENER_PORT;
+            // A natively running Floci dials the host listener where the port is published, so it
+            // advertises that address and not a configured bootstrap hostname.
+            advertisedHostListener = ",host://" + (inContainer ? hostListenerHostname() : publishedHostname())
+                    + ":" + kafkaHostPort;
+        }
 
         // Build command
         List<String> cmd = new ArrayList<>(List.of(
                 "redpanda", "start", "--overprovisioned", "--smp", "1",
                 "--memory", "512M", "--reserve-memory", "0M",
                 "--kafka-addr",
-                "internal://0.0.0.0:" + KAFKA_PORT + ",host://0.0.0.0:" + KAFKA_HOST_LISTENER_PORT,
+                "internal://0.0.0.0:" + KAFKA_PORT + hostListener + ",vpc://0.0.0.0:" + KAFKA_VPC_LISTENER_PORT,
                 "--advertise-kafka-addr",
-                "internal://" + containerName + ":" + KAFKA_PORT + ",host://" + hostListenerAddr));
+                "internal://" + containerName + ":" + KAFKA_PORT + advertisedHostListener
+                        + ",vpc://" + MskBrokerAddresses.brokerHost(cluster, 1) + ":" + KAFKA_PORT));
 
-        // Build container spec. The internal listener stays on the Docker network and only the
-        // host listener is published. The broker resolves the name it advertises itself, which
+        // Build container spec. The internal and VPC listeners stay on the Docker network and only
+        // the host listener is published. The broker resolves the name it advertises itself, which
         // the default bridge's DNS does not, so a client in its container (rpk) follows the
         // metadata it answers.
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withExtraHost(containerName, "127.0.0.1")
-                .withDockerNetwork(config.docker().network())
+                .withNetworkMode(network)
                 .withLogRotation()
                 .withPushedLogs()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "msk", cluster.getClusterName(),
-                        AwsArnUtils.accountOrDefault(cluster.getClusterArn(), regionResolver.getAccountId()),
-                        regionResolver.regionOf(cluster.getClusterArn())));
+                .withLabels(identityLabels(cluster))
+                .withLabels(BackendNetworks.memberLabels(SERVICE));
 
-        specBuilder.withExposedPort(KAFKA_PORT).withPortBinding(KAFKA_HOST_LISTENER_PORT, kafkaHostPort);
-        if (!inContainer) {
+        specBuilder.withExposedPort(KAFKA_PORT).withExposedPort(KAFKA_VPC_LISTENER_PORT);
+        if (publishesHostListener) {
+            specBuilder.withPortBinding(KAFKA_HOST_LISTENER_PORT, kafkaHostPort);
+        } else if (kafkaHostPort != null) {
+            specBuilder.withExposedPort(KAFKA_HOST_LISTENER_PORT);
+        }
+        if (inContainer) {
+            specBuilder.withExposedPort(ADMIN_PORT);
+        } else if (lifecycleManager.loopbackPortsOutOfReach()) {
             specBuilder.withDynamicPort(ADMIN_PORT);
         } else {
-            specBuilder.withExposedPort(ADMIN_PORT);
+            // The admin API asks for no credentials and only Floci uses it.
+            specBuilder.withLoopbackPortBinding(ADMIN_PORT, 0);
         }
 
         // Handle persistence mounting
@@ -328,10 +521,7 @@ public class RedpandaManager {
     public String startNodeExporter(MskCluster cluster) {
         String name = containerName(cluster) + NODE_EXPORTER_SUFFIX;
         ContainerStorageHelper.removeStaleContainer(config, lifecycleManager, name);
-        Map<String, String> labels = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels("msk",
-                cluster.getClusterName(),
-                AwsArnUtils.accountOrDefault(cluster.getClusterArn(), regionResolver.getAccountId()),
-                regionResolver.regionOf(cluster.getClusterArn())));
+        Map<String, String> labels = new HashMap<>(identityLabels(cluster));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, NODE_EXPORTER_COMPONENT);
         ContainerSpec spec = containerBuilder.newContainer(config.services().msk().nodeExporterImage())
                 .withName(name)
@@ -359,7 +549,16 @@ public class RedpandaManager {
                 containerId, status -> onExit.accept(cluster, containerId));
     }
 
+    /**
+     * Removes the cluster's containers: the relay that publishes its broker first, so nothing is forwarded to a broker
+     * that is going, then its node exporter, then its broker.
+     */
     public void stopContainer(MskCluster cluster) {
+        // By name, whether or not this cluster has one: finding out asks Docker about Floci's own container, which must
+        // not keep the broker from being removed.
+        if (cluster.getContainerId() != null && containerDetector.isRunningInContainer()) {
+            lifecycleManager.stopAndRemove(hostRelayName(cluster), null, 0);
+        }
         if (cluster.getNodeExporterContainerId() != null) {
             // It lives in the broker's network namespace, so it goes first.
             lifecycleManager.stopAndRemove(cluster.getNodeExporterContainerId(), null);
@@ -385,30 +584,28 @@ public class RedpandaManager {
      * cluster left in CREATING by a Floci process that was killed and restarted, and an IP is
      * used rather than the container name, which Docker's default bridge network does not resolve.
      *
-     * <p>The network startContainer put the broker on is preferred, as it was when createAndStart
-     * resolved the Kafka endpoint: in container mode the broker publishes the host listener, so
-     * it is on the default bridge as well, and the bridge address is not one Floci can reach.
+     * <p>The network startContainer put the broker on is preferred: a broker that publishes the
+     * host listener can be on the default bridge as well, and the bridge address is not one Floci
+     * in a container can reach.
      */
     String adminBaseUrl(MskCluster cluster) {
-        String network = containerBuilder.resolveDockerNetwork(config.docker().network()).orElse(null);
-        EndpointInfo admin = lifecycleManager.resolveEndpoint(cluster.getContainerId(), ADMIN_PORT, network);
+        EndpointInfo admin = lifecycleManager.resolveEndpoint(cluster.getContainerId(), ADMIN_PORT, brokerNetwork());
         return "http://" + admin.host() + ":" + admin.port();
     }
 
     /**
-     * How a sibling container reaches the cluster's broker: its internal listener, by the name the broker advertises
-     * for it, and the broker's address on Floci's Docker network, which a container on a network that resolves no
-     * container names, as Docker's default bridge, maps that name to. Empty while no broker runs: none was started,
+     * How a container on the brokers' network reaches the cluster's broker: its internal listener, by the name the
+     * broker advertises for it, and the broker's address on that network, which a container on a network that resolves
+     * no container names, as Docker's default bridge, maps that name to. Empty while no broker runs: none was started,
      * its container is gone, or it is stopped and so has no address. Throws when Docker does not answer.
      */
     public Optional<SiblingBroker> siblingBroker(MskCluster cluster) {
         if (cluster.getContainerId() == null) {
             return Optional.empty();
         }
-        String network = containerBuilder.resolveDockerNetwork(config.docker().network()).orElse(null);
         String address;
         try {
-            address = lifecycleManager.resolveContainerNetworkIp(cluster.getContainerId(), network);
+            address = lifecycleManager.resolveContainerNetworkIp(cluster.getContainerId(), brokerNetwork());
         } catch (NotFoundException expected) {
             // Its container was removed, as by a Docker reset: no broker runs until the cluster starts one again.
             return Optional.empty();
@@ -416,19 +613,41 @@ public class RedpandaManager {
         if (address == null || address.isBlank()) {
             return Optional.empty();
         }
-        return Optional.of(new SiblingBroker(containerName(cluster), KAFKA_PORT, address));
+        return Optional.of(new SiblingBroker(containerName(cluster), KAFKA_PORT, address,
+                !DEFAULT_BRIDGE.contains(brokerNetwork())));
     }
 
-    /** A broker's internal listener, {@code name:port}, and the address the name stands for on Floci's network. */
-    public record SiblingBroker(String name, int port, String address) {
+    /**
+     * A broker's internal listener, {@code name:port}, and the address the name stands for on the brokers' network.
+     *
+     * @param resolvable whether the containers on that network resolve the name
+     */
+    public record SiblingBroker(String name, int port, String address, boolean resolvable) {
+
+        /** One whose network resolves no container names. */
+        public SiblingBroker(String name, int port, String address) {
+            this(name, port, address, false);
+        }
 
         public String bootstrap() {
             return name + ":" + port;
+        }
+
+        /**
+         * What a relay forwards to: the name where it resolves, which stays this broker's, as Docker may give its
+         * address to another cluster's broker once this one is gone.
+         */
+        public String relayTarget() {
+            return resolvable ? name : address;
         }
     }
 
     private String containerName(MskCluster cluster) {
         return ContainerStorageHelper.resourceName(config, "msk", cluster.getVolumeId(), cluster.getClusterName());
+    }
+
+    private String hostRelayName(MskCluster cluster) {
+        return containerName(cluster) + HOST_RELAY_SUFFIX;
     }
 
     private void releaseKafkaHostPort(MskCluster cluster) {
@@ -443,12 +662,14 @@ public class RedpandaManager {
         if (bootstrap == null) {
             return;
         }
-        int separatorIndex = bootstrap.lastIndexOf(':');
+        // The host listener is the first entry; the brokers' names in their VPC may follow it.
+        String hostListener = bootstrap.split(",", 2)[0];
+        int separatorIndex = hostListener.lastIndexOf(':');
         if (separatorIndex < 0) {
             return;
         }
         try {
-            portAllocator.release(Integer.parseInt(bootstrap.substring(separatorIndex + 1)));
+            portAllocator.release(Integer.parseInt(hostListener.substring(separatorIndex + 1)));
         } catch (NumberFormatException e) {
             // bootstrap string not in host:port form - nothing to release
         }

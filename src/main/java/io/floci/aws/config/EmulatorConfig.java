@@ -2255,18 +2255,35 @@ public interface EmulatorConfig extends FlociCoreConfig {
         long scramReconciliationIntervalMs();
 
         /**
-         * Only applies when Floci runs in a container. Each broker then has a second Kafka
-         * listener, published to a host port from the kafka-host-port range so clients on the
-         * Docker host can reach it, and advertised as {@code <this hostname>:<port>}
-         * ({@code localhost} when unset).
+         * Only applies when Floci runs in a container. The hostname each broker's host listener is advertised by, as
+         * {@code <this hostname>:<port>}: a second Kafka listener, published to a host port from the kafka-host-port
+         * range so clients on the Docker host can reach it. {@code localhost} when unset.
          *
-         * <p>When set, GetBootstrapBrokers returns both listeners,
-         * {@code <container-name>:9092,<this hostname>:<port>}, so clients on the Docker host
-         * and in sibling containers can each discover the broker. When unset or blank, it
-         * returns the broker's Docker-network address, which sibling containers use.
-         * Env: FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME
+         * <p>When set, GetBootstrapBrokers lists the host listener after the brokers' names in their VPC, or after
+         * {@code <container-name>:9092} on a network the brokers are placed on ({@link #dockerNetwork}), so clients in
+         * either place can each discover the broker. When unset or blank, only a cluster whose brokers are not served
+         * in a VPC has a host listener on MSK's own network. Env: FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME
          */
         Optional<String> bootstrapHostname();
+
+        /**
+         * Docker network for the brokers, and for the Kafka REST bridges and relays in front of them. Empty: MSK's own
+         * backend network, which Floci makes and only these containers and Floci join. Every container on a network
+         * named here reaches the brokers' listeners directly, from outside the clusters' VPCs.
+         * Env: FLOCI_SERVICES_MSK_DOCKER_NETWORK
+         */
+        Optional<String> dockerNetwork();
+
+        /**
+         * Whether a provisioned cluster's brokers are served in its VPC: each at an address of a client subnet, on
+         * Kafka's port 9092 and, with open monitoring, the node exporter's 11002, under the DNS name MSK gives it.
+         * It needs Docker-backed VPC networks ({@code floci.services.ec2.vpc-networks.enabled}).
+         *
+         * <p>Unset, the default, serves them wherever they can be. {@code true} does the same and warns about a
+         * cluster whose brokers cannot be. {@code false} serves none, so only the host listener reaches a broker.
+         * Env: FLOCI_SERVICES_MSK_ENDPOINTS_IN_VPC
+         */
+        Optional<Boolean> endpointsInVpc();
 
         /**
          * Whether TagResource, UntagResource and ListTagsForResource act on a configuration as well as a cluster, as
@@ -5990,8 +6007,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /**
          * Opt-in: put the backing containers of services that have no {@code docker-network} of their own (ECR, DSQL,
-         * ElastiCache, MemoryDB, Neptune, AppSync, AMP, CodeArtifact) on {@code floci.docker.network} rather than on a
-         * private backend network per service. Off by default, and {@code floci.docker.network} alone does not do it.
+         * ElastiCache, MemoryDB, MSK, Neptune, AppSync, AMP, CodeArtifact) on {@code floci.docker.network} rather than
+         * on a private backend network per service. Off by default, and {@code floci.docker.network} alone does not do
+         * it.
          * When on, any container on that network can connect to those backends directly, without Floci's
          * authentication or authorization. Env var: {@code FLOCI_DOCKER_BACKENDS_ON_DOCKER_NETWORK}.
          */

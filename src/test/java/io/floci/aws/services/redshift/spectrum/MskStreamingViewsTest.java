@@ -208,6 +208,20 @@ class MskStreamingViewsTest {
         verifyNoInteractions(backend);
     }
 
+    // Catches: a view read through a bridge outside MSK's network, which its cluster's broker is not on.
+    @Test
+    void aClusterWithABrokerIsReadThroughItsBridgeOnMsksNetwork() {
+        when(msk.internalBootstrap(cluster)).thenReturn(Optional.of("floci-aws-msk-abc123:9092"));
+        when(karapace.ensureStartedForMsk("floci-aws-msk-abc123:9092"))
+                .thenThrow(new IllegalStateException("the cluster's own bridge"));
+
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> views.create(createStatement(), "orders", SCHEMA, SESSION, backend));
+
+        assertThat(error.getMessage(), containsString("the cluster's own bridge"));
+        verify(karapace, never()).ensureStarted(any());
+    }
+
     @Test
     void createFailsForAMissingTopicAsAnUndefinedRelation() {
         when(restClient.listPartitions(REST, "orders")).thenThrow(new KafkaTopicNotFoundException("orders",

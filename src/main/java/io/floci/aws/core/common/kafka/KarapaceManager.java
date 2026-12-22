@@ -3,6 +3,7 @@ package io.floci.aws.core.common.kafka;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.Sleeper;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -37,12 +38,19 @@ import java.util.stream.Collectors;
  * <p>One container is started per distinct target and reused for the life of this process:
  * {@link #ensureStarted} is safe to call concurrently, including repeatedly for the same target
  * (multiple Pipes reading the same cluster share one Karapace instance).
+ *
+ * <p>The proxy asks its callers for no credentials, so the ones that front an MSK cluster's broker
+ * ({@link #ensureStartedForMsk}) are where the broker is: on MSK's backend network
+ * ({@link BackendNetworks}), which no workload's container joins, and on no other. Those for a
+ * broker the user runs are on {@code floci.docker.network}, where they reach it, and never
+ * front an MSK cluster: the two kinds are told apart even for the same address.
  */
 @ApplicationScoped
 public class KarapaceManager implements ContainerTeardown {
 
     private static final Logger LOG = Logger.getLogger(KarapaceManager.class);
     private static final int REST_PORT = 8082;
+    private static final String MSK = "msk";
     static final Duration READY_TIMEOUT = Duration.ofSeconds(30);
 
     private final ContainerBuilder containerBuilder;
@@ -51,11 +59,12 @@ public class KarapaceManager implements ContainerTeardown {
     private final EmulatorConfig config;
     private final PortAllocator portAllocator;
     private final DockerHostResolver dockerHostResolver;
+    private final BackendNetworks backendNetworks;
     private final Duration readyTimeout;
     private final LongSupplier nanoTime;
     private final Sleeper sleeper;
-    private final Map<String, URI> restBaseUriByTarget = new ConcurrentHashMap<>();
-    private final Map<String, ManagedContainer> containersByTarget = new ConcurrentHashMap<>();
+    private final Map<Target, URI> restBaseUriByTarget = new ConcurrentHashMap<>();
+    private final Map<Target, ManagedContainer> containersByTarget = new ConcurrentHashMap<>();
     private final Object lifecycleLock = new Object();
     private int activeStarts;
     private CompletableFuture<Void> startsDrained = CompletableFuture.completedFuture(null);
@@ -64,15 +73,30 @@ public class KarapaceManager implements ContainerTeardown {
     private record ManagedContainer(String id, int hostPort) {
     }
 
+    /**
+     * What a proxy fronts.
+     *
+     * @param bootstrapServers the brokers' addresses, as the proxy's container reaches them
+     * @param msk              whether they are an MSK cluster's, on MSK's backend network
+     */
+    private record Target(String bootstrapServers, boolean msk) {
+
+        /** Names the proxy's container; an MSK cluster's is never that of another broker at the same address. */
+        String key() {
+            return Digests.sha256Hex(msk ? MSK + ":" + bootstrapServers : bootstrapServers).substring(0, 16);
+        }
+    }
+
     @Inject
     KarapaceManager(ContainerBuilder containerBuilder,
                     ContainerLifecycleManager lifecycleManager,
                     ContainerDetector containerDetector,
                     EmulatorConfig config,
                     PortAllocator portAllocator,
-                    DockerHostResolver dockerHostResolver) {
+                    DockerHostResolver dockerHostResolver,
+                    BackendNetworks backendNetworks) {
         this(containerBuilder, lifecycleManager, containerDetector, config, portAllocator, dockerHostResolver,
-                READY_TIMEOUT, System::nanoTime, Thread::sleep);
+                backendNetworks, READY_TIMEOUT, System::nanoTime, Thread::sleep);
     }
 
     KarapaceManager(ContainerBuilder containerBuilder,
@@ -81,9 +105,10 @@ public class KarapaceManager implements ContainerTeardown {
                     EmulatorConfig config,
                     PortAllocator portAllocator,
                     DockerHostResolver dockerHostResolver,
+                    BackendNetworks backendNetworks,
                     Duration readyTimeout) {
         this(containerBuilder, lifecycleManager, containerDetector, config, portAllocator, dockerHostResolver,
-                readyTimeout, System::nanoTime, Thread::sleep);
+                backendNetworks, readyTimeout, System::nanoTime, Thread::sleep);
     }
 
     /** For tests that decide when the readiness timeout runs out: the elapsed-time source and the pause. */
@@ -93,6 +118,7 @@ public class KarapaceManager implements ContainerTeardown {
                     EmulatorConfig config,
                     PortAllocator portAllocator,
                     DockerHostResolver dockerHostResolver,
+                    BackendNetworks backendNetworks,
                     Duration readyTimeout,
                     LongSupplier nanoTime,
                     Sleeper sleeper) {
@@ -102,12 +128,27 @@ public class KarapaceManager implements ContainerTeardown {
         this.config = config;
         this.portAllocator = portAllocator;
         this.dockerHostResolver = dockerHostResolver;
+        this.backendNetworks = backendNetworks;
         this.readyTimeout = readyTimeout;
         this.nanoTime = nanoTime;
         this.sleeper = sleeper;
     }
 
+    /** The proxy for brokers the user runs, started if it is not. */
     public URI ensureStarted(String bootstrapServers) {
+        return ensureStarted(new Target(bootstrapServers, false));
+    }
+
+    /**
+     * The proxy for an MSK cluster's broker, started if it is not, on MSK's backend network alone.
+     *
+     * @param internalBootstrap the broker's listener on that network, {@code <container name>:9092}
+     */
+    public URI ensureStartedForMsk(String internalBootstrap) {
+        return ensureStarted(new Target(internalBootstrap, true));
+    }
+
+    private URI ensureStarted(Target target) {
         synchronized (lifecycleLock) {
             if (teardown != null) {
                 throw new IllegalStateException("Karapace containers are being stopped");
@@ -117,7 +158,7 @@ public class KarapaceManager implements ContainerTeardown {
             }
         }
         try {
-            return restBaseUriByTarget.computeIfAbsent(bootstrapServers, this::startContainer);
+            return restBaseUriByTarget.computeIfAbsent(target, this::startContainer);
         } finally {
             CompletableFuture<Void> drained = null;
             synchronized (lifecycleLock) {
@@ -131,30 +172,26 @@ public class KarapaceManager implements ContainerTeardown {
         }
     }
 
-    private URI startContainer(String bootstrapServers) {
-        ManagedContainer pending = containersByTarget.get(bootstrapServers);
+    private URI startContainer(Target target) {
+        ManagedContainer pending = containersByTarget.get(target);
         if (pending != null) {
-            stopContainer(bootstrapServers, pending);
+            stopContainer(target, pending);
         }
         EmulatorConfig.KafkaRestBridgeConfig bridgeConfig = config.services().pipes().kafkaRestBridge();
-        String targetKey = targetKey(bootstrapServers);
+        String targetKey = target.key();
         String containerName = ContainerStorageHelper.resourceName(config, "pipes-kafka-rest", targetKey, targetKey);
 
         lifecycleManager.removeIfExists(containerName);
 
+        String brokers = target.msk() ? target.bootstrapServers() : resolveForContainer(target.bootstrapServers());
         List<String> env = List.of(
                 "KARAPACE_HOST=0.0.0.0",
                 "KARAPACE_PORT=" + REST_PORT,
-                "KARAPACE_BOOTSTRAP_URI=" + resolveForContainer(bootstrapServers),
+                "KARAPACE_BOOTSTRAP_URI=" + brokers,
                 "KARAPACE_ADVERTISED_PROTOCOL=http");
 
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(bridgeConfig.defaultImage())
                 .withName(containerName)
-                .withDockerNetwork(config.docker().network())
-                // Native Linux Docker does not auto-inject host.docker.internal the way Docker
-                // Desktop does, and resolveForContainer rewrites a host-local broker to exactly
-                // that alias, so the sidecar needs the host-gateway mapping to resolve it.
-                .withHostDockerInternalOnLinux()
                 .withLogRotation()
                 // The image's default entrypoint (plain `python3`) does nothing; karapace_rest_proxy
                 // is the REST Proxy's own dedicated process, config-driven entirely by KARAPACE_* env.
@@ -164,11 +201,25 @@ public class KarapaceManager implements ContainerTeardown {
                 // so the identity names the service only.
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels("pipes", null, null, null))
                 .withLabels(Map.of(ContainerStorageHelper.COMPONENT_LABEL, "pipes-kafka-rest-bridge"));
+        if (target.msk()) {
+            specBuilder.withNetworkMode(backendNetworks.network(MSK, config.services().msk().dockerNetwork()))
+                    .withLabels(BackendNetworks.memberLabels(MSK));
+        } else {
+            // Native Linux Docker does not auto-inject host.docker.internal the way Docker
+            // Desktop does, and resolveForContainer rewrites a host-local broker to exactly
+            // that alias, so the sidecar needs the host-gateway mapping to resolve it.
+            specBuilder.withDockerNetwork(config.docker().network()).withHostDockerInternalOnLinux();
+        }
 
         int hostPort = 0;
         if (!containerDetector.isRunningInContainer()) {
             hostPort = portAllocator.allocate(bridgeConfig.hostPortBase(), bridgeConfig.hostPortMax());
-            specBuilder.withPortBinding(REST_PORT, hostPort);
+            if (target.msk() && !lifecycleManager.loopbackPortsOutOfReach()) {
+                // Only Floci calls it, so its port never leaves the host's loopback address.
+                specBuilder.withLoopbackPortBinding(REST_PORT, hostPort);
+            } else {
+                specBuilder.withPortBinding(REST_PORT, hostPort);
+            }
         } else {
             specBuilder.withExposedPort(REST_PORT);
         }
@@ -185,16 +236,17 @@ public class KarapaceManager implements ContainerTeardown {
         }
 
         ManagedContainer managed = new ManagedContainer(info.containerId(), hostPort);
-        containersByTarget.put(bootstrapServers, managed);
+        containersByTarget.put(target, managed);
         try {
             EndpointInfo endpoint = info.getEndpoint(REST_PORT);
             URI restBaseUri = URI.create("http://" + endpoint.host() + ":" + endpoint.port() + "/");
             waitUntilReady(restBaseUri);
-            LOG.infov("Karapace REST Proxy {0} started for bootstrap {1}", info.containerId(), bootstrapServers);
+            LOG.infov("Karapace REST Proxy {0} started for bootstrap {1}", info.containerId(),
+                    target.bootstrapServers());
             return restBaseUri;
         } catch (RuntimeException e) {
             try {
-                stopContainer(bootstrapServers, managed);
+                stopContainer(target, managed);
             } catch (RuntimeException cleanupFailure) {
                 if (cleanupFailure != e) {
                     e.addSuppressed(cleanupFailure);
@@ -206,9 +258,8 @@ public class KarapaceManager implements ContainerTeardown {
 
     /**
      * Rewrites a host-local address (localhost/127.0.0.1) so the sidecar, in its own network
-     * namespace, can reach a broker on the Floci host instead of trying to reach itself. Applies
-     * to both self-managed sources given as {@code smk://localhost:9092} and, in native mode, an
-     * MSK-backed Redpanda cluster whose advertised address is also {@code localhost:<port>}.
+     * namespace, can reach a broker on the Floci host instead of trying to reach itself, as a
+     * self-managed source given as {@code smk://localhost:9092} asks for.
      */
     private String resolveForContainer(String bootstrapServers) {
         return Arrays.stream(bootstrapServers.split(","))
@@ -259,10 +310,6 @@ public class KarapaceManager implements ContainerTeardown {
         }
     }
 
-    private static String targetKey(String bootstrapServers) {
-        return Digests.sha256Hex(bootstrapServers).substring(0, 16);
-    }
-
     @Override
     public void stopManagedContainers() {
         CompletableFuture<Void> drained;
@@ -300,7 +347,7 @@ public class KarapaceManager implements ContainerTeardown {
         }
     }
 
-    private void stopContainer(String target, ManagedContainer managed) {
+    private void stopContainer(Target target, ManagedContainer managed) {
         lifecycleManager.stopAndRemoveStrict(managed.id(), null);
         if (managed.hostPort() != 0) {
             portAllocator.release(managed.hostPort());

@@ -3,9 +3,14 @@ package io.floci.aws.services.msk;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.VpcAddressRelays;
 import io.floci.aws.services.ec2.VpcRelayFixture;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -15,6 +20,7 @@ import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.msk.model.NodeExporter;
 import io.floci.aws.services.msk.model.OpenMonitoring;
 import io.floci.aws.services.msk.model.Prometheus;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -49,6 +55,10 @@ class MskBrokerAddressesTest {
     private static final String ARN = "arn:aws:kafka:eu-west-1:000000000000:cluster/orders/"
             + "6a7b1c2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d-1";
 
+    /** Kafka's port, to the broker's listener that advertises the broker's own name. */
+    private static final VpcAddressRelays.Forward KAFKA = new VpcAddressRelays.Forward(9092, 9094);
+    private static final VpcAddressRelays.Forward NODE_EXPORTER = new VpcAddressRelays.Forward(11002, 11002);
+
     private Ec2Service ec2;
     private VpcRelayFixture fixture;
     private EmulatorConfig config;
@@ -70,6 +80,7 @@ class MskBrokerAddressesTest {
         }
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().msk().mock()).thenReturn(false);
+        when(config.services().msk().endpointsInVpc()).thenReturn(Optional.empty());
         when(config.services().ec2().vpcNetworks().enabled()).thenReturn(true);
         when(config.services().ec2().mock()).thenReturn(false);
         addresses = new MskBrokerAddresses(config, new RegionResolver(REGION, ACCOUNT),
@@ -123,7 +134,7 @@ class MskBrokerAddressesTest {
                 .findFirst().orElseThrow();
         assertEquals("subnet-b", relay.subnetId());
         assertEquals("172.17.0.4", relay.targetHost());
-        assertEquals(List.of(new VpcAddressRelays.Forward(11002, 11002)), relay.forwards());
+        assertEquals(List.of(KAFKA, NODE_EXPORTER), relay.forwards());
         assertTrue(addresses.addresses("b-1.other.abcdef.c1.kafka.eu-west-1.amazonaws.com").isEmpty());
     }
 
@@ -193,7 +204,7 @@ class MskBrokerAddressesTest {
 
         assertEquals(Optional.of("10.0.1.20"), addresses.address(cluster, 1));
         assertEquals("172.17.0.5", onlyRelay().targetHost());
-        assertEquals(List.of(new VpcAddressRelays.Forward(11002, 11002)), onlyRelay().forwards());
+        assertEquals(List.of(KAFKA, NODE_EXPORTER), onlyRelay().forwards());
         addresses.brokerExited(cluster, "broker-2");
         assertEquals(List.of(), onlyRelay().forwards(), "the new container's exit stops the relay forwarding too");
     }
@@ -254,23 +265,153 @@ class MskBrokerAddressesTest {
         assertTrue(addresses.address(cluster, 1).isEmpty());
     }
 
-    // Catches: relays started for a cluster with no node exporter to reach, or none in a client subnet.
+    // Catches: a port of the broker's, its admin API's or its other listeners' among them, slipping into what the
+    // cluster's VPC reaches, or the node exporter's forwarded while no broker runs it. The list is exact on purpose.
     @Test
-    void onlyAClusterWhoseOpenMonitoringRunsTheNodeExporterInClientSubnetsIsServedInItsVpc() {
-        MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
-        assertTrue(addresses.inVpc(cluster));
+    void aBrokersRelayForwardsKafkaAndTheNodeExporterItRunsAndNothingElse() {
+        MskCluster monitored = cluster(ARN, 1, List.of("subnet-a"));
+        addresses.serve(monitored, "172.17.0.4");
+        assertEquals(List.of(KAFKA, NODE_EXPORTER), onlyRelay().forwards());
+        addresses.discard(monitored);
 
-        cluster.getOpenMonitoring().getPrometheus().getNodeExporter().setEnabledInBroker(false);
         JmxExporter jmx = new JmxExporter();
         jmx.setEnabledInBroker(true);
-        cluster.getOpenMonitoring().getPrometheus().setJmxExporter(jmx);
-        assertFalse(addresses.inVpc(cluster), "Floci serves no JMX exporter");
+        monitored.getOpenMonitoring().getPrometheus().setJmxExporter(jmx);
+        monitored.getOpenMonitoring().getPrometheus().getNodeExporter().setEnabledInBroker(false);
+        addresses.serve(monitored, "172.17.0.4");
+        assertEquals(List.of(KAFKA), onlyRelay().forwards(), "Floci serves no JMX exporter");
+        addresses.discard(monitored);
+
+        monitored.setOpenMonitoring(null);
+        addresses.serve(monitored, "172.17.0.4");
+        assertEquals(List.of(KAFKA), onlyRelay().forwards());
+    }
+
+    // Catches: a cluster's brokers left out of its VPC though they can be served there, or relays started for one in no
+    // client subnet EC2 has.
+    @Test
+    void aClusterInClientSubnetsEc2KnowsIsServedInItsVpc() {
+        MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
         cluster.setOpenMonitoring(null);
-        assertFalse(addresses.inVpc(cluster));
+        assertTrue(addresses.inVpc(cluster));
+
         assertFalse(addresses.inVpc(cluster(ARN, 1, List.of())), "no client subnet");
+        assertFalse(addresses.inVpc(cluster(ARN, 0, List.of("subnet-a"))), "no broker, as a serverless cluster");
+        assertFalse(addresses.inVpc(cluster(ARN, 1, List.of("subnet-unknown"))), "a subnet EC2 does not have");
 
         when(config.services().ec2().vpcNetworks().enabled()).thenReturn(false);
         assertFalse(addresses.inVpc(cluster(ARN, 1, List.of("subnet-a"))), "no Docker-backed VPC networks");
+    }
+
+    // Catches: endpoints-in-vpc left unset taken for off, or off still serving brokers in their VPC.
+    @Test
+    void endpointsInVpcUnsetIsOnAndOffServesNone() {
+        MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
+        assertTrue(addresses.enabled(), "unset");
+        assertTrue(addresses.inVpc(cluster), "unset");
+
+        when(config.services().msk().endpointsInVpc()).thenReturn(Optional.of(true));
+        assertTrue(addresses.enabled());
+        assertTrue(addresses.inVpc(cluster));
+
+        when(config.services().msk().endpointsInVpc()).thenReturn(Optional.of(false));
+        assertFalse(addresses.enabled());
+        assertFalse(addresses.inVpc(cluster));
+        assertFalse(addresses.needsImagePull(cluster), "no relay, so no image of one");
+    }
+
+    // Catches: on and unset told apart by nothing, so an operator who asked for the brokers in their VPC is not told
+    // they are not, or one who asked for nothing is warned about it.
+    @Test
+    void onlyEndpointsInVpcSetToOnWarnsWhereTheBrokersCannotBeServed() {
+        when(config.services().ec2().vpcNetworks().enabled()).thenReturn(false);
+        MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
+
+        assertEquals(List.of(), warnings(() -> {
+            addresses.recoverRelays();
+            addresses.explainNotServed(cluster);
+        }), "unset");
+        when(config.services().msk().endpointsInVpc()).thenReturn(Optional.of(false));
+        assertEquals(List.of(), warnings(() -> {
+            addresses.recoverRelays();
+            addresses.explainNotServed(cluster);
+        }), "off");
+        when(config.services().msk().endpointsInVpc()).thenReturn(Optional.of(true));
+        assertEquals(1, warnings(addresses::recoverRelays).size(), "at the start");
+        assertEquals(1, warnings(() -> addresses.explainNotServed(cluster)).size(), "for the cluster");
+    }
+
+    // Catches: a relay an earlier Floci left forwarding to a broker once endpoints-in-vpc is turned off.
+    @Test
+    void turningEndpointsInVpcOffStillTakesUpTheRelaysAnEarlierFlociLeft() {
+        addresses.serve(cluster(ARN, 1, List.of("subnet-a")), "172.17.0.4");
+        when(config.services().msk().endpointsInVpc()).thenReturn(Optional.of(false));
+        MskBrokerAddresses restarted = new MskBrokerAddresses(config, new RegionResolver(REGION, ACCOUNT),
+                fixture.relays(MskBrokerAddresses.SERVICE, null), fixture.placements);
+
+        restarted.recoverRelays();
+
+        assertTrue(fixture.placements.all().isEmpty());
+    }
+
+    // Catches: bootstrap brokers that name a broker no relay serves, or any once broker 1, whose name every client is
+    // given, is not served.
+    @Test
+    void theBootstrapBrokersInTheVpcAreTheServedOnesWhileBrokerOneIs() {
+        when(ec2.allocateVpcPrivateIp(anyString(), anyString(), eq("subnet-b"))).thenReturn(Optional.empty());
+        MskCluster cluster = cluster(ARN, 3, List.of("subnet-a", "subnet-b", "subnet-c"));
+        assertEquals(List.of(), addresses.bootstrap(cluster));
+
+        addresses.serve(cluster, "172.17.0.4");
+        assertEquals(List.of(MskBrokerAddresses.brokerHost(cluster, 1) + ":9092",
+                MskBrokerAddresses.brokerHost(cluster, 3) + ":9092"), addresses.bootstrap(cluster));
+
+        MskCluster withoutBrokerOne = cluster(ARN.replace("orders", "stock"), 2, List.of("subnet-b", "subnet-a"));
+        addresses.serve(withoutBrokerOne, "172.17.0.5");
+        assertTrue(addresses.address(withoutBrokerOne, 2).isPresent());
+        assertEquals(List.of(), addresses.bootstrap(withoutBrokerOne));
+    }
+
+    // Catches: relays left on MSK's own network, which does not reach a broker on the one MSK's docker-network names,
+    // or that has no such network to join.
+    @Test
+    void theRelaysJoinTheNetworkMsksSettingNames() {
+        Optional<String> named = Optional.of("compose_default");
+        when(config.services().msk().dockerNetwork()).thenReturn(named);
+        when(config.services().ec2().socatImage()).thenReturn("alpine/socat");
+        BackendNetworks backendNetworks = mock(BackendNetworks.class);
+        when(backendNetworks.network("msk", named)).thenReturn("compose_default");
+        StorageFactory storageFactory = mock(StorageFactory.class);
+        when(storageFactory.create(anyString(), anyString(), any()))
+                .thenAnswer(invocation -> AccountAwareStorageBackend.inMemory(ACCOUNT));
+        MskBrokerAddresses onNamed = new MskBrokerAddresses(config, ec2, new RegionResolver(REGION, ACCOUNT),
+                fixture.containerBuilder, fixture.lifecycleManager, storageFactory,
+                mock(SecurityGroupFirewallManager.class), mock(DockerBridgeAddress.class), backendNetworks);
+        MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
+
+        onNamed.serve(cluster, "floci-aws-msk-abc123");
+
+        assertEquals(Optional.of("10.0.1.20"), onNamed.address(cluster, 1));
+        verify(fixture.builder).withDockerNetwork(named);
+    }
+
+    // Catches: a cluster's create waiting on the download of the relays' image, or a failed download failing it.
+    @Test
+    void aClusterServedInItsVpcAlsoWaitsForTheRelaysImage() {
+        MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
+        assertFalse(addresses.needsImagePull(cluster));
+        when(fixture.lifecycleManager.needsImagePull("alpine/socat")).thenReturn(true);
+        assertTrue(addresses.needsImagePull(cluster));
+
+        doThrow(new IllegalStateException("no registry")).when(fixture.lifecycleManager).pullImage("alpine/socat");
+        addresses.pullImage(cluster);
+
+        verify(fixture.lifecycleManager).pullImage("alpine/socat");
+    }
+
+    /** The warnings the class logs while {@code action} runs. */
+    private static List<String> warnings(Runnable action) {
+        return LogCapture.warnings(LogCapture.captureFromThisThread(MskBrokerAddresses.class, action));
     }
 
     // Catches: a 64-character cluster name, which MSK accepts, giving its brokers a name no DNS query can carry.
@@ -301,7 +442,7 @@ class MskBrokerAddressesTest {
         when(fixture.docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
                 .thenReturn(List.of(survivor));
         addresses.recoverRelays();
-        verify(fixture.lifecycleManager).removeIfExists("survivor");
+        verify(fixture.lifecycleManager).removeIfExistsStrict("survivor");
 
         addresses.serve(cluster(ARN, 1, List.of("subnet-a")), "172.17.0.4");
         when(config.services().ec2().vpcNetworks().enabled()).thenReturn(false);

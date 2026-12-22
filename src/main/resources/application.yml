@@ -471,8 +471,8 @@ floci:
     # over the annotation.
     allow-ssh-host: false
     # FLOCI_DOCKER_BACKENDS_ON_DOCKER_NETWORK: opt-in; put the backing containers of services with no
-    # docker-network of their own (ECR, DSQL, ElastiCache, MemoryDB, Neptune, AppSync, AMP, CodeArtifact)
-    # on floci.docker.network. Any container on that network can then connect to them directly, past
+    # docker-network of their own (ECR, DSQL, ElastiCache, MemoryDB, MSK, Neptune, AppSync, AMP,
+    # CodeArtifact) on floci.docker.network. Any container on that network can then connect to them directly, past
     # Floci's authentication and authorization. Keep in step with the @WithDefault on
     # EmulatorConfig.DockerConfig.backendsOnDockerNetwork.
     backends-on-docker-network: false
@@ -733,13 +733,19 @@ floci:
       node-exporter-image: "prom/node-exporter:v1.13.1"   # FLOCI_SERVICES_MSK_NODE_EXPORTER_IMAGE
       kafka-host-port-base: 9300
       kafka-host-port-max: 9399
-      # bootstrap-hostname: unset by default, so GetBootstrapBrokers returns the broker's
-      # Docker-network address. Only applies when Floci runs in a container: each broker then
-      # also has a host listener, published on a port from the kafka-host-port range and
+      # bootstrap-hostname: unset by default. Only applies when Floci runs in a container: each
+      # broker has a host listener, published on a port from the kafka-host-port range and
       # advertised as <this hostname, else localhost>:<port>. When set, GetBootstrapBrokers
-      # returns both listeners, <container-name>:9092,<hostname>:<port>, so clients on the
-      # Docker host and in sibling containers can each discover the broker.
+      # lists it after the brokers' names in their VPC, so clients on the Docker host and in
+      # the VPC can each discover the broker. When unset, a broker has it only if it is served
+      # nowhere else, or with docker-network.
       # Env var: FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME=localhost
+      # docker-network: floci-network   # brokers' network; default: MSK's own backend network. Every
+      # container on it reaches the brokers' listeners. Env var: FLOCI_SERVICES_MSK_DOCKER_NETWORK
+      # endpoints-in-vpc: unset by default, which serves a provisioned cluster's brokers at
+      # addresses of its client subnets wherever VPC networks allow it, on port 9092 (Kafka) and,
+      # with open monitoring, 11002. true warns where they cannot be served there; false serves
+      # none there. Env var: FLOCI_SERVICES_MSK_ENDPOINTS_IN_VPC
       # AWS tags no MSK configuration and refuses its ARN on the tag operations ("Invalid input resource arn"), as
       # Floci does by default. true keeps Floci's earlier tagging of configurations, for state or scripts relying on it.
       configuration-tags: false

@@ -24,6 +24,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * Endpoints served at their own address in a subnet, as an AWS service puts a network interface in a subnet for an
@@ -55,8 +56,10 @@ public final class VpcAddressRelays {
     private final EmulatorConfig config;
     private final String service;
     private final String image;
-    /** The network the relays share with Floci, or null for Floci's default. */
-    private final String network;
+    /** The network the relays reach their targets on, or null for Floci's default; asked for as a relay starts. */
+    private final Supplier<String> network;
+    /** Labels each relay carries beside its identity, such as a backend network's member label. */
+    private final Map<String, String> extraLabels;
     private final Placements placements;
     /** Programs the relays' VPC routes ({@link VpcAddressRelayRoutes#none} when they get none). */
     private final VpcAddressRelayRoutes routes;
@@ -81,6 +84,21 @@ public final class VpcAddressRelays {
     public VpcAddressRelays(VpcContainerLeases leases, ContainerBuilder containerBuilder,
                             ContainerLifecycleManager lifecycleManager, EmulatorConfig config, String service,
                             String image, String network, Placements placements, VpcAddressRelayRoutes routes) {
+        this(leases, containerBuilder, lifecycleManager, config, service, image, () -> network, Map.of(), placements,
+                routes);
+    }
+
+    /**
+     * As the other constructor, for relays whose targets are on a network that is made as it is needed, and that must
+     * be labelled to join it, as a service's backend network and its members are.
+     *
+     * @param network     names the network the relays reach their targets on, made if missing, each time one starts
+     * @param extraLabels the labels a relay carries beside its identity
+     */
+    public VpcAddressRelays(VpcContainerLeases leases, ContainerBuilder containerBuilder,
+                            ContainerLifecycleManager lifecycleManager, EmulatorConfig config, String service,
+                            String image, Supplier<String> network, Map<String, String> extraLabels,
+                            Placements placements, VpcAddressRelayRoutes routes) {
         this.routes = routes;
         this.leases = leases;
         this.containerBuilder = containerBuilder;
@@ -89,6 +107,7 @@ public final class VpcAddressRelays {
         this.service = service;
         this.image = image;
         this.network = network;
+        this.extraLabels = Map.copyOf(extraLabels);
         this.placements = placements;
         for (int i = 0; i < LOCK_STRIPES; i++) {
             locks[i] = new Object();
@@ -233,7 +252,9 @@ public final class VpcAddressRelays {
         lifecycleManager.removeIfExistsStrict(containerName(relay.id()));
         ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                 .withName(containerName(relay.id()))
-                .withDockerNetwork(Optional.ofNullable(network))
+                .withDockerNetwork(Optional.ofNullable(network.get()))
+                // The relay is on its target's network and in a VPC: it relays its ports, and routes nothing between.
+                .withNetworkSysctl("net.ipv4.ip_forward", "0")
                 .withHostDockerInternalOnLinux();
         command(builder, relay);
         ContainerSpec spec = builder
@@ -427,7 +448,7 @@ public final class VpcAddressRelays {
      * address leased again, so its subnet and VPC stay in use and nothing else is given the address, until a later
      * stop or serve removes it; its target port stays taken either way until then.
      * One of this Floci's relays Docker still has that is not written down, as a crash before its placement was
-     * written leaves, holds no address and is removed.
+     * written leaves, holds no address and is removed, or stopped when Docker does not confirm that.
      */
     public void recoverAll() {
         Set<String> placed = new HashSet<>();
@@ -461,7 +482,13 @@ public final class VpcAddressRelays {
         for (Container survivor : ownRelays()) {
             String id = ContainerStorageHelper.labelValue(survivor.getLabels(), ContainerStorageHelper.RESOURCE_ID_LABEL);
             if (id == null || (!placed.contains(id) && !served.containsKey(id))) {
-                lifecycleManager.removeIfExists(survivor.getId());
+                try {
+                    lifecycleManager.removeIfExistsStrict(survivor.getId());
+                } catch (RuntimeException e) {
+                    LOG.warnv(e, "Relay {0} an earlier Floci left is stopped until it can be removed",
+                            survivor.getId());
+                    stopForwarding(survivor.getId());
+                }
             }
         }
     }
@@ -500,7 +527,22 @@ public final class VpcAddressRelays {
      * {@link ContainerBuilder#resolveDockerNetwork} picks it. A relay reaches its target over this network.
      */
     public Optional<String> network() {
-        return containerBuilder.resolveDockerNetwork(Optional.ofNullable(network));
+        return containerBuilder.resolveDockerNetwork(Optional.ofNullable(network.get()));
+    }
+
+    /** Whether EC2 knows the subnet, so an endpoint can have an address there ({@link VpcContainerLeases#knows}). */
+    public boolean knowsSubnet(String accountId, String region, String subnetId) {
+        return leases.knows(accountId, region, subnetId);
+    }
+
+    /** Whether the first relay downloads the relays' image. */
+    public boolean needsImagePull() {
+        return lifecycleManager.needsImagePull(image);
+    }
+
+    /** Downloads the relays' image. */
+    public void pullImage() {
+        lifecycleManager.pullImage(image);
     }
 
     /** Whether a relay that may exist forwards to {@code port}, which must then not be given to anything else. */
@@ -537,6 +579,7 @@ public final class VpcAddressRelays {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                 service, relay.id(), relay.accountId(), relay.region()));
         labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(extraLabels);
         return labels;
     }
 
