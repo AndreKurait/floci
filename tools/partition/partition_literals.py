@@ -107,6 +107,12 @@ CATEGORIES: tuple[Category, ...] = (
         "an ARN prefix naming one partition (arn:aws:, arn:aws-cn:, ...); mint through AwsArnUtils",
     ),
     Category(
+        "arn-regex-dialect",
+        re.compile(r"arn:aws(?=[\[(\\])"),
+        True,
+        "a hand-rolled partition alternation in a regex; use AwsArnUtils.PARTITION_REGEX",
+    ),
+    Category(
         "arn-regex",
         # "arn:" followed by regex syntax where the partition goes: a class, a group, a quantified
         # wildcard or an escape class, with or without a leading "aws" (arn:aws[a-z-]*, arn:aws(-cn)?).
@@ -192,6 +198,15 @@ CATEGORIES: tuple[Category, ...] = (
         re.compile(r'\.\s*startsWith\(\s*"arn:"\s*\)'),
         True,
         "a hand-rolled ARN check; use AwsArnUtils.isArn, isArnFor or parse",
+        "code",
+    ),
+    Category(
+        "arn-split-original",
+        # A split on ":" of a value whose name says it is an ARN (arn, roleArn, getArn(), arnParts...).
+        re.compile(r'\b(?:arn|\w*Arn)\w*(?:\(\s*\))?\s*\.\s*split\(\s*":"'),
+        True,
+        "an ARN cut into fields by hand; use AwsArnUtils.parse and its partition(), region(), accountId() "
+        "and resource()",
         "code",
     ),
     Category(
