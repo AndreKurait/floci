@@ -10,7 +10,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StripedLocks;
-import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.VpcResource;
@@ -982,13 +981,13 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         bootstrapInstallsToCheck.remove(environmentIdentity);
     }
 
-    public Map<String, Object> createWebLoginToken(String name) {
+    public Map<String, Object> createWebLoginToken(String name, String iamIdentity) {
         Environment environment = getEnvironment(name);
         String token = mintToken(webTokensByEnvironment, environment);
         return Map.of(
                 "WebToken", token,
                 "WebServerHostname", hostnameFromUrl(environment.getWebserverUrl()),
-                "IamIdentity", StsResourceType.ASSUMED_ROLE.prefix() + "floci-local/user",
+                "IamIdentity", iamIdentity,
                 "AirflowIdentity", MwaaEnvironmentManager.AIRFLOW_ADMIN_USER);
     }
 
