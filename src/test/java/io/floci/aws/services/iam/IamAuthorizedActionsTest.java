@@ -1080,6 +1080,7 @@ class IamAuthorizedActionsTest {
             "\"request\": {\"GranteePrincipal\": \"a\", \"Operations\": null}",
             "\"request\": {\"GranteePrincipal\": \"a\", \"Operations\": []}",
             "\"request\": {\"GranteePrincipal\": \"\", \"Operations\": [\"Decrypt\"]}",
+            "\"request\": {\"GranteePrincipal\": [\"a\"], \"Operations\": [\"Decrypt\"]}",
             "\"request\": {\"Operations\": [\"Decrypt\"]}"})
     void aForwardedGrantThatDoesNotGiveItsOperationsAndItsGranteeIsRefused(String part) {
         assertThrows(IllegalStateException.class,
@@ -1098,14 +1099,15 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
-    void aForwardedGrantWhoseGranteeAwsDoesNotNameCarriesNone() throws IOException {
+    void aForwardedGrantsMembersThatAwsGivesNoValueOfAreUnknown() throws IOException {
+        IamAuthorizedActions.Forwarded grant = IamAuthorizedActions.parse(forwarding("kms:CreateGrant", "\"request\": "
+                        + "{\"GranteePrincipal\": null, \"Constraints\": null, \"Operations\": [\"Decrypt\"]}"))
+                .forwarded().get("dynamodb:CreateTable").getFirst();
+
         ObjectNode expected = JsonNodeFactory.instance.objectNode();
         expected.putArray("Operations").add("Decrypt");
-
-        assertEquals(expected, IamAuthorizedActions.parse(forwarding("kms:CreateGrant",
-                        "\"request\": {\"GranteePrincipal\": null, \"Operations\": [\"Decrypt\"]}")).forwarded()
-                .get("dynamodb:CreateTable").getFirst()
-                .request("arn:aws:dynamodb:us-west-2:111122223333:table/Books", Map.of()));
+        assertEquals(expected, grant.request("arn:aws:dynamodb:us-west-2:111122223333:table/Books", Map.of()));
+        assertEquals(Set.of("GranteePrincipal", "Constraints"), grant.unknown());
     }
 
     private static InputStream forwarding(String action, String part) {

@@ -5024,7 +5024,7 @@ def _forwarded_context_holds(context) -> bool:
         and context.get("provided", True) is True
 
 
-# A grant's grantee is None where AWS's pages say that a service creates the grant but not for whom.
+# A member of a grant is None where AWS's pages say that a service creates the grant but not what it sends there.
 CREATE_GRANT = "kms:CreateGrant"
 GRANTEE = "GranteePrincipal"
 
@@ -5032,15 +5032,20 @@ GRANTEE = "GranteePrincipal"
 def _forwarded_request_holds(action: str, request) -> bool:
     """Whether what a forwarded request's body gives beside its context is members each holding a string or a list of
     them. A grant's must list its operations, as "If the Operations parameter is missing or has a null value, the
-    CreateGrant request fails", and give its grantee, or None: a policy limiting either would otherwise be decided
-    without it, and `ForAllValues` holds for a request that carries no value."""
-    if not isinstance(request, dict) or action == CREATE_GRANT and (
-            GRANTEE not in request or not isinstance(request.get("Operations"), list)):
+    CreateGrant request fails", and give its one grantee, or None: a policy limiting either would otherwise be decided
+    without it, and `ForAllValues` holds for a request that carries no value. Any other member of a grant may be None
+    too, which leaves a condition on it undecided."""
+    if not isinstance(request, dict):
         return False
+    if action == CREATE_GRANT:
+        grantee = request.get(GRANTEE, [])
+        if not isinstance(request.get("Operations"), list) or not (grantee is None or isinstance(grantee, str)):
+            return False
+        request = {member: value for member, value in request.items() if value is not None}
     return bool(request) and all(
         NAME_RE.match(str(member)) is not None and bool(value)
         and (isinstance(value, str) or isinstance(value, list) and all(isinstance(each, str) and each for each in value))
-        for member, value in request.items() if (action, member, value) != (CREATE_GRANT, GRANTEE, None))
+        for member, value in request.items())
 
 
 def _forwarded_when_holds(when) -> bool:

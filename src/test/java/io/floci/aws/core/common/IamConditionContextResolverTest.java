@@ -1757,7 +1757,7 @@ class IamConditionContextResolverTest {
                         "Constraints.EncryptionContextSubset", null, null, null, false,
                         Map.of("aws:dynamodb:tableName", "name")), "dynamodb.amazonaws.com",
                 Map.of("GranteePrincipal", List.of("dynamodb.<Region>.amazonaws.com"), "Operations",
-                        List.of("Decrypt", "RetireGrant")), Set.of("Operations"));
+                        List.of("Decrypt", "RetireGrant")), Set.of("Operations"), Set.of("RetiringPrincipal"));
         JsonNode request = grant.request("arn:aws:dynamodb:us-west-2:111122223333:table/Books", Map.of());
 
         Map<String, List<String>> conditions = reading.forwardedConditions(grant, key, "us-west-2", "aws",
@@ -1773,12 +1773,32 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("dynamodb.amazonaws.com"), conditions.get("aws:CalledVia"));
         assertEquals(List.of("dynamodb.amazonaws.com"), conditions.get("aws:CalledViaFirst"));
         assertEquals(List.of("dynamodb.amazonaws.com"), conditions.get("aws:CalledViaLast"));
+        assertEquals(List.of("kms:RetiringPrincipal"), conditions.get(IamPolicyEvaluator.UNKNOWN_KEYS));
 
         Map<String, List<String>> decrypt = reading.forwardedConditions(new IamAuthorizedActions.Forwarded(
                 "kms:Decrypt", "key", "kms:ViaService", "logs", false, null, null, null), key, "us-west-2", "aws",
                 "111122223333", null);
         assertNull(decrypt.get("kms:GrantIsForAWSResource"));
         assertNull(decrypt.get("aws:CalledVia"));
+        assertNull(decrypt.get(IamPolicyEvaluator.UNKNOWN_KEYS));
+    }
+
+    /** Whoever makes the request, a service itself among them, and with what its body does say beside them. */
+    @Test
+    void aGrantsMembersAwsGivesNoValueOfLeaveTheKeysReadFromThemUnknown() {
+        IamAuthorizedActions.Forwarded grant = new IamAuthorizedActions.Forwarded("kms:CreateGrant", "key",
+                "kms:ViaService", "ec2", false, null, null, null, "ec2.amazonaws.com",
+                Map.of("Operations", List.of("Decrypt")), Set.of("Operations"),
+                Set.of("GranteePrincipal", "Constraints"));
+
+        Map<String, List<String>> conditions = resolverReading().carriedConditions(grant,
+                grant.request("arn:aws:ec2:us-west-2:111122223333:volume/vol-1", Map.of()), "us-west-2",
+                "111122223333");
+
+        assertEquals(List.of("Decrypt"), conditions.get("kms:GrantOperations"));
+        assertEquals(Set.of("kms:GranteePrincipal", "kms:GrantConstraintSourceArn", "kms:GrantConstraintType",
+                        "kms:EncryptionContextKeys", "kms:EncryptionContext:*"),
+                Set.copyOf(conditions.get(IamPolicyEvaluator.UNKNOWN_KEYS)));
     }
 
     /**

@@ -168,6 +168,10 @@ public class ForwardedRequestAuthorizer {
                 case Caller.Service service -> serviceRefusal(service, use, target.get(), holder, request);
             };
             if (refusal.isPresent()) {
+                if (!use.unknown().isEmpty()) {
+                    LOG.infov("AWS documents no value of {0} in this {1} request, so a policy limiting one of them may "
+                            + "be why it was refused", use.unknown(), use.action());
+                }
                 return new Decision.Refused(refusal.get());
             }
         }
@@ -180,10 +184,8 @@ public class ForwardedRequestAuthorizer {
      */
     private Optional<String> serviceRefusal(Caller.Service service, Forwarded use, String target,
                                             AwsArnUtils.Arn holder, JsonNode request) {
-        Map<String, List<String>> carried = request == null ? null
-                : conditions.jsonRequestConditions(use.action(), request, holder.region(), holder.accountId());
-        Map<String, List<String>> keys = conditions.withResourceContext(carried == null ? Map.of() : carried,
-                use.action(), target);
+        Map<String, List<String>> keys = conditions.withResourceContext(
+                conditions.carriedConditions(use, request, holder.region(), holder.accountId()), use.action(), target);
         return serviceCalls.authorize(service.principal(), use.action(), target, service.sourceArn(),
                 service.sourceAccount(), keys == null ? Map.of() : keys) == IamPolicyEvaluator.Decision.ALLOW
                 ? Optional.empty()

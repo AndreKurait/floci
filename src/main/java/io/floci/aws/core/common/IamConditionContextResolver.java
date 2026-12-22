@@ -36,6 +36,7 @@ import io.floci.aws.services.eks.EksAccessEntryUpdateConditions;
 import io.floci.aws.services.elbv2.ElbV2ConditionKeys;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.model.IamRole;
@@ -144,6 +145,7 @@ public class IamConditionContextResolver {
     /** The keys of a KMS request's encryption context: each pair's value under its key, and the keys. */
     private static final String ENCRYPTION_CONTEXT_PREFIX = "kms:EncryptionContext:";
     private static final String ENCRYPTION_CONTEXT_KEYS = "kms:EncryptionContextKeys";
+    private static final String GRANT_CONSTRAINTS = "Constraints";
     /** Reads no key holding a variable: a Query form, an XML body or a URL's parameters carry none. */
     private static final Function<String, Map<String, List<String>>> NOTHING_FILLED = member -> Map.of();
     /**
@@ -2625,13 +2627,7 @@ public class IamConditionContextResolver {
     public Map<String, List<String>> forwardedConditions(IamAuthorizedActions.Forwarded use, String target,
                                                          String region, String partition, String callerAccount,
                                                          JsonNode request) {
-        Map<String, List<String>> context = new HashMap<>();
-        Map<String, List<String>> carried = request == null ? null
-                : jsonRequestConditions(use.action(), request, region, callerAccount);
-        if (carried != null) {
-            context.putAll(carried);
-        }
-        putGrantedEncryptionContext(context, use, request);
+        Map<String, List<String>> context = carriedConditions(use, request, region, callerAccount);
         IamAuthorizedActions.forwardedKeys(use.action()).forEach(key -> context.put(key, List.of("true")));
         putForwardedCallValues(context);
         if (use.calledVia() != null) {
@@ -2643,6 +2639,33 @@ public class IamConditionContextResolver {
             context.put(use.viaService(), List.of(endpoints.regionalHostname(use.endpoint(), region)));
         }
         return withResourceContext(context, use.action(), target);
+    }
+
+    /**
+     * The condition keys the body {@code request} of the request {@code use} gives carries, whoever makes it: those of
+     * its members, a grant's encryption context among them, and as unknown ({@link IamPolicyEvaluator#UNKNOWN_KEYS})
+     * those of the members AWS documents no value of.
+     */
+    public Map<String, List<String>> carriedConditions(IamAuthorizedActions.Forwarded use, JsonNode request,
+                                                       String region, String accountId) {
+        Map<String, List<String>> context = new HashMap<>();
+        Map<String, List<String>> carried = request == null ? null
+                : jsonRequestConditions(use.action(), request, region, accountId);
+        if (carried != null) {
+            context.putAll(carried);
+        }
+        putGrantedEncryptionContext(context, use, request);
+        if (use.unknown().isEmpty()) {
+            return context;
+        }
+        List<String> unknown = new ArrayList<>(RequestConditionKeys.requestKeys(use.action()));
+        unknown.removeIf(key -> RequestConditionKeys.members(use.action(), key).stream()
+                .noneMatch(member -> use.unknown().contains(member.split("\\.", 2)[0])));
+        if (use.unknown().contains(GRANT_CONSTRAINTS)) {
+            unknown.addAll(List.of(ENCRYPTION_CONTEXT_KEYS, ENCRYPTION_CONTEXT_PREFIX + "*"));
+        }
+        context.put(IamPolicyEvaluator.UNKNOWN_KEYS, List.copyOf(unknown));
+        return context;
     }
 
     /**
