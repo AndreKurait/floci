@@ -67,15 +67,15 @@ class MwaaWebProxyRestApiTest {
     }
 
     private void fakeAirflow(HttpServerRequest req) {
-        if ("/auth/token".equals(req.path()) || "/login/".equals(req.path())) {
-            signIn.accept(req);
-        } else {
-            req.body().onSuccess(body -> {
+        req.body().onSuccess(body -> {
+            if ("/auth/token".equals(req.path()) || "/login/".equals(req.path())) {
+                signIn.accept(req);
+            } else {
                 apiCalls.add(new ApiCall(req.method() + " " + req.uri(), req.getHeader("Authorization"),
                         req.getHeader("Cookie"), req.getHeader("Content-Type"), body.toString()));
                 api.accept(req);
-            });
-        }
+            }
+        });
     }
 
     private static void acceptSignIn(HttpServerRequest req) {
