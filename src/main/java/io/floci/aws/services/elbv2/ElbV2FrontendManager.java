@@ -65,7 +65,7 @@ public class ElbV2FrontendManager {
         String account = AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId();
         Node node = new Node(account, balancer.getRegion(), balancer.getVpcId(), balancer.getLoadBalancerArn(),
                 attachment, eni.getPrivateIpAddress(), eni.getSubnetId(),
-                "internet-facing".equals(balancer.getScheme()), ElbV2VpcNetworkManager.publicNetworkFrontend(balancer));
+                "internet-facing".equals(balancer.getScheme()), ElbV2VpcNetworkManager.networkFrontend(balancer));
         if (nodes.putIfAbsent(attachment.eniId(), node) != null) {
             throw new IllegalStateException("An ALB frontend already owns this interface");
         }

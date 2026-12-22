@@ -76,6 +76,22 @@ public final class RequestScopes {
         });
     }
 
+    /**
+     * {@link #callAs(String, Supplier)} with the credential {@code accessKeyId} as the caller, for a service that acts
+     * with a role it assumed: what {@code body} asks another service, such as S3 asking KMS for the key of an object,
+     * is decided for that role. The previous credential is restored when the request scope was already active.
+     */
+    public static <T> T callAsCredential(String accountId, String accessKeyId, Supplier<T> body) {
+        return callAsService(accountId, null, () -> {
+            ArcContainer container = Arc.container();
+            if (container != null && container.isRunning() && container.requestContext().isActive()) {
+                // callAsService restores what this replaces.
+                container.instance(RequestContext.class).get().setAccessKeyId(accessKeyId);
+            }
+            return body.get();
+        });
+    }
+
     public static <T> T callAsChecked(String accountId, Callable<T> body) throws Exception {
         return callAsChecked(accountId, null, body);
     }

@@ -163,7 +163,7 @@ class DynamoDbStreamsEventSourcePollerTest {
     }
 
     private StreamBatchFailures batchFailures() {
-        return new StreamBatchFailures(sqsService, snsService, s3Service, OBJECT_MAPPER, config);
+        return UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, OBJECT_MAPPER, config);
     }
 
     /**

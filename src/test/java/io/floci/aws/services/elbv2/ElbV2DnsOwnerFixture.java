@@ -18,6 +18,11 @@ public final class ElbV2DnsOwnerFixture {
         when(service.findByDnsName(name)).thenReturn(List.of(targets));
     }
 
+    /** Load balancers have DNS names in AWS's form. */
+    public static void awsDnsNames(ElbV2Service service) {
+        when(service.awsDnsNames()).thenReturn(true);
+    }
+
     public static void listeners(ElbV2Service service, LoadBalancer target, Listener... listeners) {
         when(service.findListenersForLoadBalancer(target.getLoadBalancerArn())).thenReturn(List.of(listeners));
     }

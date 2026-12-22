@@ -264,8 +264,8 @@ class ElbV2SharedHttpsPortTest {
 
     /**
      * With AWS endpoint spoofing on, Floci answers for every name under an AWS suffix. One that a public hosted zone
-     * aliases to a load balancer still reaches that load balancer, as on AWS. An AWS endpoint's name does not, whatever
-     * a hosted zone says of it, nor does a name that only the load balancer's certificate and rules give it.
+     * aliases to a load balancer still reaches that load balancer. An AWS endpoint's name does not, whatever a hosted
+     * zone says of it, nor does a name that only the load balancer's certificate and rules give it.
      */
     @Test
     @Timeout(30)

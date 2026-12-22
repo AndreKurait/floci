@@ -361,7 +361,7 @@ types remain control-plane only.
 | `HTTP` | Parses and forwards HTTP requests; supports WebSocket upgrades. | `instance` resolves an EC2 private address; `ip` uses the registered address. The target-group protocol selects HTTP or HTTPS to the backend. `lambda` invokes the registered function with an ALB event. |
 | `HTTPS` | Terminates TLS with an ACM or IAM certificate, then handles HTTP as above. | Same targets and backend protocol selection as HTTP. |
 | `TCP` | Relays bytes bidirectionally without HTTP parsing or TLS termination (enabling TLS pass-through to the target). Requires a dedicated local port on Floci's address. | `instance` resolves an EC2 private address; `ip` uses the registered address. Selected round-robin per connection. |
-| `TLS` | A network load balancer terminates TLS with its listener certificate on its own VPC nodes or on a protected internet-facing frontend with configured security groups. | The decrypted stream reaches its TCP target. A Route 53 alias for the protected frontend returns its own address only after the listener is ready. |
+| `TLS` | A network load balancer terminates TLS with its listener certificate on its own VPC nodes or, with configured security groups, on its protected frontends. | The decrypted stream reaches its TCP target. A Route 53 alias for the protected frontend returns its own address only after the listener is ready. |
 | `UDP`, `TCP_UDP` | Stored declarations do not create UDP sockets or UDP forwarding. | Datagram targets are unsupported. |
 | Gateway `GENEVE` | Portless control-plane metadata only. | No GENEVE packet forwarding. |
 
@@ -694,11 +694,12 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   node's own name, `<zone>.<name>` (the user guides' `az.name-id.elb.region.amazonaws.com`), with
   that node's address. A public hosted zone's Route 53 alias record that points at the load
   balancer resolves to them too, a Network Load Balancer's included, when the alias's name is
-  outside Floci's own suffixes; under them, the alias gets Floci's answer, as
-  [Route 53](route53.md#public-authoritative-dns) describes, and the nodes are reached through the
-  load balancer's own DNS name. The answers live 60 seconds, as "The DNS entry also specifies the
-  time-to-live (TTL) of 60 seconds" (Elastic Load Balancing User Guide). The addresses are private
-  IPv4 addresses whatever the `Scheme` and `IpAddressType`. A load balancer without listeners has
+  outside Floci's own suffixes, or under an AWS suffix at a name no AWS endpoint has; any other
+  alias under them gets Floci's answer, as [Route 53](route53.md#public-authoritative-dns)
+  describes, and the nodes are reached through the load balancer's own DNS name. The answers live
+  60 seconds, as "The DNS entry also specifies the time-to-live (TTL) of 60 seconds" (Elastic Load
+  Balancing User Guide). The addresses are private IPv4 addresses whatever the `Scheme` and
+  `IpAddressType`. A load balancer without listeners has
   its addresses all the same, and refuses connections at them.
 - A restart of Floci serves each node again at the address it had. While a relay holds an address,
   `DeleteSubnet` and `DeleteVpc` refuse to remove its subnet and VPC. Deleting the load balancer
@@ -734,6 +735,14 @@ frontends instead of creating a second, unfiltered relay path. Base names, zone-
 Route 53 aliases keep the original caller VPC when selecting their answers. Network Load Balancers
 continue to use their node relays. Switching an ALB to the protected path revokes its dedicated relay
 sockets and retires its previous node relays without deleting the configured listeners.
+
+An internal Network Load Balancer with security groups has protected frontends too. For a client in the load
+balancer's own VPC, its name and a Route 53 alias of it answer the private addresses of those frontends once every
+listener is ready there, and its security groups decide who connects. For any other client its name still answers
+Floci's address, and an alias of it is refused.
+
+A client in a VPC whose network namespace has none of the VPC's routes, such as a `bridge` mode ECS task, cannot reach
+those private addresses. A load balancer's own name answers it as it answers a client outside any VPC.
 
 The sockets that receive node-relay connections bind Floci's address on the relay's control network,
 or the inspected Docker bridge gateway when Floci runs natively on Linux. They do not bind every

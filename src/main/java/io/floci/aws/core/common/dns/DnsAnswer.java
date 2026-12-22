@@ -11,11 +11,11 @@ import java.util.List;
  * shares that service's TTL, which is how Route 53 publishes a record set.
  */
 public record DnsAnswer(List<DnsRecord> records, int ttlSeconds, boolean nameExists,
-                        Authority authority, int responseCode, boolean upstream) {
+                        Authority authority, int responseCode, boolean upstream, boolean aliased) {
 
     public DnsAnswer(List<DnsRecord> records, int ttlSeconds, boolean nameExists,
                      Authority authority, int responseCode) {
-        this(records, ttlSeconds, nameExists, authority, responseCode, false);
+        this(records, ttlSeconds, nameExists, authority, responseCode, false, false);
     }
 
     /** The zone's SOA supplies the authority section and cache lifetime of negative answers. */
@@ -56,12 +56,17 @@ public record DnsAnswer(List<DnsRecord> records, int ttlSeconds, boolean nameExi
     public DnsAnswer withAuthority(String zoneName, DnsRecord.Soa soa, int soaTtl) {
         int negativeTtl = (int) Math.min(soaTtl, soa.minimum());
         return new DnsAnswer(records, ttlSeconds, nameExists,
-                new Authority(zoneName, soa, negativeTtl), responseCode, upstream);
+                new Authority(zoneName, soa, negativeTtl), responseCode, upstream, aliased);
     }
 
     /** Keeps the validated alias evidence while the query planner selects its configured front door. */
     public DnsAnswer viaUpstream() {
-        return new DnsAnswer(records, ttlSeconds, nameExists, authority, responseCode, true);
+        return new DnsAnswer(records, ttlSeconds, nameExists, authority, responseCode, true, aliased);
+    }
+
+    /** Says that these records are what an alias or CNAME target answers, so the target serves the name. */
+    public DnsAnswer viaAlias() {
+        return new DnsAnswer(records, ttlSeconds, nameExists, authority, responseCode, upstream, true);
     }
 
     /** An owned public query whose type, routing policy, or zone identity cannot be served. */

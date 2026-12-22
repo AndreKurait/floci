@@ -148,7 +148,8 @@ class CfnSchemaCoverageTest {
             "ElbClassicCfnPolicies.prepare(", Set.of("Policies"),
             "ElbV2CfnLoadBalancerAttributes.declared(", Set.of("LoadBalancerAttributes"),
             "ElbV2CfnTargetGroupAttributes.declared(", Set.of("TargetGroupAttributes"),
-            "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"));
+            "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"),
+            "ctx.resolvePolicyDocument(", Set.of("PolicyDocument"));
     /**
      * Calls that hand the whole resolved property object to the service request, so every writable
      * property of the type counts as read without a name appearing in the source. Explicit, one entry

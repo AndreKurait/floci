@@ -615,6 +615,28 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
+    void planQuery_answersAnAliasUnderAnAwsSuffixWithItsTargetUnlessTheNameIsAnAwsEndpoints() {
+        String zoneName = "eu-west-1.example.amazonaws.com";
+        DnsAnswer plain = fromZone(zoneName, answer("198.51.100.1", "198.51.100.2"));
+        DnsAnswer alias = plain.viaAlias();
+        for (DnsAnswer held : List.of(alias, plain)) {
+            EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of("amazonaws.com"), List.of(publicZone(
+                    (name, type) -> type == 1 ? held : fromZone(zoneName, DnsAnswer.noData()))));
+            for (String name : List.of("app." + zoneName, "App.EU-West-1.Example.AmazonAWS.com")) {
+                List<String> expected = held.aliased() ? alias.addresses() : List.of(MY_IP);
+                assertEquals(expected, dns.planQuery(name, CLIENT, MY_IP, 1).answer().orElseThrow().addresses(), name);
+                assertEquals(expected, dns.resolveOwnedName(name, 1, MY_IP, null).orElseThrow().addresses(), name);
+                assertEquals(DnsAnswer.noData(), dns.planQuery(name, CLIENT, MY_IP, 28).answer().orElseThrow(), name);
+            }
+            for (String name : List.of("sts.eu-west-1.amazonaws.com", "bucket.s3.eu-west-1.amazonaws.com")) {
+                assertEquals(List.of(MY_IP),
+                        dns.planQuery(name, CLIENT, MY_IP, 1).answer().orElseThrow().addresses(), name);
+                assertEquals(List.of(MY_IP), dns.resolveOwnedName(name, 1, MY_IP, null).orElseThrow().addresses(), name);
+            }
+        }
+    }
+
+    @Test
     void planQuery_keepsResolvingWhenARuleSourceThrows() {
         DnsForwardingRuleSource failing = (accountId, region, vpcId) -> {
             throw new IllegalStateException("storage is down");

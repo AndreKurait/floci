@@ -97,10 +97,18 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
         return "application".equals(type) || ("network".equals(type) && groups != null && !groups.isEmpty());
     }
 
-    static boolean publicNetworkFrontend(LoadBalancer balancer) {
+    static boolean networkFrontend(LoadBalancer balancer) {
         return balancer != null && "network".equals(balancer.getType())
-                && "internet-facing".equals(balancer.getScheme())
                 && balancer.getSecurityGroups() != null && !balancer.getSecurityGroups().isEmpty();
+    }
+
+    static boolean publicNetworkFrontend(LoadBalancer balancer) {
+        return networkFrontend(balancer) && "internet-facing".equals(balancer.getScheme());
+    }
+
+    /** Whether the client's namespace has its VPC's routes; one whose address is not known is taken to have them. */
+    boolean hasVpcRoutes(String clientAddress) {
+        return clientAddress == null || firewall.hasVpcRoutes(clientAddress);
     }
 
     boolean frontendsEnabled() {
@@ -246,7 +254,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                     });
                 } else {
                     register(account, region, eni, groups, attachment);
-                    if (frontendsEnabled() && ("application".equals(balancer.getType()) || publicNetworkFrontend(balancer))) {
+                    if (frontendsEnabled()) {
                         frontends.reconcile(eni.getNetworkInterfaceId(), balancer);
                     }
                     launches.add(() -> attachment);
@@ -319,7 +327,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
             String controller = controllerAddress(namespace.transportAddress());
             Attachment attachment = new Attachment(eni.getNetworkInterfaceId(), namespace.helperId(),
                     namespace.transportAddress(), controller, namespace.transportIpv6Address());
-            if (frontendsEnabled() && ("application".equals(balancer.getType()) || publicNetworkFrontend(balancer))) {
+            if (frontendsEnabled()) {
                 frontends.prepare(balancer, eni, attachment);
             }
             register(account, region, eni, groups, attachment);
@@ -336,7 +344,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
                             "for i in $(seq 1 50); do ss -ltnH 'sport = :1080' | grep -q . && exit 0;"
                                     + " sleep 0.1; done; exit 1"}, 6)
                     .throwIfTimedOut(namespace.helperId()), "wait for ALB backend proxy");
-            if (frontendsEnabled() && ("application".equals(balancer.getType()) || publicNetworkFrontend(balancer))) {
+            if (frontendsEnabled()) {
                 frontends.reconcile(eni.getNetworkInterfaceId());
             }
             return attachment;

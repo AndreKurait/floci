@@ -64,7 +64,7 @@ class StreamBatchFailuresTest {
         sqsService = mock(SqsService.class);
         snsService = mock(SnsService.class);
         s3Service = mock(S3Service.class);
-        failures = new StreamBatchFailures(sqsService, snsService, s3Service, MAPPER, config);
+        failures = UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config);
     }
 
     @Test
