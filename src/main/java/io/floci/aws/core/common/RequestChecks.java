@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * What a JSON or Query request needs from IAM, read as the enforcement filter reads the same request directly, for a call
@@ -242,6 +243,7 @@ public final class RequestChecks {
         }
         checks.addAll(companionChecks(operation, sent, besideContexts, resources, partition, region, accountId));
         checks.addAll(settingChecks(operation, sent, besideContexts, resources, checks));
+        checks.addAll(preconditionChecks(operation, sent, resources, checks));
         checks.addAll(taggingApiChecks(operation, body));
         return List.copyOf(checks);
     }
@@ -359,6 +361,34 @@ public final class RequestChecks {
         return checks;
     }
 
+    /**
+     * The checks of what a request needs beside its own action when it sets a precondition in a header, as the filter
+     * makes them ({@link IamAuthorizedActions#headerPreconditionActions}), each header read from the member botocore
+     * gives it ({@link IamAuthorizedActions.Precondition#member}): a PutObject's {@code IfMatch} needs
+     * {@code s3:GetObject} on the object, an {@code If-None-Match} or an {@code IfMatch} of {@code *} nothing more. The
+     * read is checked as S3 authorizes it, without the object's tags, so with no context of its own
+     * ({@link #requestKeysOf} gives it the request's keys). A precondition an operation reads only from a request
+     * naming a query parameter or a header ({@link IamAuthorizedActions.Precondition#appliesTo}) is asked for wherever
+     * its member is set. An entry's precondition, a DeleteObjects' {@code ETag}, is none the request sets as a whole.
+     */
+    private static List<Check> preconditionChecks(String operation, SentRequest request, List<String> resources,
+                                                  List<Check> made) {
+        List<Check> checks = new ArrayList<>();
+        for (IamAuthorizedActions.Precondition precondition : IamAuthorizedActions.preconditions(operation)) {
+            if (precondition.header() == null || precondition.member() == null
+                    || !precondition.setBy(request.value(precondition.member()))) {
+                continue;
+            }
+            for (String resource : resources) {
+                Check check = new Check(precondition.action(), resource, Map.of());
+                if (!made.contains(check) && !checks.contains(check)) {
+                    checks.add(check);
+                }
+            }
+        }
+        return checks;
+    }
+
     private static Map<String, List<String>> partConditions(String operation, String action, JsonNode part,
                                                             String region) {
         return isDynamoDbPart(operation, part)
@@ -399,7 +429,8 @@ public final class RequestChecks {
                 continue;
             }
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()
-                    || companion.held() != null || !setIn(companion, request)) {
+                    || companion.held() != null || !setIn(companion, request)
+                    || S3ObjectActions.isDefaultPrivateAcl(companion, sentHeaders(request))) {
                 continue;
             }
             if (companion.anyResource()) {
@@ -427,6 +458,17 @@ public final class RequestChecks {
     }
 
     /**
+     * The headers a direct request would send for {@code request}'s members that {@link S3ObjectActions} reads: its
+     * canned ACL, as {@code x-amz-acl}, and the grant and Object Lock headers ({@link S3ObjectActions#headersOfMembers}).
+     * An explicit {@code private} ACL beside no grant sets no ACL, so it calls for no ACL action, as the filter reads it
+     * ({@link S3ObjectActions#isDefaultPrivateAcl}).
+     */
+    private static Function<String, String> sentHeaders(SentRequest request) {
+        Function<String, String> others = S3ObjectActions.headersOfMembers(request::value);
+        return header -> "x-amz-acl".equals(header) ? request.value("ACL") : others.apply(header);
+    }
+
+    /**
      * Whether {@code request} sets what {@code companion} is needed for, as the filter reads a request. A member the
      * same request made directly sends in a header is read from the request as the filter reads that header
      * ({@link IamAuthorizedActions.Companion#setIn}): at one of the companion's values where it names any, and at its
@@ -451,9 +493,10 @@ public final class RequestChecks {
      * {@code operation}, is given, as the filter gives them: the operation's own action its own, as each action the
      * operation needs beside it on what it acts on is, each the S3 user guide marks conditionally required for the
      * operation among them ({@link IamAuthorizedActions#conditionallyRequired}: a PutObject's
-     * {@code s3:PutObjectRetention} for what {@link #settingChecks} reads, with its {@code s3:object-lock-mode}), each
-     * action a request checked by parts takes as a whole its own, and one checked on {@code *} beside the operation its
-     * own. Empty for a part's check, a passed role's and a tagging action's, which have the keys their check gives them.
+     * {@code s3:PutObjectRetention} for what {@link #settingChecks} reads, with its {@code s3:object-lock-mode}), the
+     * read a precondition needs ({@link #preconditionChecks}), each action a request checked by parts takes as a whole
+     * its own, and one checked on {@code *} beside the operation its own. Empty for a part's check, a passed role's and
+     * a tagging action's, which have the keys their check gives them.
      */
     public static Optional<String> requestKeysOf(String operation, Check check) {
         if (check.part() != null) {
@@ -464,6 +507,10 @@ public final class RequestChecks {
         if (check.action().equals(action) || RequestResources.checkedByParts(operation) && RequestResourceMembers
                 .table().checkedAs().getOrDefault(operation, Map.of()).containsKey(check.action())) {
             return Optional.of(check.action());
+        }
+        if (IamAuthorizedActions.preconditions(operation).stream()
+                .anyMatch(precondition -> precondition.action().equals(check.action()))) {
+            return Optional.of(action);
         }
         Optional<String> companion = IamAuthorizedActions.companions(operation).stream()
                 .filter(each -> each.action().equals(check.action()))

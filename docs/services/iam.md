@@ -5423,6 +5423,10 @@ floci populates:
   input path of each member the table reads from a header, a query parameter, a label of the URI or an XML body, in
   every namespace. The `s3:PutObjectRetention`, `s3:PutObjectLegalHold` and `s3:PutObjectAcl` such a creation needs
   are checked with its keys, as for a direct request.
+- A Step Functions `s3:putObject` task is checked as the same `PutObject` made directly: `s3:PutObject` on the object
+  and each action its members set beside it (`s3:PutObjectAcl` for a non-private `ACL` or a grant,
+  `s3:PutObjectTagging` for `Tagging`, `s3:PutObjectRetention` or `s3:PutObjectLegalHold` for Object Lock,
+  `s3:GetObject` for `IfMatch`), each with the condition keys its headers would carry.
 - `iam:PassedToService`: the service principal a request passes a role to, for the
   `iam:PassRole` check described above.
 - A `PutObject` carrying `If-Match` is authorized as `s3:GetObject` as well, and that second

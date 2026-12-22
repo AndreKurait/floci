@@ -453,6 +453,76 @@ class TaskPermissionsTest {
                 TaskPermissions.of(integration("s3:putObject"), json(request), machine("aws")).orElseThrow());
     }
 
+    /**
+     * A put setting what the same {@code PutObject} request made directly sets with a header needs the action that
+     * setting needs too, on the same object: {@code ACL} and the grant members {@code s3:PutObjectAcl}, an Object Lock
+     * retention {@code s3:PutObjectRetention}, a legal hold {@code s3:PutObjectLegalHold}, {@code Tagging}
+     * {@code s3:PutObjectTagging}, and an {@code IfMatch} the {@code s3:GetObject} it compares against.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{\"ACL\":\"public-read\"}                          | s3:PutObjectAcl",
+            "{\"GrantFullControl\":\"id=owner\"}                | s3:PutObjectAcl",
+            "{\"ObjectLockMode\":\"GOVERNANCE\"}                | s3:PutObjectRetention",
+            "{\"ObjectLockRetainUntilDate\":\"2030-01-01T00:00:00Z\"} | s3:PutObjectRetention",
+            "{\"ObjectLockLegalHoldStatus\":\"ON\"}             | s3:PutObjectLegalHold",
+            "{\"Tagging\":\"team=data\"}                        | s3:PutObjectTagging",
+            "{\"IfMatch\":\"\\\"abc\\\"\"}                      | s3:GetObject"})
+    void anS3PutNeedsWhatItsMembersSetBesideTheObject(String members, String needed) throws Exception {
+        String request = "{\"Bucket\":\"orders\",\"Key\":\"a.txt\"," + members.substring(1);
+        List<Permission> permissions = TaskPermissions.of(integration("s3:putObject"), json(request),
+                machine("aws")).orElseThrow().permissions();
+        assertEquals(List.of("s3:PutObject", needed), permissions.stream().map(Permission::action).distinct().toList());
+        assertEquals(Set.of("arn:aws:s3:::orders/a.txt"),
+                Set.copyOf(permissions.stream().map(Permission::resourceArn).toList()));
+    }
+
+    /**
+     * A put setting none of those, or only a precondition S3 asks nothing more for, or an explicit {@code private} ACL
+     * (which sets none, as the filter reads a direct request's {@code x-amz-acl: private}), needs the object alone.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"IfNoneMatch\":\"*\"}", "{\"StorageClass\":\"STANDARD\"}",
+            "{\"ACL\":\"private\"}"})
+    void anS3PutSettingNothingNeedsTheObjectAlone(String members) throws Exception {
+        String request = "{\"Bucket\":\"orders\",\"Key\":\"a.txt\"" + (members.length() > 2 ? "," + members.substring(1)
+                : "}");
+        List<Permission> permissions = TaskPermissions.of(integration("s3:putObject"), json(request),
+                machine("aws")).orElseThrow().permissions();
+        assertEquals(List.of("s3:PutObject"), permissions.stream().map(Permission::action).toList());
+        assertEquals(List.of("arn:aws:s3:::orders/a.txt"),
+                permissions.stream().map(Permission::resourceArn).toList());
+    }
+
+    /**
+     * Each check of an S3 put is made with the keys the same request made directly gives it
+     * ({@link TaskPermissions.CheckKeys}), as every other integration's is: the request's own, with the checks the
+     * request needs beside the object.
+     */
+    @Test
+    void eachCheckOfAnS3PutTakesTheKeysTheSameRequestGivesIt() throws Exception {
+        List<String> asked = new ArrayList<>();
+        TaskPermissions.CheckKeys keys = (operation, request, region, accountId, check) -> {
+            asked.add(operation + " " + check.action() + " " + request.path("Bucket").asText() + " " + region + " "
+                    + accountId);
+            return List.of(Map.of("s3:x-amz-acl", List.of("public-read")));
+        };
+
+        List<Permission> permissions = TaskPermissions.of(integration("s3:putObject"),
+                json("{\"Bucket\":\"orders\",\"Key\":\"a.txt\",\"ACL\":\"public-read\"}"), machine("aws"), null, null,
+                false, new TaskPermissions.ControlServices(null, null, null, null, null),
+                new TaskPermissions.RequestLookups(null, null, keys)).orElseThrow().permissions();
+
+        assertEquals(List.of(
+                        new Permission("s3:PutObject", "arn:aws:s3:::orders/a.txt",
+                                Map.of("s3:x-amz-acl", List.of("public-read"))),
+                        new Permission("s3:PutObjectAcl", "arn:aws:s3:::orders/a.txt",
+                                Map.of("s3:x-amz-acl", List.of("public-read")))),
+                permissions);
+        assertEquals(List.of("s3:PutObject s3:PutObject orders eu-west-1 " + ACCOUNT,
+                "s3:PutObject s3:PutObjectAcl orders eu-west-1 " + ACCOUNT), asked);
+    }
+
     @Test
     void anS3ApiNotServedStaysUnchecked() throws Exception {
         assertEquals(Optional.empty(), TaskPermissions.of(integration("s3:getObject"), json("{}"), machine("aws")));

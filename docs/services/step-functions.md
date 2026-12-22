@@ -967,7 +967,7 @@ as [messaging tasks](#messaging-tasks-under-iam-enforcement):
 |---|---|---|---|
 | `arn:aws:states:::dynamodb:putItem`, `getItem`, `deleteItem`, `updateItem`, `scan` | `dynamodb:PutItem` and so on | The table `TableName` names | `DynamoDB.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:dynamodb:<api>` | See below | See below | `DynamoDb.AccessDeniedException` |
-| `arn:aws:states:::s3:putObject`, `arn:aws:states:::aws-sdk:s3:putObject` | `s3:PutObject` | `arn:<partition>:s3:::<bucket>/<key>` | `S3.AccessDeniedException` |
+| `arn:aws:states:::s3:putObject`, `arn:aws:states:::aws-sdk:s3:putObject` | `s3:PutObject`, and what its members set (see below) | `arn:<partition>:s3:::<bucket>/<key>` | `S3.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:rdsdata:executeStatement` | `rds-data:ExecuteStatement`, `secretsmanager:GetSecretValue` | `ResourceArn`, `SecretArn` | `RdsData.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:redshiftdata:<api>` | `redshift-data:<Action>` and what authenticates the call | See below | `RedshiftData.AccessDeniedException` |
 
@@ -1023,10 +1023,16 @@ an allowed role unless `floci.services.s3.global-bucket-namespace` is on, and wi
 role's policy and the bucket's have to allow. A DynamoDB table named by an ARN of another account is
 refused, since no table policy can grant it here.
 
+An S3 put is checked as the same `PutObject` made directly. Beside `s3:PutObject` on the object it needs
+`s3:PutObjectAcl` for an `ACL` other than `private` or a `Grant*` member, `s3:PutObjectTagging` for `Tagging`,
+`s3:PutObjectRetention` or `s3:PutObjectLegalHold` for the Object Lock members, and `s3:GetObject` on the object
+for an `IfMatch`, as each header would need on a direct request.
+
 `<prefix>.AccessDeniedException` is Floci's reading for these too and has not been verified against
 AWS. A DynamoDB task's policies see the keys a direct request gives: `dynamodb:LeadingKeys` by the
 table's partition key, `dynamodb:Attributes`, `dynamodb:Select` and `dynamodb:ReturnValues`, and
-`dynamodb:EnclosingOperation` for a transaction's items. Every task here also sees the keys its resource
+`dynamodb:EnclosingOperation` for a transaction's items. An S3 put's policies see the keys a direct `PutObject`
+gives its headers (`s3:x-amz-acl`, `s3:x-amz-server-side-encryption`, the tag and Object Lock keys). Every task here also sees the keys its resource
 gives a direct request, as the messaging tasks do: a table's tags as `aws:ResourceTag/<key>`, and a bucket's
 as `aws:ResourceTag/<key>` and `s3:BucketTag/<key>` while attribute-based access control is enabled on the
 bucket, as for a direct request. A resource whose keys cannot be read is refused.

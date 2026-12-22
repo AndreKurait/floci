@@ -313,7 +313,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             return Optional.of(dynamoDbSdk(AslExecutor.capitalizeFirst(integration.api()), input, machine, lookups));
         }
         if (integration.is("s3", "putObject") || integration.isSdk("s3", "putObject")) {
-            return Optional.of(s3PutObject(input, machine));
+            return Optional.of(s3PutObject(input, machine, lookups));
         }
         if (integration.isSdkService("redshiftdata") && integration.suffix().isEmpty()) {
             return Optional.of(redshiftData(AslExecutor.capitalizeFirst(integration.api()), input, machine,
@@ -506,16 +506,19 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * {@code s3:PutObject} on the object, in the state machine's partition: the authorizer moves it to the
-     * bucket's own. A request naming no bucket or key is answered by the integration.
+     * The checks the same {@code PutObject} request made directly gets ({@link #requestChecks}): {@code s3:PutObject}
+     * on the object, in the state machine's partition (the authorizer moves it to the bucket's own), and what the
+     * request sets beside it, such as {@code s3:PutObjectAcl} for an {@code ACL} or {@code s3:PutObjectTagging} for
+     * {@code Tagging}, each with the condition keys its headers would carry. A request naming no bucket or key is
+     * answered by the integration.
      */
-    private static TaskPermissions s3PutObject(JsonNode input, StateMachine machine) {
+    private static TaskPermissions s3PutObject(JsonNode input, StateMachine machine, RequestLookups lookups) {
         String bucket = JsonNodes.asText(input.path("Bucket"), "");
         String key = JsonNodes.asText(input.path("Key"), null);
         if (bucket.isBlank() || key == null) {
             return accessDenied("S3.", List.of());
         }
-        return accessDenied("S3.", List.of(new Permission(PUT_OBJECT, s3ObjectArn(machine, bucket, key))));
+        return accessDenied("S3.", requestChecks("s3:PutObject", input, machine, null, lookups));
     }
 
     /**

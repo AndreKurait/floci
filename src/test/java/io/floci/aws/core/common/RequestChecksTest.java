@@ -375,7 +375,41 @@ class RequestChecksTest {
     @Test
     void aHeaderMemberWhoseCompanionNamesNoValuesCallsForItsActionAtAnyValue() throws Exception {
         assertEquals(List.of("s3:PutObject", "s3:PutObjectAcl"), actions(checks("s3:PutObject",
+                "{\"Bucket\":\"b\",\"Key\":\"k\",\"ACL\":\"public-read\"}")));
+        assertEquals(List.of("s3:PutObject"), actions(checks("s3:PutObject", "{\"Bucket\":\"b\",\"Key\":\"k\"}")));
+    }
+
+    /**
+     * An explicit {@code private} ACL beside no grant sets no ACL, as the filter reads a direct request's
+     * {@code x-amz-acl: private} ({@code S3ObjectActions.isDefaultPrivateAcl}): it calls for no
+     * {@code s3:PutObjectAcl}, and calls for it once a grant is given beside it.
+     */
+    @Test
+    void anExplicitPrivateAclBesideNoGrantCallsForNoAclAction() throws Exception {
+        assertEquals(List.of("s3:PutObject"), actions(checks("s3:PutObject",
                 "{\"Bucket\":\"b\",\"Key\":\"k\",\"ACL\":\"private\"}")));
+        assertEquals(List.of("s3:PutObject", "s3:PutObjectAcl"), actions(checks("s3:PutObject",
+                "{\"Bucket\":\"b\",\"Key\":\"k\",\"ACL\":\"private\",\"GrantRead\":\"id=reader\"}")));
+    }
+
+    /**
+     * A PutObject carrying {@code IfMatch} needs {@code s3:GetObject} on the object beside its own action, as the filter
+     * asks it of the same request's {@code If-Match} header ({@code IamAuthorizedActions#headerPreconditionActions});
+     * an {@code IfNoneMatch} needs nothing more. The read has no tags of its own and the request's keys: S3 authorizes it
+     * without the object's tags.
+     */
+    @Test
+    void aPreconditionMemberCallsForTheReadItsHeaderWould() throws Exception {
+        List<RequestChecks.Check> checks = checks("s3:PutObject",
+                "{\"Bucket\":\"b\",\"Key\":\"k\",\"IfMatch\":\"\\\"abc\\\"\",\"Tagging\":\"team=data\"}");
+
+        assertEquals(List.of("s3:PutObject", "s3:PutObjectTagging", "s3:GetObject"), actions(checks));
+        RequestChecks.Check read = checks.stream().filter(check -> check.action().equals("s3:GetObject"))
+                .findFirst().orElseThrow();
+        assertEquals(new RequestChecks.Check("s3:GetObject", "arn:aws:s3:::b/k", Map.of()), read);
+        assertEquals(Optional.of("s3:PutObject"), RequestChecks.requestKeysOf("s3:PutObject", read));
+        assertEquals(List.of("s3:PutObject"), actions(checks("s3:PutObject",
+                "{\"Bucket\":\"b\",\"Key\":\"k\",\"IfNoneMatch\":\"*\"}")));
         assertEquals(List.of("s3:PutObject"), actions(checks("s3:PutObject", "{\"Bucket\":\"b\",\"Key\":\"k\"}")));
     }
 

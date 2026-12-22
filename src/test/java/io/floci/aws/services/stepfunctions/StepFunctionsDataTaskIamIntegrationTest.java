@@ -6,6 +6,7 @@ import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -67,6 +68,7 @@ class StepFunctionsDataTaskIamIntegrationTest {
     private static final String ACCOUNT = "000000000461";
     private static final String OTHER_ACCOUNT = "000000000462";
     private static final String REGION = "us-east-1";
+    private static final String OBJECT_KEY = "orders/a+b:c.txt";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String READ_ONLY = allow("*", "sns:ListTopics");
     private static final String ASSUME = allow("*", "sts:AssumeRole");
@@ -558,6 +560,112 @@ class StepFunctionsDataTaskIamIntegrationTest {
     }
 
     /**
+     * A put setting an ACL needs {@code s3:PutObjectAcl} on the object beside {@code s3:PutObject}, as the same
+     * {@code PutObject} request made directly does with its {@code x-amz-acl} header: a role allowed the put alone is
+     * refused and writes nothing, and with both it writes the object.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"s3:putObject", "aws-sdk:s3:putObject"})
+    void aPutSettingAnAclNeedsThePermissionToSetItToo(String integration) throws Exception {
+        Target target = target(integration);
+        Map<String, Object> task = putTask(target, Map.of("ACL", "public-read"));
+
+        Response refused = terminal(start(machine(task, role(STATES_TRUST, target.grant())), "{}"));
+        assertFailed(refused, "S3.AccessDeniedException");
+        assertTrue(refused.jsonPath().getString("cause").contains("s3:PutObjectAcl"), refused.asString());
+        target.notReached().check();
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST,
+                allow(target.resourceArn(), "s3:PutObject", "s3:PutObjectAcl"))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        target.reached().check();
+    }
+
+    /** The tags a put carries need {@code s3:PutObjectTagging} on the object too, as the tagging header does. */
+    @Test
+    void aPutWithTagsNeedsThePermissionToTagToo() throws Exception {
+        Target target = target("s3:putObject");
+        Map<String, Object> task = putTask(target, Map.of("Tagging", "team=data"));
+
+        Response refused = terminal(start(machine(task, role(STATES_TRUST, target.grant())), "{}"));
+        assertFailed(refused, "S3.AccessDeniedException");
+        assertTrue(refused.jsonPath().getString("cause").contains("s3:PutObjectTagging"), refused.asString());
+        target.notReached().check();
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST,
+                allow(target.resourceArn(), "s3:PutObject", "s3:PutObjectTagging"))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        target.reached().check();
+    }
+
+    /**
+     * An Object Lock retention needs {@code s3:PutObjectRetention} on the object too, as its headers do. The task
+     * applies the retention, so its bucket has Object Lock on and a mode without a date, or either on a bucket without
+     * one, is S3's to refuse.
+     */
+    @Test
+    void aPutWithAnObjectLockRetentionNeedsThePermissionToSetItToo() throws Exception {
+        Target target = objectTarget("s3:putObject", lockedBucket());
+        Map<String, Object> task = putTask(target,
+                Map.of("ObjectLockMode", "GOVERNANCE", "ObjectLockRetainUntilDate", "2099-01-01T00:00:00Z"));
+
+        Response refused = terminal(start(machine(task, role(STATES_TRUST, target.grant())), "{}"));
+        assertFailed(refused, "S3.AccessDeniedException");
+        assertTrue(refused.jsonPath().getString("cause").contains("s3:PutObjectRetention"), refused.asString());
+        target.notReached().check();
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST,
+                allow(target.resourceArn(), "s3:PutObject", "s3:PutObjectRetention"))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        target.reached().check();
+    }
+
+    /**
+     * An {@code IfMatch} compares against the object already there, so it needs {@code s3:GetObject} on it too, as an
+     * If-Match header does on a direct request. The task sends the ETag of that object, which the put replaces only
+     * once the role is allowed to read it.
+     */
+    @Test
+    void aPutWithAnIfMatchNeedsThePermissionToReadTheObjectToo() throws Exception {
+        Target target = target("s3:putObject");
+        String etag = putObject(target.bucket(), OBJECT_KEY, "before");
+        Map<String, Object> task = putTask(target, Map.of("IfMatch", etag));
+
+        Response refused = terminal(start(machine(task, role(STATES_TRUST, target.grant())), "{}"));
+        assertFailed(refused, "S3.AccessDeniedException");
+        assertTrue(refused.jsonPath().getString("cause").contains("s3:GetObject"), refused.asString());
+        assertEquals("before", object(target.bucket(), OBJECT_KEY).asString());
+
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST,
+                allow(target.resourceArn(), "s3:PutObject", "s3:GetObject"))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        target.reached().check();
+    }
+
+    /**
+     * The condition keys a direct request carries for its headers reach the role's policies: a Deny of the put on
+     * {@code s3:x-amz-acl} refuses a task whose {@code ACL} is {@code public-read}, and not one whose is {@code private}.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"s3:putObject", "aws-sdk:s3:putObject"})
+    void aPolicyOnTheAclKeyReachesAPutSettingIt(String integration) throws Exception {
+        Target target = target(integration);
+        String role = role(STATES_TRUST, policy(List.of(
+                Map.of("Effect", "Allow", "Action", List.of("s3:PutObject", "s3:PutObjectAcl"),
+                        "Resource", target.resourceArn()),
+                Map.of("Effect", "Deny", "Action", "s3:PutObject", "Resource", target.resourceArn(),
+                        "Condition", Map.of("StringEquals", Map.of("s3:x-amz-acl", "public-read"))))));
+
+        Response refused = terminal(start(machine(putTask(target, Map.of("ACL", "public-read")), role), "{}"));
+        assertFailed(refused, "S3.AccessDeniedException");
+        target.notReached().check();
+
+        Response allowed = terminal(start(machine(putTask(target, Map.of("ACL", "private")), role), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        target.reached().check();
+    }
+
+    /**
      * Buckets are per account unless the global namespace is on, so another account's is not one the task reaches.
      * With it on, {@code LambdaTaskAuthorizerTest} pins that the bucket's owner makes the call a cross-account one.
      */
@@ -810,8 +918,11 @@ class StepFunctionsDataTaskIamIntegrationTest {
     }
 
     private Target objectTarget(String integration) {
-        String bucket = bucket(ACCOUNT, REGION);
-        String key = "orders/a+b:c.txt";
+        return objectTarget(integration, bucket(ACCOUNT, REGION));
+    }
+
+    private Target objectTarget(String integration, String bucket) {
+        String key = OBJECT_KEY;
         String objectArn = "arn:aws:s3:::" + bucket + "/" + key;
         return new Target(integration, "S3.AccessDeniedException", "s3:PutObject", objectArn,
                 allow(objectArn, "s3:PutObject"),
@@ -903,9 +1014,43 @@ class StepFunctionsDataTaskIamIntegrationTest {
         sfn().setBucketPolicy(ACCOUNT, bucket, policy);
     }
 
+    /** A bucket with Object Lock on, whose object under {@code OBJECT_KEY} the end of the test releases and removes. */
+    private String lockedBucket() {
+        String name = "sfn-iam-" + UUID.randomUUID();
+        String authorization = auth(ACCOUNT, REGION, "s3");
+        given().port(baseUri.getPort()).header("Authorization", authorization)
+                .header("x-amz-bucket-object-lock-enabled", "true").put("/" + name).then().statusCode(200);
+        cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), authorization, name));
+        cleanup.register(() -> releaseObject(name, authorization));
+        return name;
+    }
+
+    private void releaseObject(String bucket, String authorization) {
+        String path = "/" + bucket + "/" + encodedKey(OBJECT_KEY);
+        Response head = given().port(baseUri.getPort()).header("Authorization", authorization)
+                .urlEncodingEnabled(false).head(path);
+        if (head.statusCode() == 200) {
+            given().port(baseUri.getPort()).header("Authorization", authorization)
+                    .header("x-amz-bypass-governance-retention", "true")
+                    .urlEncodingEnabled(false).queryParam("versionId", head.header("x-amz-version-id"))
+                    .delete(path).then().statusCode(204);
+        }
+    }
+
+    /** Puts {@code body} under {@code key} as the account and returns the ETag S3 answers, quotes included. */
+    private String putObject(String bucket, String key, String body) {
+        return given().port(baseUri.getPort()).header("Authorization", auth(ACCOUNT, "s3"))
+                .urlEncodingEnabled(false).body(body).put("/" + bucket + "/" + encodedKey(key))
+                .then().statusCode(200).extract().header("ETag");
+    }
+
     private Response object(String bucket, String key) {
         return given().port(baseUri.getPort()).header("Authorization", auth(ACCOUNT, "s3"))
-                .urlEncodingEnabled(false).get("/" + bucket + "/" + key.replace("+", "%2B").replace(":", "%3A"));
+                .urlEncodingEnabled(false).get("/" + bucket + "/" + encodedKey(key));
+    }
+
+    private static String encodedKey(String key) {
+        return key.replace("+", "%2B").replace(":", "%3A");
     }
 
     private String awaitObject(String bucket, String key) throws Exception {
@@ -934,6 +1079,14 @@ class StepFunctionsDataTaskIamIntegrationTest {
             task.put("Credentials", Map.of("RoleArn", taskRole));
         }
         return task;
+    }
+
+    /** The task {@code target} names, its arguments with {@code more} beside them. */
+    private static Map<String, Object> putTask(Target target, Map<String, Object> more) {
+        Map<String, Object> arguments = new LinkedHashMap<>(target.arguments());
+        arguments.putAll(more);
+        return Map.of("Type", "Task", "Resource", "arn:aws:states:::" + target.integration(),
+                "Parameters", arguments, "End", true);
     }
 
     private Map<String, Object> jsonataTask(Target target, String roleExpression) {
