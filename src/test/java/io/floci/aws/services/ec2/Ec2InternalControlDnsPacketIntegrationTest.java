@@ -50,6 +50,28 @@ class Ec2InternalControlDnsPacketIntegrationTest extends Ec2PublicPeerPacketInte
         assertAll("Owned internal-control DNS guest", dnsCleanup);
     }
 
+    // Inherited tests this class's profile cannot change. Not annotated, so JUnit does not run them here;
+    // PacketIntegrationMatrixTest holds the matrix.
+    @Override
+    void publicPeerPacketsRetainSourceIdentityAndRespectRoutesAndSecurityGroups() {
+        // Run by Ec2PublicPeerPacketIntegrationTest under the same profile and control network resource.
+    }
+
+    @Override
+    void externalCallerRequiresSecurityGroupAndInternetReturnRoute() {
+        // Run by Ec2PublicPeerPacketIntegrationTest under the same profile and control network resource.
+    }
+
+    @Override
+    void privateCallerReachesPublicInstanceThroughNatWithTheAllocatedSource() {
+        // Run by Ec2PublicPeerPacketIntegrationTest under the same profile and control network resource.
+    }
+
+    @Override
+    void stoppedNamespaceWithdrawsItsPublicRouteWithoutQuarantiningSurvivors() {
+        // Run by Ec2PublicPeerPacketIntegrationTest under the same profile and control network resource.
+    }
+
     @Test
     void internalControlNetworkServesLinkLocalDnsOverUdpAndTcpWithoutAnInternetRoute() {
         Optional<String> flociContainer = currentContainer.resolveContainerId();
