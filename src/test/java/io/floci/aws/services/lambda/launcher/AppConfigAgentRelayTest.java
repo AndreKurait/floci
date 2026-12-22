@@ -65,7 +65,7 @@ class AppConfigAgentRelayTest {
 
         String received = run(script, request);
 
-        assertEquals("args: - TCP:floci:4566\n"
+        assertEquals("args: -d -d - TCP:floci:4566\n"
                 + "GET /_floci/appconfig-agent/tok123/applications/a/environments/e/configurations/p?flag=x HTTP/1.1\r\n"
                 + "Host: localhost:2772\r\nGET /not-a-request-line\r\n\r\n"
                 + "GET /_floci/appconfig-agent/tok123/applications/b/environments/e/configurations/q HTTP/1.1\r\n"
@@ -77,7 +77,7 @@ class AppConfigAgentRelayTest {
         String received = run(AppConfigAgentRelay.forwardScript("t", "floci", 443, "https", "/etc/floci-ca-bundle.pem"),
                 "GET /applications/a/environments/e/configurations/p HTTP/1.1\r\n\r\n");
 
-        assertTrue(received.startsWith("args: - OPENSSL:floci:443,cafile=/etc/floci-ca-bundle.pem,verify=1\n"),
+        assertTrue(received.startsWith("args: -d -d - OPENSSL:floci:443,cafile=/etc/floci-ca-bundle.pem,verify=1\n"),
                 received);
     }
 
@@ -85,17 +85,53 @@ class AppConfigAgentRelayTest {
     void theScriptIsPinned() {
         assertEquals("""
                 cr=$(printf '\\r')
-                start=1
-                while IFS= read -r line; do
-                  if [ "$start" = 1 ] && [ -n "$line" ] && [ "$line" != "$cr" ]; then
-                    printf '%s\\n' "${line%% *} /_floci/appconfig-agent/tok${line#* }"
-                    start=0
-                  else
-                    printf '%s\\n' "$line"
-                  fi
-                  if [ -z "$line" ] || [ "$line" = "$cr" ]; then start=1; fi
-                done | socat - OPENSSL:floci:443,cafile=/etc/floci-ca-bundle.pem,verify=1
+                fifo=/tmp/relay-$$
+                mkfifo "$fifo"
+                exec 3<&0
+                (
+                  start=1
+                  while IFS= read -r line <&3; do
+                    if [ "$start" = 1 ] && [ -n "$line" ] && [ "$line" != "$cr" ]; then
+                      printf '%s\\n' "${line%% *} /_floci/appconfig-agent/tok${line#* }"
+                      start=0
+                    else
+                      printf '%s\\n' "$line"
+                    fi
+                    if [ -z "$line" ] || [ "$line" = "$cr" ]; then start=1; fi
+                  done
+                ) > "$fifo" &
+                rewriter=$!
+                socat -d -d - OPENSSL:floci:443,cafile=/etc/floci-ca-bundle.pem,verify=1 < "$fifo"
+                kill "$rewriter" 2>/dev/null
+                rm -f "$fifo"
                 """, AppConfigAgentRelay.forwardScript("tok", "floci", 443, "https", "/etc/floci-ca-bundle.pem"));
+    }
+
+    /**
+     * An upstream leg that fails, such as a certificate that does not verify, ends the script while the function still
+     * holds its connection open, so the function sees the connection close instead of waiting on it.
+     */
+    @Test
+    void aFailedUpstreamLegEndsTheScriptWhileTheFunctionKeepsItsConnectionOpen() throws Exception {
+        Path bin = Files.createDirectory(directory.resolve("bin"));
+        Path socat = bin.resolve("socat");
+        Files.writeString(socat, "#!/bin/sh\nexit 1\n");
+        Files.setPosixFilePermissions(socat, PosixFilePermissions.fromString("rwxr-xr-x"));
+        Path file = directory.resolve("relay.sh");
+        Files.writeString(file, AppConfigAgentRelay.forwardScript("t", "floci", 443, "https", "/etc/ca.pem"));
+        ProcessBuilder builder = new ProcessBuilder("sh", file.toString());
+        builder.environment().put("PATH", bin + ":" + System.getenv("PATH"));
+        builder.redirectErrorStream(true);
+        Process process = builder.start();
+        try {
+            process.getOutputStream().write("GET /applications/a/environments/e/configurations/p HTTP/1.1\r\n"
+                    .getBytes(StandardCharsets.UTF_8));
+            process.getOutputStream().flush();
+
+            assertTrue(process.waitFor(10, TimeUnit.SECONDS), "the script still holds the function's connection");
+        } finally {
+            process.destroyForcibly();
+        }
     }
 
     /**
