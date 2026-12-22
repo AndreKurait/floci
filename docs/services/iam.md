@@ -5379,9 +5379,11 @@ floci populates:
   key table takes each key's facts from them. `s3:authType` is `REST-HEADER` for a request signed in
   its `Authorization` header, `REST-QUERY-STRING` for a presigned URL and `POST` for a presigned
   browser POST ("REST-QUERY-STRING is the s3:authType value for query strings, and POST is the
-  s3:authType value for POST"). `s3:signatureversion` is the algorithm signed with where the table
+  s3:authType value for POST"), which is any form that names a credential, whatever else it leaves
+  out. `s3:signatureversion` is the algorithm signed with where the table
   gives it a signature version, `AWS4-HMAC-SHA256` for Signature Version 4; a SigV4a request has
-  none, since no page gives its algorithm one. `s3:signatureAge` is the age of the signature's
+  none, since no page gives its algorithm one, and neither has a POST whose form lacks its policy, date,
+  algorithm or signature. `s3:signatureAge` is the age of the signature's
   `X-Amz-Date` in milliseconds, on a presigned URL or POST only ("s3:signatureAge limits the maximum
   age of X-Amz-Date in a signature only for presigned requests"). `s3:x-amz-content-sha256` is the
   request's `x-amz-content-sha256` header, `UNSIGNED-PAYLOAD` among its values, on a request signed
