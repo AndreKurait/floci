@@ -1,9 +1,9 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testutil.IssuedSessionProofs;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -20,9 +20,6 @@ import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.GetCallerIdentityResponse;
 
 import java.net.URI;
-import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -76,7 +73,7 @@ class Ec2IssuedSessionIntegrationTest {
                 try (StsClient sts = StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
                         .credentialsProvider(StaticCredentialsProvider.create(identity)).build()) {
                     GetCallerIdentityResponse caller = sts.getCallerIdentity();
-                    Map<String, String> request = proof(identity);
+                    Map<String, String> request = IssuedSessionProofs.signedBy(identity, "ec2-proof");
                     String response = given().contentType("application/json").body(request).post(BASE + "verify")
                             .then().statusCode(200).body("kind", equalTo("EC2_INSTANCE_PROFILE"))
                             .body("principalArn", equalTo(caller.arn())).body("principalId", equalTo(caller.userId()))
@@ -100,18 +97,5 @@ class Ec2IssuedSessionIntegrationTest {
                 admin.deleteRole(r -> r.roleName(name));
             }
         }
-    }
-
-    private static Map<String, String> proof(AwsSessionCredentials credentials) throws Exception {
-        String time = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
-                .withZone(ZoneOffset.UTC).format(Instant.now());
-        String date = time.substring(0, 8);
-        String data = "AWS4-HMAC-SHA256\n" + time + "\n" + date
-                + "/us-east-1/ExampleService/aws4_request\n" + "a".repeat(64);
-        String signature = SigV4RequestValidator.hexEncode(SigV4RequestValidator.hmacSha256(
-                SigV4RequestValidator.deriveSigningKey(credentials.secretAccessKey(), date,
-                        "us-east-1", "ExampleService"), data));
-        return Map.of("correlationId", "ec2-proof", "accessKeyId", credentials.accessKeyId(),
-                "sessionToken", credentials.sessionToken(), "stringToSign", data, "signature", signature);
     }
 }

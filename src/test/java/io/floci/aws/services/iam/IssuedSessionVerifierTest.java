@@ -24,6 +24,8 @@ import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -34,7 +36,12 @@ class IssuedSessionVerifierTest {
     private static final String KEY = "ASIAABCDEFGHIJKLMNOP";
     private static final String SECOND_KEY = "ASIAQRSTUVWXYZABCDEF";
     private static final Instant NOW = Instant.parse("2026-10-08T12:00:00Z");
+    private static final String TASK_ID = "0123456789abcdef0123456789abcdef";
+    private static final String TASK = "arn:aws-us-gov:ecs:us-gov-west-1:" + ACCOUNT + ":task/cluster/" + TASK_ID;
+    private static final String SERVICE = "arn:aws-us-gov:ecs:us-gov-west-1:" + ACCOUNT + ":service/cluster/api";
     private final ObjectMapper json = JacksonConfig.jsonMapper();
+    /** The ARN of each task ECS runs as {@link #role}, with its service's ARN, null for a task of no service. */
+    private final Map<String, String> runningTasks = new HashMap<>();
     private InMemoryStorage<String, SessionCredential> sessions;
     private InMemoryStorage<String, IamRole> roles;
     private IamService iam;
@@ -54,7 +61,12 @@ class IssuedSessionVerifierTest {
         role.setArn(AwsArnUtils.Arn.global("aws-us-gov", "iam", ACCOUNT, "role/path/worker").toString());
         roles.put("worker", role);
         issue(KEY, null, false, ACCOUNT, NOW.plusSeconds(3600));
-        verifier = new IssuedSessionVerifier(iam, Clock.fixed(NOW, ZoneOffset.UTC));
+        verifier = new IssuedSessionVerifier(iam, this::runningTask, Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    private Optional<RunningTaskLookup.RunningTask> runningTask(String taskArn, String roleArn) {
+        return runningTasks.containsKey(taskArn) && role.getArn().equals(roleArn)
+                ? Optional.of(new RunningTaskLookup.RunningTask(runningTasks.get(taskArn))) : Optional.empty();
     }
 
     private void issue(String key, String policy, boolean managed, String origin, Instant expiry) {
@@ -154,6 +166,153 @@ class IssuedSessionVerifierTest {
                 () -> verifier.lookup(Map.of("correlationId", "lookup", "accessKeyId", KEY)));
     }
 
+    private SessionCredential issueTaskRole(String key, String workloadArn, Instant expiry) {
+        sessions.delete(KEY);
+        SessionCredential session = new SessionCredential(key, "dummy-secret", "dummy-token",
+                role.getArn(), expiry, null, ACCOUNT);
+        session.setEcsTaskArn(workloadArn);
+        session.setRoleSessionName(TASK_ID);
+        session.setAssumedRoleId(role.getRoleId() + ":" + TASK_ID);
+        iam.registerEcsTaskRoleSession(session);
+        return session;
+    }
+
+    private Map<String, Object> taskRoleIdentity(String correlationId, String operation) {
+        return new HashMap<>(Map.ofEntries(Map.entry("correlationId", correlationId),
+                Map.entry("operation", operation), Map.entry("kind", "ECS_TASK_ROLE"),
+                Map.entry("accountId", ACCOUNT), Map.entry("originAccountId", ACCOUNT),
+                Map.entry("roleArn", role.getArn()), Map.entry("roleId", role.getRoleId()),
+                Map.entry("roleSessionName", TASK_ID),
+                Map.entry("principalArn", "arn:aws-us-gov:sts::" + ACCOUNT + ":assumed-role/worker/" + TASK_ID),
+                Map.entry("principalId", role.getRoleId() + ":" + TASK_ID),
+                Map.entry("expiresAt", NOW.plusSeconds(3600).toString()),
+                Map.entry("sessionPolicyPresent", false)));
+    }
+
+    @Test
+    void verifiesAServiceTasksRoleSessionAndNamesItsService() throws Exception {
+        runningTasks.put(TASK, SERVICE);
+        issueTaskRole(KEY, TASK, NOW.plusSeconds(3600));
+        Map<String, Object> expected = taskRoleIdentity("test-1", "Verify");
+        expected.put("ecsServiceArn", SERVICE);
+        assertEquals(expected, json.convertValue(verifier.verify(proof()), Map.class));
+        assertEquals("ECS_TASK_ROLE", verifier.verify(sigV4aProof("20261008/es/aws4_request", "dummy-secret")).kind());
+    }
+
+    @Test
+    void verifiesAStandaloneTasksRoleSessionWithoutAServiceMember() throws Exception {
+        runningTasks.put(TASK, null);
+        issueTaskRole(KEY, TASK, NOW.plusSeconds(3600));
+        assertEquals(taskRoleIdentity("test-1", "Verify"), json.convertValue(verifier.verify(proof()), Map.class));
+    }
+
+    @Test
+    void onlyATaskRoleSessionNamesAService() throws Exception {
+        runningTasks.put(TASK, SERVICE);
+        assertFalse(json.convertValue(verifier.verify(proof()), Map.class).containsKey("ecsServiceArn"));
+        issueInstanceProfile();
+        assertFalse(json.convertValue(verifier.verify(proof()), Map.class).containsKey("ecsServiceArn"));
+    }
+
+    @Test
+    void looksUpATaskRoleSessionByEachSelectorAcrossItsRotation() {
+        runningTasks.put(TASK, SERVICE);
+        issueTaskRole(SECOND_KEY, TASK, NOW.plusSeconds(7200));
+        issueTaskRole(KEY, TASK, NOW.plusSeconds(3600));
+        Map<String, Object> expected = taskRoleIdentity("cold", "Lookup");
+        expected.put("ecsServiceArn", SERVICE);
+        for (String selector : List.of("principalArn", "principalId")) {
+            assertEquals(expected, json.convertValue(verifier.lookup(Map.of("correlationId", "cold",
+                    selector, (String) expected.get(selector))), Map.class));
+        }
+        expected.put("accessKeyId", KEY);
+        assertEquals(expected, json.convertValue(
+                verifier.lookup(Map.of("correlationId", "cold", "accessKeyId", KEY)), Map.class));
+    }
+
+    /** CodeBuild and others issue their sessions as ECS does, each for its own workload's ARN. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn:aws-us-gov:ecs:us-gov-west-1:" + ACCOUNT + ":task/cluster/ffffffffffffffffffffffffffffffff",
+            "arn:aws-us-gov:codebuild:us-gov-west-1:" + ACCOUNT + ":build/project:01234567-89ab-cdef-0123-456789abcdef"})
+    void refusesASessionWhoseWorkloadIsNoRunningTask(String workloadArn) throws Exception {
+        runningTasks.put(TASK, SERVICE);
+        issueTaskRole(KEY, workloadArn, NOW.plusSeconds(3600));
+        assertRefused();
+        issueTaskRole(KEY, TASK, NOW.plusSeconds(3600));
+        assertEquals("ECS_TASK_ROLE", verifier.verify(proof()).kind(), "the same session of the running task is good");
+    }
+
+    private void assertRefused() throws Exception {
+        Map<String, String> request = proof();
+        assertThrows(IllegalArgumentException.class, () -> verifier.verify(request));
+        assertThrows(IllegalArgumentException.class,
+                () -> verifier.lookup(Map.of("correlationId", "lookup", "accessKeyId", KEY)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"principal", "origin", "expired", "nonexpiring", "nameless", "mixed-assume-role",
+            "mixed-lambda", "mixed-lambda-parent", "mixed-instance", "role-replaced", "role-deleted", "policy",
+            "managed-policy", "revoked", "stopped"})
+    void refusesInvalidOrMixedTaskRoleIssuance(String mutation) throws Exception {
+        runningTasks.put(TASK, SERVICE);
+        SessionCredential session = issueTaskRole(KEY, TASK, NOW.plusSeconds(3600));
+        switch (mutation) {
+            case "principal" -> session.setAssumedRoleId(role.getRoleId() + ":another-task");
+            case "origin" -> session.setOriginAccountId("999999999999");
+            case "expired" -> session.setExpiration(NOW);
+            case "nonexpiring" -> session.setExpiration(null);
+            case "nameless" -> session.setRoleSessionName(null);
+            case "mixed-assume-role" -> session.setAssumeRoleIssued(true);
+            case "mixed-lambda" -> session.setLambdaExecutionRole(true);
+            case "mixed-lambda-parent" -> session.setLambdaParentSession(new SessionCredential());
+            case "mixed-instance" -> {
+                session.setEc2InstanceId("i-0123456789abcdef0");
+                session.setEc2RoleId(role.getRoleId());
+                session.setAssumedRoleId(role.getRoleId() + ":" + session.getEc2InstanceId());
+            }
+            case "role-replaced" -> role.setRoleId("AROAREPLACEMENT");
+            case "role-deleted" -> roles.delete("worker");
+            case "policy" -> session.setSessionPolicyDocument("{}");
+            case "managed-policy" -> session.setManagedSessionPolicyPresent(true);
+            case "revoked" -> iam.unregisterSession(ACCOUNT, KEY);
+            case "stopped" -> runningTasks.remove(TASK);
+            default -> fail();
+        }
+        assertRefused();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"accessKeyId", "sessionToken", "stringToSign", "signature"})
+    void verifiesEveryTaskRoleProofField(String field) throws Exception {
+        runningTasks.put(TASK, SERVICE);
+        issueTaskRole(KEY, TASK, NOW.plusSeconds(3600));
+        Map<String, String> request = proof();
+        request.put(field, field.equals("signature") ? "0".repeat(64) : request.get(field) + "x");
+        assertThrows(IllegalArgumentException.class, () -> verifier.verify(request));
+    }
+
+    @Test
+    void refusesATaskThatStopsWhileItsProofIsVerified() throws Exception {
+        issueTaskRole(KEY, TASK, NOW.plusSeconds(3600));
+        AtomicBoolean asked = new AtomicBoolean();
+        IssuedSessionVerifier stopping = new IssuedSessionVerifier(iam, (taskArn, roleArn) -> asked.getAndSet(true)
+                ? Optional.empty() : Optional.of(new RunningTaskLookup.RunningTask(SERVICE)),
+                Clock.fixed(NOW, ZoneOffset.UTC));
+        Map<String, String> request = proof();
+        assertThrows(IllegalArgumentException.class, () -> stopping.verify(request));
+        assertTrue(asked.get());
+    }
+
+    @Test
+    void aTaskRoleSessionIsNotEligibleForDerivedSigningKeys() throws Exception {
+        assertEquals(1, verifier.eligible(KEY).size(), "an assumed-role session is");
+        runningTasks.put(TASK, SERVICE);
+        issueTaskRole(KEY, TASK, NOW.plusSeconds(3600));
+        assertEquals("ECS_TASK_ROLE", verifier.verify(proof()).kind());
+        assertEquals(List.of(), verifier.eligible(KEY));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"accessKeyId", "sessionToken", "stringToSign", "signature"})
     void rejectsEachTamperedProofComponent(String field) throws Exception {
@@ -219,7 +378,7 @@ class IssuedSessionVerifierTest {
         }).when(changing).issuedSessionCandidates(KEY);
         Map<String, String> request = proof();
         assertThrows(IllegalArgumentException.class,
-                () -> new IssuedSessionVerifier(changing, Clock.fixed(NOW, ZoneOffset.UTC)).verify(request));
+                () -> new IssuedSessionVerifier(changing, this::runningTask, Clock.fixed(NOW, ZoneOffset.UTC)).verify(request));
         assertEquals(2, reads.get(), "The initial identity read must succeed before the role changes");
     }
 
@@ -229,7 +388,7 @@ class IssuedSessionVerifierTest {
         doReturn(iam.issuedSessionCandidates(KEY), List.of()).when(changing).issuedSessionCandidates(KEY);
         Map<String, String> request = proof();
         assertThrows(IllegalArgumentException.class,
-                () -> new IssuedSessionVerifier(changing, Clock.fixed(NOW, ZoneOffset.UTC)).verify(request));
+                () -> new IssuedSessionVerifier(changing, this::runningTask, Clock.fixed(NOW, ZoneOffset.UTC)).verify(request));
     }
 
     @Test
@@ -259,7 +418,8 @@ class IssuedSessionVerifierTest {
         }
         IamService mismatched = spy(iam);
         doReturn(iam.issuedSessionCandidates(SECOND_KEY)).when(mismatched).issuedSessionCandidates(KEY);
-        IssuedSessionVerifier selected = new IssuedSessionVerifier(mismatched, Clock.fixed(NOW, ZoneOffset.UTC));
+        IssuedSessionVerifier selected = new IssuedSessionVerifier(mismatched, this::runningTask,
+                Clock.fixed(NOW, ZoneOffset.UTC));
         assertThrows(IllegalArgumentException.class,
                 () -> selected.lookup(Map.of("correlationId", "binding", "accessKeyId", KEY)));
         sessions.delete(KEY);

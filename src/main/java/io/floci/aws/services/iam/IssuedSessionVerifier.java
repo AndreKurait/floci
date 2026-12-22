@@ -40,28 +40,34 @@ public class IssuedSessionVerifier {
     private static final DateTimeFormatter SIGNED_TIME = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss'Z'")
             .withResolverStyle(ResolverStyle.STRICT);
     private final IamService iam;
+    private final RunningTaskLookup tasks;
     private final Clock clock;
 
     @Inject
-    public IssuedSessionVerifier(IamService iam) {
-        this(iam, Clock.systemUTC());
+    public IssuedSessionVerifier(IamService iam, RunningTaskLookup tasks) {
+        this(iam, tasks, Clock.systemUTC());
     }
 
-    IssuedSessionVerifier(IamService iam, Clock clock) {
+    IssuedSessionVerifier(IamService iam, RunningTaskLookup tasks, Clock clock) {
         this.iam = iam;
+        this.tasks = tasks;
         this.clock = clock;
     }
 
-    /** Safe response only. Lookup does not authenticate; Verify authenticates the supplied proof only. */
+    /**
+     * Safe response only. Lookup does not authenticate; Verify authenticates the supplied proof only.
+     * {@code ecsServiceArn} is present only for the role session of a task an ECS service launched.
+     */
     @RegisterForReflection
     public record Identity(String correlationId, String operation, String kind, String accountId,
                            String originAccountId, String roleArn, String roleId, String roleSessionName,
                            String principalArn, String principalId, String expiresAt, boolean sessionPolicyPresent,
-                           @JsonInclude(JsonInclude.Include.NON_NULL) String accessKeyId) {}
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String accessKeyId,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String ecsServiceArn) {}
 
     record Snapshot(String kind, String accessKey, String secret, String token, String account, String origin,
                             String roleArn, String roleId, String sessionName, String principalArn,
-                            String principalId, Instant expiry, boolean policyPresent) {
+                            String principalId, Instant expiry, boolean policyPresent, String ecsServiceArn) {
         @Override
         public String toString() {
             return "IssuedSessionSnapshot[redacted]";
@@ -70,7 +76,7 @@ public class IssuedSessionVerifier {
         Identity identity(String correlation, String operation, Instant expiration, boolean includeAccessKey) {
             return new Identity(correlation, operation, kind, account, origin, roleArn, roleId,
                     sessionName, principalArn, principalId, expiration.toString(), policyPresent,
-                    includeAccessKey ? accessKey : null);
+                    includeAccessKey ? accessKey : null, ecsServiceArn);
         }
     }
 
@@ -184,12 +190,13 @@ public class IssuedSessionVerifier {
     /**
      * Current sessions of this exact access key that the derived signing key endpoint may derive for:
      * the snapshots this verifier admits, where an EC2 instance-profile session must also carry the
-     * in-process issuance mark that live IMDS minting sets (never restored from storage).
+     * in-process issuance mark that live IMDS minting sets (never restored from storage), and an ECS
+     * task-role session is never eligible.
      */
     List<Snapshot> eligible(String accessKeyId) {
         List<Snapshot> result = new ArrayList<>();
         for (SessionCredential candidate : iam.issuedSessionCandidates(accessKeyId)) {
-            Snapshot snapshot = snapshot(candidate);
+            Snapshot snapshot = candidate.getEcsTaskArn() == null ? snapshot(candidate) : null;
             if (snapshot == null || !accessKeyId.equals(snapshot.accessKey())
                     || ("EC2_INSTANCE_PROFILE".equals(snapshot.kind()) && candidate.getEc2InstanceArn() == null)) {
                 continue;
@@ -206,17 +213,20 @@ public class IssuedSessionVerifier {
 
     Snapshot snapshot(SessionCredential session, boolean lambdaRoot) {
         boolean ec2 = !lambdaRoot && session.getEc2InstanceId() != null;
-        if (ec2 && (!session.getEc2InstanceId().matches("i-(?:[0-9a-f]{8}|[0-9a-f]{17})")
-                || session.isAssumeRoleIssued() || session.isLambdaExecutionRole()
+        boolean ecs = !lambdaRoot && session.getEcsTaskArn() != null;
+        if ((ec2 || ecs) && (session.isAssumeRoleIssued() || session.isLambdaExecutionRole()
                 || session.getLambdaParentSession() != null)) {
             return null;
         }
+        if (ec2 && (ecs || !session.getEc2InstanceId().matches("i-(?:[0-9a-f]{8}|[0-9a-f]{17})"))) {
+            return null;
+        }
         if (lambdaRoot ? !session.isLambdaExecutionRole() || session.getLambdaExecution() == null
-                : !ec2 && (!session.isAssumeRoleIssued() || session.isLambdaExecutionRole())) {
+                : !ec2 && !ecs && (!session.isAssumeRoleIssued() || session.isLambdaExecutionRole())) {
             return null;
         }
         String sessionName = ec2 ? session.getEc2InstanceId() : session.getRoleSessionName();
-        if ((lambdaRoot && session.getEc2InstanceId() != null) || session.getEcsTaskArn() != null
+        if ((lambdaRoot && (session.getEc2InstanceId() != null || session.getEcsTaskArn() != null))
                 || session.getPresignedAction() != null || session.getIssuerArn() != null
                 || (!lambdaRoot && session.getExpiration() == null)
                 || (session.getExpiration() != null && !session.getExpiration().isAfter(clock.instant()))
@@ -244,19 +254,28 @@ public class IssuedSessionVerifier {
                 role.getRoleId() + ":" + sessionName)) {
             return null;
         }
-        if (ec2 && (!role.getRoleId().equals(session.getEc2RoleId())
-                || !arn.accountId().equals(session.getOriginAccountId())
+        if (ec2 && !role.getRoleId().equals(session.getEc2RoleId())) {
+            return null;
+        }
+        if ((ec2 || ecs) && (!arn.accountId().equals(session.getOriginAccountId())
                 || session.getSessionPolicyDocument() != null || session.isManagedSessionPolicyPresent())) {
+            return null;
+        }
+        // The one check that tells an ECS task's session from a CodeBuild build's, which IAM stores alike.
+        RunningTaskLookup.RunningTask task = ecs
+                ? tasks.runningTask(session.getEcsTaskArn(), role.getArn()).orElse(null) : null;
+        if (ecs && task == null) {
             return null;
         }
         String principalArn = AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(),
                 StsResourceType.ASSUMED_ROLE.prefix() + roleName + "/" + sessionName).toString();
-        return new Snapshot(ec2 ? "EC2_INSTANCE_PROFILE" : "ASSUMED_ROLE",
+        return new Snapshot(ecs ? "ECS_TASK_ROLE" : ec2 ? "EC2_INSTANCE_PROFILE" : "ASSUMED_ROLE",
                 session.getAccessKeyId(), session.getSecretAccessKey(), session.getSessionToken(),
                 arn.accountId(), session.getOriginAccountId(), role.getArn(), role.getRoleId(),
                 sessionName, principalArn, session.getAssumedRoleId(),
                 session.getExpiration() == null ? Instant.MAX : session.getExpiration(),
-                session.getSessionPolicyDocument() != null || session.isManagedSessionPolicyPresent());
+                session.getSessionPolicyDocument() != null || session.isManagedSessionPolicyPresent(),
+                task == null ? null : task.serviceArn());
     }
 
     private static String[] validateStringToSign(String value, Clock clock, long maxAgeSeconds,

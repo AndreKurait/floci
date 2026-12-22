@@ -81,6 +81,7 @@ import io.floci.aws.services.ecs.model.TaskStatus;
 import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import io.floci.aws.services.ecs.model.Volume;
 import io.floci.aws.services.iam.PassedRoleLookup;
+import io.floci.aws.services.iam.RunningTaskLookup;
 import io.floci.aws.services.ssmmessages.DataChannelRouter;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.Resettable;
@@ -141,7 +142,7 @@ import static io.floci.aws.services.ecs.EcsServiceDiscoveryRegistrar.serviceConn
 
 @ApplicationScoped
 public class EcsService implements ContainerTeardown, ResourceProvider, Resettable, PassedRoleLookup,
-        StoredResourceArns {
+        RunningTaskLookup, StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(EcsService.class);
     private static final ObjectMapper IDENTITY_DOCUMENT_JSON = JacksonConfig.jsonMapper();
@@ -4231,11 +4232,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 EcsResourceType.values(), resource.substring(0, slash))) {
             case CLUSTER -> readInAccount(clustersStore, clusters, account, clusterKey(region, id))
                     .filter(c -> arn.equals(c.getClusterArn())).map(EcsCluster::getTags);
-            // The key taskDefinitionKey builds from the family and revision the ARN ends in, then the one without the
-            // Region a definition was saved under before.
-            case TASK_DEFINITION -> readInAccount(taskDefinitionsStore, taskDefinitions, account, region + "::" + id)
-                    .or(() -> readInAccount(taskDefinitionsStore, taskDefinitions, account, id))
-                    .filter(td -> arn.equals(td.getTaskDefinitionArn())).map(TaskDefinition::getTags);
+            case TASK_DEFINITION -> storedTaskDefinition(arn).map(TaskDefinition::getTags);
             case SERVICE -> idSlash < 0 ? Optional.empty()
                     : readInAccount(servicesStore, services, account,
                             serviceKey(region, id.substring(0, idSlash), id.substring(idSlash + 1)))
@@ -4253,6 +4250,42 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             case null, default -> Optional.empty();
         };
         return new LinkedHashMap<>(tags.orElse(Map.of()));
+    }
+
+    /** The task definition {@code arn} names, read in that ARN's own account, whatever account the request is in. */
+    private Optional<TaskDefinition> storedTaskDefinition(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String account = parsed.accountId();
+        String revision = parsed.resourceId();
+        // The key taskDefinitionKey builds from the family and revision the ARN ends in, then the one without the
+        // Region a definition was saved under before.
+        return readInAccount(taskDefinitionsStore, taskDefinitions, account, familyKey(parsed.region(), revision))
+                .or(() -> readInAccount(taskDefinitionsStore, taskDefinitions, account, revision))
+                .filter(td -> arn.equals(td.getTaskDefinitionArn()));
+    }
+
+    /** Read without the task's monitor, which a stop can hold until Docker has stopped its containers. */
+    @Override
+    public Optional<RunningTask> runningTask(String taskArn, String roleArn) {
+        return Optional.ofNullable(tasks.get(taskArn))
+                .filter(EcsService::isServing)
+                .filter(task -> storedTaskDefinition(task.getTaskDefinitionArn())
+                        .map(definition -> EcsContainerManager.taskRoleArn(task, definition))
+                        .filter(roleArn::equals).isPresent())
+                .map(task -> new RunningTask(task.getOwningServiceArn()));
+    }
+
+    /**
+     * Whether a task's containers serve, or will once launched. A stop is recorded in the desired status first. A task
+     * that already ran then serves its in-flight requests, DEACTIVATING until its load balancer targets have drained;
+     * one still launching is stopped before it serves anything.
+     */
+    private static boolean isServing(EcsTask task) {
+        return switch (TaskStatus.valueOf(task.getLastStatus())) {
+            case PROVISIONING, PENDING, ACTIVATING -> !TaskStatus.STOPPED.name().equals(task.getDesiredStatus());
+            case RUNNING, DEACTIVATING -> true;
+            case STOPPING, DEPROVISIONING, STOPPED -> false;
+        };
     }
 
     private Object findByArn(String arn) {

@@ -2662,7 +2662,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     /** The role RunTask's {@code overrides.taskRoleArn} names, else the task definition's. */
-    private static String taskRoleArn(EcsTask task, TaskDefinition taskDef) {
+    public static String taskRoleArn(EcsTask task, TaskDefinition taskDef) {
         TaskOverride overrides = task.getOverrides();
         if (overrides != null && overrides.getTaskRoleArn() != null && !overrides.getTaskRoleArn().isBlank()) {
             return overrides.getTaskRoleArn();
