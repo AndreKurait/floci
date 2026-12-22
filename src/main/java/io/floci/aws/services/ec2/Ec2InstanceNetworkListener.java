@@ -5,6 +5,8 @@ import io.floci.aws.services.ec2.model.Instance;
 /**
  * Told when an instance's network namespace comes up (at launch, when it starts again, after a reboot) and when it
  * goes, for setup a service keeps in the instance's own namespace, which a new namespace doesn't have.
+ * A network interface attached to or detached from a running instance is told as its namespace coming up is,
+ * for setup that goes by the interfaces the instance has.
  */
 public interface Ec2InstanceNetworkListener {
 
