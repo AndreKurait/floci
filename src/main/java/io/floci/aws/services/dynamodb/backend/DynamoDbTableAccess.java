@@ -129,4 +129,9 @@ public interface DynamoDbTableAccess {
     TableDefinition ensureGlobalTable(Scope scope, String tableName);
 
     List<ExplorerResource> resources(String accountId);
+
+    /** Whether the engine keeps the encryption setting of a table, so that its key can be read back. */
+    default boolean keepsEncryption() {
+        return true;
+    }
 }

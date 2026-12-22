@@ -427,6 +427,10 @@ SECRETSMANAGER_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-k
 # The CloudWatch Logs user guide's AWS KMS permissions a caller, and CloudWatch Logs itself, need for a log group
 # encrypted with a customer managed key: tools/aws/fetch_logs_kms_permissions.py copies them.
 LOGS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/logs-kms-permissions.json"
+# The DynamoDB developer guide's AWS KMS permissions a caller needs to choose a table's customer managed key and to
+# access a table encrypted with one, and the IAM user guide's on aws:CalledVia naming DynamoDB:
+# tools/aws/fetch_dynamodb_kms_permissions.py copies them.
+DYNAMODB_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-kms-permissions.json"
 # What the AWS KMS developer guide says each KMS condition key holds: tools/aws/fetch_kms_conditions.py copies it.
 KMS_CONDITION_KEYS = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
 # The Systems Manager user guide's and the Amazon ECS developer guide's sentences on a parameter referencing a Secrets
@@ -1454,6 +1458,13 @@ def load_logs_kms_permissions(source: Path = LOGS_KMS_PERMISSIONS) -> dict:
     """The vendored CloudWatch Logs pages' sentences and statements on the AWS KMS permissions a caller and CloudWatch
     Logs need for a log group encrypted with a customer managed key (`fetch_logs_kms_permissions`). The file is
     required: without it a read of such a log group would need nothing beside its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_dynamodb_kms_permissions(source: Path = DYNAMODB_KMS_PERMISSIONS) -> dict:
+    """The vendored DynamoDB pages' sentences on the AWS KMS permissions a caller needs to choose a table's customer
+    managed key and to access a table encrypted with one (`fetch_dynamodb_kms_permissions`). The file is required:
+    without it a read of such a table would need nothing beside its operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -3586,6 +3597,130 @@ def logs_forwarded(documents: list[dict], source: dict,
     return {"logs": dict(sorted(found.items()))}
 
 
+def _reaching_operations(model: dict, member: str) -> set[str]:
+    """The operations of botocore's `model` whose request holds `member` in one of its structures, not in an entry of a
+    list or a map, which names another resource than the one the request does."""
+    shapes = model["shapes"]
+
+    def holds(shape: str, within: tuple[str, ...]) -> bool:
+        described = shapes[shape]
+        if described.get("type") != "structure" or shape in within:
+            return False
+        members = described.get("members") or {}
+        return member in members or any(holds(each["shape"], (*within, shape)) for each in members.values())
+
+    return {name for name, operation in model["operations"].items()
+            if "input" in operation and holds(operation["input"]["shape"], ())}
+
+
+# The member of a DynamoDB request choosing the KMS key of the table it makes or changes.
+DYNAMODB_KEY_MEMBER = "KMSMasterKeyId"
+# What the pairs of DynamoDB's encryption context hold, in the developer guide's words, by what of the table's ARN it is.
+DYNAMODB_CONTEXT_HOLDS = {"name of the table": "name", "account ID": "account"}
+# The members of the requests DynamoDB makes of AWS KMS that carry its encryption context, where not `EncryptionContext`:
+# "DynamoDB uses the same encryption context in all AWS KMS cryptographic operations". A ReEncrypt's request has one for
+# the ciphertext it is given and one for the ciphertext it makes, each read by the action of that side.
+KMS_CONTEXT_MEMBERS = {"ReEncryptFrom": ("ReEncrypt", "SourceEncryptionContext"),
+                       "ReEncryptTo": ("ReEncrypt", "DestinationEncryptionContext")}
+
+
+def dynamodb_forwarded(documents: list[dict], source: dict, model: dict | None = None,
+                       requests: dict[str, dict[str, dict[str, str | None]]] | None = None
+                       ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a DynamoDB operation has DynamoDB make as the caller on the customer managed key of its
+    table, from the vendored pages (`source`, `load_dynamodb_kms_permissions`).
+
+    - An operation choosing a table's key needs every permission of the guide's list ("That principal, a user or role,
+      must have the permissions on the KMS key that DynamoDB requires"), in its order. They are those whose request in
+      botocore's model (`model`, DynamoDB's unless given) holds the key (`DYNAMODB_KEY_MEMBER`). One of an entry of a
+      list is another Region's replica's, which UpdateTable's own key is not.
+    - An operation accessing the table needs the one that decrypts its table key (kms:Decrypt): "The user is the
+      principal in your AWS account who is accessing the table". They are those the Service Reference authorizes by
+      actions on a table alone, each marked as of the data plane, and the three the guide says it of outside those: the
+      bulk write, whose caller "needs kms:Decrypt on that key", the export ("This permission is given through the IAM
+      User/Role that triggers the export job") and the search of a vector index, which "inherits the table's
+      encryption configuration".
+
+    Each carries, as `forwarded`'s do, the key it acts on, its `ViaService` key, whose value in the guide,
+    `dynamodb.*.amazonaws.com`, names DynamoDB's endpoint, and the encryption context of the guide's two pairs, in the
+    member botocore gives the action's request (`requests` by namespace, `request_members` unless given), and the
+    service the IAM user guide has in `aws:CalledVia`. The grant's carries the context as its constraint, and the
+    principals and operations of the guide's example. An action the reference does not give a key alone, or a
+    cryptographic one with no member for the context, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    dynamodb = by_name.get("dynamodb")
+    if dynamodb is None or "kms" not in by_name:
+        return {}
+    via = source["viaService"]
+    if via["key"] != "kms:ViaService" or via["value"] != "dynamodb.*.amazonaws.com":
+        raise ValueError(f"the DynamoDB guide gives {via['key']} the value {via['value']}, not DynamoDB's endpoint")
+    held = {key: DYNAMODB_CONTEXT_HOLDS.get(pair["holds"]) for key, pair in source["context"].items()}
+    if set(held.values()) != set(DYNAMODB_CONTEXT_HOLDS.values()):
+        raise ValueError(f"the DynamoDB guide's encryption context is not the table's name and its account: {held}")
+    grant = source["grant"]
+    if grant["constraintKeys"] != sorted(held):
+        raise ValueError(f"the DynamoDB guide's grant is constrained to {grant['constraintKeys']}, not to the encryption "
+                         f"context's {sorted(held)}")
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "dynamodb"))
+    members = ((requests or {}).get("kms") if requests is not None else request_members("kms")) or {}
+
+    def named(action: str, member: str) -> str:
+        found = member[0].upper() + member[1:]
+        if found not in members.get(action, {}):
+            raise ValueError(f"botocore gives AWS KMS {action} no member {found}")
+        return found
+
+    def use(action: str) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"DynamoDB needs {action}, which the Service Reference does not give a key alone")
+        short = action.split(":", 1)[1]
+        made = {**_forwarded_use(action, listed, kinds[0], model["metadata"]["endpointPrefix"]),
+                "calledVia": source["calledVia"]["service"]}
+        if action == grant["action"]:
+            constraint = named(short, "constraints") + "." + grant["constraint"][0].upper() + grant["constraint"][1:]
+            return {**made, "context": {"member": constraint, "pairs": held},
+                    "request": {named(short, member): grant[member]
+                                for member in ("granteePrincipal", "retiringPrincipal", "operations")}}
+        operation, member = KMS_CONTEXT_MEMBERS.get(short, (short, "EncryptionContext"))
+        keys = listed.get("ActionConditionKeys") or []
+        if any(str(key).startswith("kms:EncryptionContext") for key in keys):
+            made["context"] = {"member": named(operation, member), "pairs": held}
+        return made
+
+    listed_operations = {operation.get("Name"): operation for operation in dynamodb.get("Operations") or []}
+    choosing = _reaching_operations(model, DYNAMODB_KEY_MEMBER)
+    accessing = {name for name, operation in listed_operations.items()
+                 if _on_table_data(by_name, operation.get("AuthorizedActions") or [])}
+    if source["bulk"]["as"] not in accessing or source["bulk"]["action"] != source["access"]["action"]:
+        raise ValueError(f"the DynamoDB guide says a bulk write needs {source['bulk']['action']}, as "
+                         f"{source['bulk']['as']} does, and that accessing a table needs {source['access']['action']}")
+    accessing |= {source["bulk"]["operation"], source["export"]["operation"], source["vectorIndex"]["operation"]}
+    unlisted = sorted((choosing | accessing) - set(listed_operations))
+    if unlisted or not choosing or choosing & accessing:
+        raise ValueError(f"the DynamoDB operations choosing a key are {sorted(choosing)} and those accessing a table "
+                         f"{sorted(accessing)}, of which the Service Reference does not list {unlisted}")
+    chosen = [use(action) for action in source["select"]["actions"]]
+    if grant["action"] not in source["select"]["actions"] or source["access"]["action"] not in source["select"]["actions"]:
+        raise ValueError(f"the DynamoDB guide's permissions leave out its grant or its decryption: "
+                         f"{source['select']['actions']}")
+    return {"dynamodb": {name: chosen if name in choosing else [use(source["access"]["action"])]
+                         for name in sorted(choosing | accessing)}}
+
+
+def _on_table_data(by_name: dict[str, dict], actions: list) -> bool:
+    """Whether an operation is authorized by actions on a DynamoDB table alone, each marked as of the data plane.
+    DescribeTable is not, though a replica reads it as a data plane action (`ReadDataForReplication`), nor GetRecords,
+    which reads a stream."""
+    names = [action.get("Name") if isinstance(action, dict) else action for action in actions]
+    found = [_action_and_types(by_name, f"dynamodb:{name}") for name in names]
+    return bool(found) and all(
+        listed is not None and "table" in kinds
+        and ((listed.get("Annotations") or {}).get("Properties") or {}).get("IsDataPlane") is True
+        for listed, kinds in found)
+
+
 def with_logs_grant(grants: dict | None, source: dict) -> dict | None:
     """The service principal grants with the statement the CloudWatch Logs guide allows CloudWatch Logs a key in use
     (`source`, `load_logs_kms_permissions`), whose principal names a Region the others' do not."""
@@ -5067,7 +5202,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **stepfunctions_forwarded(documents, load_stepfunctions_kms_permissions()),
                       **ssm_forwarded(documents, load_ssm_kms_permissions()),
                       **secretsmanager_forwarded(documents, load_secretsmanager_kms_permissions()),
-                      **logs_forwarded(documents, load_logs_kms_permissions())},
+                      **logs_forwarded(documents, load_logs_kms_permissions()),
+                      **dynamodb_forwarded(documents, load_dynamodb_kms_permissions())},
         "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
@@ -6135,6 +6271,13 @@ def main(argv: list[str] | None = None) -> int:
                           f"Logs guides do (run tools/aws/fetch_logs_kms_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_dynamodb_kms_permissions
+                if fetch_dynamodb_kms_permissions.stale(load_dynamodb_kms_permissions(),
+                                                        fetch_dynamodb_kms_permissions.fetch_all()):
+                    print(f"error: {DYNAMODB_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the DynamoDB "
+                          f"guide does (run tools/aws/fetch_dynamodb_kms_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_elbv2_access_log_delivery
                 if fetch_elbv2_access_log_delivery.stale(
                         load_elbv2_access_log_delivery(),
@@ -6340,7 +6483,8 @@ def main(argv: list[str] | None = None) -> int:
                                   **stepfunctions_forwarded(documents, stepfunctions_permissions),
                                   **ssm_forwarded(documents, ssm_permissions),
                                   **secretsmanager_forwarded(documents, load_secretsmanager_kms_permissions()),
-                                  **logs_forwarded(documents, load_logs_kms_permissions())},
+                                  **logs_forwarded(documents, load_logs_kms_permissions()),
+                                  **dynamodb_forwarded(documents, load_dynamodb_kms_permissions())},
                     "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
                     "withoutPermissions": without_permissions(documents),

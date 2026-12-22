@@ -5285,3 +5285,92 @@ def test_a_logs_operation_the_reference_does_not_list_or_a_read_with_no_context_
                          source, LOGS_KMS_REQUESTS)
     with pytest.raises(ValueError, match="an encryption context"):
         r.logs_forwarded(logs_documents(), source, {"kms": {}})
+
+
+def dynamodb_documents(**changed: dict) -> list[dict]:
+    """The Service Reference's DynamoDB operations of each kind and the AWS KMS actions the guide lists."""
+    def action(name: str, kind: str, data: bool) -> dict:
+        return {"Name": name, "Resources": [{"Name": kind}], "Annotations": {"Properties": {"IsDataPlane": data}}}
+
+    context = ["kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys", "kms:ViaService"]
+    return [{"Name": "dynamodb",
+             "Operations": [{"Name": name, "AuthorizedActions": [{"Name": name}]} for name in (
+                 "CreateTable", "DescribeTable", "ExportTableToPointInTime", "GetItem", "GetRecords", "PutItem",
+                 "SearchVectors", "StartBulkPutItems")],
+             "Actions": [action("CreateTable", "table", False), action("DescribeTable", "table", False),
+                         action("ExportTableToPointInTime", "table", False), action("GetItem", "table", True),
+                         action("GetRecords", "stream", True), action("PutItem", "table", True),
+                         action("SearchVectors", "index", True), action("StartBulkPutItems", "table", False)],
+             **changed},
+            {"Name": "kms", "Actions": [
+                {"Name": name, "Resources": [{"Name": "key"}],
+                 "ActionConditionKeys": ["kms:ViaService"] if name == "DescribeKey" else context}
+                for name in ("CreateGrant", "Decrypt", "DescribeKey", "Encrypt", "GenerateDataKey",
+                             "GenerateDataKeyWithoutPlaintext", "ReEncryptFrom", "ReEncryptTo")]}]
+
+
+DYNAMODB_KMS_REQUESTS = {"kms": {
+    "CreateGrant": {name: None for name in ("KeyId", "GranteePrincipal", "RetiringPrincipal", "Operations",
+                                            "Constraints")},
+    "ReEncrypt": {"SourceEncryptionContext": None, "DestinationEncryptionContext": None},
+    **{name: {"KeyId": None, "EncryptionContext": None} for name in ("Decrypt", "Encrypt", "GenerateDataKey",
+                                                                     "GenerateDataKeyWithoutPlaintext")}}}
+DYNAMODB_MODEL = {
+    "metadata": {"endpointPrefix": "dynamodb"},
+    "operations": {"CreateTable": {"input": {"shape": "CreateTableInput"}},
+                   "GetItem": {"input": {"shape": "GetItemInput"}},
+                   "DescribeTable": {"input": {"shape": "DescribeTableInput"}}},
+    "shapes": {"CreateTableInput": {"type": "structure", "members": {"SSESpecification": {"shape": "SSE"}}},
+               "SSE": {"type": "structure", "members": {"KMSMasterKeyId": {"shape": "String"}}},
+               "GetItemInput": {"type": "structure", "members": {"TableName": {"shape": "String"}}},
+               # A replica's key, in an entry of a list, is not the table's.
+               "DescribeTableInput": {"type": "structure", "members": {"Replicas": {"shape": "Replicas"}}},
+               "Replicas": {"type": "list", "member": {"shape": "SSE"}}, "String": {"type": "string"}}}
+
+
+def test_choosing_a_tables_key_needs_what_the_guide_lists_and_accessing_the_table_decrypt() -> None:
+    source = r.load_dynamodb_kms_permissions()
+    found = r.dynamodb_forwarded(dynamodb_documents(), source, DYNAMODB_MODEL, DYNAMODB_KMS_REQUESTS)["dynamodb"]
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "dynamodb", "calledVia": "dynamodb.amazonaws.com"}
+    pairs = {"aws:dynamodb:tableName": "name", "aws:dynamodb:subscriberId": "account"}
+    data = {"action": "kms:Decrypt", **use, "context": {"member": "EncryptionContext", "pairs": pairs}}
+    assert set(found) == {"CreateTable", "ExportTableToPointInTime", "GetItem", "PutItem", "SearchVectors",
+                          "StartBulkPutItems"}
+    assert all(uses == [data] for name, uses in found.items() if name != "CreateTable")
+    chosen = {each["action"]: each for each in found["CreateTable"]}
+    assert list(chosen) == source["select"]["actions"]
+    assert chosen["kms:DescribeKey"] == {"action": "kms:DescribeKey", **use}
+    assert chosen["kms:ReEncryptFrom"]["context"]["member"] == "SourceEncryptionContext"
+    assert chosen["kms:ReEncryptTo"]["context"]["member"] == "DestinationEncryptionContext"
+    assert chosen["kms:CreateGrant"] == {
+        "action": "kms:CreateGrant", **use, "context": {"member": "Constraints.EncryptionContextSubset", "pairs": pairs},
+        "request": {"GranteePrincipal": "dynamodb.<Region>.amazonaws.com",
+                    "RetiringPrincipal": "dynamodb.<Region>.amazonaws.com", "Operations": source["grant"]["operations"]}}
+    assert r.dynamodb_forwarded(dynamodb_documents()[1:], source, DYNAMODB_MODEL, DYNAMODB_KMS_REQUESTS) == {}
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"viaService": {"key": "kms:ViaService", "value": "s3.*.amazonaws.com"}}, "not DynamoDB's endpoint"),
+    ({"context": {"aws:dynamodb:tableName": {"holds": "name of the table"}}}, "not the table's name and its account"),
+    ({"access": {"action": "kms:GenerateMac"}}, "that accessing a table needs kms:GenerateMac"),
+    ({"select": {"actions": ["kms:Decrypt"]}}, "leave out its grant"),
+    ({"select": {"actions": ["kms:Unlisted"]}}, "does not give a key alone"),
+])
+def test_dynamodb_kms_permissions_the_reference_does_not_bear_out_are_refused(changed: dict, message: str) -> None:
+    source = {**r.load_dynamodb_kms_permissions(), **changed}
+    with pytest.raises(ValueError, match=message):
+        r.dynamodb_forwarded(dynamodb_documents(), source, DYNAMODB_MODEL, DYNAMODB_KMS_REQUESTS)
+
+
+def test_a_dynamodb_grant_or_operation_the_sources_disagree_on_is_refused() -> None:
+    source = r.load_dynamodb_kms_permissions()
+    grant = {**source["grant"], "constraintKeys": ["aws:dynamodb:tableName"]}
+    with pytest.raises(ValueError, match="grant is constrained to"):
+        r.dynamodb_forwarded(dynamodb_documents(), {**source, "grant": grant}, DYNAMODB_MODEL, DYNAMODB_KMS_REQUESTS)
+    with pytest.raises(ValueError, match="does not list"):
+        r.dynamodb_forwarded(dynamodb_documents(Operations=[
+            {"Name": "PutItem", "AuthorizedActions": [{"Name": "PutItem"}]}]), source, DYNAMODB_MODEL,
+            DYNAMODB_KMS_REQUESTS)
+    without = {"kms": {**DYNAMODB_KMS_REQUESTS["kms"], "Decrypt": {"KeyId": None}}}
+    with pytest.raises(ValueError, match="gives AWS KMS Decrypt no member EncryptionContext"):
+        r.dynamodb_forwarded(dynamodb_documents(), source, DYNAMODB_MODEL, without)

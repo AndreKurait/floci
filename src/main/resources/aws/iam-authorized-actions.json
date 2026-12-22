@@ -4705,6 +4705,864 @@
           }
         }
       ]
+    },
+    "dynamodb": {
+      "BatchExecuteStatement": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "BatchGetItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "BatchWriteItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "CreateTable": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          },
+          "request": {
+            "GranteePrincipal": "dynamodb.<Region>.amazonaws.com",
+            "RetiringPrincipal": "dynamodb.<Region>.amazonaws.com",
+            "Operations": [
+              "DescribeKey",
+              "GenerateDataKey",
+              "Decrypt",
+              "Encrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          }
+        }
+      ],
+      "DeleteItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "ExecuteStatement": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "ExecuteTransaction": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "ExportTableToPointInTime": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "GetItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "ImportTable": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          },
+          "request": {
+            "GranteePrincipal": "dynamodb.<Region>.amazonaws.com",
+            "RetiringPrincipal": "dynamodb.<Region>.amazonaws.com",
+            "Operations": [
+              "DescribeKey",
+              "GenerateDataKey",
+              "Decrypt",
+              "Encrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          }
+        }
+      ],
+      "PutItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "Query": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "RestoreTableFromBackup": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          },
+          "request": {
+            "GranteePrincipal": "dynamodb.<Region>.amazonaws.com",
+            "RetiringPrincipal": "dynamodb.<Region>.amazonaws.com",
+            "Operations": [
+              "DescribeKey",
+              "GenerateDataKey",
+              "Decrypt",
+              "Encrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          }
+        }
+      ],
+      "RestoreTableToPointInTime": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          },
+          "request": {
+            "GranteePrincipal": "dynamodb.<Region>.amazonaws.com",
+            "RetiringPrincipal": "dynamodb.<Region>.amazonaws.com",
+            "Operations": [
+              "DescribeKey",
+              "GenerateDataKey",
+              "Decrypt",
+              "Encrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          }
+        }
+      ],
+      "Scan": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "SearchVectors": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "StartBulkPutItems": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "TransactGetItems": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "TransactWriteItems": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "UpdateItem": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        }
+      ],
+      "UpdateTable": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptFrom",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "SourceEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:ReEncryptTo",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "DestinationEncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKeyWithoutPlaintext",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "dynamodb",
+          "calledVia": "dynamodb.amazonaws.com",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "pairs": {
+              "aws:dynamodb:tableName": "name",
+              "aws:dynamodb:subscriberId": "account"
+            }
+          },
+          "request": {
+            "GranteePrincipal": "dynamodb.<Region>.amazonaws.com",
+            "RetiringPrincipal": "dynamodb.<Region>.amazonaws.com",
+            "Operations": [
+              "DescribeKey",
+              "GenerateDataKey",
+              "Decrypt",
+              "Encrypt",
+              "ReEncryptFrom",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          }
+        }
+      ]
     }
   },
   "forwardedKeys": {

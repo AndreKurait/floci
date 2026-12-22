@@ -2000,12 +2000,14 @@ public class AslExecutor {
             }
         }
 
+        String taskRoleArn = credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn;
+
         // DynamoDB optimized integrations (4 actions)
         if (integration.isOptimizedService("dynamodb")) {
             String operation = integration.api();
             String region = regionResolver.regionOf(sm.getStateMachineArn());
             try {
-                return invokeDynamoDb(operation, input, region);
+                return invokeDynamoDb(operation, input, region, taskRoleArn);
             } catch (AwsException e) {
                 throw new FailStateException("DynamoDB." + e.getErrorCode(), e.getMessage());
             }
@@ -2015,7 +2017,7 @@ public class AslExecutor {
         if (integration.isSdkService("dynamodb")) {
             String camelCaseAction = integration.api();
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkDynamoDb(camelCaseAction, input, region);
+            return invokeAwsSdkDynamoDb(camelCaseAction, input, region, taskRoleArn);
         }
 
         // AWS SDK service integrations: Redshift Data API (provisioned clusters and Serverless workgroups)
@@ -3238,11 +3240,12 @@ public class AslExecutor {
                 && !parts[4].isEmpty();
     }
 
-    private JsonNode invokeDynamoDb(String operation, JsonNode input, String region) {
+    private JsonNode invokeDynamoDb(String operation, JsonNode input, String region, String roleArn) {
         String tableName = JsonNodes.asText(input.path("TableName"));
         Scope scope = dynamoDb.scope(region);
         switch (operation) {
             case "putItem" -> {
+                requireTableKeys("PutItem", input, region, roleArn);
                 JsonNode item = input.path("Item");
                 String conditionExpr = input.has("ConditionExpression")
                         ? JsonNodes.asText(input.get("ConditionExpression")) : null;
@@ -3256,9 +3259,10 @@ public class AslExecutor {
             case "getItem" -> {
                 // The GetItem request as DynamoDB reads it, so ProjectionExpression and AttributesToGet decide
                 // which attributes come back, as the dynamodb:Attributes the task was authorized for say.
-                return dynamoDbRequest("GetItem", input, region, "DynamoDB.");
+                return dynamoDbRequest("GetItem", input, region, roleArn, "DynamoDB.");
             }
             case "deleteItem" -> {
+                requireTableKeys("DeleteItem", input, region, roleArn);
                 JsonNode key = input.path("Key");
                 String conditionExpr = input.has("ConditionExpression")
                         ? JsonNodes.asText(input.get("ConditionExpression")) : null;
@@ -3272,9 +3276,10 @@ public class AslExecutor {
             case "scan" -> {
                 // As getItem: the Scan request as DynamoDB reads it, so ProjectionExpression, AttributesToGet and
                 // Select decide what each item returns.
-                return dynamoDbRequest("Scan", input, region, "DynamoDB.");
+                return dynamoDbRequest("Scan", input, region, roleArn, "DynamoDB.");
             }
             case "updateItem" -> {
+                requireTableKeys("UpdateItem", input, region, roleArn);
                 JsonNode key = input.path("Key");
                 JsonNode attributeUpdates = input.has("AttributeUpdates")
                         ? input.get("AttributeUpdates") : null;
@@ -3303,17 +3308,30 @@ public class AslExecutor {
         }
     }
 
-    private JsonNode invokeAwsSdkDynamoDb(String camelCaseAction, JsonNode input, String region) {
+    private JsonNode invokeAwsSdkDynamoDb(String camelCaseAction, JsonNode input, String region, String roleArn) {
         // Convert camelCase to PascalCase (e.g., putItem → PutItem)
         String pascalAction = Character.toUpperCase(camelCaseAction.charAt(0)) + camelCaseAction.substring(1);
-        return dynamoDbRequest(pascalAction, input, region, "DynamoDb.");
+        return dynamoDbRequest(pascalAction, input, region, roleArn, "DynamoDb.");
     }
 
-    /** One DynamoDB request through its JSON handler, a failure named with {@code errorPrefix}. */
-    private JsonNode dynamoDbRequest(String pascalAction, JsonNode input, String region, String errorPrefix) {
+    /** Checks the task's role on the KMS key of the table a write names, as {@link #dynamoDbRequest} does. */
+    private void requireTableKeys(String action, JsonNode input, String region, String roleArn) {
+        try {
+            dynamoDbJsonHandler.requireTableKeys(action, input, region, roleArn);
+        } catch (AwsException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new FailStateException("DynamoDB.InternalServerError",
+                    e.getMessage() != null ? e.getMessage() : "DynamoDB error");
+        }
+    }
+
+    /** One DynamoDB request as the task's role through its JSON handler, a failure named with {@code errorPrefix}. */
+    private JsonNode dynamoDbRequest(String pascalAction, JsonNode input, String region, String roleArn,
+                                     String errorPrefix) {
         Response response;
         try {
-            response = dynamoDbJsonHandler.handle(pascalAction, input, region);
+            response = dynamoDbJsonHandler.handle(pascalAction, input, region, Caller.role(roleArn));
         } catch (AwsException e) {
             throw new FailStateException(errorPrefix + e.getErrorCode(), e.getMessage());
         } catch (Exception e) {

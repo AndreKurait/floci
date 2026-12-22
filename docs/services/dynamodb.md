@@ -49,6 +49,43 @@ table of that name, the one DynamoDB acts on.
   and the index of a statement with `?` placeholders is read before they are bound. A request naming nothing is
   checked as its own operation on `*`; a state machine's task naming nothing is left to DynamoDB to answer.
 
+### Tables encrypted with a KMS key {#kms-keys}
+
+`CreateTable`, `UpdateTable`, `ImportTable` and the restores store the ARN of the key their `KMSMasterKeyId` names, which
+`DescribeTable` returns; a key ID or an alias is read in the table's account and Region. A key that does not exist there,
+is disabled or pending deletion, or is not a symmetric encryption key is a `ValidationException`. While a table's key is
+disabled or pending deletion, no item of the table can be read or written and its key cannot be changed: each is an
+`AccessDeniedException` with KMS's message. Both hold with IAM enforcement on or off.
+
+With IAM enforcement enabled, the caller needs permissions on the key as the
+[developer guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.usagenotes.html) says:
+
+| Operation | The caller needs on the key |
+|---|---|
+| `CreateTable`, `UpdateTable`, `ImportTable`, `RestoreTableFromBackup`, `RestoreTableToPointInTime` choosing a customer managed key | `kms:Encrypt`, `kms:Decrypt`, `kms:ReEncryptFrom`, `kms:ReEncryptTo`, `kms:GenerateDataKey`, `kms:GenerateDataKeyWithoutPlaintext`, `kms:DescribeKey` and `kms:CreateGrant` |
+| The same choosing the AWS managed key | `kms:CreateGrant` |
+| Every read or write of items, by the item operations, batches, transactions or PartiQL, and `SearchVectors`, `StartBulkPutItems` and `ExportTableToPointInTime` | `kms:Decrypt` |
+
+- Each request has `kms:ViaService` `dynamodb.<Region>.amazonaws.com`, `aws:CalledVia` `dynamodb.amazonaws.com` and, but
+  for `kms:DescribeKey`, the encryption context keys `kms:EncryptionContext:aws:dynamodb:tableName` and
+  `kms:EncryptionContext:aws:dynamodb:subscriberId`, the table's name and its account. The `kms:CreateGrant` one has
+  `kms:GrantIsForAWSResource` `true`.
+- The AWS managed key's policy lets every principal of the account use it through DynamoDB, so a caller needs no policy
+  of its own for it, but a policy that denies the action still refuses it.
+- A restore without `SSESpecificationOverride` chooses its source's key for the new table. The source's key must be usable
+  with one too.
+- A Step Functions task, an API Gateway integration and an AppSync data source are checked as their role.
+- A table encrypted with a key DynamoDB owns, the default, needs no KMS permission.
+
+AWS keeps a table key it decrypted for a caller for five minutes; Floci checks every request, so a permission that is
+taken away stops the next one. AWS documents no error for a refused or unusable key except `StartBulkPutItems`'
+`AccessDeniedException`, which Floci answers for the others too.
+
+Not checked: `GetRecords` on a table's stream, and the writes of an IoT rule, whose role is not checked for the table
+either; CloudFormation stacks, which are not checked for the resources they create; and whether the caller may use the key
+a table is moved off, or a backup's when the restore gives another. With the [DynamoDB Local
+backend](#dynamodb-local-backend) only choosing a key is checked, as DynamoDB Local does not keep a table's encryption.
+
 ## Supported Actions
 
 | Action | Description |

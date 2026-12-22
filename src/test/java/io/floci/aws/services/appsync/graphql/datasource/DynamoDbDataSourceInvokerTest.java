@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -32,6 +33,9 @@ import static org.mockito.Mockito.when;
  */
 class DynamoDbDataSourceInvokerTest {
 
+    /** The role AppSync reads and writes the table as. */
+    private static final String ROLE = "arn:aws:iam::000000000000:role/graphql";
+
     private final DynamoDbJsonHandler handler = mock(DynamoDbJsonHandler.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final DynamoDbDataSourceInvoker invoker = new DynamoDbDataSourceInvoker(handler, mapper);
@@ -40,17 +44,19 @@ class DynamoDbDataSourceInvokerTest {
         DataSource ds = new DataSource();
         ds.setName("authKeys");
         ds.setType(DataSourceType.AMAZON_DYNAMODB);
+        ds.setServiceRoleArn(ROLE);
         ds.setDynamodbConfig(Map.of("tableName", "auth-keys", "awsRegion", "eu-west-1"));
         return ds;
     }
 
     private void answers(String json) throws Exception {
-        when(handler.handle(anyString(), any(), anyString())).thenReturn(Response.ok(json).build());
+        when(handler.handle(anyString(), any(), anyString(), eq(Caller.role(ROLE))))
+                .thenReturn(Response.ok(json).build());
     }
 
     private JsonNode captureRequest(String action) throws Exception {
         ArgumentCaptor<JsonNode> captor = ArgumentCaptor.forClass(JsonNode.class);
-        Mockito.verify(handler).handle(eq(action), captor.capture(), anyString());
+        Mockito.verify(handler).handle(eq(action), captor.capture(), anyString(), eq(Caller.role(ROLE)));
         return captor.getValue();
     }
 

@@ -1,0 +1,103 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.usagenotes.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.howitworks.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataExport_Requesting.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/VectorSearch.Security.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
+    ],
+    "fetcher": "tools/aws/fetch_dynamodb_kms_permissions.py",
+    "retrieved": "2026-12-22",
+    "note": "What the DynamoDB developer guide says a caller needs of AWS KMS to choose a table's key and to access a table encrypted with one, and that the IAM user guide names DynamoDB in aws:CalledVia, each sentence as it stands."
+  },
+  "select": {
+    "sentences": [
+      "When you select a customer managed key to protect a DynamoDB table, DynamoDB gets permission to use the KMS key on behalf of the principal who makes the selection. That principal, a user or role, must have the permissions on the KMS key that DynamoDB requires.",
+      "At a minimum, DynamoDB requires the following permissions on a customer managed key:"
+    ],
+    "actions": [
+      "kms:Encrypt",
+      "kms:Decrypt",
+      "kms:ReEncryptFrom",
+      "kms:ReEncryptTo",
+      "kms:GenerateDataKey",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:DescribeKey",
+      "kms:CreateGrant"
+    ]
+  },
+  "access": {
+    "sentences": [
+      "When you access an encrypted DynamoDB table, DynamoDB needs to decrypt the table key so that it can decrypt the keys below it in the hierarchy. It then decrypts the data in the table. To decrypt the table key. DynamoDB sends a Decrypt request to AWS KMS that specifies the KMS key for the table.",
+      "The user is the principal in your AWS account who is accessing the table."
+    ],
+    "action": "kms:Decrypt"
+  },
+  "grant": {
+    "sentence": "The grants that DynamoDB creates are specific to a table. The principal in the CreateGrant request is the user who created the table.",
+    "action": "kms:CreateGrant",
+    "granteePrincipal": "dynamodb.<Region>.amazonaws.com",
+    "retiringPrincipal": "dynamodb.<Region>.amazonaws.com",
+    "operations": [
+      "DescribeKey",
+      "GenerateDataKey",
+      "Decrypt",
+      "Encrypt",
+      "ReEncryptFrom",
+      "ReEncryptTo",
+      "RetireGrant"
+    ],
+    "constraint": "encryptionContextSubset",
+    "constraintKeys": [
+      "aws:dynamodb:subscriberId",
+      "aws:dynamodb:tableName"
+    ]
+  },
+  "context": {
+    "aws:dynamodb:tableName": {
+      "holds": "name of the table",
+      "sentence": "The key is aws:dynamodb:tableName. The value is the name of the table."
+    },
+    "aws:dynamodb:subscriberId": {
+      "holds": "account ID",
+      "sentence": "The key is aws:dynamodb:subscriberId. The value is the account ID."
+    }
+  },
+  "viaService": {
+    "sentence": "The kms:ViaService condition key allows the permissions only when the request comes from DynamoDB on behalf of the principals listed in the policy statement.",
+    "key": "kms:ViaService",
+    "value": "dynamodb.*.amazonaws.com"
+  },
+  "alias": "When you specify a KMS key by using a key alias, DynamoDB resolves the alias to the underlying KMS key ID at the time you set it and associates that KMS key with the table.",
+  "unusable": [
+    "Setting the state of the customer managed key to disabled or scheduling it for deletion prevents all users and the DynamoDB service from being able to encrypt or decrypt data and to perform read and write operations on the table.",
+    "AWS will still need the original key to decrypt the data before encrypting it with the new key.",
+    "Any existing on-demand backups remain encrypted with the customer managed key that was used when those backups were created. You will need that same key to restore those backups."
+  ],
+  "bulk": {
+    "sentences": [
+      "For a table encrypted with a customer managed key, the caller needs kms:Decrypt on that key. If the caller does not have it, StartBulkPutItems returns an AccessDeniedException and no operation starts.",
+      "For reading from or writing to an encrypted table, the caller needs the same AWS KMS permissions documented for PutItem on encrypted tables."
+    ],
+    "operation": "StartBulkPutItems",
+    "action": "kms:Decrypt",
+    "as": "PutItem",
+    "error": "AccessDeniedException"
+  },
+  "export": {
+    "sentence": "If the table or bucket you're exporting to is encrypted with customer managed keys, that KMS key's policies must give DynamoDB permission to use it. This permission is given through the IAM User/Role that triggers the export job.",
+    "operation": "ExportTableToPointInTime"
+  },
+  "import": "When creating the new table for import, if you select an encryption at rest key that is not owned by DynamoDB then you must provide the AWS KMS permissions required to operate a DynamoDB table encrypted with customer managed keys.",
+  "vectorIndex": {
+    "sentence": "DynamoDB encrypts vector data at rest using the same encryption as the base table. The vector index inherits the table's encryption configuration, whether that is an AWS owned key, an AWS managed key, or a customer managed key in AWS KMS.",
+    "operation": "SearchVectors"
+  },
+  "calledVia": {
+    "sentence": "In this case, the aws:CalledVia key in the request context includes cloudformation.amazonaws.com and dynamodb.amazonaws.com, in that order.",
+    "service": "dynamodb.amazonaws.com"
+  }
+}

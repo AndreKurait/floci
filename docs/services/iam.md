@@ -3619,6 +3619,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   see [Customer managed keys under IAM enforcement](step-functions.md#customer-managed-keys-under-iam-enforcement).
   CloudWatch Logs' come from its user guide's page on encrypting log data, `PutLogEvents`' as the alternatives its need is
   among: see [Log groups encrypted with a KMS key](cloudwatch.md#kms-keys).
+  DynamoDB's come from its developer guide's page on the keys of encrypted tables: see
+  [Tables encrypted with a KMS key](dynamodb.md#kms-keys).
 - **Object lock:**
   - Object retention and legal hold use their own actions: `s3:GetObjectRetention`,
     `s3:PutObjectRetention`, `s3:GetObjectLegalHold` and `s3:PutObjectLegalHold`.
