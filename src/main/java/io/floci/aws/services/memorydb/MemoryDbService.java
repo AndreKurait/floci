@@ -9,7 +9,6 @@ import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.elasticache.proxy.SigV4Validator;
 import io.floci.aws.services.memorydb.container.MemoryDbContainerHandle;
 import io.floci.aws.services.memorydb.container.MemoryDbContainerManager;
@@ -18,6 +17,7 @@ import io.floci.aws.services.memorydb.model.AuthMode;
 import io.floci.aws.services.memorydb.model.Cluster;
 import io.floci.aws.services.memorydb.model.ClusterStatus;
 import io.floci.aws.services.memorydb.model.Endpoint;
+import io.floci.aws.services.memorydb.model.SubnetGroup;
 import io.floci.aws.services.memorydb.model.User;
 import io.floci.aws.services.memorydb.proxy.MemoryDbAuthProxy;
 import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
@@ -43,7 +43,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
- * Core MemoryDB business logic — clusters, ACLs and users.
+ * Core MemoryDB business logic — clusters, ACLs and users, with subnet groups in {@link MemoryDbSubnetGroups}.
  *
  * <p>Authentication follows the real MemoryDB model: a {@link User} is created with a
  * password or IAM auth mode, attached to an {@link Acl}, and a cluster references that
@@ -84,9 +84,9 @@ public class MemoryDbService {
     private final Map<String, Integer> ownedProxyPorts = new ConcurrentHashMap<>();
     private final StripedLocks clusterLocks = new StripedLocks(256);
 
-    /** The VPCs of the clusters, for their listeners; set by CDI. */
+    /** The groups that tell the VPCs of the clusters, for their listeners too; set by CDI. */
     @Inject
-    VpcResources vpcResources;
+    MemoryDbSubnetGroups subnetGroups;
 
     @Inject
     public MemoryDbService(MemoryDbContainerManager containerManager,
@@ -136,6 +136,8 @@ public class MemoryDbService {
             }
             requireAclExists(aclName, region);
             boolean authRequired = isAuthRequired(aclName, region);
+            String subnetGroup = spec.getSubnetGroupName() == null || spec.getSubnetGroupName().isBlank()
+                    ? MemoryDbSubnetGroups.DEFAULT : subnetGroups.get(spec.getSubnetGroupName(), region).getName();
 
             Cluster cluster = new Cluster();
             cluster.setName(name);
@@ -148,6 +150,7 @@ public class MemoryDbService {
             cluster.setEngine(spec.getEngine() != null ? spec.getEngine() : DEFAULT_ENGINE);
             cluster.setEngineVersion(spec.getEngineVersion() != null ? spec.getEngineVersion() : DEFAULT_ENGINE_VERSION);
             cluster.setAclName(aclName);
+            cluster.setSubnetGroupName(subnetGroup);
             cluster.setTlsEnabled(spec.isTlsEnabled());
             cluster.setArn(buildArn(region, MemoryDbResourceType.CLUSTER, name));
             cluster.setCreatedAt(Instant.now());
@@ -713,6 +716,26 @@ public class MemoryDbService {
                 .toList();
     }
 
+    // ──────────────────────────── Subnet groups ────────────────────────────
+
+    public SubnetGroup createSubnetGroup(String name, String description, List<String> subnetIds,
+                                         Map<String, String> tags, String region) {
+        return subnetGroups.create(name, description, subnetIds, tags, region);
+    }
+
+    public Collection<SubnetGroup> describeSubnetGroups(String filterName, String region) {
+        return subnetGroups.describe(filterName, region);
+    }
+
+    public SubnetGroup updateSubnetGroup(String name, String description, List<String> subnetIds, String region) {
+        return subnetGroups.update(name, description, subnetIds, region);
+    }
+
+    public SubnetGroup deleteSubnetGroup(String name, String region) {
+        return subnetGroups.delete(name, region, () -> clusters.scan(key -> key.startsWith(region + ":")).stream()
+                .anyMatch(cluster -> MemoryDbSubnetGroups.stored(name).equals(cluster.getSubnetGroupName())));
+    }
+
     // ──────────────────────────── Tags ────────────────────────────
 
     /**
@@ -724,8 +747,8 @@ public class MemoryDbService {
     }
 
     /**
-     * The tags of the caller's cluster, user or ACL the ARN names, by key, as {@link #listTags} reads them; empty for
-     * an ARN of another account or Region, or one naming no resource MemoryDB holds.
+     * The tags of the caller's cluster, user, ACL or subnet group the ARN names, by key, as {@link #listTags} reads
+     * them; empty for an ARN of another account or Region, or one naming no resource MemoryDB holds.
      */
     public synchronized Map<String, String> storedTags(String resourceArn) {
         try {
@@ -825,14 +848,9 @@ public class MemoryDbService {
                 return MemoryDbService.this.authenticate(name, username, secret, region, accountId, sourceIp);
             }
 
-            /**
-             * Any VPC of the cluster's account and Region: which one its subnet group is in is not recorded. A
-             * workload in another VPC of the same account and Region is admitted too, which AWS admits only where a
-             * route leads to the cluster's VPC.
-             */
             @Override
             public VpcResource vpc() {
-                return vpcResources.inAnyVpcOf(accountId, region);
+                return subnetGroups.vpcOf(accountId, region, name, cluster.getSubnetGroupName());
             }
 
             @Override
@@ -944,6 +962,14 @@ public class MemoryDbService {
                     .filter(a -> resourceArn.equals(a.getArn()))
                     .orElseThrow(() -> new AwsException("ACLNotFoundFault", "ACL not found.", 400));
             return new TaggedResource(acl.getTags(), () -> acls.put(key(region, acl.getName()), acl));
+        }
+        if (resource.startsWith(MemoryDbResourceType.SUBNET_GROUP.prefix())) {
+            SubnetGroup group = subnetGroups.get(
+                    resource.substring(MemoryDbResourceType.SUBNET_GROUP.prefix().length()), region);
+            if (!resourceArn.equals(group.getArn())) {
+                throw new AwsException("SubnetGroupNotFoundFault", "Subnet group not found.", 400);
+            }
+            return new TaggedResource(group.getTags(), () -> subnetGroups.save(group, region));
         }
         Cluster cluster = clusterByArn(resourceArn);
         return new TaggedResource(cluster.getTags(),

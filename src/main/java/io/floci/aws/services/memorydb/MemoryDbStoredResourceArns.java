@@ -11,8 +11,9 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * What IAM asks MemoryDB of the resources a request names: the tags it keeps on a cluster, user, ACL or parameter group, which the
- * request-resources table's resource-tag keys for those types take as their values ({@code aws:ResourceTag/<key>}).
+ * What IAM asks MemoryDB of the resources a request names: the tags it keeps on a cluster, user, ACL, subnet group or
+ * parameter group, which the request-resources table's resource-tag keys for those types take as their values
+ * ({@code aws:ResourceTag/<key>}).
  */
 @ApplicationScoped
 public class MemoryDbStoredResourceArns implements StoredResourceArns {
@@ -31,7 +32,7 @@ public class MemoryDbStoredResourceArns implements StoredResourceArns {
         return "memorydb";
     }
 
-    /** A request names a cluster, a user or an ACL by the name its ARN ends in: nothing to find. */
+    /** A request names a cluster, a user, an ACL or a subnet group by the name its ARN ends in: nothing to find. */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
@@ -40,8 +41,9 @@ public class MemoryDbStoredResourceArns implements StoredResourceArns {
     /**
      * {@inheritDoc}
      *
-     * <p>The tags of the caller's cluster, user or ACL the ARN names, as {@code ListTags} reads them, under the monitor
-     * MemoryDB's tag changes hold; none for an ARN of another account or Region, or one naming no resource it holds.
+     * <p>The tags of the caller's cluster, user, ACL or subnet group the ARN names, as {@code ListTags} reads them,
+     * under the monitor MemoryDB's tag changes hold; none for an ARN of another account or Region, or one naming no
+     * resource it holds.
      */
     @Override
     public Map<String, String> storedTags(String arn) {

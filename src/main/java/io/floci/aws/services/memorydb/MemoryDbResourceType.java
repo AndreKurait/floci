@@ -7,6 +7,7 @@ public enum MemoryDbResourceType implements ArnResourcePrefix {
     ACL("acl/"),
     USER("user/"),
     PARAMETER_GROUP("parametergroup/"),
+    SUBNET_GROUP("subnetgroup/"),
     CLUSTER("cluster/");
 
     private final String prefix;

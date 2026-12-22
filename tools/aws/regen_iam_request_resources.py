@@ -499,8 +499,8 @@ from served_namespaces import served_namespaces
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
 
-# Stored MemoryDB parameter-group names are lowercase. Explicit ARNs retain their exact identity.
-LOWERCASE_VARIABLES = {"memorydb": {"parametergroup": ["ParameterGroupName"]}}
+# Stored MemoryDB parameter-group and subnet-group names are lowercase. Explicit ARNs retain their exact identity.
+LOWERCASE_VARIABLES = {"memorydb": {"parametergroup": ["ParameterGroupName"], "subnetgroup": ["SubnetGroupName"]}}
 
 # ---------------------------------------------------------------------------------------------------------------------
 # MEASURED: what AWS was measured to check where neither botocore nor the Service Reference says it.

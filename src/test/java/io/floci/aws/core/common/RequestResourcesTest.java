@@ -1474,6 +1474,10 @@ class RequestResourcesTest {
                 "aws-cn", "future-memorydb-1", "000000000000", Map.of()));
         assertEquals(List.of(expected), RequestResources.created(operation, "memorydb:TagResource",
                 new ObjectMapper().readTree(body), "aws-cn", "future-memorydb-1", "000000000000"));
+        // Catches: a policy that denies the stored subnet group passed by naming it in another case.
+        assertEquals(List.of("arn:aws-cn:memorydb:future-memorydb-1:000000000000:subnetgroup/mixed-name"),
+                RequestResources.of("memorydb:DeleteSubnetGroup", json("{\"SubnetGroupName\":\"Mixed-Name\"}"),
+                        "aws-cn", "future-memorydb-1", "000000000000"));
         String explicit = expected.replace("mixed-name", "Mixed-Name");
         assertEquals(List.of(explicit), RequestResources.of("memorydb:TagResource",
                 json("{\"ResourceArn\":\"" + explicit + "\"}"), "aws-cn", "future-memorydb-1", "000000000000"));

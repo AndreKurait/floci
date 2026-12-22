@@ -6135,7 +6135,8 @@ def test_memorydb_parameter_group_primary_and_created_resources_are_distinct():
                         formats, models)
     assert entry["resources"] == []
     assert entry["makes"] == [{"type": "parametergroup", "fill": {"ParameterGroupName": "ParameterGroupName"}}]
-    assert r.LOWERCASE_VARIABLES == {"memorydb": {"parametergroup": ["ParameterGroupName"]}}
+    assert r.LOWERCASE_VARIABLES == {
+        "memorydb": {"parametergroup": ["ParameterGroupName"], "subnetgroup": ["SubnetGroupName"]}}
     assert r.reads("memorydb:DescribeParameters")
     assert r.reads("memorydb:DescribeClusters")
 

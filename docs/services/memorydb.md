@@ -50,9 +50,13 @@ refused inside `MULTI`/`EXEC`, with the same reply as ElastiCache (see
 | `CreateACL` | - |
 | `DescribeACLs` | - |
 | `DeleteACL` | - |
-| `ListTags` | List tags for a cluster, user, ACL or parameter group |
-| `TagResource` | Add tags to a cluster, user, ACL or parameter group |
-| `UntagResource` | Remove tags from a cluster, user, ACL or parameter group |
+| `CreateSubnetGroup` | Create a subnet group from subnets of one VPC |
+| `DescribeSubnetGroups` | List subnet groups, the `default` one included |
+| `UpdateSubnetGroup` | Change a subnet group's description or subnets |
+| `DeleteSubnetGroup` | Delete a subnet group no cluster is in |
+| `ListTags` | List tags for a cluster, user, ACL, subnet group or parameter group |
+| `TagResource` | Add tags to a cluster, user, ACL, subnet group or parameter group |
+| `UntagResource` | Remove tags from a cluster, user, ACL, subnet group or parameter group |
 | `CreateParameterGroup` | Create a standalone parameter group for a supported family |
 | `DeleteParameterGroup` | Delete a custom parameter group, its overrides and tags |
 | `DescribeParameterGroups` | Page through scoped default and custom parameter groups |
@@ -81,6 +85,19 @@ connect, as the MemoryDB guide says: "The IAM identity needs an associated polic
 `aws:ResourceTag/<key>`, and the token's long-term key has to belong to the cluster's account. The
 guide says only that "IAM authentication doesn't support all global condition context keys", naming
 none, so Floci gives the check no `aws:SourceIp`.
+
+## Subnet groups
+
+A cluster is in the VPC of its subnet group. `CreateCluster` names one with `SubnetGroupName`, or, as the MemoryDB guide
+says, you "can specify a subnet group or use the default one provided": without a name the cluster is in `default`, the
+default VPC with its default subnets. With VPC networks on, only workloads in that VPC, or in one that routes to it, reach
+the cluster; see [Who reaches a resource in a VPC](ec2.md#who-reaches-a-resource-in-a-vpc). A cluster an older Floci stored
+without its subnet group stays reachable from every VPC of its account and Region until you create it again.
+
+Names are stored in lower case. A group's subnets must exist in the caller's account and be in one VPC, else the request
+fails with `InvalidSubnet`, and an update keeps the group in its VPC. The `default` group cannot be deleted, nor one that a
+cluster is in (`SubnetGroupInUseFault`). Floci does not place a cluster's nodes in particular subnets, so
+`UpdateSubnetGroup` never answers `SubnetInUse`, and `SupportedNetworkTypes` is not returned.
 
 ## Standalone parameter groups
 

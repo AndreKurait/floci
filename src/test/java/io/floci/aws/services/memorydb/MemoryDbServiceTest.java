@@ -17,6 +17,7 @@ import io.floci.aws.services.memorydb.model.ClusterStatus;
 import io.floci.aws.services.memorydb.model.User;
 import io.floci.aws.services.memorydb.proxy.MemoryDbAuthProxy;
 import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.NamedVpcs;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -894,15 +895,19 @@ class MemoryDbServiceTest {
         verify(containerManager, never()).stop(any());
     }
 
-    // The known limit: CreateCluster's subnet group is not recorded, so any VPC of the account and Region may be it.
+    // The known limit: one stored without its subnet group may be in any VPC of the account and Region.
     @Test
-    void aClusterIsReachedInTheVpcsOfItsOwnAccountAndRegion() {
-        service.vpcResources = new NamedVpcs();
+    void aClusterIsReachedInTheVpcOfItsSubnetGroup() {
+        service.subnetGroups = new MemoryDbSubnetGroups(new InMemoryStorageFactory("000000000000"), regionResolver,
+                null, new NamedVpcs());
         Cluster spec = new Cluster();
         spec.setName("placed");
         spec.setAclName("open-access");
-        service.createCluster(spec, "eu-west-1");
+        Cluster created = service.createCluster(spec, "eu-west-1");
 
+        assertEquals("default", created.getSubnetGroupName());
+        assertEquals(NamedVpcs.named("000000000000", "eu-west-1", NamedVpcs.DEFAULT), startedProxyValidator().vpc());
+        created.setSubnetGroupName(null);
         assertEquals(VpcResource.inAnyVpcOf("000000000000", "eu-west-1"), startedProxyValidator().vpc());
     }
 }
