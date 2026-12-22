@@ -105,7 +105,7 @@ public class StepFunctionsKeyAuthorizer {
         if (decision != null && iamEnforcementFilter.enforces()) {
             AwsArnUtils.Arn resource = AwsArnUtils.parse(key.resourceArn());
             for (IamAuthorizedActions.Forwarded use : made) {
-                decision.refusal(use, resource, kmsRequest(use.context(), key)).ifPresent(refusal -> {
+                decision.refusal(use, resource, use.request(key.resourceArn(), Map.of())).ifPresent(refusal -> {
                     throw refused(refusal);
                 });
             }

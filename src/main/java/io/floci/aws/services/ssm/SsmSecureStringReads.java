@@ -17,6 +17,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -135,7 +136,7 @@ public class SsmSecureStringReads {
             if (!use.madeFor(request)) {
                 continue;
             }
-            JsonNode kmsRequest = use.context() == null ? null : use.context().request(stored.parameterArn());
+            JsonNode kmsRequest = use.request(stored.parameterArn(), Map.of());
             Optional<String> refused = caller.roleArn() == null
                     ? iamEnforcementFilter.forwardedRefusal(caller.authorization(), use, key, null, region, kmsRequest)
                     : roleAccess.forwardedRefusal(caller.roleArn(), use, key,

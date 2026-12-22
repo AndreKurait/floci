@@ -1064,17 +1064,57 @@ class IamAuthorizedActionsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"\"calledVia\": \" \"", "\"request\": {\"GranteePrincipal\": \"\"}",
-            "\"request\": {\"Operations\": []}"})
+    @ValueSource(strings = {"\"calledVia\": \" \"", "\"request\": {\"KeyId\": \"\"}", "\"request\": {\"KeyId\": []}",
+            "\"request\": {\"KeyId\": null}"})
     void aForwardedRequestCalledViaNoServiceOrWithAnEmptyMemberIsRefused(String part) {
-        InputStream file = json("""
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(forwarding("kms:Decrypt", part)));
+    }
+
+    /**
+     * "If the Operations parameter is missing or has a null value, the CreateGrant request fails", and a policy
+     * limiting a grant's operations with {@code ForAllValues} would allow one that did not say them.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"\"source\": false", "\"request\": {\"GranteePrincipal\": \"a\"}",
+            "\"request\": {\"GranteePrincipal\": \"a\", \"Operations\": \"Decrypt\"}",
+            "\"request\": {\"GranteePrincipal\": \"a\", \"Operations\": null}",
+            "\"request\": {\"GranteePrincipal\": \"a\", \"Operations\": []}",
+            "\"request\": {\"GranteePrincipal\": \"\", \"Operations\": [\"Decrypt\"]}",
+            "\"request\": {\"Operations\": [\"Decrypt\"]}"})
+    void aForwardedGrantThatDoesNotGiveItsOperationsAndItsGranteeIsRefused(String part) {
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.parse(forwarding("kms:CreateGrant", part)));
+    }
+
+    /** S3 builds the body of its request from the context alone, so members would be left out of the check. */
+    @Test
+    void anS3RequestWithMembersOfItsBodyIsRefused() {
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("""
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "forwarded": {"dynamodb": {"CreateTable": [{"action": "kms:CreateGrant", "type": "key",
-                   "endpoint": "dynamodb", %s}]}}}
-                """.formatted(part));
+                 "forwarded": {"s3": {"PutObject": [{"action": "kms:GenerateDataKey", "type": "key", "endpoint": "s3",
+                   "request": {"KeySpec": "AES_256"}}]}}}
+                """)));
+    }
 
-        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(file));
+    @Test
+    void aForwardedGrantWhoseGranteeAwsDoesNotNameCarriesNone() throws IOException {
+        ObjectNode expected = JsonNodeFactory.instance.objectNode();
+        expected.putArray("Operations").add("Decrypt");
+
+        assertEquals(expected, IamAuthorizedActions.parse(forwarding("kms:CreateGrant",
+                        "\"request\": {\"GranteePrincipal\": null, \"Operations\": [\"Decrypt\"]}")).forwarded()
+                .get("dynamodb:CreateTable").getFirst()
+                .request("arn:aws:dynamodb:us-west-2:111122223333:table/Books", Map.of()));
+    }
+
+    private static InputStream forwarding(String action, String part) {
+        return json("""
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "forwarded": {"dynamodb": {"CreateTable": [{"action": "%s", "type": "key",
+                   "endpoint": "dynamodb", %s}]}}}
+                """.formatted(action, part));
     }
 
     /** kms:GrantIsForAWSResource is of the calls an AWS service makes for the user, on the grant operations alone. */

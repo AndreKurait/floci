@@ -275,10 +275,11 @@ SAME_RE = re.compile(r"\bbased on whether the request specifies an? [a-z]+ [\w ]
 TRAILING_RE = re.compile(r"\brepresents the number of trailing (?P<unit>[a-z]+)s without\b")
 ROUNDED_RE = re.compile(r"\bThe trailing [a-z]+ value is always rounded (?P<rounding>down|up)\.")
 CONTROL_RE = re.compile(r"\bto control access to the [A-Z]\w+(?: and [A-Z]\w+)* operations\b")
-# The usage page's list of the operations whose use is tracked, and its words of one recording it for two keys.
+# Where a section's key is of the calls an AWS service makes for the user alone.
 FORWARDED_RE = re.compile(r"^Allows or denies permission for the [A-Z]\w+(?:, [A-Z]\w+)*,? (?:or|and) [A-Z]\w+ operations "
                           r"only when an AWS service integrated with AWS KMS calls the operation on the user's behalf\.$")
 FORWARDED_SESSIONS_RE = re.compile(r"^This condition key only applies for Forward access sessions\.$")
+# The usage page's list of the operations whose use is tracked, and its words of one recording it for two keys.
 ABAC_SECTION_RE = re.compile(r'<h2 id="about-abac-kms">(?P<body>.*?)(?=<h2 |\Z)', re.S)
 ABAC_COLUMNS = ["ABAC condition key", "Description", "Policy type", "AWS KMS operations"]
 ABAC_KEY_RE = re.compile(r"^(?:aws|kms):\S+$")

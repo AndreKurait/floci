@@ -90,6 +90,11 @@ public final class IamAuthorizedActions {
     private static final String CONTEXT_NAME = "name";
     private static final String CONTEXT_ACCOUNT = "account";
     private static final String CONTEXT_GIVEN = "given";
+    private static final String CREATE_GRANT = "kms:CreateGrant";
+
+    /** The member naming who a grant is for, null in the file where AWS's pages do not say. */
+    private static final String GRANTEE = "GranteePrincipal";
+
     /** What stands for the resource's Region in a member of a forwarded request. */
     private static final String REGION_PLACEHOLDER = "<Region>";
 
@@ -251,7 +256,8 @@ public final class IamAuthorizedActions {
      * the principal {@code aws:CalledVia} names the service by, where the file gives one, as the IAM user guide does
      * DynamoDB in its requests to AWS KMS. {@code members} are what the body holds beside the context, a string's
      * {@code <Region>} standing for the Region of the resource: the grantee and the operations of the grant DynamoDB
-     * creates. {@code lists} names those of them that are lists. Both are empty where the file gives none.
+     * creates. {@code lists} names those of them that are lists. Both are empty where the file gives none, which it
+     * does for no {@code kms:CreateGrant}: a grant always has its operations, and its grantee unless AWS names none.
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
                             ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, String calledVia,
@@ -1813,6 +1819,9 @@ public final class IamAuthorizedActions {
                 Map<String, List<String>> members = new LinkedHashMap<>();
                 Set<String> lists = new HashSet<>();
                 use.path("request").properties().forEach(member -> {
+                    if (GRANTEE.equals(member.getKey()) && member.getValue().isNull()) {
+                        return;
+                    }
                     boolean list = member.getValue().isArray();
                     members.put(member.getKey(), list ? texts(member.getValue())
                             : List.of(JsonNodes.asText(member.getValue(), "")));
@@ -1825,6 +1834,10 @@ public final class IamAuthorizedActions {
                         || type == null || endpoint == null
                         || calledVia != null && !calledVia.equals(ServicePrincipals.of(calledVia))
                         || members.values().stream().anyMatch(values -> values.isEmpty() || values.contains(""))
+                        || CREATE_GRANT.equals(action) && !(lists.contains("Operations")
+                                && (members.containsKey(GRANTEE) || use.path("request").path(GRANTEE).isNull()))
+                        // S3Controller builds the body itself, from the context alone.
+                        || "s3".equals(namespace.getKey()) && use.has("request")
                         || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " a forwarded request " + use + " that is not another service's"

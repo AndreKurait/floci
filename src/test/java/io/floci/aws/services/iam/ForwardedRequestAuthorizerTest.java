@@ -11,11 +11,14 @@ import io.floci.aws.services.iam.IamAuthorizedActions.ForwardedContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -119,6 +122,24 @@ class ForwardedRequestAuthorizerTest {
         assertEquals(HOLDER, request.path("EncryptionContext").path("SecretARN").asString());
         assertEquals("v1", request.path("EncryptionContext").path("SecretVersionId").asString());
         verify(filter).forwardedRefusal(SIGNED, DECRYPT, KEY, REGION, request);
+    }
+
+    /** What the table gives beside the context, by which a policy or a grant may limit the grant a service creates. */
+    @Test
+    void theRequestCarriesTheMembersTheTableGives() {
+        Forwarded grant = new Forwarded("kms:CreateGrant", "key", "kms:ViaService", "secretsmanager", false, null, null,
+                null, "secretsmanager.amazonaws.com", Map.of("GranteePrincipal",
+                        List.of("secretsmanager.<Region>.amazonaws.com"), "Operations", List.of("Decrypt", "Encrypt")),
+                Set.of("Operations"));
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        body.put("GranteePrincipal", "secretsmanager." + REGION + ".amazonaws.com");
+        body.putArray("Operations").add("Decrypt").add("Encrypt");
+        when(filter.forwardedRefusal(SIGNED, grant, KEY, REGION, body)).thenReturn(Optional.of("refused"));
+        when(roles.forwardedRefusal(ROLE, grant, KEY, REGION, body)).thenReturn(Optional.of("refused"));
+
+        for (Caller caller : List.of(Caller.signer(SIGNED), Caller.role(ROLE))) {
+            assertEquals(REFUSED, authorizer.decide(caller, List.of(grant), ALIAS, HOLDER), caller.toString());
+        }
     }
 
     /** With enforcement off too, so that no test passes over one. */
