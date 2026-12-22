@@ -17,11 +17,14 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -153,8 +156,12 @@ final class MskNetworkChecks {
                         .then().extract().path("clusterInfo.state")));
     }
 
-    /** Associates a new secret holding {@code credentials} with the cluster, whose broker has the user then. */
-    void addScramUser(Cluster cluster, Credentials credentials) {
+    /**
+     * Associates a new secret holding {@code credentials} with the cluster, whose broker has the user then.
+     *
+     * @return the secret's ARN
+     */
+    String addScramUser(Cluster cluster, Credentials credentials) {
         String secretArn;
         try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), cluster.account(), REGION, endpoint);
              SecretsManagerClient secrets = AwsTestClients.create(SecretsManagerClient.builder(), cluster.account(),
@@ -167,6 +174,7 @@ final class MskNetworkChecks {
         msk(cluster.account()).contentType("application/json").body(Map.of("secretArnList", List.of(secretArn)))
                 .when().post("/v1/clusters/{clusterArn}/scram-secrets", cluster.arn())
                 .then().statusCode(200).body("unprocessedScramSecrets", empty());
+        return secretArn;
     }
 
     String bootstrapBrokers(Cluster cluster) {
@@ -348,6 +356,37 @@ final class MskNetworkChecks {
         assertFalse(client.log().contains(topic), client.log());
     }
 
+    /**
+     * Asserts that a pipe from {@code topic} of the cluster to a queue delivers the record holding {@code value}.
+     *
+     * @param scramSecret the secret the pipe signs in with; null for none
+     */
+    void assertDeliveredByAPipe(Cluster cluster, String scramSecret, String topic, String value) {
+        String pipe = "/v1/pipes/" + cluster.name();
+        String credentials = scramSecret == null ? ""
+                : ", \"Credentials\": {\"SaslScram512Auth\": \"" + scramSecret + "\"}";
+        try (SqsClient sqs = AwsTestClients.create(SqsClient.builder(), cluster.account(), REGION, endpoint)) {
+            String queueUrl = sqs.createQueue(r -> r.queueName(cluster.name())).queueUrl();
+            String queueArn = sqs.getQueueAttributes(r -> r.queueUrl(queueUrl)
+                    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
+            signed(cluster.account(), "pipes").contentType("application/json")
+                    .body("""
+                            {"Source": "%s", "Target": "%s", "RoleArn": "arn:aws:iam::%s:role/pipe-role",
+                             "DesiredState": "RUNNING", "SourceParameters": {"ManagedStreamingKafkaParameters":
+                             {"TopicName": "%s", "StartingPosition": "TRIM_HORIZON"%s}}}
+                            """.formatted(cluster.arn(), queueArn, cluster.account(), topic, credentials))
+                    .when().post(pipe)
+                    .then().statusCode(200);
+            // Kafka's records reach a pipe's target with their values in base64.
+            String encoded = Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8));
+            await("the pipe's delivery").atMost(Duration.ofMinutes(3)).pollInterval(Duration.ofSeconds(2))
+                    .until(() -> sqs.receiveMessage(r -> r.queueUrl(queueUrl)).messages().stream()
+                            .anyMatch(message -> message.body().contains(encoded)));
+        } finally {
+            signed(cluster.account(), "pipes").when().delete(pipe);
+        }
+    }
+
     private static String options(String bootstrap, Credentials credentials) {
         return " -X brokers=" + bootstrap + (credentials == null ? "" : " -X sasl.mechanism=SCRAM-SHA-512 -X user="
                 + credentials.username() + " -X pass=" + credentials.password());
@@ -392,7 +431,11 @@ final class MskNetworkChecks {
     }
 
     private RequestSpecification msk(String account) {
+        return signed(account, "kafka");
+    }
+
+    private RequestSpecification signed(String account, String service) {
         return given().port(endpoint.getPort()).header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account
-                + "/20261222/" + REGION.id() + "/kafka/aws4_request, SignedHeaders=host, Signature=abc");
+                + "/20261222/" + REGION.id() + "/" + service + "/aws4_request, SignedHeaders=host, Signature=abc");
     }
 }

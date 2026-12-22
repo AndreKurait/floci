@@ -203,8 +203,20 @@ true" (MSK API reference), so a cluster that does not ask for unauthenticated ac
   `SASL_PLAINTEXT`: AWS turns on TLS for these clients, on port 9096, and Floci has no TLS listener.
   `GetBootstrapBrokers` returns the brokers as `bootstrapBrokerStringSaslScram`, and no
   `bootstrapBrokerString`.
-- **Pipes and streaming views.** EventBridge Pipes and Amazon Redshift read such a cluster through
-  Floci's Kafka REST bridge, on a listener only the containers on MSK's backend network reach. With
+- **Pipes.** A pipe signs in as it does on AWS, which
+  [picks the method](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-msk.html) by the
+  pipe's secret and the cluster's settings. It names an associated secret in
+  `SourceParameters.ManagedStreamingKafkaParameters.Credentials.SaslScram512Auth`, which its role may read.
+  Without a secret it reads the cluster only where IAM authentication is on too, as its role. IAM
+  permissions count while IAM enforcement is on. A pipe that cannot sign in is created, but reads nothing:
+  each attempt logs the reason. Floci checks this when a pipe starts to read, not again while it reads. A
+  secret that holds the same user name and password but is not associated with the cluster is refused.
+- **Streaming views.** "Amazon Redshift
+  [does not support SASL/SCRAM](https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started-MSK.html)",
+  so creating or refreshing a view over such a cluster fails, unless the external schema has
+  `AUTHENTICATION iam` and the cluster has IAM authentication on.
+- **The bridge.** Pipes and streaming views read the cluster through Floci's Kafka REST bridge, on a
+  listener only the containers on MSK's backend network reach. With
   `FLOCI_SERVICES_MSK_DOCKER_NETWORK` or `FLOCI_DOCKER_BACKENDS_ON_DOCKER_NETWORK` workloads reach that
   listener, so it asks for SASL too, and pipes and streaming views cannot read the cluster.
 - **What asks for no credentials.** A broker with SCRAM on keeps its admin API, which manages its users, on
@@ -223,16 +235,11 @@ true" (MSK API reference), so a cluster that does not ask for unauthenticated ac
     [host listener](#how-it-works), where the broker has one, answers whoever reaches its port. Do not take
     a client that works here as proof that its IAM policy or certificate is right.
 
-Pipes and streaming views need no secret for a SCRAM cluster here, unlike on AWS. There a pipe signs in
-with the secret in its source parameters, and without one EventBridge
-[picks another method](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-msk.html) the
-cluster has, so it cannot read a cluster that has SCRAM alone. Nor can a streaming view: "Amazon Redshift
-[does not support SASL/SCRAM](https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started-MSK.html)".
-
 !!! note "Changed: SCRAM clusters ask for credentials"
     Clusters with SCRAM on and unauthenticated access off used to take clients without credentials.
     With persistent storage this applies to existing clusters too, once Floci starts their brokers
-    again. `GetBootstrapBrokers` returns their brokers as `bootstrapBrokerStringSaslScram`. To keep
+    again. `GetBootstrapBrokers` returns their brokers as `bootstrapBrokerStringSaslScram`. A pipe that
+    reads one now needs an associated secret, and a streaming view can no longer read one. To keep
     taking clients without credentials, create the cluster with
     `clientAuthentication.unauthenticated.enabled` set to `true`.
 

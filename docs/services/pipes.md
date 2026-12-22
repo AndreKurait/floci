@@ -38,8 +38,10 @@ Known limits of Kafka sources:
   that take clients without credentials.
 - **A self-managed source's `Credentials`, `ServerRootCaCertificate` and `Vpc` are ignored.** The pipe is created,
   and reads the brokers without credentials or TLS, from Floci's own network. Brokers that ask for either refuse it.
-- **An MSK source's `Credentials` are ignored** too. A pipe reads a cluster that takes only SASL/SCRAM clients
-  without a secret, where AWS needs one; see [MSK](msk.md#client-authentication).
+- **An MSK source's `Credentials` count only for a cluster that takes no clients without credentials.** A pipe
+  that reads one names a SASL/SCRAM secret associated with the cluster; see
+  [MSK](msk.md#client-authentication). For any other cluster they are ignored, as Floci checks no client of
+  those.
 
 ## Examples
 

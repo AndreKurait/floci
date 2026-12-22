@@ -317,6 +317,18 @@ public class MskScramSecretsService {
         }
     }
 
+    /**
+     * Whether the cluster's broker holds the user of {@code secretArn}: the secret is associated with the cluster, and
+     * its credentials have been applied and not revoked since.
+     */
+    public boolean hasUserOf(String clusterArn, String secretArn) {
+        synchronized (clusterLock(clusterArn)) {
+            ScramSecretAssociation association = associationsFor(clusterArn).getAssociations().get(secretArn);
+            return association != null && association.getAppliedVersionId() != null
+                    && !association.isCredentialsRevoked() && !association.isDisassociating();
+        }
+    }
+
     private MskCluster scramCluster(String clusterArn) {
         MskCluster cluster = mskService.describeCluster(clusterArn);
         if (mskService.isServerless(cluster)) {
