@@ -12,6 +12,7 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.quarkus.runtime.Startup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -48,8 +49,14 @@ import java.util.Map;
  *
  * <p>Retries and event age are applied before delivery to {@code OnFailure}, so its record's
  * {@code approximateInvokeCount} reflects the attempts executed.
+ *
+ * <p>Created at startup. Its first use is on one of {@link LambdaExecutorService}'s retry
+ * threads, and a bean created there for the first time resolves its own injections, such as
+ * {@link EmulatorConfig}, off the thread that started the application, which fails once Quarkus
+ * has restarted the application in the same JVM.
  */
 @ApplicationScoped
+@Startup
 public class AsyncInvokeDestinationRouter {
 
     private static final Logger LOG = Logger.getLogger(AsyncInvokeDestinationRouter.class);
