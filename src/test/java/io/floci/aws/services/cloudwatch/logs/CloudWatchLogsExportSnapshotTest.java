@@ -117,6 +117,16 @@ class CloudWatchLogsExportSnapshotTest {
         assertThrows(AwsException.class, () -> service.captureExport(ACCOUNT, REGION, "group", null, 0, 100));
     }
 
+    /** An event stays encrypted with the key it was stored under once the log group has none. */
+    @Test
+    void anEventStillEncryptedWithAKmsKeyIsNotExported() {
+        seed("one", 100, "a");
+        LogEvent event = events.getForAccount(ACCOUNT, events.keysForAccount(ACCOUNT).iterator().next()).orElseThrow();
+        event.setKmsKeyId("key");
+        assertThrows(AwsException.class, () -> service.captureExport(ACCOUNT, REGION, "group", null, 0, 100));
+        assertTrue(service.captureExport(ACCOUNT, REGION, "group", null, 0, 99).isEmpty());
+    }
+
     private void seed(String streamName, long timestamp, String message) {
         groups.putForAccount(ACCOUNT, REGION + "::group", group());
         LogStream stream = new LogStream();

@@ -44,7 +44,7 @@ retain their separate authorization path.
 | `CancelExportTask` | Cancel queued work or stop after an already claimed object |
 | `PutRetentionPolicy` | Set log retention (days) |
 | `DeleteRetentionPolicy` | Remove log retention policy |
-| `AssociateKmsKey` | Associate a KMS key with a log group (`logGroupName` or `resourceIdentifier`) |
+| `AssociateKmsKey` | Associate a KMS key with a log group (`logGroupName` or `resourceIdentifier`; see [KMS keys](#kms-keys)) |
 | `DisassociateKmsKey` | Remove a log group's KMS key association |
 | `TagLogGroup` | Tag a log group |
 | `UntagLogGroup` | Remove tags |
@@ -136,7 +136,8 @@ IAM evaluation and later writes are not one transaction.
 
 Unscoped legacy sources/destinations, cross-account or cross-Region exports, `INFREQUENT_ACCESS` and
 `DELIVERY` groups, KMS/DSSE-KMS destinations, transformed/unmasked export modes, and FSx destinations are
-outside this implementation. Destinations may use no explicit encryption or SSE-S3. Legacy group tags
+outside this implementation, as are events still encrypted with a KMS key their log group no longer has.
+Destinations may use no explicit encryption or SSE-S3. Legacy group tags
 can be inspected for IAM without migrating their rows, but actual exports require scoped native data.
 
 `DescribeLogGroups` returns names in ASCII order, with up to 50 groups per page by default.
@@ -177,6 +178,44 @@ exclusions, JSON and space-delimited patterns. An invalid pattern is refused wit
 `GetLogEvents` and `FilterLogEvents` accept an explicit integer `limit` from 1 to 10,000.
 A value outside that range returns `InvalidParameterException`; omitting `limit` uses the
 configured event cap per query.
+
+### Log groups encrypted with a KMS key {#kms-keys}
+
+`CreateLogGroup` with a `kmsKeyId` and `AssociateKmsKey` store the ARN of the key, which `DescribeLogGroups` returns; a
+key ID or an alias is read in the log group's account and Region. A key that does not exist there, is disabled or
+pending deletion, or is not a symmetric encryption key is an `InvalidParameterException`, with IAM enforcement on or off.
+
+With IAM enforcement enabled, the key is checked for the caller and for CloudWatch Logs, as the
+[user guide](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html) says:
+
+| Operation | The caller needs | The key policy must allow `logs.<Region>.amazonaws.com` |
+|---|---|---|
+| `CreateLogGroup` with a `kmsKeyId`, `AssociateKmsKey` | `kms:DescribeKey` | one of the actions that encrypt, for the log group |
+| `GetLogEvents`, `FilterLogEvents`, `StartQuery` | `kms:Decrypt` | `kms:Decrypt`, for the log group |
+| `PutLogEvents` | at least one of `kms:Encrypt`, `kms:Decrypt` and `kms:GenerateDataKey*` | not checked |
+
+- The caller's requests have `kms:ViaService` `logs.<Region>.amazonaws.com` and `aws:CalledVia` `logs.amazonaws.com`, and
+  both the caller's and CloudWatch Logs' own on the data have the log group's ARN as
+  `kms:EncryptionContext:aws:logs:arn`.
+- An event keeps the key it was stored under: "All previously ingested data that was encrypted with the KMS key remains
+  encrypted with the KMS key". A read needs the log group's key and the key of each event it reads, so changing or
+  disassociating the key does not open earlier events. An event stored before Floci recorded its key is read with the
+  log group's.
+- A read of events whose key is disabled or deleted is an `InvalidParameterException`, with IAM enforcement on or off.
+- An API Gateway integration is checked as the role its credentials name, the signer they pass through, or else API
+  Gateway itself.
+- What Floci delivers itself is not checked for a role: a Lambda function's logs, the `awslogs` driver's and those of
+  other containers. The AWS guides to them name no KMS permission the role needs.
+- A log group without a `kmsKeyId` needs no KMS permission.
+
+The user guide gives readers and writers one set of permissions and does not say which each operation uses. Floci
+therefore refuses a `PutLogEvents` only when the caller is allowed none of them, where AWS may refuse more. AWS documents
+no error for a key policy that does not allow CloudWatch Logs, or for a read whose key is disabled; Floci answers the
+first as `AccessDeniedException`.
+
+Not checked: `GetQueryResults`, which returns what `StartQuery` was checked for; the role of a service writing to the log
+group for a function, a container or a rule; and `AWS::Logs::LogGroup`'s `KmsKeyId`, which CloudFormation stacks do not
+apply. `AssociateKmsKey` for query results is not supported.
 
 ### Saved query definitions
 
