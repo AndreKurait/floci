@@ -1,4 +1,5 @@
 """Action coverage and request members for the condition keys read from requests and the resources they act on."""
+import io
 import json
 import subprocess
 import urllib.error
@@ -2283,3 +2284,52 @@ def test_a_busy_or_refusing_service_reference_fails_the_verify_run_with_one_line
     captured = capsys.readouterr()
     assert captured.err.count("\n") == 1 and f"HTTP {code} after 5 attempts; the check could not run" in captured.err
     assert "Traceback" not in captured.err and "matches" not in captured.out
+
+
+def _saved_index_and_refusals(monkeypatch, index: list[dict], refused: set[str]) -> list[str]:
+    """Answers the index with `index` and any namespace page in `refused` with a 403; returns the URLs asked."""
+    asked: list[str] = []
+
+    def urlopen(request, timeout):
+        asked.append(request.full_url)
+        if request.full_url == m.REFERENCE:
+            return io.BytesIO(json.dumps(index).encode("utf-8"))
+        namespace = request.full_url.rsplit("/", 2)[-2]
+        if namespace in refused:
+            raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, None)
+        raise AssertionError(f"unexpected request {request.full_url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(http_fetch.time, "sleep", lambda seconds: None)
+    return asked
+
+
+def test_a_served_namespace_the_index_does_not_list_is_skipped_and_an_unserved_one_is_still_read():
+    served = {"codedeploy-commands", "codedeploy-commands-secure", "ec2"}
+    listed = {"codedeploy", "codedeploy-commands-secure", "ec2"}
+    assert m.unlisted_served(["codedeploy-commands", "codedeploy-commands-secure", "ec2", "unknown-service"],
+                             listed, served) == ["codedeploy-commands"]
+
+
+def test_the_skipped_namespace_is_named_in_one_line_and_its_page_is_not_asked_for(monkeypatch, capsys):
+    asked = _saved_index_and_refusals(monkeypatch, [{"service": "codedeploy"}], refused={"codedeploy-commands"})
+    monkeypatch.setattr(m, "served_namespaces", lambda: ("codedeploy", "codedeploy-commands"))
+    assert m.skipped_namespaces(["codedeploy", "codedeploy-commands"], None) == {"codedeploy-commands"}
+    assert asked == [m.REFERENCE]
+    assert capsys.readouterr().out == ("skipped codedeploy-commands: AWS's Service Reference index does not list it, "
+                                       "so there is no page to read\n")
+
+
+def test_a_namespace_the_index_lists_that_refuses_fails_after_its_retries(monkeypatch):
+    asked = _saved_index_and_refusals(monkeypatch, [{"service": "codedeploy"}], refused={"codedeploy"})
+    monkeypatch.setattr(m, "served_namespaces", lambda: ("codedeploy",))
+    assert m.skipped_namespaces(["codedeploy"], None) == set()
+    with pytest.raises(http_fetch.FetchError, match="HTTP 403 after 5 attempts; the check could not run"):
+        m._reference("codedeploy", None)
+    assert asked.count(m.url("codedeploy")) == 5
+
+
+def test_an_index_that_is_not_a_list_of_services_fails_the_check_rather_than_skipping_everything(monkeypatch):
+    _saved_index_and_refusals(monkeypatch, [{"name": "codedeploy"}], refused=set())
+    with pytest.raises(http_fetch.FetchError, match="its index is not a list of services"):
+        m.service_reference_index(None)

@@ -218,10 +218,12 @@ from regen_iam_request_resources import CREATING_RE, USED_TO_RE, _filling, _lead
 from regen_iam_tag_on_create import _condition_keys, _resource_keys
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
+from served_namespaces import served_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/request-condition-keys.json"
 REFERENCE = "https://servicereference.us-east-1.amazonaws.com/"
+SERVICE_NAMESPACES = REPO_ROOT / "src/main/resources/aws/iam-service-namespaces.json"
 FLAT_PROTOCOLS = ("query", "ec2")
 # A `<Member>=<value>` part of a key's format, and a member's place in the format the table writes.
 FORMAT_VALUE_RE = re.compile(r"(?P<member>[A-Za-z]+)=<[a-z-]+>")
@@ -1647,6 +1649,35 @@ def parameter_model(document: dict) -> dict:
         "String": {"type": "string"}}}
 
 
+def service_reference_index(source_dir: Path | None) -> set[str]:
+    """The IAM namespaces AWS's Service Reference index lists. Read from the index itself; with saved references, from
+    the vendored copy of the index, which `make iam-namespaces-verify` checks against it, since no index is saved with
+    them."""
+    if source_dir is not None:
+        return set(json.loads(SERVICE_NAMESPACES.read_text(encoding="utf-8"))["serviceNamespaces"])
+    index = json.loads(http_fetch.get(REFERENCE, headers={"Accept": "application/json"}, timeout=30))
+    if not isinstance(index, list) or not index or not all(isinstance(entry, dict) and "service" in entry
+                                                           for entry in index):
+        raise http_fetch.FetchError(REFERENCE, None, f"could not fetch {REFERENCE}: its index is not a list of "
+                                                     f"services; the check could not run")
+    return {entry["service"] for entry in index}
+
+
+def unlisted_served(namespaces: Iterable[str], listed: set[str], served: set[str]) -> list[str]:
+    """The namespaces Floci serves that AWS's index does not list: AWS has no page for them, so there is nothing to
+    read. A namespace the index does not list and Floci does not serve is still read, so its refusal fails the check."""
+    return sorted(namespace for namespace in namespaces if namespace in served and namespace not in listed)
+
+
+def skipped_namespaces(namespaces: Iterable[str], source_dir: Path | None) -> set[str]:
+    """The namespaces left unread because AWS's index does not list them (`unlisted_served`), each named on a line of its
+    own."""
+    skipped = unlisted_served(namespaces, service_reference_index(source_dir), set(served_namespaces()))
+    for namespace in skipped:
+        print(f"skipped {namespace}: AWS's Service Reference index does not list it, so there is no page to read")
+    return set(skipped)
+
+
 def _actions(source_dir: Path | None, botocore_data: Path | None) \
         -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, dict[str, list[str]]], dict[str, list[str]]]:
     """The `actions`, `keyTypes`, `keyResourceTypes` and `actionResourceTypes` sections the reference gives: each key
@@ -1659,7 +1690,11 @@ def _actions(source_dir: Path | None, botocore_data: Path | None) \
     candidates: dict[str, set[str]] = {}
     loaded: dict[str, dict[str, dict]] = {}
     references: dict[str, dict] = {}
-    for namespace in sorted(set(SERVICES) | set(named_namespaces()) | set(PARAMETER_SOURCES)):
+    wanted = sorted(set(SERVICES) | set(named_namespaces()) | set(PARAMETER_SOURCES))
+    skipped = skipped_namespaces(wanted, source_dir)
+    for namespace in wanted:
+        if namespace in skipped:
+            continue
         reference = references[namespace] = _reference(namespace, source_dir)
         loaded[namespace] = _models(data, namespace)
         actions.update(action_keys(namespace, reference, loaded[namespace]))
