@@ -15,7 +15,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class NeptuneQueryHandlerTest {
@@ -68,6 +71,21 @@ class NeptuneQueryHandlerTest {
         assertTrue(body.contains("<Type>Receiver</Type>"), body);
         assertTrue(body.contains("<Code>InternalFailure</Code>"), body);
         assertTrue(body.contains("<Message>Unexpected error: Container startup timed out</Message>"), body);
+    }
+
+    @Test
+    void anInstanceIsNotMovedToADbSubnetGroupThatIsNotThere() {
+        doThrow(new AwsException("DBSubnetGroupNotFoundFault", "DBSubnetGroup 'gone' not found.", 404))
+                .when(service).requireInstanceSubnetGroup("gone");
+        MultivaluedMap<String, String> p = new MultivaluedHashMap<>();
+        p.add("DBInstanceIdentifier", "myinstance");
+        p.add("DBSubnetGroupName", "gone");
+
+        Response response = handler.handle("ModifyDBInstance", p);
+
+        assertEquals(404, response.getStatus());
+        assertTrue(((String) response.getEntity()).contains("<Code>DBSubnetGroupNotFoundFault</Code>"));
+        verify(service, never()).modifyDbInstance(any(), any(), any(), any());
     }
 
     @Test

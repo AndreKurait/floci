@@ -299,6 +299,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         requireTransitEncryptionWithAuthToken(request.authMode(), request.authToken(),
                 settings.transitEncryptionEnabled());
         settings.validateTransitEncryption(effectiveTransitEncryption(request));
+        requireCacheSubnetGroup(subnetGroups, request.cacheSubnetGroupName());
         // resolved with the other validations, before a port is taken or a container started
         ReplicationGroupSettings resolvedSettings =
                 settings.withKmsKeyId(resolveKmsKeyArn(settings.kmsKeyId(), request.region()));
@@ -1826,13 +1827,11 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
 
     /**
      * A named subnet group must exist. Storing a name nothing resolves would have the describe
-     * report a group a caller cannot look up, and AWS refuses the create instead.
-     *
-     * <p>{@code CreateReplicationGroup} does not make this check, so a replication group can
-     * still be created against a subnet group that is not there.
+     * report a group a caller cannot look up, and AWS refuses the create instead. {@code default}
+     * names the group ElastiCache provides itself, in the default VPC, which is not stored here.
      */
     static void requireCacheSubnetGroup(StorageBackend<String, CacheSubnetGroup> subnetGroups, String name) {
-        if (name == null || name.isBlank()) {
+        if (name == null || name.isBlank() || "default".equalsIgnoreCase(name)) {
             return;
         }
         if (subnetGroups.get(name).isEmpty()) {

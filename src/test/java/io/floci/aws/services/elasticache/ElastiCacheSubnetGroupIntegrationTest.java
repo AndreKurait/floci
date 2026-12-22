@@ -142,6 +142,20 @@ class ElastiCacheSubnetGroupIntegrationTest {
     }
 
     @Test
+    @Order(3)
+    void aReplicationGroupInAGroupThatDoesNotExistIsRefused() {
+        elasticache("CreateReplicationGroup")
+                .formParam("ReplicationGroupId", "no-sng-rg")
+                .formParam("ReplicationGroupDescription", "example")
+                .formParam("CacheSubnetGroupName", "no-such-sng")
+        .when().post("/")
+        .then()
+            .statusCode(400)
+            .body(containsString("<Code>CacheSubnetGroupNotFoundFault</Code>"))
+            .body(containsString("Cache subnet group no-such-sng not found"));
+    }
+
+    @Test
     @Order(4)
     void modifyReplacesTheDescriptionAndSubnets() {
         elasticache("ModifyCacheSubnetGroup")

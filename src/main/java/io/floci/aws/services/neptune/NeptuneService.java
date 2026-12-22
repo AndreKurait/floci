@@ -20,6 +20,7 @@ import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.neptune.model.NeptuneInstanceSettings;
 import io.floci.aws.services.neptune.proxy.NeptuneAccess;
 import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
+import io.floci.aws.services.rds.RdsService;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -69,6 +70,10 @@ public class NeptuneService {
     private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
     /** The identities of the clusters whose containers the startup restore is bringing back. */
     private final Set<String> restoringClusters = ConcurrentHashMap.newKeySet();
+
+    /** RDS holds the DB subnet groups, Neptune's included; set by CDI. */
+    @Inject
+    RdsService rds;
 
     @Inject
     public NeptuneService(EmulatorConfig config,
@@ -120,6 +125,11 @@ public class NeptuneService {
                                              NeptuneClusterSnapshot restore) {
         if (getStoredCluster(id).isPresent()) {
             throw clusterAlreadyExists(id);
+        }
+        // A restore that names no group takes the one its snapshot has, which may be gone by now.
+        String subnetGroup = settings.dbSubnetGroupName();
+        if (subnetGroup != null && !subnetGroup.isBlank()) {
+            rds.getDbSubnetGroup(subnetGroup, currentRegion());
         }
 
         // Open the try immediately after reserving the port so config reads below can't leak it.
@@ -927,6 +937,7 @@ public class NeptuneService {
                 throw new AwsException("DBInstanceAlreadyExists",
                         "Neptune instance " + id + " already exists.", 400);
             }
+            requireInstanceSubnetGroup(settings.dbSubnetGroupName());
 
             synchronized (clusterLock(resourceIdentity(currentAccount(), region, dbClusterIdentifier))) {
                 NeptuneCluster cluster = getDbCluster(dbClusterIdentifier);
@@ -960,6 +971,13 @@ public class NeptuneService {
                 LOG.infov("Neptune instance {0} created in cluster {1}", id, dbClusterIdentifier);
                 return instance;
             }
+        }
+    }
+
+    /** Refuses a DB subnet group that a request for an instance names and that is not there. */
+    void requireInstanceSubnetGroup(String name) {
+        if (name != null && !name.isBlank()) {
+            rds.getInstanceSubnetGroup(name, currentRegion());
         }
     }
 

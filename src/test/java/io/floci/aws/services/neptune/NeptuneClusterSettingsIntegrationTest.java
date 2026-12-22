@@ -78,6 +78,31 @@ class NeptuneClusterSettingsIntegrationTest {
 
     @Test
     @Order(2)
+    void aDbSubnetGroupThatDoesNotExistIsRefused() {
+        rds("CreateDBCluster")
+            .formParam("DBClusterIdentifier", "tf-neptune-placed")
+            .formParam("Engine", "neptune")
+            .formParam("DBSubnetGroupName", "no-such-group")
+        .when().post("/")
+        .then()
+            .statusCode(404)
+            .body(containsString("<Code>DBSubnetGroupNotFoundFault</Code>"))
+            .body(containsString("DB subnet group &apos;no-such-group&apos; does not exist."));
+
+        rds("CreateDBInstance")
+            .formParam("DBInstanceIdentifier", INSTANCE_ID)
+            .formParam("DBClusterIdentifier", ID)
+            .formParam("Engine", "neptune")
+            .formParam("DBInstanceClass", "db.r5.large")
+            .formParam("DBSubnetGroupName", "no-such-group")
+        .when().post("/")
+        .then()
+            .statusCode(404)
+            .body(containsString("<Code>DBSubnetGroupNotFoundFault</Code>"));
+    }
+
+    @Test
+    @Order(2)
     void describeOnTheRdsScopeReadsTheSameSettingsBack() {
         rds("DescribeDBClusters")
             .formParam("DBClusterIdentifier", ID)

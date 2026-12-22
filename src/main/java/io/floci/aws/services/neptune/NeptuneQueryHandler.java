@@ -373,6 +373,7 @@ public class NeptuneQueryHandler {
         String iamStr = params.getFirst("EnableIAMDatabaseAuthentication");
         Boolean iamEnabled = iamStr != null ? Boolean.parseBoolean(iamStr) : null;
 
+        service.requireInstanceSubnetGroup(params.getFirst("DBSubnetGroupName"));
         NeptuneInstance instance = service.modifyDbInstance(id, dbInstanceClass, iamEnabled,
                 instanceSettings(params, false));
         return Response.ok(AwsQueryResponse.envelope("ModifyDBInstance", AwsNamespaces.RDS,
