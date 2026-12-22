@@ -405,6 +405,28 @@ class SecurityGroupNftCompilerTest {
         assertTrue(nft.contains("ingress ip6 saddr fd00:d0c::3 drop"));
     }
 
+    // Catches: a rule naming a security group admitting only its members' IPv4 addresses, where AWS admits an
+    // IPv6 member of that group as well.
+    @Test
+    void aGroupReferenceAdmitsTheIpv6TransportOfItsMembers() {
+        SecurityGroup group = group();
+        IpPermission fromGroup = permission("tcp", 443, 443, List.of(), List.of());
+        UserIdGroupPair pair = new UserIdGroupPair();
+        pair.setGroupId("sg-1");
+        pair.setUserId("000000000000");
+        fromGroup.getUserIdGroupPairs().add(pair);
+        group.getIpPermissions().add(fromGroup);
+        SecurityGroupNftCompiler.Endpoint target = dualStack("eni-a", "10.0.0.2", List.of("2600:1f18:0:a600::10"),
+                "172.17.0.2", "fd00:d0c::2", group);
+        SecurityGroupNftCompiler.Endpoint peer = dualStack("eni-b", "10.0.0.3", List.of("2600:1f18:0:a600::20"),
+                "172.17.0.3", "fd00:d0c::3", group);
+
+        String nft = SecurityGroupNftCompiler.compile(target, List.of(peer), Map.of());
+
+        assertTrue(nft.contains("ingress ip saddr 172.17.0.3 tcp dport 443 accept"), nft);
+        assertTrue(nft.contains("ingress ip6 saddr fd00:d0c::3 tcp dport 443 accept"), nft);
+    }
+
     // Catches: a peer's IPv6 address paired with its IPv4 transport when its Docker network has no IPv6, which
     // would let IPv4 traffic through on a rule that only names an IPv6 range.
     @Test
