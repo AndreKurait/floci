@@ -39,6 +39,8 @@ public class Container {
     private Instant createdAt;
     private Instant startedAt;
     private Instant finishedAt;
+    /** How often its restart policy started it again, null without an enabled one. Only the task metadata endpoint reports it. */
+    private Integer restartCount;
 
     // transient — not persisted
     private transient String dockerId;
@@ -105,6 +107,9 @@ public class Container {
 
     public Instant getFinishedAt() { return finishedAt; }
     public void setFinishedAt(Instant finishedAt) { this.finishedAt = finishedAt; }
+
+    public Integer getRestartCount() { return restartCount; }
+    public void setRestartCount(Integer restartCount) { this.restartCount = restartCount; }
 
     @JsonIgnore
     public String getAttachedVpcAddress() { return attachedVpcAddress; }

@@ -289,6 +289,9 @@ public class EcsTaskMetadataController {
             }
         }
         n.set("Networks", networksNode(task, taskDef));
+        if (container.getRestartCount() != null) {
+            n.put("RestartCount", container.getRestartCount());
+        }
         if (task.getPlatformVersion() != null) {
             n.put("Snapshotter", "overlayfs");
         }

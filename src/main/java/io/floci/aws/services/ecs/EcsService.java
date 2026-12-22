@@ -44,6 +44,7 @@ import io.floci.aws.services.ecs.model.ContainerDependency;
 import io.floci.aws.services.ecs.model.ContainerImage;
 import io.floci.aws.services.ecs.model.ContainerInstance;
 import io.floci.aws.services.ecs.model.ContainerOverride;
+import io.floci.aws.services.ecs.model.ContainerRestartPolicy;
 import io.floci.aws.services.ecs.model.CreateClusterRequest;
 import io.floci.aws.services.ecs.model.CreateServiceRequest;
 import io.floci.aws.services.ecs.model.CreateTaskSetRequest;
@@ -1119,6 +1120,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         List<ContainerDefinition> containerDefs = request.getContainerDefinitions();
         boolean fargate = request.isFargate();
         validateHealthChecks(containerDefs);
+        validateRestartPolicies(containerDefs);
         validateTaskSize(request, fargate);
         validateEphemeralStorage(request.getEphemeralStorage());
         validateContainerDependencies(containerDefs);
@@ -1309,6 +1311,32 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             HealthCheck healthCheck = def.getHealthCheck();
             if (healthCheck != null && (healthCheck.command() == null || healthCheck.command().isEmpty())) {
                 throw new AwsException("ClientException", "HealthCheck command is required.", 400);
+            }
+        }
+    }
+
+    /** The bounds the ContainerRestartPolicy reference gives. The refusals are in Floci's words, not measured. */
+    private static void validateRestartPolicies(List<ContainerDefinition> containerDefs) {
+        if (containerDefs == null) {
+            return;
+        }
+        for (ContainerDefinition def : containerDefs) {
+            ContainerRestartPolicy policy = def.getRestartPolicy();
+            if (policy == null) {
+                continue;
+            }
+            Integer period = policy.restartAttemptPeriod();
+            if (period != null && (period < ContainerRestartPolicy.MIN_ATTEMPT_PERIOD_SECONDS
+                    || period > ContainerRestartPolicy.MAX_ATTEMPT_PERIOD_SECONDS)) {
+                throw new AwsException("ClientException", "The restartAttemptPeriod of container '" + def.getName()
+                        + "' must be between " + ContainerRestartPolicy.MIN_ATTEMPT_PERIOD_SECONDS + " and "
+                        + ContainerRestartPolicy.MAX_ATTEMPT_PERIOD_SECONDS + " seconds.", 400);
+            }
+            if (policy.ignoredExitCodes() != null
+                    && policy.ignoredExitCodes().size() > ContainerRestartPolicy.MAX_IGNORED_EXIT_CODES) {
+                throw new AwsException("ClientException", "The restartPolicy of container '" + def.getName()
+                        + "' can name at most " + ContainerRestartPolicy.MAX_IGNORED_EXIT_CODES
+                        + " ignoredExitCodes.", 400);
             }
         }
     }
@@ -1788,7 +1816,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
         checkTaskTagCount(taskDef, request);
-        return launchTasks(cluster, taskDef, request, null, null, region);
+        return launchTasks(cluster, taskDef, request, null, null, false, region);
     }
 
     public List<EcsTask> startTask(String clusterRef, List<String> containerInstanceRefs,
@@ -1826,7 +1854,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         for (String instanceRef : instanceRefs) {
             ContainerInstance instance = resolveContainerInstanceOrThrow(cluster.getClusterArn(), instanceRef);
             result.addAll(launchTasks(cluster, taskDef, request,
-                    instance.getContainerInstanceArn(), null, region));
+                    instance.getContainerInstanceArn(), null, false, region));
         }
         return result;
     }
@@ -1840,7 +1868,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      */
     private List<EcsTask> launchTasks(EcsCluster cluster, TaskDefinition taskDef, RunTaskRequest request,
                                        String containerInstanceArn,
-                                       String owningServiceArn, String region) {
+                                       String owningServiceArn, boolean byScheduler, String region) {
         // Fail loudly instead of silently launching zero containers and leaving
         // a task that looks RUNNING with nothing behind it.
         if (taskDef.getContainerDefinitions() == null || taskDef.getContainerDefinitions().isEmpty()) {
@@ -1926,9 +1954,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
             task.setContainers(mockContainers(task, taskDef, region, TaskStatus.PENDING));
             if (owningServiceArn != null) {
-                // The service scheduler counts only RUNNING tasks, so its launch stays inline.
                 tasks.put(taskArn, task);
-                launchTask(cluster, task, taskDef, containerOverrides, region);
+                if (byScheduler && dockerMode && waitsForContainers(taskDef)) {
+                    // The wait can last as long as a container runs, and the scheduler has other services' tasks to start.
+                    task.setLaunchToCount(true);
+                    submitLaunch(cluster, task, taskDef, containerOverrides, region);
+                } else {
+                    launchTask(cluster, task, taskDef, containerOverrides, region);
+                }
                 launched.add(task);
                 continue;
             }
@@ -1943,10 +1976,19 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return launched;
     }
 
+    /** Whether a container of the definition waits for another one to exit or to get healthy. */
+    private static boolean waitsForContainers(TaskDefinition definition) {
+        return definition.getContainerDefinitions().stream()
+                .filter(container -> container.getDependsOn() != null)
+                .flatMap(container -> container.getDependsOn().stream())
+                .anyMatch(ContainerDependency::waits);
+    }
+
     /**
      * Pulls and starts a task's containers, or in mock mode just marks it RUNNING. RunTask and
      * StartTask run this on the task launcher once they have answered; the service scheduler runs
-     * it inline. A StopTask that came first lands the task STOPPED without starting anything.
+     * it inline, unless the task's containers wait for each other. A StopTask that came first lands
+     * the task STOPPED without starting anything.
      */
     private EcsTaskHandle startTaskContainers(EcsTask task, TaskDefinition definition,
                                               List<ContainerOverride> overrides, String region) {
@@ -2033,7 +2075,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 if (e instanceof EcsTaskLaunchException failedLaunch) {
                     retainPendingCleanupHandle(taskArn, failedLaunch.getHandle());
                 }
-                LOG.errorv(e, "Failed to start ECS task {0}: {1}", taskArn, e.getMessage());
+                if (TaskStatus.STOPPED.name().equals(task.getDesiredStatus())) {
+                    LOG.infov("ECS task {0} was stopped before all its containers ran: {1}", taskArn, e.getMessage());
+                } else {
+                    LOG.errorv(e, "Failed to start ECS task {0}: {1}", taskArn, e.getMessage());
+                }
                 // A ResourceInitializationError is already AWS's exact stopped-reason wording
                 // (e.g. a secret that could not be resolved), so pass it through verbatim.
                 // Other start failures keep the generic prefix.
@@ -2084,7 +2130,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * Hands a RunTask or StartTask launch to the task launcher, so the call answers before the
      * images are pulled, as AWS does. A launcher thread has no request context, and account-aware
-     * storage reads the account from it.
+     * storage reads the account from it. A service's task that runs then is counted at once; one that
+     * failed to start is replaced on the next tick, as one launched inline is.
      */
     private void submitLaunch(EcsCluster cluster, EcsTask task, TaskDefinition taskDef,
                               List<ContainerOverride> containerOverrides, String region) {
@@ -2095,6 +2142,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     RequestScopes.runAs(accountId, () -> launchTask(cluster, task, taskDef, containerOverrides, region));
                 } catch (RuntimeException e) {
                     LOG.warnv(e, "Could not launch ECS task {0}: {1}", task.getTaskArn(), e.getMessage());
+                }
+                if (task.isLaunchToCount() && TaskStatus.RUNNING.name().equals(task.getLastStatus())) {
+                    reconcileNow();
                 }
             });
         } catch (RejectedExecutionException e) {
@@ -2184,17 +2234,19 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         // Read before the task definition: UpdateService sets it first, so a launch it overtakes is stamped stale.
         String deploymentId = deploymentId(svc);
         return launchDeploymentTask(cluster, svc, deploymentId, svc.getTaskDefinition(),
-                svc.getNetworkConfiguration(), svc.getPlatformVersion(), placement, containerInstanceArn, region);
+                svc.getNetworkConfiguration(), svc.getPlatformVersion(), placement, containerInstanceArn, true, region);
     }
 
     /**
      * Launches one task of a service's deployment, or of a CodeDeploy task set, which is a deployment
-     * of its own that the service adopts once CodeDeploy makes it the primary task set.
+     * of its own that the service adopts once CodeDeploy makes it the primary task set. The service
+     * scheduler ({@code byScheduler}) gets a task back that is still starting when its containers wait
+     * for each other.
      */
     private EcsTask launchDeploymentTask(EcsCluster cluster, EcsServiceModel svc, String deploymentId,
                                          String taskDefinition, NetworkConfiguration networkConfiguration,
                                          String platformVersion, Placement placement,
-                                         String containerInstanceArn, String region) {
+                                         String containerInstanceArn, boolean byScheduler, String region) {
         TaskDefinition taskDef = resolveTaskDefinitionOrThrow(taskDefinition, region);
         RunTaskRequest request = new RunTaskRequest();
         request.setCount(1);
@@ -2217,7 +2269,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             request.setPropagateTags(PROPAGATE_TAGS_TASK_DEFINITION);
         }
         EcsTask task = launchTasks(cluster, taskDef, request, containerInstanceArn,
-                svc.getServiceArn(), region).getFirst();
+                svc.getServiceArn(), byScheduler, region).getFirst();
         task.setDeploymentId(deploymentId);
         return task;
     }
@@ -5387,7 +5439,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             try {
                 EcsTask launched = launchDeploymentTask(cluster, svc, ts.getId(), ts.getTaskDefinition(),
                         ts.getNetworkConfiguration(), ts.getPlatformVersion(), placement,
-                        containerInstanceFor(cluster, placement), region);
+                        containerInstanceFor(cluster, placement), false, region);
                 LOG.infov("Started task {0} for task set {1} of service {2}",
                         launched.getTaskArn(), ts.getId(), svc.getServiceName());
             } catch (Exception e) {
@@ -6570,6 +6622,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             Integer code = handle.getRecordedExitCode(name);
             if (code == null) {
                 code = containerManager.getExitCodeIfStopped(entry.getValue());
+                if (code != null && restartedByPolicy(task, handle, name, code)) {
+                    continue;
+                }
             }
             if (code == null) {
                 continue;
@@ -6642,6 +6697,27 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (eventPublisher != null) {
             eventPublisher.emitTaskLadder(task, TaskStatus.RUNNING, TaskStatus.STOPPED, region);
         }
+    }
+
+    /** Starts an exited container again when its restart policy says so, and registers the addresses it has then. */
+    private boolean restartedByPolicy(EcsTask task, EcsTaskHandle handle, String containerName, int exitCode) {
+        String region = taskRegion(task);
+        TaskDefinition definition = findTaskDefinition(task.getTaskDefinitionArn(), region);
+        ContainerDefinition container = definition == null ? null : definition.getContainerDefinitions().stream()
+                .filter(candidate -> containerName.equals(candidate.getName()))
+                .findFirst().orElse(null);
+        if (container == null || container.getRestartPolicy() == null
+                || !containerManager.restartByPolicy(task, handle, container, exitCode, region)) {
+            return false;
+        }
+        EcsCluster cluster = resolveClusterByArn(task.getClusterArn());
+        if (cluster != null) {
+            lbRegistrar.releaseInstancePorts(task.getTaskArn());
+            registerTaskWithLoadBalancers(task, cluster, region);
+            registerTaskForServiceDiscovery(task, cluster, region);
+            evictStaleRegistrationsAt(task, region);
+        }
+        return true;
     }
 
     /** Updates observed container exits even when another container keeps the task running. */
@@ -7167,13 +7243,19 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(t -> isStaleForDeployment(t, currentDeploymentId, currentTaskDefinitionArn))
                 .toList();
         long current = running - staleTasks.size();
+        if (launchFailedDeployment(svc, cluster, currentDeploymentId, currentTaskDefinitionArn)) {
+            return;
+        }
+        List<EcsTask> startingTasks = startingTasks(svc, cluster, currentDeploymentId, currentTaskDefinitionArn,
+                svc.getDesiredCount() - (int) current, region);
 
         svc.setRunningCount((int) running);
+        svc.setPendingCount(startingTasks.size());
 
         emitDeploymentProgress(key, svc, currentDeploymentId,
                 current >= svc.getDesiredCount() && !hasProtectedStaleTask(svc), region);
 
-        if (current < svc.getDesiredCount()) {
+        if (current + startingTasks.size() < svc.getDesiredCount()) {
             if (!leftoverContainersCleared()) {
                 return;
             }
@@ -7211,15 +7293,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
             deployment = deploymentRecordForCurrentWorkload(svc);
-            int toStart = svc.getDesiredCount() - (int) current;
-            List<EcsTask> currentTasks = runningTasks.stream()
-                    .filter(task -> !isStaleForDeployment(task, currentDeploymentId, currentTaskDefinitionArn))
+            int toStart = svc.getDesiredCount() - (int) current - startingTasks.size();
+            List<EcsTask> currentTasks = Stream.concat(startingTasks.stream(), runningTasks.stream()
+                    .filter(task -> !isStaleForDeployment(task, currentDeploymentId, currentTaskDefinitionArn)))
                     .toList();
             for (Placement placement : serviceTaskPlacements(svc, currentTasks, toStart)) {
                 try {
                     EcsTask launched = launchServiceTask(cluster, svc, placement,
                             containerInstanceFor(cluster, placement), region);
                     recordLaunchFailure(svc, null, null);
+                    if (isUnstarted(launched)) {
+                        svc.setPendingCount(svc.getPendingCount() + 1);
+                    }
                     LOG.infov("Service reconciler started task {0} for service {1}",
                             launched.getTaskArn(), svc.getServiceName());
                     if (countLaunch(svc, deployment, launched)) {
@@ -7231,7 +7316,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                             svc.getServiceName(), e.getMessage());
                 }
             }
-        } else if (running > svc.getDesiredCount()) {
+        } else if (current >= svc.getDesiredCount() && running > svc.getDesiredCount()) {
             // Drain stale tasks first: once their replacements are RUNNING, and healthy behind
             // the service's load balancers, this is the second half of the rolling deployment.
             // Protected stale tasks cannot displace the desired number of current-revision tasks.
@@ -7268,6 +7353,55 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (settled != null) {
             settleStatus(settled);
         }
+    }
+
+    /**
+     * Counts how the launches ended that ran in the background, as a launch that runs inline is counted.
+     *
+     * @return whether that failed the service's deployment
+     */
+    private boolean launchFailedDeployment(EcsServiceModel svc, EcsCluster cluster, String currentDeploymentId,
+                                           String currentTaskDefinitionArn) {
+        for (EcsTask task : tasks.values()) {
+            if (!task.isLaunchToCount() || !ownedBy(task, svc, cluster) || isUnstarted(task)) {
+                continue;
+            }
+            task.setLaunchToCount(false);
+            if (!isStaleForDeployment(task, currentDeploymentId, currentTaskDefinitionArn)
+                    && countLaunch(svc, deploymentRecordForCurrentWorkload(svc), task)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The tasks of the service's current deployment that are still starting. Those of an earlier
+     * deployment, and those beyond the {@code wanted} number, are asked to stop.
+     */
+    private List<EcsTask> startingTasks(EcsServiceModel svc, EcsCluster cluster, String currentDeploymentId,
+                                        String currentTaskDefinitionArn, int wanted, String region) {
+        List<EcsTask> starting = new ArrayList<>();
+        for (EcsTask task : tasks.values()) {
+            if (!isUnstarted(task) || TaskStatus.STOPPED.name().equals(task.getDesiredStatus())
+                    || !ownedBy(task, svc, cluster) || runsForPendingTaskSet(task, svc)) {
+                continue;
+            }
+            if (isStaleForDeployment(task, currentDeploymentId, currentTaskDefinitionArn)) {
+                stopServiceTask(task, "Service deployment replaced task definition " + task.getTaskDefinitionArn(),
+                        region);
+            } else if (starting.size() >= wanted) {
+                stopServiceTask(task, "Service scale-in", region);
+            } else {
+                starting.add(task);
+            }
+        }
+        return starting;
+    }
+
+    private static boolean isUnstarted(EcsTask task) {
+        return TaskStatus.PROVISIONING.name().equals(task.getLastStatus())
+                || TaskStatus.PENDING.name().equals(task.getLastStatus());
     }
 
     private Set<Integer> fixedPublishedPorts(TaskDefinition definition) {

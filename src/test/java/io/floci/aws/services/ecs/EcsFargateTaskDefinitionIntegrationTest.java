@@ -6,6 +6,10 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.Map;
+import java.util.stream.IntStream;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -145,6 +149,31 @@ class EcsFargateTaskDefinitionIntegrationTest {
                 .body("taskDefinition.containerDefinitions[1].dependsOn[0].condition", equalTo("START"))
                 .body("taskDefinition.containerDefinitions[1].repositoryCredentials.credentialsParameter",
                         containsString("secret:dummy"));
+    }
+
+    @Test
+    void registerTaskDefinitionRoundTripsARestartPolicyAndHoldsItToItsLimits() {
+        String prefix = "{\"family\":\"fargate-restart-policy\",\"requiresCompatibilities\":[\"FARGATE\"],"
+                + "\"networkMode\":\"awsvpc\",\"cpu\":\"256\",\"memory\":\"512\",\"containerDefinitions\":"
+                + "[{\"name\":\"app\",\"image\":\"nginx:latest\",\"restartPolicy\":";
+
+        register(prefix + "{\"enabled\":\"true\",\"ignoredExitCodes\":[0,143],\"restartAttemptPeriod\":60}}]}", 200)
+                .then()
+                .body("taskDefinition.containerDefinitions[0].restartPolicy", equalTo(Map.of(
+                        "enabled", true, "ignoredExitCodes", List.of(0, 143), "restartAttemptPeriod", 60)));
+        register(prefix + "{\"enabled\":false}}]}", 200)
+                .then()
+                .body("taskDefinition.containerDefinitions[0].restartPolicy", equalTo(Map.of("enabled", false)));
+
+        register(prefix + "{\"restartAttemptPeriod\":60}}]}", 400)
+                .then().body("message", containsString("containerDefinitions.1.member.restartPolicy.enabled"));
+        for (int period : new int[] {59, 1801}) {
+            register(prefix + "{\"enabled\":true,\"restartAttemptPeriod\":" + period + "}}]}", 400)
+                    .then().body("message", containsString("restartAttemptPeriod"));
+        }
+        register(prefix + "{\"enabled\":true,\"ignoredExitCodes\":"
+                + IntStream.rangeClosed(1, 51).boxed().toList() + "}}]}", 400)
+                .then().body("message", containsString("ignoredExitCodes"));
     }
 
     @Test

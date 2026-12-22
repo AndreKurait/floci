@@ -219,6 +219,15 @@ class EcsTaskMetadataControllerTest {
     }
 
     @Test
+    void onlyAContainerWithARestartPolicyReportsHowOftenItWasStartedAgain() {
+        assertTrue(body(controller.container(METADATA_ID)).path("RestartCount").isMissingNode());
+
+        task.getContainers().getFirst().setRestartCount(2);
+
+        assertEquals(2, body(controller.container(METADATA_ID)).path("RestartCount").asInt());
+    }
+
+    @Test
     void aStoppedContainerReportsWhenItFinished() {
         task.getContainers().getFirst().setFinishedAt(Instant.parse("2026-01-01T10:30:00Z"));
 

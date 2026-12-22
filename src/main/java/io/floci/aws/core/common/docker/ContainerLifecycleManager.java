@@ -1269,10 +1269,11 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      * Letting it escape would turn a recovered blip into a hard launch failure, the exact bug
      * the retry exists to remove.
      *
-     * <p>Package-private so tests can verify a given call site routes through this translation
-     * rather than a raw {@code dockerClient.startContainerCmd(...)} call.
+     * <p>Not private, so tests can verify a given call site routes through this translation rather
+     * than a raw {@code dockerClient.startContainerCmd(...)} call, and so a container that exited
+     * can be started again.
      */
-    void startContainer(String containerId) {
+    public void startContainer(String containerId) {
         startLogListener();
         try {
             dockerClient.startContainerCmd(containerId).exec();

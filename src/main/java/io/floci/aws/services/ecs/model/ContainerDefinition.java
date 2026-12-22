@@ -26,6 +26,7 @@ public class ContainerDefinition {
     private LogConfiguration logConfiguration;
     private FirelensConfiguration firelensConfiguration;
     private HealthCheck healthCheck;
+    private ContainerRestartPolicy restartPolicy;
     private Integer startTimeout;
     private Integer stopTimeout;
     private String user;
@@ -100,6 +101,9 @@ public class ContainerDefinition {
 
     public List<ContainerDependency> getDependsOn() { return dependsOn; }
     public void setDependsOn(List<ContainerDependency> dependsOn) { this.dependsOn = dependsOn; }
+
+    public ContainerRestartPolicy getRestartPolicy() { return restartPolicy; }
+    public void setRestartPolicy(ContainerRestartPolicy restartPolicy) { this.restartPolicy = restartPolicy; }
 
     public Integer getStartTimeout() { return startTimeout; }
     public void setStartTimeout(Integer startTimeout) { this.startTimeout = startTimeout; }

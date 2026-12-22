@@ -17,6 +17,7 @@ import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerDependency;
 import io.floci.aws.services.ecs.model.ContainerInstance;
 import io.floci.aws.services.ecs.model.ContainerOverride;
+import io.floci.aws.services.ecs.model.ContainerRestartPolicy;
 import io.floci.aws.services.ecs.model.CreateClusterRequest;
 import io.floci.aws.services.ecs.model.CreateServiceRequest;
 import io.floci.aws.services.ecs.model.CreateTaskSetRequest;
@@ -1229,7 +1230,7 @@ public class EcsJsonHandler {
     private static final Set<String> CONTAINER_DEFINITION_CONSUMED = Set.of(
             "name", "image", "essential", "cpu", "memory", "memoryReservation", "portMappings",
             "environment", "environmentFiles", "secrets", "mountPoints", "volumesFrom", "dependsOn",
-            "logConfiguration", "firelensConfiguration", "healthCheck", "command", "entryPoint",
+            "logConfiguration", "firelensConfiguration", "healthCheck", "restartPolicy", "command", "entryPoint",
             "startTimeout", "stopTimeout", "user", "workingDirectory", "hostname",
             "readonlyRootFilesystem", "privileged", "disableNetworking", "interactive",
             "pseudoTerminal", "links", "dnsServers", "dnsSearchDomains", "dockerSecurityOptions",
@@ -1271,6 +1272,7 @@ public class EcsJsonHandler {
             if (item.has("healthCheck")) {
                 def.setHealthCheck(parseHealthCheck(item.path("healthCheck")));
             }
+            def.setRestartPolicy(parseRestartPolicy(item.path("restartPolicy"), result.size() + 1));
 
             if (item.has("command") && item.path("command").isArray()) {
                 def.setCommand(jsonArrayToList(item.path("command")));
@@ -1531,7 +1533,27 @@ public class EcsJsonHandler {
         return new HealthCheck(command, interval, timeout, retries, startPeriod);
     }
 
-    public List<Volume> parseVolumes(JsonNode node) {
+    private ContainerRestartPolicy parseRestartPolicy(JsonNode node, int containerIndex) {
+        if (!node.isObject()) {
+            return null;
+        }
+        if (!node.hasNonNull("enabled")) {
+            throw SmithyValidationErrors.exception("ClientException",
+                    SmithyValidationErrors.notNull("containerDefinitions." + containerIndex
+                            + ".member.restartPolicy.enabled"));
+        }
+        List<Integer> ignoredExitCodes = null;
+        if (node.path("ignoredExitCodes").isArray()) {
+            ignoredExitCodes = new ArrayList<>();
+            for (JsonNode code : node.path("ignoredExitCodes")) {
+                ignoredExitCodes.add(JsonNodes.asInt(code, 0));
+            }
+        }
+        return new ContainerRestartPolicy(deserializedBoolean(node.path("enabled"), false), ignoredExitCodes,
+                node.hasNonNull("restartAttemptPeriod") ? JsonNodes.asInt(node.path("restartAttemptPeriod"), 0) : null);
+    }
+
+    private List<Volume> parseVolumes(JsonNode node) {
         List<Volume> result = new ArrayList<>();
         if (!node.isArray()) {
             return result;

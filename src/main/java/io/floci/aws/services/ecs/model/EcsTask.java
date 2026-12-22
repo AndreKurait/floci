@@ -22,6 +22,8 @@ public class EcsTask {
      * caller-supplied label and therefore cannot be trusted to establish ownership.
      */
     private String owningServiceArn;
+    /** Launched in the background for its service, which has not counted how the launch ended yet. */
+    private boolean launchToCount;
     /** Cloud Map service ids this task actually registered in, independent of later service updates. */
     private List<String> serviceDiscoveryServiceIds = List.of();
     /**
@@ -158,6 +160,9 @@ public class EcsTask {
 
     public String getGroup() { return group; }
     public void setGroup(String group) { this.group = group; }
+
+    public boolean isLaunchToCount() { return launchToCount; }
+    public void setLaunchToCount(boolean launchToCount) { this.launchToCount = launchToCount; }
 
     public String getOwningServiceArn() { return owningServiceArn; }
     public void setOwningServiceArn(String owningServiceArn) { this.owningServiceArn = owningServiceArn; }
