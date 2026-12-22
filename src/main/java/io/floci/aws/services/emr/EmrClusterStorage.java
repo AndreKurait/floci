@@ -798,8 +798,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                       Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
                       Duration decommissionPoll, EmrMetadataRelays relays) {
         this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3Service,
-                hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, relays,
-                interval -> Thread.sleep(interval.toMillis()));
+                hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, relays, Pause.SLEEP);
     }
 
     EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
@@ -822,10 +821,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         this.pause = pause;
     }
 
-    /** The wait between two looks at a starting HDFS: {@link Thread#sleep} outside tests. */
+    /** The wait between two looks at a starting HDFS or engine: {@link #SLEEP} outside tests. */
     @FunctionalInterface
     interface Pause {
+        Pause SLEEP = interval -> Thread.sleep(interval.toMillis());
+
         void between(Duration interval) throws InterruptedException;
+    }
+
+    Pause pause() {
+        return pause;
     }
 
     @Override
@@ -2322,7 +2327,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                         + ENGINE_START_TIMEOUT.toSeconds() + " seconds");
             }
             try {
-                Thread.sleep(HDFS_POLL_INTERVAL.toMillis());
+                pause.between(HDFS_POLL_INTERVAL);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Stopped waiting for the " + who, e);
