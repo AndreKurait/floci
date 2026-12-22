@@ -76,7 +76,8 @@ import static org.mockito.Mockito.when;
 /**
  * A network load balancer's TLS listener ends TLS with its certificate on the load balancer's frontends and relays
  * the decrypted bytes to its target, as a PrivateLink endpoint's client reaches it. None takes a port of Floci's own
- * address; an internet-facing load balancer's is reached there by name.
+ * address; an internet-facing load balancer's is reached there by name. A TCP listener's frontends relay the bytes as
+ * they are.
  */
 @ResourceLock(ParallelLocks.PORTS)
 class ElbV2NetworkTlsListenerTest {
@@ -300,6 +301,54 @@ class ElbV2NetworkTlsListenerTest {
             assertRelaysToTheTarget(trust(certificate), backend.getValue().port());
 
             verify(networks).healthProbeProxy(any(), eq(LB));
+        } finally {
+            plane.shutdown();
+            target.close();
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * Two network load balancers may use one TCP port, as each has addresses of its own on AWS. Both serve theirs, also
+     * the one that does not hold the port of Floci's address, where only one can.
+     */
+    @Test
+    @Timeout(40)
+    void theTcpListenersOfTwoLoadBalancersOnOnePortBothServeTheirFrontends() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        NetServer target = echoTarget(vertx);
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        when(networks.healthProbeProxy(any(), anyString())).thenReturn(ElbV2VpcNetworkManager.BackendProxy.DIRECT);
+        ElbV2DataPlane plane = plane(vertx, networks, target.actualPort());
+        when(plane.elbV2Service.originSecurityGroups(anyString())).thenReturn(Set.of("sg-1"));
+        int port = FreePorts.anyInterfacePort();
+        try {
+            for (String name : List.of("edge", "other")) {
+                String balancer = LB.replace("edge", name);
+                String arn = LISTENER.replace("edge", name);
+                LoadBalancer loadBalancer = new LoadBalancer();
+                loadBalancer.setLoadBalancerArn(balancer);
+                loadBalancer.setType("network");
+                loadBalancer.setDnsName(name + ".elb.example.test");
+                when(plane.elbV2Service.getLoadBalancerForListener(REGION, arn, balancer)).thenReturn(loadBalancer);
+                Listener listener = new Listener();
+                listener.setListenerArn(arn);
+                listener.setLoadBalancerArn(balancer);
+                listener.setPort(port);
+                listener.setProtocol("TCP");
+                publishRuntime(plane, listener, REGION, null, List.of(forwardRule()));
+
+                ArgumentCaptor<Backend> backend = ArgumentCaptor.forClass(Backend.class);
+                verify(networks, timeout(10_000)).publishFrontend(eq(arn), eq(balancer), eq(port), any(), backend.capture());
+                try (Socket client = new Socket()) {
+                    client.connect(new InetSocketAddress("127.0.0.1", backend.getValue().port()), 2000);
+                    client.setSoTimeout(5000);
+                    client.getOutputStream().write(("PROXY TCP4 192.0.2.1 192.0.2.2 1 " + port + "\r\nping")
+                            .getBytes(StandardCharsets.US_ASCII));
+                    assertEquals("target got: ping", new String(client.getInputStream().readNBytes(16),
+                            StandardCharsets.US_ASCII), name);
+                }
+            }
         } finally {
             plane.shutdown();
             target.close();

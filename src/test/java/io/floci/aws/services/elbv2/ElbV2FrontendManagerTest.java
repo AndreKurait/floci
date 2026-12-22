@@ -123,11 +123,11 @@ class ElbV2FrontendManagerTest {
         String connector = ElbV2FrontendManager.connector("172.16.0.2", "172.16.0.10", 443);
         assertTrue(connector.contains("$SOCAT_PEERADDR"));
         assertTrue(connector.contains("$SOCAT_SOCKADDR"));
-        assertTrue(connector.contains("TCP4:172.16.0.2:443,bind=172.16.0.10"));
+        assertTrue(connector.contains("socat TCP:172.16.0.2:443,nodelay,bind=172.16.0.10 "));
         assertFalse(connector.contains("Forwarded"));
         String script = ElbV2FrontendManager.listenerScript(443, Set.of("10.0.1.10", "172.16.0.10"));
-        assertTrue(script.contains("TCP4-LISTEN:443,bind=10.0.1.10,"));
-        assertTrue(script.contains("TCP4-LISTEN:443,bind=172.16.0.10,"));
+        assertTrue(script.contains("TCP-LISTEN:443,bind=10.0.1.10,"));
+        assertTrue(script.contains("TCP-LISTEN:443,bind=172.16.0.10,"));
         assertFalse(script.contains("0.0.0.0"));
         assertThrows(IllegalArgumentException.class,
                 () -> ElbV2FrontendManager.connector("controller.example", "172.16.0.10", 443));
