@@ -14,6 +14,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -26,7 +27,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * namespace's, the pod's address, or loopback for a process on this host. A connection that arrives first waits for
  * the pin, then goes on or is closed. It waits paused, holding no thread and none of the slots the listeners' reads of
  * Docker share, and only a few connections may wait on one server, its runtime's and its extensions': any further one
- * is refused. The wait ends with the pin, when the server stops, or after {@link #PIN_WAIT_SECONDS}. When the
+ * is refused. The wait ends with the pin, when the server stops, or {@link #PIN_WAIT_SECONDS} after the first of them
+ * arrived: the environment's network is prepared before it runs, which on a busy host takes longer than that. When the
  * addresses cannot be read the launcher pins loopback alone, so the environment fails rather than being served to
  * anyone.
  */
@@ -49,6 +51,8 @@ public final class RuntimeApiPeers implements ConnectionAdmission {
 
     /** Completes when the pin lands or the wait ends without one: at the deadline, or when the server stops. */
     private final CompletableFuture<Boolean> settled = new CompletableFuture<>();
+    private final long waitSeconds;
+    private final AtomicBoolean waitStarted = new AtomicBoolean();
     private final AtomicInteger waiting = new AtomicInteger();
     /** The admitted peers; null until pinned. */
     private volatile Set<InetAddress> peers;
@@ -60,7 +64,7 @@ public final class RuntimeApiPeers implements ConnectionAdmission {
     }
 
     RuntimeApiPeers(long waitSeconds) {
-        settled.completeOnTimeout(false, waitSeconds, TimeUnit.SECONDS);
+        this.waitSeconds = waitSeconds;
     }
 
     /**
@@ -169,6 +173,9 @@ public final class RuntimeApiPeers implements ConnectionAdmission {
             LOG.debugv("Refused a Runtime API connection from {0}: {1} already wait for its environment's addresses",
                     peer.getHostAddress(), String.valueOf(MAX_WAITING));
             return CompletableFuture.completedFuture(false);
+        }
+        if (waitStarted.compareAndSet(false, true)) {
+            settled.completeOnTimeout(false, waitSeconds, TimeUnit.SECONDS);
         }
         // Asked again once settled: admitted or refused by the pin, or refused when the wait ended without one.
         return settled.handle((pinnedInTime, failure) -> {
