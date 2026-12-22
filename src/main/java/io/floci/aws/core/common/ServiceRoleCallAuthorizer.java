@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 /** Evaluates a service's configured execution role, separately from direct service-principal calls. */
@@ -260,6 +261,39 @@ public class ServiceRoleCallAuthorizer {
                         session.now(), region, resourceContext), Decision.DENY);
     }
 
+    /**
+     * Runs {@code operation} as {@code service} does with the execution role {@code roleArn} it assumed: the role must
+     * allow {@code action} on {@code resourceArn}, and a session of it is the caller meanwhile, so what the operation
+     * asks other services, such as S3 asking KMS for a bucket's key, is decided for the role too. With IAM enforcement
+     * off the operation runs with no caller.
+     *
+     * @throws AwsException AccessDenied when the role is not the account's, does not trust the service, or does not
+     *         allow the action
+     */
+    public void runWithServiceRole(String service, String roleArn, String action, String resourceArn, String account,
+                                   String region, Runnable operation) {
+        if (!config.services().iam().enforcementEnabled()) {
+            operation.run();
+            return;
+        }
+        RoleTrustSource source = new RoleTrustSource(account, AwsRegions.partitionFor(region), null, null);
+        boolean allowed = withIssuedSession(service, roleArn, source, (session, accessKeyId) -> {
+            if (evaluateSession(action, resourceArn, session.role(), session.principal(), session.caller(),
+                    session.now(), region, Map.of()) != Decision.ALLOW) {
+                return false;
+            }
+            RequestScopes.callAsCredential(account, accessKeyId, () -> {
+                operation.run();
+                return null;
+            });
+            return true;
+        }, false);
+        if (!allowed) {
+            throw new AwsException("AccessDenied", "The role " + roleArn + " is not authorized to perform " + action
+                    + " on resource " + resourceArn + ".", 403);
+        }
+    }
+
     /** Evaluates an operation with an issued execution-role session and retires that session on every exit. */
     public <T> T withServiceRoleSession(String service, String roleArn, String sourceArn, String sourceAccount,
                                         Function<RoleSessionContext, T> operation, T refused) {
@@ -303,6 +337,12 @@ public class ServiceRoleCallAuthorizer {
 
     private <T> T withRoleSession(String service, String roleArn, RoleTrustSource source,
                                   Function<RoleSessionContext, T> operation, T refused) {
+        return withIssuedSession(service, roleArn, source, (session, accessKeyId) -> operation.apply(session), refused);
+    }
+
+    /** As {@link #withRoleSession}, with the ID of the session's access key, for an operation that runs as it. */
+    private <T> T withIssuedSession(String service, String roleArn, RoleTrustSource source,
+                                    BiFunction<RoleSessionContext, String, T> operation, T refused) {
         if (!AwsArnUtils.isArnFor(roleArn, "iam")) {
             return refused;
         }
@@ -328,7 +368,7 @@ public class ServiceRoleCallAuthorizer {
             if (principal == null || caller == null || !role.getArn().equals(principal.principalArn())) {
                 return refused;
             }
-            return operation.apply(new RoleSessionContext(role, principal, caller, now));
+            return operation.apply(new RoleSessionContext(role, principal, caller, now), accessKeyId);
         }
     }
 

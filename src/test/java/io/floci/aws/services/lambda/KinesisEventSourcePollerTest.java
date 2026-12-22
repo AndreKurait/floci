@@ -134,7 +134,7 @@ class KinesisEventSourcePollerTest {
 
         poller = new KinesisEventSourcePoller(mock(Vertx.class), kinesisService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
-                new PipesFilterMatcher(MAPPER), new StreamBatchFailures(sqsService, snsService, s3Service, MAPPER, config),
+                new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config),
                 clock::get, polls);
     }
 
@@ -1087,7 +1087,7 @@ class KinesisEventSourcePollerTest {
         Vertx vertx = mock(Vertx.class);
         KinesisEventSourcePoller persisted = new KinesisEventSourcePoller(vertx, kinesisService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
-                new PipesFilterMatcher(MAPPER), new StreamBatchFailures(sqsService, snsService, s3Service, MAPPER, config),
+                new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config),
                 clock::get, polls);
 
         persisted.startPersistedPollers();
@@ -1131,7 +1131,7 @@ class KinesisEventSourcePollerTest {
     private KinesisEventSourcePoller timelinePoller(TestTime time) {
         return new KinesisEventSourcePoller(TimelineVertx.timersOn(time), kinesisService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
-                new PipesFilterMatcher(MAPPER), new StreamBatchFailures(sqsService, snsService, s3Service, MAPPER, config),
+                new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config),
                 time::currentTimeMillis, PollExecutor.inline());
     }
 
@@ -1292,7 +1292,7 @@ class KinesisEventSourcePollerTest {
         Vertx vertx = Vertx.vertx();
         KinesisEventSourcePoller real = new KinesisEventSourcePoller(vertx, kinesisService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
-                new PipesFilterMatcher(MAPPER), new StreamBatchFailures(sqsService, snsService, s3Service, MAPPER, config));
+                new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config));
         try {
             real.startPolling(esm);
 
