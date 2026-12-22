@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda;
 
+import com.github.dockerjava.api.exception.InternalServerErrorException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -480,6 +481,26 @@ class ProvisionedConcurrencyPoolTest {
         assertTrue(pool.release(leased, false));
         pool.delete(REGION, "example", "live", ACCOUNT);
         assertTrue(pool.list(REGION, "example", ACCOUNT, null, null).items().isEmpty());
+    }
+
+    @Test
+    void aDockerHiccupLaunchingOneEnvironmentIsRetriedAndTheAllocationBecomesReady() throws Exception {
+        launcher.transientLaunchFailures.set(2);
+        put(1);
+        launched().initialized.complete(null);
+        ready();
+        assertEquals("", get().reason() == null ? "" : get().reason());
+        assertEquals(1, launcher.starts.get(), "the two hiccups never produced an environment");
+    }
+
+    @Test
+    void aLaunchFailureNoRetryCuresStillFailsTheAllocation() throws Exception {
+        launcher.transientLaunchFailures.set(0);
+        launcher.launchGate = CompletableFuture.failedFuture(new IllegalStateException("image missing"));
+        put(1);
+        await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> "FAILED".equals(get().status()));
+        assertEquals(1, launcher.starts.get());
     }
 
     @Test
@@ -1933,6 +1954,7 @@ class ProvisionedConcurrencyPoolTest {
         volatile CompletableFuture<Void> stopGate = CompletableFuture.completedFuture(null);
         boolean supported = true;
         boolean rejectHealthChecks;
+        final AtomicInteger transientLaunchFailures = new AtomicInteger();
 
         @Override
         public ContainerHandle launch(LambdaFunction fn) {
@@ -1946,6 +1968,10 @@ class ProvisionedConcurrencyPoolTest {
 
         @Override
         public ContainerHandle launchProvisioned(LambdaFunction fn) {
+            if (transientLaunchFailures.getAndUpdate(value -> Math.max(0, value - 1)) > 0) {
+                throw new IllegalStateException("Cannot prepare protected network namespace",
+                        new InternalServerErrorException("daemon hiccup"));
+            }
             try {
                 Environment environment = new Environment(starts.incrementAndGet(), fn);
                 environments.put(environment.handle, environment);

@@ -48,7 +48,9 @@ class ControlPlaneContractIntegrationTest {
                 .body("version", equalTo(FlociVersion.current()))
                 .body("services.s3", equalTo("running"))
                 .body("edition", equalTo("community"))
-                .body("original_edition", equalTo("floci-always-free"));
+                .body("original_edition", equalTo("floci-always-free"))
+                .body("fidelity.profile", equalTo("default"))
+                .body("fidelity.settings['floci.services.s3.global-bucket-namespace']", equalTo("false"));
     }
 
     @ParameterizedTest

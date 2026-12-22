@@ -29,6 +29,7 @@ import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.TransientDockerFailure;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
@@ -68,6 +69,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -75,6 +77,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -715,6 +718,48 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
             });
         }
         ContainerSpec spec = builder.build();
+        return withTransientRetry(resourceId, () -> prepareNamespace(spec, resourceId));
+    }
+
+    /** Back-offs between the attempts to prepare a namespace: three attempts, 250 ms, 1 s and 4 s apart at most. */
+    private static final long[] NAMESPACE_RETRY_BACKOFF_MILLIS = {250, 1000, 4000};
+
+    /** Sleeps between attempts; a test replaces it. */
+    LongConsumer namespaceRetrySleeper = SecurityGroupFirewallManager::sleepInterruptibly;
+
+    /**
+     * Runs {@code attempt}, again after a back-off with jitter while it fails for a reason a retry can cure: the
+     * Docker API answering 5xx or a conflict, or a setup command timing out. Each attempt starts a helper of its own
+     * and removes it when it fails, so a retry begins from nothing. Any other failure, and the last attempt's, is
+     * thrown as it is.
+     */
+    private Namespace withTransientRetry(String resourceId, Supplier<Namespace> attempt) {
+        for (int index = 0; ; index++) {
+            try {
+                return attempt.get();
+            } catch (IllegalStateException failure) {
+                if (index >= NAMESPACE_RETRY_BACKOFF_MILLIS.length || !TransientDockerFailure.in(failure)) {
+                    throw failure;
+                }
+                long base = NAMESPACE_RETRY_BACKOFF_MILLIS[index];
+                long delay = base / 2 + ThreadLocalRandom.current().nextLong(base / 2 + 1);
+                LOG.warnv("Retrying the protected network namespace for {0} in {1} ms after: {2}", resourceId,
+                        delay, failure.getCause() == null ? failure.getMessage() : failure.getCause().toString());
+                namespaceRetrySleeper.accept(delay);
+            }
+        }
+    }
+
+    private static void sleepInterruptibly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while preparing a protected network namespace", e);
+        }
+    }
+
+    private Namespace prepareNamespace(ContainerSpec spec, String resourceId) {
         String helperId = null;
         try {
             helperId = lifecycleManager.createAndStart(spec).containerId();

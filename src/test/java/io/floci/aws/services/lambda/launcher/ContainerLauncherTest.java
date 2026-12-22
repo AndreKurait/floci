@@ -234,6 +234,7 @@ class ContainerLauncherTest {
         when(config.services()).thenReturn(services);
         lenient().when(config.network()).thenReturn(network);
         lenient().when(network.vpcRouting()).thenReturn(routing);
+        lenient().when(config.dns()).thenReturn(mock(EmulatorConfig.DnsConfig.class));
         when(services.lambda()).thenReturn(lambda);
         lenient().when(lambda.reconcileContainersOnStartup()).thenReturn(true);
         lenient().when(services.iam()).thenReturn(iam);

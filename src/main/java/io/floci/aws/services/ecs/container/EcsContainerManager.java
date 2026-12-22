@@ -34,6 +34,7 @@ import io.floci.aws.core.common.docker.DockerStatsSamples;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
@@ -3058,8 +3059,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
             // task that deliberately sets its own credentials still keeps them.
             BASELINE_CREDENTIAL_KEYS.forEach(envMap::remove);
         }
-        if (sealed()) {
+        if (sealed() || !flociAccess.dockerFlags().setsDns() && WorkloadEndpointEnvironment.reachesAwsByName(config,
+                config.network().securityGroupEnforcement().enabled())) {
             SDK_ENDPOINT_KEYS.forEach(envMap::remove);
+            envMap.keySet().removeIf(key -> WorkloadEndpointEnvironment.isEndpointVariable(key + "="));
         } else {
             // Without a hosts entry the task cannot resolve host.docker.internal; hand it the
             // address that name stood for.
