@@ -245,6 +245,72 @@ class SelectNightlyChecksTest(unittest.TestCase):
         self.assertIn('name: nightly-checks-${{ matrix.group }}', workflow)
 
 
+WORKFLOWS = PATH.parent.parent / 'workflows'
+MAVEN_KEY = "maven-${{ runner.os }}-${{ hashFiles('pom.xml') }}"
+
+
+def checks_steps():
+    """The steps of the nightly workflow's checks job without their comments, in order. A step is named by its name,
+    or, when it has none, by its action and path ('actions/cache/restore ~/.m2/repository')."""
+    body = (WORKFLOWS / 'nightly-checks.yml').read_text().split('\n  checks:\n', 1)[1].split('\n    steps:\n', 1)[1]
+    steps = {}
+    for text in re.split(r'\n(?=      - )', '\n' + body)[1:]:
+        text = '\n'.join(line for line in text.split('\n') if not line.lstrip().startswith('#'))
+        name = re.search(r'^      - name: (.+)$', text, re.MULTILINE)
+        if name:
+            steps[name.group(1)] = text
+        else:
+            action = re.search(r'^      - uses: ([^@\s]+)', text, re.MULTILINE).group(1)
+            path = re.search(r'^          path: (.+)$', text, re.MULTILINE)
+            steps[action + (' ' + path.group(1) if path else '')] = text
+    return steps
+
+
+class NightlyWorkflowTest(unittest.TestCase):
+    def test_theHangGuardEndsTheTestJvmBeforeTheJobsOwnTimeout(self):
+        steps = checks_steps()
+        self.assertEqual('Note when the job started', next(iter(steps)))
+        self.assertIn('echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"', steps['Note when the job started'])
+        run = steps['Run the nightly checks']
+        self.assertIn('JOB_TIMEOUT_MINUTES: ${{ matrix.timeout }}', run)
+        self.assertIn('hang_guard="$(( JOB_TIMEOUT_MINUTES * 60 - ($(date +%s) - JOB_STARTED) - 600 ))"', run)
+        self.assertIn('-Dsurefire.timeout="$hang_guard"', run)
+        # Only the test run is guarded: a slow Maven download must not end a compile with a thread dump.
+        self.assertEqual(1, sum('surefire.timeout' in text for text in steps.values()))
+
+    def test_theTestRunGoesOfflineOnlyAfterAnExactCacheHit(self):
+        steps = checks_steps()
+        self.assertIn('id: maven-cache', steps['actions/cache/restore ~/.m2/repository'])
+        run = steps['Run the nightly checks']
+        self.assertIn("MAVEN_OFFLINE: ${{ steps.maven-cache.outputs.cache-hit == 'true' && '-o' || '' }}", run)
+        self.assertIn('./mvnw surefire:test -B $MAVEN_OFFLINE', run)
+        # The steps before it fetch what the cache lacks, retrying on a Maven Central refusal: none is offline.
+        for name in ('Compile', 'Build the Floci image'):
+            self.assertIn('python3 .github/ci/maven_compile.py', steps[name])
+            self.assertNotIn(' -o ', steps[name])
+
+    def test_theMavenCacheIsSavedUnderTheKeyCiSavesAndItsPruneJobKeeps(self):
+        steps = checks_steps()
+        save = steps['Save the Maven repository']
+        self.assertIn('uses: actions/cache/save@', save)
+        self.assertIn('path: ~/.m2/repository', save)
+        self.assertIn('key: ' + MAVEN_KEY, save)
+        self.assertIn('key: ' + MAVEN_KEY, steps['actions/cache/restore ~/.m2/repository'])
+        ci = (WORKFLOWS / 'ci.yml').read_text()
+        self.assertIn('key: ' + MAVEN_KEY, ci)
+        # The prune job lists main's entries by this prefix and keeps the entry of the current pom.xml, the nightly's too.
+        self.assertIn("KEEP: maven-Linux-${{ hashFiles('pom.xml') }}", ci)
+        self.assertIn('--key maven-Linux-', ci)
+
+    def test_theMavenCacheIsSavedOnlyByAScheduledOrManualRunOnTheDefaultBranch(self):
+        condition = re.search(r'if: >-\n((?:          .*\n)+)', checks_steps()['Save the Maven repository']).group(1)
+        condition = ' '.join(condition.split())
+        self.assertEqual("success() && matrix.group == 'standard' && steps.maven-cache.outputs.cache-hit != 'true' && "
+                         "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && "
+                         "github.ref_name == github.event.repository.default_branch", condition)
+        self.assertNotIn('pull_request', condition)
+
+
 ROOT = Path(__file__).resolve().parents[2]
 TESTS = ROOT / 'src/test/java'
 DNS = 'io/floci/aws/core/common/dns/'
