@@ -18,7 +18,9 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.dns.DnsClientVpcSource;
+import io.floci.aws.core.common.docker.AdditionalDockerNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -26,18 +28,26 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.DockerFlags;
 import io.floci.aws.core.common.docker.DockerStatsNetworks;
 import io.floci.aws.core.common.docker.DockerStatsSamples;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
+import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.ecs.EcsAgentLabels;
+import io.floci.aws.services.ecs.EcsResourceType;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
@@ -81,6 +91,8 @@ import org.jboss.logging.Logger;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -90,11 +102,14 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -153,10 +168,13 @@ public class EcsContainerManager implements DnsClientVpcSource {
     private final HostVolumePolicy hostVolumePolicy;
     private final Ec2Service ec2Service;
     private final SecurityGroupFirewallManager firewallManager;
+    private final VpcNetworkManager vpcNetworks;
     private final EcsTaskRoleCredentials taskRoleCredentials;
     private final EcsCredentialsProxy credentialsProxy;
     private final EcsTaskLinkLocalAddresses linkLocalAddresses;
     private final EfsService efsService;
+    private EcsHostAlias hostAlias;
+    private final EcsImagePullService imagePulls;
     private final EcsServiceConnectProxy serviceConnectProxy;
     // Stamped as RUN_LABEL on every container this process creates, so a sweep can tell its own apart.
     private final String runId = UUID.randomUUID().toString();
@@ -165,6 +183,102 @@ public class EcsContainerManager implements DnsClientVpcSource {
     private final Set<String> leftoverTaskVolumeRemovalFailuresReported = ConcurrentHashMap.newKeySet();
     /** Metadata ids of containers whose task is still launching: their lookups wait for the launch, not 404. */
     private final Set<String> launchingMetadataIds = ConcurrentHashMap.newKeySet();
+
+    @Inject
+    public EcsContainerManager(ContainerBuilder containerBuilder,
+                               ContainerLifecycleManager lifecycleManager,
+                               ContainerLogStreamer logStreamer,
+                               ContainerDetector containerDetector,
+                               EmulatorConfig config,
+                               RegionResolver regionResolver,
+                               LaunchedContainerAwsEnv awsEnv,
+                               SsmService ssmService,
+                               SecretsManagerService secretsManagerService,
+                               S3Service s3Service,
+                               EcrRegistryManager ecrRegistryManager,
+                               HostVolumePolicy hostVolumePolicy,
+                               Ec2Service ec2Service,
+                               SecurityGroupFirewallManager firewallManager,
+                               EcsTaskRoleCredentials taskRoleCredentials,
+                               EcsCredentialsProxy credentialsProxy,
+                               EcsTaskLinkLocalAddresses linkLocalAddresses,
+                               EfsService efsService,
+                               VpcNetworkManager vpcNetworks,
+                               EcsImagePullService imagePulls,
+                               EcsServiceConnectProxy serviceConnectProxy) {
+        this.containerBuilder = containerBuilder;
+        this.lifecycleManager = lifecycleManager;
+        this.logStreamer = logStreamer;
+        this.containerDetector = containerDetector;
+        this.config = config;
+        this.regionResolver = regionResolver;
+        this.awsEnv = awsEnv;
+        this.ssmService = ssmService;
+        this.secretsManagerService = secretsManagerService;
+        this.s3Service = s3Service;
+        this.hostVolumePolicy = hostVolumePolicy;
+        this.ecrRegistryManager = ecrRegistryManager;
+        this.ec2Service = ec2Service;
+        this.firewallManager = firewallManager;
+        this.vpcNetworks = vpcNetworks;
+        this.taskRoleCredentials = taskRoleCredentials;
+        this.credentialsProxy = credentialsProxy;
+        this.linkLocalAddresses = linkLocalAddresses;
+        this.efsService = efsService;
+        this.serviceConnectProxy = serviceConnectProxy;
+        this.containerReconciler = new ContainerReconciler(lifecycleManager, LOG);
+        this.imagePulls = imagePulls;
+        this.hostAlias = new EcsHostAlias(lifecycleManager::getDockerClient, EcsContainerManager::linuxJvm);
+    }
+
+    public EcsContainerManager(ContainerBuilder containerBuilder,
+                               ContainerLifecycleManager lifecycleManager,
+                               ContainerLogStreamer logStreamer,
+                               ContainerDetector containerDetector,
+                               EmulatorConfig config,
+                               RegionResolver regionResolver,
+                               LaunchedContainerAwsEnv awsEnv,
+                               SsmService ssmService,
+                               SecretsManagerService secretsManagerService,
+                               S3Service s3Service,
+                               EcrRegistryManager ecrRegistryManager,
+                               HostVolumePolicy hostVolumePolicy,
+                               Ec2Service ec2Service,
+                               SecurityGroupFirewallManager firewallManager,
+                               EcsTaskRoleCredentials taskRoleCredentials,
+                               EcsCredentialsProxy credentialsProxy,
+                               EcsTaskLinkLocalAddresses linkLocalAddresses,
+                               EfsService efsService,
+                               VpcNetworkManager vpcNetworks,
+                               EcsImagePullService imagePulls) {
+        this(containerBuilder, lifecycleManager, logStreamer, containerDetector, config, regionResolver,
+                awsEnv, ssmService, secretsManagerService, s3Service, ecrRegistryManager, hostVolumePolicy,
+                ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses, efsService, vpcNetworks, imagePulls, null);
+    }
+
+    public EcsContainerManager(ContainerBuilder containerBuilder,
+                               ContainerLifecycleManager lifecycleManager,
+                               ContainerLogStreamer logStreamer,
+                               ContainerDetector containerDetector,
+                               EmulatorConfig config,
+                               RegionResolver regionResolver,
+                               LaunchedContainerAwsEnv awsEnv,
+                               SsmService ssmService,
+                               SecretsManagerService secretsManagerService,
+                               S3Service s3Service,
+                               EcrRegistryManager ecrRegistryManager,
+                               HostVolumePolicy hostVolumePolicy,
+                               Ec2Service ec2Service,
+                               SecurityGroupFirewallManager firewallManager,
+                               EcsTaskRoleCredentials taskRoleCredentials,
+                               EcsCredentialsProxy credentialsProxy,
+                               EcsTaskLinkLocalAddresses linkLocalAddresses,
+                               EfsService efsService,
+                               EcsServiceConnectProxy serviceConnectProxy) {
+        this(containerBuilder, lifecycleManager, logStreamer, containerDetector, config, regionResolver,
+                awsEnv, ssmService, secretsManagerService, s3Service, ecrRegistryManager, hostVolumePolicy,
+                ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses, efsService, null, null, serviceConnectProxy);
+    }
 
     public EcsContainerManager(ContainerBuilder containerBuilder,
                                ContainerLifecycleManager lifecycleManager,
@@ -186,11 +300,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
                                EfsService efsService) {
         this(containerBuilder, lifecycleManager, logStreamer, containerDetector, config, regionResolver,
                 awsEnv, ssmService, secretsManagerService, s3Service, ecrRegistryManager, hostVolumePolicy,
-                ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses, efsService,
-                null);
+                ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses,
+                efsService, null, null);
     }
 
-    @Inject
     public EcsContainerManager(ContainerBuilder containerBuilder,
                                ContainerLifecycleManager lifecycleManager,
                                ContainerLogStreamer logStreamer,
@@ -209,27 +322,22 @@ public class EcsContainerManager implements DnsClientVpcSource {
                                EcsCredentialsProxy credentialsProxy,
                                EcsTaskLinkLocalAddresses linkLocalAddresses,
                                EfsService efsService,
-                               EcsServiceConnectProxy serviceConnectProxy) {
-        this.containerBuilder = containerBuilder;
-        this.lifecycleManager = lifecycleManager;
-        this.logStreamer = logStreamer;
-        this.containerDetector = containerDetector;
-        this.config = config;
-        this.regionResolver = regionResolver;
-        this.awsEnv = awsEnv;
-        this.ssmService = ssmService;
-        this.secretsManagerService = secretsManagerService;
-        this.s3Service = s3Service;
-        this.hostVolumePolicy = hostVolumePolicy;
-        this.ecrRegistryManager = ecrRegistryManager;
-        this.ec2Service = ec2Service;
-        this.firewallManager = firewallManager;
-        this.taskRoleCredentials = taskRoleCredentials;
-        this.credentialsProxy = credentialsProxy;
-        this.linkLocalAddresses = linkLocalAddresses;
-        this.efsService = efsService;
-        this.serviceConnectProxy = serviceConnectProxy;
-        this.containerReconciler = new ContainerReconciler(lifecycleManager, LOG);
+                               VpcNetworkManager vpcNetworks) {
+        this(containerBuilder, lifecycleManager, logStreamer, containerDetector, config, regionResolver,
+                awsEnv, ssmService, secretsManagerService, s3Service, ecrRegistryManager, hostVolumePolicy,
+                ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses,
+                efsService, vpcNetworks, null);
+    }
+
+    /** Replaces how a task's containers reach a Floci URL naming host.docker.internal. */
+    void useHostAlias(EcsHostAlias hostAlias) {
+        this.hostAlias = hostAlias;
+    }
+
+    /** The same test as {@code DockerHostResolver.isLinuxHost()}: the Floci JVM runs on Linux. */
+    private static boolean linuxJvm() {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        return os.contains("linux") || os.contains("nix") || os.contains("nux");
     }
 
     public EcsContainerManager(ContainerBuilder containerBuilder,
@@ -281,27 +389,54 @@ public class EcsContainerManager implements DnsClientVpcSource {
      */
     public EcsTaskHandle startTask(EcsTask task, TaskDefinition taskDef,
                                    List<ContainerOverride> containerOverrides, String region) {
-        return startTask(task, taskDef, containerOverrides, region, RetryingTarCopier.DEFAULT_BACKOFF_MS);
+        return startTask(task, taskDef, containerOverrides, region, null, RetryingTarCopier.DEFAULT_BACKOFF_MS, null);
+    }
+
+    public EcsTaskHandle startTask(EcsTask task, TaskDefinition taskDef,
+                                   List<ContainerOverride> containerOverrides, String region, String containerInstanceId) {
+        return startTask(task, taskDef, containerOverrides, region, containerInstanceId, RetryingTarCopier.DEFAULT_BACKOFF_MS, null);
     }
 
     public EcsTaskHandle startTask(EcsTask task, TaskDefinition taskDef,
                                    List<ContainerOverride> containerOverrides, String region, ClientVpc hostVpc) {
-        return startTask(task, taskDef, containerOverrides, region, RetryingTarCopier.DEFAULT_BACKOFF_MS, hostVpc);
+        return startTask(task, taskDef, containerOverrides, region, null, RetryingTarCopier.DEFAULT_BACKOFF_MS, hostVpc);
+    }
+
+    public EcsTaskHandle startTask(EcsTask task, TaskDefinition taskDef,
+                                   List<ContainerOverride> containerOverrides, String region,
+                                   String containerInstanceId, ClientVpc hostVpc) {
+        return startTask(task, taskDef, containerOverrides, region, containerInstanceId,
+                RetryingTarCopier.DEFAULT_BACKOFF_MS, hostVpc);
     }
 
     EcsTaskHandle startTask(EcsTask task, TaskDefinition taskDef,
                             List<ContainerOverride> containerOverrides, String region, long firelensBackoffMillis) {
-        return startTask(task, taskDef, containerOverrides, region, firelensBackoffMillis, null);
+        return startTask(task, taskDef, containerOverrides, region, null, firelensBackoffMillis, null);
     }
 
     /**
      * Refuses a task definition whose containers run privileged or add a capability beyond the
      * unprivileged set, unless the operator has set {@code floci.services.ecs.allow-privileged-containers}.
+     * A privileged container in a task whose security groups are enforced is refused even then: Docker
+     * drops none of its capabilities, so it could change the firewall its task's namespace enforces.
      * RunTask and StartTask call it before any task exists, so the caller gets the error; the launch
      * calls it again before it starts a container.
      */
     public void refusePrivilegedUnlessAllowed(TaskDefinition taskDef) {
-        if (config.services().ecs().allowPrivilegedContainers() || taskDef.getContainerDefinitions() == null) {
+        if (taskDef.getContainerDefinitions() == null) {
+            return;
+        }
+        if (protectsTaskNetwork(taskDef)) {
+            for (ContainerDefinition def : taskDef.getContainerDefinitions()) {
+                if (Boolean.TRUE.equals(def.getPrivileged())) {
+                    throw new AwsException("ClientException", "Container " + def.getName() + " is privileged,"
+                            + " and security groups cannot bind a privileged container: an awsvpc task runs one only"
+                            + " while floci.network.security-group-enforcement.enabled"
+                            + " (FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED) is false.", 400);
+                }
+            }
+        }
+        if (config.services().ecs().allowPrivilegedContainers()) {
             return;
         }
         for (ContainerDefinition def : taskDef.getContainerDefinitions()) {
@@ -319,11 +454,11 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     private EcsTaskHandle startTask(EcsTask task, TaskDefinition taskDef,
-                                   List<ContainerOverride> containerOverrides, String region, long firelensBackoffMillis,
+                                   List<ContainerOverride> containerOverrides, String region, String containerInstanceId, long firelensBackoffMillis,
                                    ClientVpc hostVpc) {
         Map<String, String> metadataIdsByContainer = new LinkedHashMap<>();
         try {
-            return launchTask(task, taskDef, containerOverrides, region, firelensBackoffMillis, hostVpc,
+            return launchTask(task, taskDef, containerOverrides, region, containerInstanceId, firelensBackoffMillis, hostVpc,
                     metadataIdsByContainer);
         } finally {
             launchingMetadataIds.removeAll(metadataIdsByContainer.values());
@@ -331,9 +466,22 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     private EcsTaskHandle launchTask(EcsTask task, TaskDefinition taskDef,
-                                   List<ContainerOverride> containerOverrides, String region, long firelensBackoffMillis,
+                                   List<ContainerOverride> containerOverrides, String region, String containerInstanceId, long firelensBackoffMillis,
                                    ClientVpc hostVpc, Map<String, String> metadataIdsByContainer) {
         refusePrivilegedUnlessAllowed(taskDef);
+        // Parsed before anything is prepared, so a bad operator setting fails the launch with
+        // nothing to clean up.
+        DockerFlags dockerFlags = configuredDockerFlags();
+        if (dockerFlags.privileged() && protectsTaskNetwork(taskDef)) {
+            // As for a privileged container definition: Docker would drop none of its capabilities.
+            throw new AwsException("ClientException", "FLOCI_SERVICES_ECS_DOCKER_FLAGS carries --privileged, and"
+                    + " security groups cannot bind a privileged container: an awsvpc task runs only without it"
+                    + " while floci.network.security-group-enforcement.enabled"
+                    + " (FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED) is true.", 400);
+        }
+        TaskFlociAccess flociAccess = taskFlociAccess(dockerFlags);
+        List<String> additionalNetworks = AdditionalDockerNetworks.validated(
+                config.services().ecs().additionalDockerNetworks(), "ECS");
         String taskId = extractTaskId(task.getTaskArn());
 
         Map<String, String> containerIds = new LinkedHashMap<>();
@@ -398,8 +546,15 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 String metadataId = UUID.randomUUID().toString().replace("-", "");
                 metadataIdsByContainer.put(def.getName(), metadataId);
                 launchingMetadataIds.add(metadataId);
-                envVarsByContainer.put(def, buildEnvVars(def, overridesByName.get(def.getName()), region,
-                        task.getLaunchType(), metadataId, taskRoleEndpoint.vending()));
+                List<String> containerEnv = new ArrayList<>(buildEnvVars(def, overridesByName.get(def.getName()), region,
+                        task.getLaunchType(), metadataId, taskRoleEndpoint.vending() || usesInstanceRole(task, taskDef),
+                        taskRoleEndpoint.vending(), flociAccess));
+                String imdsEndpoint = instanceMetadataEndpoint(task, flociAccess);
+                if (imdsEndpoint != null && containerEnv.stream()
+                        .noneMatch(kv -> kv.startsWith(INSTANCE_METADATA_ENDPOINT_ENV + "="))) {
+                    containerEnv.add(INSTANCE_METADATA_ENDPOINT_ENV + "=" + imdsEndpoint);
+                }
+                envVarsByContainer.put(def, containerEnv);
                 imagesByContainer.put(def,
                         containerBuilder.resolveImage(ecrRegistryManager.rewriteImageUri(def.getImage())));
             }
@@ -411,8 +566,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
             // created from the image id its pull resolved to, so a concurrent launch that moves the
             // tag again cannot swap the image under this task's reported digest.
             for (ContainerDefinition def : launchOrder) {
-                LaunchImage launchImage = lifecycleManager.resolveImageForLaunch(imagesByContainer.get(def),
-                        config.services().ecs().imagePullBehavior(), platform);
+                LaunchImage launchImage = resolveTaskImage(task, taskDef, containerInstanceId,
+                        imagesByContainer.get(def), platform);
                 imagesByContainer.put(def, launchImage.imageId());
                 if (launchImage.manifestDigest() != null) {
                     imageDigestsByContainer.put(def.getName(), launchImage.manifestDigest());
@@ -420,12 +575,12 @@ public class EcsContainerManager implements DnsClientVpcSource {
             }
 
             if (firelensRouter != null) {
-                firelensConfig = firelensConfig(task, taskDef, firelensRouter, firelensLogOptions);
+                firelensConfig = firelensConfig(task, taskDef, firelensRouter, firelensLogOptions, flociAccess);
                 firelensExternalConfig = s3ExternalConfig(firelensRouter);
                 firelensVolumeName = firelensVolumeName(config, task.getTaskArn());
                 Map<String, String> labels = new LinkedHashMap<>(ownerLabels());
                 labels.put(ContainerStorageHelper.SERVICE_LABEL, "ecs");
-                lifecycleManager.ensureVolume(firelensVolumeName, labels);
+                lifecycleManager.ensureOwnedVolume(firelensVolumeName, labels);
                 firelensSocketAddress = unixSocketAddress(firelensVolumeName);
             }
         } catch (RuntimeException e) {
@@ -472,12 +627,12 @@ public class EcsContainerManager implements DnsClientVpcSource {
             // a helper a failed start left behind is removed before the link-local address it holds is freed.
             if (protectsTaskNetwork(taskDef)) {
                 namespaceEniId = task.getNetworkInterfaceId();
-                protectedNetwork = prepareNetwork(task, taskDef, region, taskId, taskRoleEndpoint);
+                protectedNetwork = prepareNetwork(task, taskDef, region, taskId, taskRoleEndpoint, flociAccess);
                 namespaceEniId = protectedNetwork.eni().getNetworkInterfaceId();
                 namespace = protectedNetwork.namespace();
             } else if (sharesTaskNetwork(task, taskDef)) {
                 namespaceEniId = task.getNetworkInterfaceId();
-                sharedNamespace = prepareSharedNetwork(task, taskDef, region, taskId, taskRoleEndpoint);
+                sharedNamespace = prepareSharedNetwork(task, taskDef, region, taskId, taskRoleEndpoint, flociAccess);
                 namespace = sharedNamespace;
             }
             ClientVpc dnsVpc = taskDef.getNetworkMode() == NetworkMode.awsvpc
@@ -531,14 +686,33 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(imagesByContainer.get(def))
                         .withName(containerName)
                         .withEnv(env)
-                        .withDockerNetwork(config.services().ecs().dockerNetwork())
-                        // Resolve Floci's endpoint from inside the task container the same way Lambda
-                        // containers do: host.docker.internal on Linux, plus Floci's embedded DNS so the
-                        // reachable AWS_ENDPOINT_URL hostname resolves to Floci instead of the container's
-                        // own loopback.
-                        .withHostDockerInternalOnLinux()
-                        .withEmbeddedDns()
-                        .withJavaTrustStore()
+                        .withDockerNetwork(config.services().ecs().dockerNetwork());
+                // Hosts entries: only the extraHosts the definition declares, as the ECS agent
+                // applies them, then the operator's configured extra-hosts. Floci adds no
+                // host.docker.internal entry of its own unless it cannot tell how else this
+                // container reaches it (see EcsHostAlias), and not over a definition that maps
+                // that name itself. ECS does not support extraHosts on awsvpc tasks.
+                List<String> declaredHosts = taskDef.getNetworkMode() == NetworkMode.awsvpc
+                        ? List.of() : declaredExtraHosts(def);
+                declaredHosts.forEach(entry -> addExtraHost(specBuilder, entry));
+                boolean declaresAlias = declaredHosts.stream().anyMatch(EcsHostAlias::isHostAliasEntry);
+                flociAccess.implicitHosts().stream()
+                        .filter(entry -> !(declaresAlias && EcsHostAlias.isHostAliasEntry(entry)))
+                        .forEach(entry -> addExtraHost(specBuilder, entry));
+                // The operator's flags first: a --dns there replaces Floci's embedded DNS, which
+                // withEmbeddedDns() only adds when no server is set yet.
+                dockerFlags.applyTo(specBuilder, "ECS");
+                specBuilder.withEmbeddedDns()
+                        .withJavaTrustStore();
+                // The definition's own dockerLabels, as ECS applies them; then the labels the ECS
+                // agent sets, which override a duplicate there as on ECS; then Floci's ownership
+                // labels, which win on a key conflict: reconciliation and teardown find their
+                // containers by those, and a task must not be able to hide from or adopt them.
+                if (def.getDockerLabels() != null) {
+                    specBuilder.withLabels(def.getDockerLabels());
+                }
+                specBuilder
+                        .withLabels(EcsAgentLabels.forDocker(task, taskDef, def.getName()))
                         .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                                 "ecs", taskId, regionResolver.getAccountId(), region))
                         .withLabels(ownerLabels());
@@ -677,7 +851,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                             if (taskVolumeNames.add(ephemeralVolume)) {
                                 Map<String, String> labels = new LinkedHashMap<>(ownerLabels());
                                 labels.put(ContainerStorageHelper.SERVICE_LABEL, "ecs");
-                                lifecycleManager.ensureVolume(ephemeralVolume, labels);
+                                lifecycleManager.ensureOwnedVolume(ephemeralVolume, labels);
                             }
                             specBuilder.withNamedVolume(ephemeralVolume, mp.containerPath(),
                                     Boolean.TRUE.equals(mp.readOnly()));
@@ -702,21 +876,35 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
                 ContainerSpec spec = specBuilder.build();
 
+                // An awsvpc task's containers live in their task's network namespace, which
+                // cannot join further networks of its own.
+                List<String> joinNetworks = protectedNetwork == null ? additionalNetworks : List.of();
                 String dockerId;
                 if (def == firelensRouter) {
                     dockerId = lifecycleManager.create(spec, platform);
                     containerIds.put(def.getName(), dockerId);
+                    registerPendingInstanceMetadata(task, region, dockerId);
+                    AdditionalDockerNetworks.attach(lifecycleManager.getDockerClient(), dockerId, joinNetworks);
                     copyFirelensConfig(dockerId, firelensConfig, isFluentdRouter(firelensRouter),
                             firelensExternalConfig, firelensBackoffMillis);
                     lifecycleManager.startCreated(dockerId, spec);
                     // The ECS agent's FLUENT_HOST for awsvpc, where every container shares the task's
                     // namespace; a router joined to a helper has no address of its own to inspect.
                     fluentHost = namespace != null ? FLUENT_AWSVPC_HOST : inspectContainerIp(dockerId);
-                } else {
+                } else if (joinNetworks.isEmpty() && !servesInstanceMetadata(task)) {
                     ContainerInfo info = lifecycleManager.createAndStartEphemeral(spec, platform);
                     dockerId = info.containerId();
                     containerIds.put(def.getName(), dockerId);
+                } else {
+                    // IMDS knows the container before its process starts (it may ask at once).
+                    ContainerInfo info = lifecycleManager.createAndStartEphemeral(spec, platform, created -> {
+                        registerPendingInstanceMetadata(task, region, created);
+                        AdditionalDockerNetworks.attach(lifecycleManager.getDockerClient(), created, joinNetworks);
+                    });
+                    dockerId = info.containerId();
                 }
+                containerIds.put(def.getName(), dockerId);
+                registerInstanceMetadata(task, region, dockerId);
                 if (namespace == null && dnsVpc != null) {
                     registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, dockerId);
                 }
@@ -807,12 +995,29 @@ public class EcsContainerManager implements DnsClientVpcSource {
             List<ManagedAgent> agents = List.of(ManagedAgent.executeCommandAgent(Instant.now()));
             containersInDefinitionOrder.forEach(container -> container.setManagedAgents(agents));
         }
+        if (protectedNetwork != null && protectedNetwork.vpcAttached()) {
+            String attachedAddress = protectedNetwork.eni().getPrivateIpAddress();
+            containersInDefinitionOrder.forEach(container -> container.setAttachedVpcAddress(attachedAddress));
+        }
         task.setContainers(containersInDefinitionOrder);
 
         EcsTaskHandle handle = new EcsTaskHandle(task.getTaskArn(), containerIds, logStreamsByContainerId,
                 firelensVolumeName, namespaceEniId, region, stopTimeouts, taskVolumeNames);
         handle.recordServiceConnectHelper(bridgeProxy != null);
         return handle;
+    }
+
+    private LaunchImage resolveTaskImage(EcsTask task, TaskDefinition definition, String containerInstanceId,
+                                         String image, String platform) {
+        if (EcrRegistryManager.ecrImage(image, config).isEmpty() || !config.services().iam().enforcementEnabled()) {
+            return lifecycleManager.resolveImageForLaunch(image, config.services().ecs().imagePullBehavior(), platform);
+        }
+        if (imagePulls == null) {
+            throw new AwsException("ResourceInitializationError", "The image-pull authorizer is unavailable.", 400);
+        }
+        return imagePulls.pull(task, definition, containerInstanceId, image, credentials ->
+                lifecycleManager.resolveImageForLaunchWithCredentials(image,
+                        config.services().ecs().imagePullBehavior(), platform, credentials));
     }
 
     private String taskContainerName(String taskId, String name) {
@@ -1328,7 +1533,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
     /**
      * Releases a stopped task's ENI. The interface id stays on the task, with its attachment
      * reported as {@code DELETED}, because AWS keeps describing a stopped task's attachment.
-     * Idempotent: the status is flipped first, so a second teardown path does nothing.
+     * Idempotent: a second teardown path finds the attachment {@code DELETED} and does nothing.
+     * With security-group enforcement the release is reserved for this exact task, and the
+     * attachment becomes {@code DELETED} only once that release completes; see
+     * {@link #releaseProtectedTaskNetwork}. Otherwise the status is flipped first.
      */
     public void releaseTaskNetwork(EcsTask task, String region) {
         // A failed stop/removal can leave a workload or its namespace alive even after model teardown.
@@ -1338,6 +1546,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
         }
         String eniId = task.getNetworkInterfaceId();
         if (eniId == null || ec2Service == null || ATTACHMENT_DELETED.equals(task.getAttachmentStatus())) {
+            return;
+        }
+        if (firewallManager != null && firewallManager.enabled()) {
+            releaseProtectedTaskNetwork(task, region);
             return;
         }
         task.setAttachmentStatus(ATTACHMENT_DELETED);
@@ -1353,6 +1565,40 @@ public class EcsContainerManager implements DnsClientVpcSource {
             LOG.debugv("Could not delete the ENI {0} of task {1}: {2}",
                     eniId, task.getTaskArn(), e.getMessage());
         }
+    }
+
+    /**
+     * Retires the task's firewall registration, removes its helpers strictly, then releases its ENI
+     * in the task's own account and Region and marks the attachment {@code DELETED}, all reserved for
+     * this exact task. A failure leaves the attachment as it was and the cleanup captured: the next
+     * release of this task, or the firewall's namespace observer once a strict helper removal
+     * succeeds, resumes it without repeating a completed phase. A changed task ARN, ENI or attachment
+     * id stops it.
+     */
+    private void releaseProtectedTaskNetwork(EcsTask task, String region) {
+        String eniId;
+        String taskArn;
+        String attachmentId;
+        synchronized (task) {
+            eniId = task.getNetworkInterfaceId();
+            if (eniId == null || ATTACHMENT_DELETED.equals(task.getAttachmentStatus())) {
+                return;
+            }
+            taskArn = task.getTaskArn();
+            attachmentId = task.getAttachmentId();
+        }
+        String account = AwsArnUtils.accountOrDefault(taskArn, regionResolver.getAccountId());
+        firewallManager.runOwnerCleanup(task, eniId,
+                () -> Objects.equals(taskArn, task.getTaskArn())
+                        && Objects.equals(eniId, task.getNetworkInterfaceId())
+                        && Objects.equals(attachmentId, task.getAttachmentId()),
+                () -> {
+                    Runnable releaseEni = RequestScopes.callAs(account, region,
+                            () -> ec2Service.captureNetworkInterfaceCleanupForService(task, region, eniId));
+                    return List.of(new SecurityGroupFirewallManager.CleanupStep(releaseEni, true),
+                            new SecurityGroupFirewallManager.CleanupStep(
+                                    () -> task.setAttachmentStatus(ATTACHMENT_DELETED), true));
+                });
     }
 
     /**
@@ -1478,7 +1724,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * ruleset always lets 169.254.170.2:80 through, as AWS security groups never filter that endpoint.
      */
     private PreparedNetwork prepareNetwork(EcsTask task, TaskDefinition definition, String region, String taskId,
-                                           TaskRoleCredentialEndpoint taskRoleEndpoint) {
+                                           TaskRoleCredentialEndpoint taskRoleEndpoint, TaskFlociAccess flociAccess) {
         AwsVpcConfiguration awsvpc = task.getNetworkConfiguration() == null ? null
                 : task.getNetworkConfiguration().getAwsvpcConfiguration();
         if (awsvpc == null || awsvpc.getSubnets() == null || awsvpc.getSubnets().isEmpty()) {
@@ -1504,7 +1750,13 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     : List.of();
             namespace = firewallManager.createNamespace("ecs", taskId, regionResolver.getAccountId(),
                     region, config.services().ecs().dockerNetwork(), bindings, Map.of(RUN_LABEL, runId),
-                    hostPortBindAddress(), linkLocalIps, serviceConnectHostEntries(task));
+                    hostPortBindAddress(), namespaceHosts(flociAccess), TASK_NAMESPACE_IPV6, linkLocalIps, serviceConnectHostEntries(task));
+            boolean attached = vpcNetworks != null && vpcNetworks.attach(regionResolver.getAccountId(), region, eni.getVpcId(),
+                    eni.getSubnetId(), namespace.helperId(), eni.getPrivateIpAddress(), !eni.getIpv6Addresses().isEmpty()).isPresent();
+            if (vpcNetworks != null && vpcNetworks.enabled() && !attached) {
+                throw new IllegalStateException("Protected ECS namespace could not attach to its VPC");
+            }
+            Set<String> privateAddresses = attached ? Set.of(eni.getPrivateIpAddress()) : Set.of();
             List<String> groupIds = eni.getGroups().stream().map(g -> g.getGroupId()).toList();
             List<SecurityGroup> groups = ec2Service.describeSecurityGroups(region, groupIds, List.of(), Map.of());
             if (groups.size() != groupIds.size()) {
@@ -1522,11 +1774,11 @@ public class EcsContainerManager implements DnsClientVpcSource {
             }
             firewallManager.register(new SecurityGroupNftCompiler.Endpoint(regionResolver.getAccountId(),
                     region, eni.getVpcId(), eniId, eni.getPrivateIpAddress(), eni.getIpv6Addresses(),
-                    namespace.transportAddress(), namespace.transportIpv6Address(), Set.copyOf(groupIds), groups),
-                    namespace.helperId(), prefixLists);
+                    namespace.transportAddress(), namespace.transportIpv6Address(), Set.copyOf(groupIds), groups,
+                    List.of(), false, privateAddresses), namespace.helperId(), prefixLists);
             task.setNetworkInterfaceId(eniId);
             task.setPrivateIpAddress(eni.getPrivateIpAddress());
-            return new PreparedNetwork(eni, namespace);
+            return new PreparedNetwork(eni, namespace, attached);
         } catch (Exception e) {
             if (namespace != null) {
                 lifecycleManager.removeIfExists(namespace.helperId());
@@ -1655,7 +1907,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
      */
     private SecurityGroupFirewallManager.Namespace prepareSharedNetwork(EcsTask task, TaskDefinition definition,
                                                                         String region, String taskId,
-                                                                        TaskRoleCredentialEndpoint taskRoleEndpoint) {
+                                                                        TaskRoleCredentialEndpoint taskRoleEndpoint,
+                                                                        TaskFlociAccess flociAccess) {
         Map<Integer, Integer> bindings = namespacePortBindings(
                 definition,
                 containerDetector.isRunningInContainer(),
@@ -1664,9 +1917,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
         List<String> linkLocalIps = taskRoleEndpoint.vending()
                 ? List.of(linkLocalAddresses.allocate(taskRoleEndpoint.network(), task.getTaskArn()))
                 : List.of();
+        NetworkInterface eni = existingTaskEni(task, region);
         return firewallManager.createSharedNamespace("ecs", taskId, regionResolver.getAccountId(), region,
                 config.services().ecs().dockerNetwork(), bindings, Map.of(RUN_LABEL, runId), hostPortBindAddress(),
-                linkLocalIps, serviceConnectHostEntries(task));
+                namespaceHosts(flociAccess), TASK_NAMESPACE_IPV6, linkLocalIps, serviceConnectHostEntries(task));
     }
 
     /** Removes a bridge task's Service Connect helper, which holds no ENI, ports or link-local address. */
@@ -1785,7 +2039,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
         return port.hostPort() > 0 ? port.hostPort() : port.containerPort();
     }
 
-    private record PreparedNetwork(NetworkInterface eni, SecurityGroupFirewallManager.Namespace namespace) {}
+    private record PreparedNetwork(NetworkInterface eni, SecurityGroupFirewallManager.Namespace namespace,
+                                   boolean vpcAttached) {}
 
     /**
      * Stops and removes all Docker containers for a task.
@@ -1823,9 +2078,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
         if (allRemoved) {
             removeTaskVolumes(handle);
             try {
-                removeNamespaceHelper(handle);
                 cleanupProtectedNetwork(handle);
+                removeNamespaceHelper(handle);
             } catch (RuntimeException e) {
+                handle.recordNamespaceHelperPending(true);
                 // The handle now says the helper is pending, so the caller keeps it and the removal is
                 // retried; its address stays reserved until then, the cheaper mistake.
                 LOG.warnv(e, "Could not remove the network namespace helper of ECS task {0}", handle.getTaskArn());
@@ -1911,10 +2167,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
         terminatedContainerIds.forEach(dockerId -> finalizeLogStream(handle, dockerId));
         try {
             if (handle.allContainersRemoved()) {
-                // Confirm the helper released its host ports and link-local address before unregister
-                // forgets its identity.
-                removeNamespaceHelper(handle);
+                // Retire policy writers while their namespace still exists. The firewall manager
+                // retains failed helper cleanup, and addresses remain reserved until removal succeeds.
                 cleanupProtectedNetwork(handle);
+                removeNamespaceHelper(handle);
                 removeTaskVolumes(handle);
                 // Only now: a container that survived a failed removal still holds its address.
                 releaseTaskLinkLocalAddresses(handle.getTaskArn());
@@ -1959,7 +2215,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
     private void removeTaskVolumes(EcsTaskHandle handle) {
         for (String volumeName : handle.getTaskVolumeNames()) {
-            if (lifecycleManager.removeVolume(volumeName)) {
+            // A volume of another owner under the name is kept and logged once, so it is not tried again; a Docker
+            // failure is.
+            if (lifecycleManager.removeOwnedVolumeOutcome(volumeName)
+                    != ContainerLifecycleManager.VolumeRemoval.FAILED) {
                 handle.recordTaskVolumeRemoved(volumeName);
             }
         }
@@ -2098,7 +2357,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
     private FirelensConfigGenerator.Context firelensContext(
             EcsTask task, TaskDefinition taskDef, ContainerDefinition router,
-            Map<String, Map<String, String>> logOptions) {
+            Map<String, Map<String, String>> logOptions, TaskFlociAccess flociAccess) {
         FirelensConfiguration firelens = router.getFirelensConfiguration();
         Map<String, String> options = firelens.options() != null ? firelens.options() : Map.of();
         boolean metadata = !"false".equalsIgnoreCase(options.get("enable-ecs-log-metadata"));
@@ -2126,13 +2385,13 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 : NetworkMode.bridge.name();
         return new FirelensConfigGenerator.Context(
                 networkMode, metadata, cluster, task.getTaskArn(), familyRevision,
-                memoryMb, external, awsEnv.flociEndpoint(), logOptions);
+                memoryMb, external, flociAccess.resolution().rewrite(awsEnv.flociEndpoint()), logOptions);
     }
 
     private String firelensConfig(
             EcsTask task, TaskDefinition taskDef, ContainerDefinition router,
-            Map<String, Map<String, String>> logOptions) {
-        FirelensConfigGenerator.Context ctx = firelensContext(task, taskDef, router, logOptions);
+            Map<String, Map<String, String>> logOptions, TaskFlociAccess flociAccess) {
+        FirelensConfigGenerator.Context ctx = firelensContext(task, taskDef, router, logOptions, flociAccess);
         return isFluentdRouter(router)
                 ? FirelensConfigGenerator.fluentdConfig(ctx)
                 : FirelensConfigGenerator.fluentBitConfig(ctx);
@@ -2277,6 +2536,12 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     private String inspectContainerIp(String dockerId) {
+        String ip = inspectContainerIpOrNull(dockerId);
+        return ip != null ? ip : "127.0.0.1";
+    }
+
+    /** The container's address, or null when Docker cannot say (never the loopback fallback). */
+    private String inspectContainerIpOrNull(String dockerId) {
         try {
             String address = containerIp(lifecycleManager.getDockerClient().inspectContainerCmd(dockerId).exec());
             if (address != null) {
@@ -2285,7 +2550,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         } catch (Exception e) {
             LOG.warnv("Could not resolve FireLens container IP for {0}: {1}", dockerId, e.getMessage());
         }
-        return "127.0.0.1";
+        return null;
     }
 
     /** The container's address: on the configured network first, then any other but Docker's own, then any. */
@@ -2375,6 +2640,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         if (taskRoleCredentials != null) {
             taskRoleCredentials.revoke(taskArn);
         }
+        releaseInstanceRole(taskArn);
     }
 
     /**
@@ -2388,6 +2654,150 @@ public class EcsContainerManager implements DnsClientVpcSource {
         if (linkLocalAddresses != null) {
             linkLocalAddresses.releaseAll(taskArn);
         }
+        releaseInstanceMetadata(taskArn);
+    }
+
+    // ── EC2 instance metadata for EC2 launch type tasks ──────────────────────
+
+    static final String INSTANCE_METADATA_ENDPOINT_ENV = "AWS_EC2_METADATA_SERVICE_ENDPOINT";
+
+    /**
+     * Serves an EC2 launch type task's containers the instance metadata of the container instance
+     * the task was placed on, as an ECS-on-EC2 task reaches its host's IMDS. Absent in unit tests
+     * that build this manager by hand.
+     */
+    @Inject
+    Ec2MetadataServer instanceMetadataServer;
+
+    /** ec2InstanceId -> the instance IMDS answers for; one per container instance, shared by its tasks. */
+    private final Map<String, Instance> metadataInstances =
+            new ConcurrentHashMap<>();
+    /** taskArn -> the container addresses registered for it. */
+    private final Map<String, List<String>> metadataAddressesByTask = new ConcurrentHashMap<>();
+    /** ec2InstanceId -> the tasks registered with IMDS as that instance, which share its credentials. */
+    private final Map<String, Set<String>> metadataTasksByInstance = new ConcurrentHashMap<>();
+
+    /**
+     * Whether a task's SDK is meant to find the container instance's instance-profile role through
+     * IMDS, as an ECS-on-EC2 task without a task role does: placed on an instance that carries a
+     * profile, and asking for no task role. Such a task is given no static keys, which the SDK
+     * would otherwise prefer over IMDS. A task with a task role keeps today's behaviour (the
+     * task-role endpoint when enabled, else the baseline keys).
+     */
+    boolean usesInstanceRole(EcsTask task, TaskDefinition taskDef) {
+        return instanceMetadataServer != null && task.getEc2InstanceId() != null
+                && task.getIamInstanceProfileArn() != null && !task.getIamInstanceProfileArn().isBlank()
+                && (taskDef.getTaskRoleArn() == null || taskDef.getTaskRoleArn().isBlank());
+    }
+
+    /**
+     * Revokes the instance-role credentials IMDS issued for a task's container instance once no
+     * task is left on it: the instance stands in for an EC2 host only while it runs tasks, and
+     * IMDS mints fresh credentials for the next task placed there.
+     */
+    private void releaseInstanceRole(String taskArn) {
+        if (instanceMetadataServer == null) {
+            return;
+        }
+        for (Map.Entry<String, Set<String>> entry : metadataTasksByInstance.entrySet()) {
+            if (entry.getValue().remove(taskArn) && entry.getValue().isEmpty()) {
+                String instanceId = entry.getKey();
+                metadataTasksByInstance.remove(instanceId, entry.getValue());
+                Instance instance = metadataInstances.remove(instanceId);
+                if (instance != null) {
+                    instanceMetadataServer.unregisterInstance(instance);
+                }
+            }
+        }
+    }
+
+    /** Floci's IMDS server as a task container reaches it, or null when the task is not on an EC2 instance. */
+    String instanceMetadataEndpoint(EcsTask task, TaskFlociAccess flociAccess) {
+        if (instanceMetadataServer == null || task.getEc2InstanceId() == null) {
+            return null;
+        }
+        String base = flociEndpointFor(flociAccess);
+        if (base == null) {
+            return null;
+        }
+        URI uri = URI.create(base);
+        return "http://" + uri.getHost() + ":" + config.services().ec2().imdsPort();
+    }
+
+    /**
+     * Before Docker starts a task container: IMDS resolves the container's address on its first
+     * request, so a process that asks for credentials as it starts is served.
+     */
+    private boolean servesInstanceMetadata(EcsTask task) {
+        return instanceMetadataServer != null && task.getEc2InstanceId() != null;
+    }
+
+    void registerPendingInstanceMetadata(EcsTask task, String region, String dockerId) {
+        if (!servesInstanceMetadata(task)) {
+            return;
+        }
+        Instance instance =
+                metadataInstances.computeIfAbsent(task.getEc2InstanceId(), id -> containerInstanceHost(task, region, null));
+        metadataTasksByInstance.computeIfAbsent(task.getEc2InstanceId(), ignored -> ConcurrentHashMap.newKeySet())
+                .add(task.getTaskArn());
+        instanceMetadataServer.registerPendingContainer(dockerId, task.getTaskArn(),
+                () -> inspectContainerIpOrNull(dockerId), instance);
+    }
+
+    void registerInstanceMetadata(EcsTask task, String region, String dockerId) {
+        if (instanceMetadataServer == null || task.getEc2InstanceId() == null) {
+            return;
+        }
+        String ip = inspectContainerIp(dockerId);
+        if (ip == null) {
+            LOG.warnv("No address for container {0} of task {1}; its instance metadata is not served",
+                    dockerId, task.getTaskArn());
+            return;
+        }
+        Instance instance =
+                metadataInstances.computeIfAbsent(task.getEc2InstanceId(), id -> containerInstanceHost(task, region, ip));
+        if (instance.getPrivateIpAddress() == null) {
+            instance.setPrivateIpAddress(ip);
+        }
+        instanceMetadataServer.registerContainer(ip, task.getEc2InstanceId(), instance, task.getTaskArn());
+        instanceMetadataServer.forgetPendingContainer(dockerId);
+        metadataTasksByInstance.computeIfAbsent(task.getEc2InstanceId(), ignored -> ConcurrentHashMap.newKeySet())
+                .add(task.getTaskArn());
+        metadataAddressesByTask.computeIfAbsent(task.getTaskArn(), ignored -> new CopyOnWriteArrayList<>())
+                .add(ip);
+    }
+
+    private void releaseInstanceMetadata(String taskArn) {
+        List<String> addresses = metadataAddressesByTask.remove(taskArn);
+        if (instanceMetadataServer == null) {
+            return;
+        }
+        // Only addresses this task still owns: Docker may have given one to a later task already.
+        for (String ip : addresses == null ? List.<String>of() : addresses) {
+            metadataInstances.values().forEach(instance ->
+                    instanceMetadataServer.unregisterContainer(ip, instance, taskArn));
+        }
+        metadataInstances.values().forEach(instance -> instanceMetadataServer.unregisterContainer(null, instance, taskArn));
+    }
+
+    /** The EC2 instance a container instance stands for, as IMDS describes it. */
+    private static Instance containerInstanceHost(
+            EcsTask task, String region, String ip) {
+        Instance instance =
+                new Instance();
+        instance.setInstanceId(task.getEc2InstanceId());
+        instance.setImageId("ami-ecs-optimized");
+        instance.setInstanceType("m5.large");
+        if (task.getAvailabilityZone() != null) {
+            instance.setPlacement(new Placement(task.getAvailabilityZone()));
+        }
+        instance.setRegion(region);
+        instance.setOwnerId(AwsArnUtils.parse(task.getTaskArn()).accountId());
+        instance.setState(InstanceState.running());
+        instance.setPrivateIpAddress(ip);
+        // The profile IMDS serves credentials for; Ec2MetadataServer checks IAM holds it per request.
+        instance.setIamInstanceProfileArn(task.getIamInstanceProfileArn());
+        return instance;
     }
 
     /**
@@ -2447,8 +2857,179 @@ public class EcsContainerManager implements DnsClientVpcSource {
         }
     }
 
+    /**
+     * The operator's ECS docker-flags ({@code floci.services.ecs.docker-flags}); none when unset.
+     *
+     * @throws IllegalArgumentException for an unsupported flag or a flag missing its value
+     */
+    private DockerFlags configuredDockerFlags() {
+        Optional<String> configured = config.services().ecs().dockerFlags();
+        return configured == null ? DockerFlags.none()
+                : configured.filter(value -> !value.isBlank())
+                        .map(value -> DockerFlags.parse(value, "ECS"))
+                        .orElseGet(DockerFlags::none);
+    }
+
+    /** Whether the operator configured ECS docker-flags at all: then tasks reach AWS by name. */
+    private boolean sealed() {
+        Optional<String> configured = config.services().ecs().dockerFlags();
+        return configured != null && configured.filter(value -> !value.isBlank()).isPresent();
+    }
+
+    /**
+     * Floci's base URL as a task container reaches it. With a {@code --dns} of the operator's the
+     * container cannot resolve Floci's embedded-DNS name, so it is given an address instead, as
+     * Lambda containers with their own DNS are.
+     */
+    private String flociEndpointFor(TaskFlociAccess flociAccess) {
+        return flociAccess.resolution().rewrite(rawFlociEndpointFor(flociAccess.dockerFlags()));
+    }
+
+    private String rawFlociEndpointFor(DockerFlags dockerFlags) {
+        return dockerFlags.setsDns() ? awsEnv.flociEndpoint(false) : awsEnv.flociEndpoint();
+    }
+
+    /**
+     * How one task's containers reach Floci: the rewrite of a host.docker.internal endpoint, and
+     * the hosts entries Floci adds to every container of the task (the configured extra-hosts,
+     * plus host.docker.internal only where nothing else reaches it).
+     */
+    record TaskFlociAccess(DockerFlags dockerFlags, EcsHostAlias.Resolution resolution, List<String> implicitHosts) {
+    }
+
+    TaskFlociAccess taskFlociAccess(DockerFlags dockerFlags) {
+        List<String> configured = configuredExtraHosts();
+        // An operator who maps host.docker.internal themselves has chosen where it points.
+        boolean mappedByOperator = Stream.concat(dockerFlags.extraHosts().stream(), configured.stream())
+                .anyMatch(EcsHostAlias::isHostAliasEntry);
+        EcsHostAlias.Resolution resolution = EcsHostAlias.Resolution.KEEP_NAME;
+        if (!mappedByOperator && (namesHostAlias(awsEnv.flociEndpoint())
+                || namesHostAlias(rawFlociEndpointFor(dockerFlags)))) {
+            resolution = hostAlias.resolve();
+        }
+        List<String> implicit = new ArrayList<>(configured);
+        if (resolution.addHostEntry()) {
+            implicit.add(EcsHostAlias.HOST_GATEWAY_ENTRY);
+        }
+        return new TaskFlociAccess(dockerFlags, resolution, List.copyOf(implicit));
+    }
+
+    private static boolean namesHostAlias(String url) {
+        if (url == null) {
+            return false;
+        }
+        try {
+            return EcsHostAlias.namesHostAlias(new URI(url));
+        } catch (URISyntaxException e) {
+            return false;
+        }
+    }
+
+    /** floci.services.ecs.extra-hosts, each "hostname:ip"; a malformed entry fails the launch. */
+    private List<String> configuredExtraHosts() {
+        Optional<List<String>> configured = config.services().ecs().extraHosts();
+        List<String> entries = configured == null ? null : configured.orElse(null);
+        if (entries == null) {
+            return List.of();
+        }
+        List<String> valid = new ArrayList<>();
+        for (String raw : entries) {
+            String entry = raw == null ? "" : raw.strip();
+            if (entry.isEmpty()) {
+                continue;
+            }
+            int separator = entry.indexOf(':');
+            if (separator <= 0 || separator == entry.length() - 1) {
+                throw new IllegalArgumentException(
+                        "floci.services.ecs.extra-hosts entry must be hostname:ip, got: " + entry);
+            }
+            valid.add(entry);
+        }
+        return valid;
+    }
+
+    /**
+     * The hosts file an awsvpc task's protected namespace gives its containers. They run in
+     * container network mode, where Docker takes no hosts entries of their own, so the operator's
+     * docker-flags --add-host entries go here with the task's implicit ones.
+     */
+    private static List<String> namespaceHosts(TaskFlociAccess flociAccess) {
+        List<String> hosts = new ArrayList<>(flociAccess.dockerFlags().extraHosts());
+        flociAccess.implicitHosts().stream().filter(entry -> !hosts.contains(entry)).forEach(hosts::add);
+        return List.copyOf(hosts);
+    }
+
+    /**
+     * True when a hosts entry cannot write more than its own hosts-file line: a hostname with no
+     * whitespace, colon (the separator Docker splits on) or control character, and an address with
+     * no whitespace or control character.
+     */
+    public static boolean isHostsFileSafe(String hostname, String ipAddress) {
+        return hostname != null && ipAddress != null && !hostname.isEmpty() && !ipAddress.isEmpty()
+                && hostname.chars().allMatch(c -> c > 0x20 && c < 0x7f && c != ':')
+                && ipAddress.chars().allMatch(c -> c > 0x20 && c < 0x7f);
+    }
+
+    /**
+     * The definition's extraHosts as "hostname:ip" entries, in declared order. Registration
+     * checks their shape; an entry stored before that check that could write another hosts-file
+     * line is dropped here.
+     */
+    static List<String> declaredExtraHosts(ContainerDefinition def) {
+        Object declared = def.getUnparsed() == null ? null : def.getUnparsed().get("extraHosts");
+        if (!(declared instanceof List<?> list)) {
+            return List.of();
+        }
+        List<String> entries = new ArrayList<>();
+        for (Object item : list) {
+            if (item instanceof Map<?, ?> host
+                    && host.get("hostname") instanceof String hostname && !hostname.isBlank()
+                    && host.get("ipAddress") instanceof String ipAddress
+                    && isHostsFileSafe(hostname.strip(), ipAddress.strip())) {
+                entries.add(hostname.strip() + ":" + ipAddress.strip());
+            } else {
+                LOG.warnv("Ignoring an extraHosts entry of container {0} that is not a single hosts line: {1}",
+                        def.getName(), item);
+            }
+        }
+        return entries;
+    }
+
+    /** Split on the first colon, as docker --add-host does: an IPv6 address has colons of its own. */
+    private static void addExtraHost(ContainerBuilder.Builder specBuilder, String entry) {
+        int separator = entry.indexOf(':');
+        specBuilder.withExtraHost(entry.substring(0, separator), entry.substring(separator + 1));
+    }
+
+    /**
+     * An awsvpc task's interfaces keep IPv6 on even when its ENI has no IPv6 address: on ECS the task's eth0 always
+     * carries its fe80:: link-local address, and an engine bound to {@code _eth0:ipv6_} (OpenSearch's dual-stack
+     * transport) refuses to start on an interface with none. The VPC attachment still decides whether the task gets
+     * a routable IPv6 address.
+     */
+    static final boolean TASK_NAMESPACE_IPV6 = true;
+
+    /** Where AWS serves a task's credentials and metadata, and where Floci's credentials proxy listens. */
+    static final String TASK_ENDPOINT_BASE = "http://" + EcsTaskLinkLocalAddresses.CREDENTIALS_ENDPOINT_ADDRESS;
+
+    /**
+     * Where a task reads its metadata. A task given role credentials reaches 169.254.170.2, so its metadata is
+     * served there, as on AWS: that address stays reachable from a VPC-routed task whose route table has no path
+     * to Floci's own port. Any other task has no address in that range, and reads it from Floci's port.
+     */
+    static String taskMetadataBase(boolean reachesTaskEndpoint, String flociEndpoint) {
+        return reachesTaskEndpoint ? TASK_ENDPOINT_BASE : flociEndpoint;
+    }
+
+    /**
+     * Floci's SDK endpoint variables. A sealed task does not get them: it reaches AWS by the
+     * service's real names through the operator's DNS, as an ECS task does.
+     */
+    private static final List<String> SDK_ENDPOINT_KEYS = List.of("AWS_ENDPOINT_URL", "FLOCI_ENDPOINT", "FLOCI_HOSTNAME");
+
     private List<String> buildEnvVars(ContainerDefinition def, ContainerOverride override, String region,
-                                      LaunchType launchType, String metadataId, boolean vendingTaskRoleCredentials) {
+                                      LaunchType launchType, String metadataId, boolean vendingTaskRoleCredentials,
+                                      boolean reachesTaskEndpoint, TaskFlociAccess flociAccess) {
         // AWS SDK baseline (endpoint + region + credentials) first so the task can reach the
         // emulator, then the task-def environment, then task-def secrets, then the override
         // environment. Later entries win on key conflict, so an explicit task-def value or
@@ -2475,11 +3056,22 @@ public class EcsContainerManager implements DnsClientVpcSource {
             // task that deliberately sets its own credentials still keeps them.
             BASELINE_CREDENTIAL_KEYS.forEach(envMap::remove);
         }
-        // The task metadata endpoint, which an application, the ECS SDK integrations and the
-        // aws-for-fluent-bit init process all read from this variable.
-        String flociEndpoint = awsEnv.flociEndpoint();
-        if (metadataId != null && flociEndpoint != null) {
-            envMap.put("ECS_CONTAINER_METADATA_URI_V4", flociEndpoint + "/v4/" + metadataId);
+        if (sealed()) {
+            SDK_ENDPOINT_KEYS.forEach(envMap::remove);
+        } else {
+            // Without a hosts entry the task cannot resolve host.docker.internal; hand it the
+            // address that name stood for.
+            EcsHostAlias.Resolution resolution = flociAccess.resolution();
+            envMap.computeIfPresent("AWS_ENDPOINT_URL", (key, value) -> resolution.rewrite(value));
+            envMap.computeIfPresent("FLOCI_ENDPOINT", (key, value) -> resolution.rewrite(value));
+            envMap.computeIfPresent("FLOCI_HOSTNAME", (key, value) -> resolution.rewriteHost(value));
+        }
+        // The task metadata endpoint, versions 3 and 4, which an application, the ECS SDK integrations
+        // and aws-for-fluent-bit read from these variables.
+        String metadataBase = taskMetadataBase(reachesTaskEndpoint, flociEndpointFor(flociAccess));
+        if (metadataId != null && metadataBase != null) {
+            envMap.put("ECS_CONTAINER_METADATA_URI", metadataBase + "/v3/" + metadataId);
+            envMap.put("ECS_CONTAINER_METADATA_URI_V4", metadataBase + "/v4/" + metadataId);
         }
         if (def.getEnvironment() != null) {
             for (KeyValuePair kv : def.getEnvironment()) {
@@ -2581,13 +3173,16 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     /**
-     * Resolves the host address at which a running task container is reachable from the
-     * Floci process — used to register the container as an ELBv2 target.
-     * <p>
-     * Native mode: the container's port is published to a host port, reachable at
-     * {@code 127.0.0.1}. Floci-in-Docker mode: the container is reached by its IP on the
-     * shared Docker network. Returns {@code 127.0.0.1} as a safe fallback.
+     * A load balancer reaches a protected task through its attached VPC interface. Only a
+     * successful runtime attachment supplies this address; a control-plane ENI alone does not.
+     * Other tasks retain their Docker-network or published host-port routing.
      */
+    public String resolveLoadBalancerHost(Container container) {
+        String address = container.getAttachedVpcAddress();
+        return address != null ? address : resolveContainerHost(container);
+    }
+
+    /** The address the Floci process reaches on the Docker network or a published host port. */
     public String resolveContainerHost(Container container) {
         if (!containerDetector.isRunningInContainer()) {
             return "127.0.0.1";
@@ -2601,9 +3196,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * protected namespace has no network of its own, so the namespace holder's address is the one
      * it answers on.
      *
-     * <p>This is deliberately not the task ENI address. One task container holds that address on
-     * the VPC's Docker network, when VPC networks are enabled, but peers outside that VPC reach the
-     * task on the network its container was created on, so that address is the one returned.
+     * <p>Service discovery retains this Docker-network address. Load balancer registration uses
+     * {@link #resolveLoadBalancerHost} for an attached VPC interface.
      *
      * @return the address, or empty when the container has not started or Docker cannot say
      */
@@ -2754,7 +3348,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             container.setMemoryReservation(String.valueOf(def.getMemoryReservation()));
         }
         container.setContainerArn(regionResolver.buildArn("ecs", region,
-                "container/" + extractTaskId(taskArn) + "/" + def.getName()));
+                EcsResourceType.CONTAINER.prefix() + extractTaskId(taskArn) + "/" + def.getName()));
         applyLaunchTimestamps(container, dockerId);
         return container;
     }
@@ -2815,8 +3409,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         if (arn == null) {
             return "";
         }
-        int slash = arn.lastIndexOf('/');
-        return slash >= 0 ? arn.substring(slash + 1) : arn;
+        return AwsArnUtils.afterLastSlash(arn);
     }
 
     /**

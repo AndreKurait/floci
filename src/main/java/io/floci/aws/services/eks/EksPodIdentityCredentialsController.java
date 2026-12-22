@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -32,6 +33,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Pattern;
 
 /**
  * Serves the link-local EKS Pod Identity credentials endpoint (169.254.170.23:80).
@@ -170,8 +172,45 @@ public class EksPodIdentityCredentialsController {
             return error(400, "AccessDeniedException: The cluster role cannot be assumed: " + refusal.get() + "\n");
         }
         return roleCredentials(callerAccountId, cluster.get().getRoleArn(),
-                truncatedSessionName("eks-block-storage-" + ref.name()), null,
+                truncatedSessionName("eks-block-storage-" + ref.name()), blockStorageSessionPolicy(ref.region()),
                 "The cluster role cannot be assumed: ");
+    }
+
+    /** The EC2 calls Auto Mode's EBS CSI driver makes: AmazonEKSBlockStoragePolicy's, and the deletes and reads. */
+    static final List<String> BLOCK_STORAGE_EC2_ACTIONS = List.of(
+            "ec2:CreateVolume", "ec2:DeleteVolume", "ec2:AttachVolume", "ec2:DetachVolume", "ec2:ModifyVolume",
+            "ec2:EnableFastSnapshotRestores", "ec2:CreateSnapshot", "ec2:DeleteSnapshot", "ec2:CreateTags",
+            "ec2:DeleteTags", "ec2:DescribeAvailabilityZones", "ec2:DescribeInstances", "ec2:DescribeVolumes",
+            "ec2:DescribeVolumesModifications", "ec2:DescribeSnapshots", "ec2:DescribeTags");
+
+    /** The KMS calls EC2 makes for the driver's encrypted volumes, which the session may make only through EC2. */
+    static final List<String> BLOCK_STORAGE_KMS_ACTIONS = List.of(
+            "kms:CreateGrant", "kms:GenerateDataKeyWithoutPlaintext", "kms:Decrypt", "kms:ReEncrypt*",
+            "kms:DescribeKey");
+
+    /**
+     * The session policy of the controller's session. On AWS the cluster role's credentials never reach a node; here
+     * the token that gets them is a file on the cluster's node, so the session is held to what the driver does: the
+     * EC2 calls of {@link #BLOCK_STORAGE_EC2_ACTIONS}, and a KMS key only through EC2 in the cluster's Region
+     * ({@code kms:ViaService}), as an encrypted volume uses it. The cluster role's own policies still apply on top. A
+     * Region that is not a plain Region name gets no KMS statement, so it never reaches the document's text.
+     */
+    static String blockStorageSessionPolicy(String region) {
+        String ec2 = "{\"Effect\":\"Allow\",\"Action\":" + jsonArray(BLOCK_STORAGE_EC2_ACTIONS)
+                + ",\"Resource\":\"*\"}";
+        if (region == null || !REGION_NAME.matcher(region).matches()) {
+            return "{\"Version\":\"2012-10-17\",\"Statement\":[" + ec2 + "]}";
+        }
+        String viaService = "ec2." + region + "." + AwsRegions.dnsSuffixFor(region);
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + ec2 + ","
+                + "{\"Effect\":\"Allow\",\"Action\":" + jsonArray(BLOCK_STORAGE_KMS_ACTIONS) + ",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"kms:ViaService\":\"" + viaService + "\"}}}]}";
+    }
+
+    private static final Pattern REGION_NAME = Pattern.compile("[a-z]+(-[a-z]+)+-\\d+");
+
+    private static String jsonArray(List<String> values) {
+        return "[\"" + String.join("\",\"", values) + "\"]";
     }
 
     /** Credentials of a session of {@code roleArn}, named {@code sessionName}, minted in {@code callerAccountId}. */
@@ -184,7 +223,7 @@ public class EksPodIdentityCredentialsController {
         String sessionToken = randomSecret(200);
         Instant expiration = Instant.now().plus(Duration.ofHours(1));
 
-        String roleName = roleArn.contains("/") ? roleArn.substring(roleArn.lastIndexOf('/') + 1) : roleArn;
+        String roleName = roleArn.contains("/") ? AwsArnUtils.afterLastSlash(roleArn) : roleArn;
         // EKS Auth assumes the association's role through STS, so a role that is gone gets no
         // credentials. The lookup is by name only, and enforcement loads a session's policies the
         // same way, so a role recreated under another path is refused too: it is not the role the

@@ -34,6 +34,42 @@ Floci Batch implements the AWS Batch control plane for local integration tests. 
 | `TagResource` | `POST /v1/tags/{resourceArn}` | Add or overwrite tags on a resource; tags the request omits are kept |
 | `UntagResource` | `DELETE /v1/tags/{resourceArn}?tagKeys=...` | Remove the named tag keys from a resource |
 
+## Scheduling policies
+
+A scheduling policy holds a `fairsharePolicy` or a `quotaSharePolicy`, and its type cannot change. A policy created
+with neither is a fair-share policy with zero decay, zero reservation and no shares. An update with neither is a
+no-op; a supplied `fairsharePolicy` replaces the whole fair-share configuration, so the members it omits return to
+their defaults. A quota-share policy takes the `FIFO` idle-resource assignment strategy. A job queue created with a
+`schedulingPolicyArn` keeps it and `DescribeJobQueues` returns it. A queue created without one stays FIFO and cannot
+be given one later, a quota-share policy is refused for a job queue, as AWS keeps those to SageMaker Training job
+queues, and a policy a job queue uses cannot be deleted. Floci does not schedule jobs by fair share or quota share,
+account for usage or allocate capacity. `AWS::Batch::SchedulingPolicy` provisioning is not implemented.
+
+Names are case-sensitive ASCII letters, digits, hyphens, and underscores, from 1 to 128 characters. Update, Delete,
+Describe, and the tag operations take scheduling-policy ARNs; an ARN of another account or Region names no policy.
+Fair-share validation covers decay (0–604800), reservation (0–99), weights (0.0001–999.9999), at most 500
+shares, and unique, nonoverlapping share identifiers. Describe returns a share's `weightFactor` only when the request
+gave one. Policies support up to 50 string tags; empty tag values are accepted. Tag mutations and Describe use the
+same stored tags. List returns policy ARNs in ARN order, 1–100 per page (default 100).
+
+When IAM enforcement is enabled, the five policy operations and their scheduling-policy tag routes
+use the actual dispatched action. Create, Update, Delete, and tags use the exact policy ARN;
+Describe and List require wildcard resource permission. Tagged creation additionally requires
+`batch:TagResource` on the exact new ARN. Request tags, tag keys, current resource tags, session
+policies, and permissions boundaries use the same resolved caller. Only `CreateSchedulingPolicy`
+is included in Batch's partial tag-on-create metadata; other Batch create operations remain outside
+that metadata coverage. Strict raw tag parsing is limited to scheduling-policy ARNs.
+
+## Image pulls under IAM enforcement
+
+With IAM enforcement on, a job whose image is in a private ECR repository pulls it with the role AWS Batch pulls
+with, fixed when the job is submitted: the container's `executionRoleArn` for a Fargate job (each node range's own
+for a multi-node job) and the single role of the instance profile named by the `instanceRole` of the job queue's first
+compute environment that names one for an EC2 job. The role must trust the service (`ecs-tasks.amazonaws.com` or
+`ec2.amazonaws.com`), and the role's ECR permissions and the repository policy are evaluated for the pull. A job whose
+role is missing or cannot be resolved fails with `AccessDeniedException` naming what is missing, and its image is not
+taken from the local image cache. Images outside ECR are unaffected.
+
 ## Runner Modes
 
 Batch uses `floci.services.batch.runner-mode`.
@@ -158,7 +194,7 @@ IAM roles, VPC fields, Fargate declarations, log configuration, storage, and res
 
 ## Limitations
 
-- No IAM enforcement.
+- IAM coverage added here is limited to the five scheduling-policy operations and their tag routes; other Batch operations retain their existing coverage.
 - Security groups are not enforced, and only `docker` mode places jobs on their VPC's network.
 - No AWS-faithful capacity scheduling.
 - No job dependencies (`dependsOn`).

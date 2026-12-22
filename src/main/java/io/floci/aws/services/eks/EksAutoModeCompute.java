@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -12,11 +13,14 @@ import io.floci.aws.services.ec2.Ec2ImageCatalog.CatalogImage;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.GuestVmFileSource;
+import io.floci.aws.services.ec2.GuestVmFileSource.GuestVmFiles;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceOperator;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.eks.EksAutoModeNodes.Launch;
 import io.floci.aws.services.eks.EksAutoModeNodes.NodePool;
 import io.floci.aws.services.eks.EksAutoModeNodes.Taint;
@@ -41,6 +45,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -53,6 +58,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -79,7 +85,7 @@ import java.util.concurrent.TimeUnit;
  * instances, and deleting the cluster terminates them and deletes the instance profiles made for it.
  */
 @ApplicationScoped
-public class EksAutoModeCompute implements EksAutoModeCleanup {
+public class EksAutoModeCompute implements EksAutoModeCleanup, GuestVmFileSource {
 
     private static final Logger LOG = Logger.getLogger(EksAutoModeCompute.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -117,21 +123,32 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     private final IamService iam;
     private final Ec2InstanceTypeCatalog instanceTypes;
     private final EmulatorConfig config;
-    private Duration terminationWait = TERMINATION_WAIT;
     private final Clock clock;
+    private Duration terminationWait = TERMINATION_WAIT;
     /**
      * By cluster ARN, then instance ID: since when each Auto Mode node has run no workload and been counted on by
      * no pending pod. Kept in memory, so a restart starts each node's wait again.
      */
     private final Map<String, Map<String, Instant>> emptySince = new HashMap<>();
     private final EksAutoModeConsolidation consolidation = new EksAutoModeConsolidation();
+    /**
+     * The launches of nodes that serve cluster DNS themselves, by account and RunInstances client token, a fresh UUID
+     * of this Floci's: the cluster ARN each is for, until its guest is handed its DNS configuration. A node launched
+     * earlier is known by the operator Floci marks it with instead.
+     */
+    private final Map<String, String> clusterDnsLaunches = new ConcurrentHashMap<>();
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "eks-auto-mode-compute"));
 
+    public EksAutoModeCompute(EksService eksService, EksClusterManager clusterManager, Ec2Service ec2,
+                              IamService iam, Ec2InstanceTypeCatalog instanceTypes, EmulatorConfig config) {
+        this(eksService, clusterManager, ec2, iam, instanceTypes, config, Clock.systemUTC());
+    }
+
     @Inject
     public EksAutoModeCompute(EksService eksService, EksClusterManager clusterManager, Ec2Service ec2,
-                              IamService iam, Ec2InstanceTypeCatalog instanceTypes, EmulatorConfig config,
-                              Clock clock) {
+                              IamService iam, Ec2InstanceTypeCatalog instanceTypes, EmulatorConfig config, Clock clock) {
+
         this.eksService = eksService;
         this.clusterManager = clusterManager;
         this.ec2 = ec2;
@@ -261,7 +278,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
             }
             if (node != null) {
                 try {
-                    markNode(cluster, nodeName, node, type.get(), pool);
+                    markNode(cluster, nodeName, node, type.get(), pool, instance);
                 } catch (RuntimeException e) {
                     LOG.warnv("EKS Auto Mode node {0} of cluster {1} doesn''t carry its pool''s labels and taints "
                             + "yet: {2}", nodeName, cluster.getName(), e.getMessage());
@@ -763,16 +780,32 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
             return null;
         }
         String profileArn = instanceProfile(cluster, region, launch.pool().nodeClass(), role).getArn();
+        String clientToken = UUID.randomUUID().toString();
+        String launchKey = launchKey(accountAndRegion(cluster.getArn())[0], clientToken);
+        if (clusterManager.autoModeNodesServeClusterDns(cluster)) {
+            clusterDnsLaunches.put(launchKey, cluster.getArn());
+        }
+        // A container worker shares the Docker host, so its kubelet reserves the host's size beyond the type. A guest VM
+        // is the type's size already: reserving the host's would exceed the VM's own capacity and the kubelet would
+        // refuse to start, so it reserves only what nodeadm adds, as on AWS.
+        EksNodeCapacity.Reserved reserved = guestVmWorker(image) ? null
+                : clusterManager.hostReservation(launch.instanceType()).orElse(null);
         // The instance joins over the cluster's VPC, where the endpoint published on the host isn't reachable.
         String userData = nodeConfig(cluster, launch,
                 clusterManager.vpcApiServerEndpoint(cluster).orElse(cluster.getEndpoint()),
                 certificateAuthorities(cluster, clusterManager.kubeletClientCertificateAuthority(cluster).orElse(null)),
-                clusterManager.hostReservation(launch.instanceType()).orElse(null));
-        Reservation reservation = ec2.runInstances(region, imageId, launch.instanceType().instanceType, 1, 1, null,
-                ids(nodeClass.path("securityGroupSelectorTerms")), subnet, UUID.randomUUID().toString(),
-                tags(cluster, launch.pool()), userData, profileArn, null, null, 0, null, null, null,
-                Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8)), false, null, null,
-                null, false, null, null);
+                reserved);
+        Reservation reservation;
+        try {
+            reservation = ec2.runInstances(region, imageId, launch.instanceType().instanceType, 1, 1, null,
+                    ids(nodeClass.path("securityGroupSelectorTerms")), subnet, clientToken,
+                    tags(cluster, launch.pool()), userData, profileArn, null, null, 0, null, null, null,
+                    Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8)), false, null, null,
+                    null, false, null, null);
+        } catch (RuntimeException refused) {
+            clusterDnsLaunches.remove(launchKey);
+            throw refused;
+        }
         String instanceId = reservation.getInstances().getFirst().getInstanceId();
         // As on AWS, Auto Mode's node is a managed instance, hidden from list and filter calls by default.
         ec2.setInstanceOperator(region, instanceId, new InstanceOperator(true, MANAGED_BY, true));
@@ -793,6 +826,258 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         makeNodeClaim(cluster, region, launch, instance, claim, imageId, poolItem,
                 EksAutoModeNodeClaims.requests(launch));
         return instanceId;
+    }
+
+    // ── Node-local cluster DNS ────────────────────────────────────────────────
+
+    /** The ServiceAccount, ClusterRole and binding of the node's own CoreDNS, and the Secret holding its token. */
+    static final String NODE_DNS_NAME = "eks-auto-mode-coredns";
+    static final String NODE_DNS_ADDRESS_FILE = "coredns-cluster-dns";
+    static final String NODE_DNS_KUBECONFIG_FILE = "coredns-kubeconfig";
+    private static final Duration NODE_DNS_TOKEN_WAIT = Duration.ofSeconds(20);
+
+    private static String launchKey(String accountId, String clientToken) {
+        return accountId + "/" + clientToken;
+    }
+
+    /** The account and region fields of an ARN, or nulls. */
+    private static String[] accountAndRegion(String arn) {
+        if (arn == null || arn.isBlank()) {
+            return new String[]{null, null};
+        }
+        try {
+            AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+            return new String[]{parsed.accountId(), parsed.region()};
+        } catch (IllegalArgumentException notAnArn) {
+            return new String[]{null, null};
+        }
+    }
+
+    /**
+     * What a worker of an EKS Auto Mode cluster whose nodes serve cluster DNS needs to: the cluster DNS address and a
+     * kubeconfig for CoreDNS's kubernetes plugin. Only for an instance this compute launched, known by its launch's
+     * client token or by the operator it marked the instance with, and only while the cluster still serves cluster DNS
+     * on its nodes; nothing for any other instance.
+     */
+    @Override
+    public GuestVmFiles guestVmFiles(Instance instance) {
+        Cluster cluster = clusterServingDnsFor(instance);
+        if (cluster == null) {
+            return GuestVmFiles.none();
+        }
+        // The cluster runs no CoreDNS Deployment: a worker without its own cluster DNS must not boot.
+        try {
+            return new GuestVmFiles(nodeDnsFiles(cluster), true);
+        } catch (RuntimeException e) {
+            throw new GuestVmFileSource.Unavailable("its cluster " + cluster.getName()
+                    + " serves cluster DNS on its nodes, and the node's DNS configuration could not be made: "
+                    + e.getMessage(), e);
+        }
+    }
+
+    private Map<String, byte[]> nodeDnsFiles(Cluster cluster) {
+        String address = clusterDnsAddress(cluster);
+        String server = clusterManager.vpcApiServerEndpoint(cluster).orElse(cluster.getEndpoint());
+        String ca = cluster.getCertificateAuthority() == null ? null : cluster.getCertificateAuthority().getData();
+        if (address == null || server == null || ca == null) {
+            throw new IllegalStateException("cluster " + cluster.getName() + " has no DNS address, endpoint or CA yet");
+        }
+        String kubeconfig = nodeDnsKubeconfig(server, ca, nodeDnsToken(cluster));
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        files.put(NODE_DNS_ADDRESS_FILE, address.getBytes(StandardCharsets.UTF_8));
+        files.put(NODE_DNS_KUBECONFIG_FILE, kubeconfig.getBytes(StandardCharsets.UTF_8));
+        return files;
+    }
+
+    private Cluster clusterServingDnsFor(Instance instance) {
+        String launchedFor = instance.getClientToken() == null || instance.getOwnerId() == null ? null
+                : clusterDnsLaunches.remove(launchKey(instance.getOwnerId(), instance.getClientToken()));
+        String name = clusterNameOf(instance);
+        return eksService.runningClusters().stream().map(AccountAwareStorageBackend.AccountEntry::value)
+                .filter(cluster -> cluster != null && (launchedFor != null ? launchedFor.equals(cluster.getArn())
+                        : managedByAutoMode(instance) && cluster.getName().equals(name)
+                                && Arrays.equals(accountAndRegion(cluster.getArn()),
+                                        new String[]{instance.getOwnerId(), instance.getRegion()})))
+                .filter(clusterManager::autoModeNodesServeClusterDns)
+                .findFirst().orElse(null);
+    }
+
+    private static boolean managedByAutoMode(Instance instance) {
+        InstanceOperator operator = instance.getOperator();
+        return operator != null && operator.isManaged() && MANAGED_BY.equals(operator.getPrincipal());
+    }
+
+    /** The cluster an Auto Mode instance's tags name, which only counts for an instance this compute marked. */
+    private static String clusterNameOf(Instance instance) {
+        return instance.getTags() == null ? null : instance.getTags().stream()
+                .filter(tag -> AWS_CLUSTER_TAG.equals(tag.getKey())).map(Tag::getValue).findFirst().orElse(null);
+    }
+
+    /** The cluster DNS address: the service CIDR's base plus 10, as nodeadm gives kubelet. */
+    static String clusterDnsAddress(Cluster cluster) {
+        return Cidr4.parse(EksClusterManager.serviceCidr(cluster)).filter(cidr -> cidr.size() > 10)
+                .map(cidr -> Cidr4.format(cidr.network() + 10)).orElse(null);
+    }
+
+    /** A kubeconfig of one cluster, by its CA, and one user, by a bearer token, nothing else. */
+    static String nodeDnsKubeconfig(String server, String caData, String token) {
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("apiVersion", "v1");
+        config.put("kind", "Config");
+        config.put("clusters", List.of(Map.of("name", "cluster",
+                "cluster", Map.of("server", server, "certificate-authority-data", caData))));
+        config.put("users", List.of(Map.of("name", NODE_DNS_NAME, "user", Map.of("token", token))));
+        config.put("contexts", List.of(Map.of("name", NODE_DNS_NAME,
+                "context", Map.of("cluster", "cluster", "user", NODE_DNS_NAME))));
+        config.put("current-context", NODE_DNS_NAME);
+        try {
+            return MAPPER.writeValueAsString(config);
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not write the node DNS kubeconfig", e);
+        }
+    }
+
+    /**
+     * The objects the node's CoreDNS reads the cluster as: its ServiceAccount, a ClusterRole that may only list and
+     * watch Services, Namespaces and EndpointSlices, the binding, and the Secret the token controller puts the
+     * ServiceAccount's token in.
+     */
+    static String nodeDnsObjects() {
+        Map<String, Object> metadata = Map.of("name", NODE_DNS_NAME, "namespace", "kube-system");
+        List<Map<String, Object>> items = List.of(
+                Map.of("apiVersion", "v1", "kind", "ServiceAccount", "metadata", metadata,
+                        "automountServiceAccountToken", false),
+                Map.of("apiVersion", "rbac.authorization.k8s.io/v1", "kind", "ClusterRole",
+                        "metadata", Map.of("name", NODE_DNS_NAME),
+                        "rules", List.of(
+                                Map.of("apiGroups", List.of(""), "resources", List.of("services", "namespaces"),
+                                        "verbs", List.of("list", "watch")),
+                                Map.of("apiGroups", List.of("discovery.k8s.io"), "resources", List.of("endpointslices"),
+                                        "verbs", List.of("list", "watch")))),
+                Map.of("apiVersion", "rbac.authorization.k8s.io/v1", "kind", "ClusterRoleBinding",
+                        "metadata", Map.of("name", NODE_DNS_NAME),
+                        "roleRef", Map.of("apiGroup", "rbac.authorization.k8s.io", "kind", "ClusterRole",
+                                "name", NODE_DNS_NAME),
+                        "subjects", List.of(Map.of("kind", "ServiceAccount", "name", NODE_DNS_NAME,
+                                "namespace", "kube-system"))),
+                Map.of("apiVersion", "v1", "kind", "Secret", "type", "kubernetes.io/service-account-token",
+                        "metadata", Map.of("name", NODE_DNS_NAME, "namespace", "kube-system",
+                                "annotations", Map.of("kubernetes.io/service-account.name", NODE_DNS_NAME))));
+        try {
+            return MAPPER.writeValueAsString(Map.of("apiVersion", "v1", "kind", "List", "items", items));
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not write the node DNS objects", e);
+        }
+    }
+
+    /**
+     * Per cluster ARN: its node DNS token checks, one at a time; and the k3s container and signing key its token was
+     * last minted again for.
+     */
+    private final Map<String, Object> nodeDnsTokenLocks = new ConcurrentHashMap<>();
+    private final Map<String, String> nodeDnsTokenReminted = new ConcurrentHashMap<>();
+
+    /**
+     * The node CoreDNS's token, the objects applied first in the cluster's own API server, so each cluster has its own
+     * ServiceAccount and token, which go with the cluster; waits briefly for the token controller to fill it. Neither
+     * the token nor the output that holds it is ever logged or put in an exception.
+     *
+     * <p>A token another key signed than the one the node signs with now ({@link EksClusterManager#saTokenSignerKeyId}),
+     * as a cluster from before its controller manager signed with the OIDC key left it, is refused by the API server
+     * (401): its Secret is deleted and applied again so the token controller mints one with the right key, once per k3s
+     * container. One cluster's checks run one at a time, so two launches never both delete it: a delete revokes the
+     * token the other may already have handed its worker. A Floci restart forgets the re-mint, which allows one more.
+     */
+    private String nodeDnsToken(Cluster cluster) {
+        if (cluster.getContainerId() == null) {
+            throw new IllegalStateException("cluster " + cluster.getName() + " has no k3s container to read the node "
+                    + "DNS token from");
+        }
+        synchronized (nodeDnsTokenLocks.computeIfAbsent(cluster.getArn(), arn -> new Object())) {
+            apply(cluster, nodeDnsObjects(), "apply of the node DNS credential");
+            String token = readNodeDnsToken(cluster);
+            Optional<String> signer = clusterManager.saTokenSignerKeyId(cluster);
+            if (signer.isEmpty() || signer.get().equals(keyId(token))) {
+                return token;
+            }
+            // Once per k3s container and signing key: a new node, or a node signing with another key, may mint again.
+            String attempt = cluster.getContainerId() + "/" + signer.get();
+            if (attempt.equals(nodeDnsTokenReminted.get(cluster.getArn()))) {
+                throw new IllegalStateException("the node DNS token of cluster " + cluster.getName()
+                        + " is signed with another key than its node signs with, also after it was minted again");
+            }
+            nodeDnsTokenReminted.put(cluster.getArn(), attempt);
+            LOG.warnv("EKS Auto Mode minting the node DNS token of cluster {0} again: it was signed with another key "
+                    + "than its node signs with", cluster.getName());
+            exec(cluster, List.of("kubectl", "delete", "secret", "-n", "kube-system", NODE_DNS_NAME,
+                    "--ignore-not-found"), "delete of the stale node DNS token");
+            apply(cluster, nodeDnsObjects(), "apply of the node DNS credential");
+            token = readNodeDnsToken(cluster);
+            if (!signer.get().equals(keyId(token))) {
+                // The node signs with a key that is not the one Floci holds for the cluster: its IRSA is broken too.
+                LOG.warnv("EKS Auto Mode: the node of cluster {0} signs service-account tokens with another key than "
+                        + "the one Floci holds for the cluster; replace the cluster", cluster.getName());
+                throw new IllegalStateException("the node DNS token of cluster " + cluster.getName()
+                        + " is signed with another key than its node signs with, also after it was minted again");
+            }
+            return token;
+        }
+    }
+
+    /** A JWT header longer than this is not decoded: a service-account token's is under 200 characters. */
+    private static final int MAX_JWT_HEADER_CHARS = 1024;
+
+    /** What the node DNS of a deleted cluster kept: its lock, its re-mint record and the launches awaiting files. */
+    private void forgetNodeDns(String clusterArn) {
+        nodeDnsTokenLocks.remove(clusterArn);
+        nodeDnsTokenReminted.remove(clusterArn);
+        clusterDnsLaunches.values().removeIf(clusterArn::equals);
+    }
+
+    /** The {@code kid} of a JWT's header, its only part read; null when it has none or is no JWT. Never logged. */
+    static String keyId(String token) {
+        int dot = token == null ? -1 : token.indexOf('.');
+        if (dot <= 0 || dot > MAX_JWT_HEADER_CHARS) {
+            return null;
+        }
+        try {
+            JsonNode header = MAPPER.readTree(Base64.getUrlDecoder().decode(token.substring(0, dot)));
+            JsonNode kid = header == null ? null : header.get("kid");
+            return kid != null && kid.isTextual() ? kid.asText() : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private String readNodeDnsToken(Cluster cluster) {
+        long deadline = System.nanoTime() + NODE_DNS_TOKEN_WAIT.toNanos();
+        while (true) {
+            ContainerExec.Result read = clusterManager.execInContainerForResult(cluster.getContainerId(),
+                    new String[]{"kubectl", "get", "secret", "-n", "kube-system", NODE_DNS_NAME,
+                            "-o", "jsonpath={.data.token}"}, 15);
+            if (read.exitCode() != 0) {
+                throw new IllegalStateException("kubectl get of the node DNS token failed (exit " + read.exitCode()
+                        + ")");
+            }
+            String encoded = read.stdout() == null ? "" : read.stdout().strip();
+            if (!encoded.isEmpty()) {
+                return new String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8);
+            }
+            if (System.nanoTime() - deadline >= 0) {
+                throw new IllegalStateException("the token controller gave the node DNS ServiceAccount no token");
+            }
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted waiting for the node DNS token", e);
+            }
+        }
+    }
+
+    /** Whether the worker image boots a guest VM of its instance type's size (as AmiImageResolver resolves it). */
+    static boolean guestVmWorker(CatalogImage image) {
+        return image.guestVmMemoryOverheadMib != null && image.guestVmMemoryOverheadMib > 0;
     }
 
     /** The name derived from an instance's pool and ID, another derivation while {@code taken} holds it. */
@@ -1089,7 +1374,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
      * labels among them, unless it has them.
      */
     private void markNode(Cluster cluster, String nodeName, JsonNode node,
-                          Ec2InstanceTypeCatalog.CatalogInstanceType type, NodePool pool) {
+                          Ec2InstanceTypeCatalog.CatalogInstanceType type, NodePool pool, Instance instance) {
+        initializeNode(cluster, nodeName, node, instance);
         JsonNode current = node.path("metadata").path("labels");
         List<String> labelArgs = new ArrayList<>();
         EksAutoModeNodes.labels(type, pool, null).forEach((key, value) -> {
@@ -1111,6 +1397,30 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 exec(cluster, List.of("kubectl", "taint", "node", nodeName, spec, "--overwrite"),
                         "taint node " + nodeName);
             }
+        }
+    }
+
+    /** The taint a kubelet started with {@code --cloud-provider=external} registers its node with. */
+    static final String UNINITIALIZED_TAINT = "node.cloudprovider.kubernetes.io/uninitialized";
+
+    /**
+     * Initializes a node a guest's own kubelet registered, as EKS's cloud controller manager does: the kubelet of an
+     * EKS node runs with {@code --cloud-provider=external}, sets its provider ID and addresses itself, and waits under
+     * {@link #UNINITIALIZED_TAINT} until the cloud provider vouches for the instance. Floci is that cloud provider: the
+     * taint comes off a node whose provider ID is this launched instance's, and no other. k3s's own cloud controller,
+     * which an agentless control plane does not run, never initializes such a node anyway: it serves k3s's nodes only.
+     */
+    private void initializeNode(Cluster cluster, String nodeName, JsonNode node, Instance instance) {
+        if (!isNodeOf(node, instance)) {
+            return;
+        }
+        boolean uninitialized = false;
+        for (JsonNode taint : node.path("spec").path("taints")) {
+            uninitialized |= UNINITIALIZED_TAINT.equals(JsonNodes.asText(taint.path("key")));
+        }
+        if (uninitialized) {
+            exec(cluster, List.of("kubectl", "taint", "node", nodeName, UNINITIALIZED_TAINT + "-"),
+                    "initialize node " + nodeName);
         }
     }
 
@@ -1297,6 +1607,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
     public synchronized void clusterDeleted(Cluster cluster, String region) {
         emptySince.remove(cluster.getArn());
         consolidation.forget(cluster.getArn());
+        forgetNodeDns(cluster.getArn());
         removeAll(cluster, region);
         // EC2 ends an instance after TerminateInstances answers, and one shutting down still holds the cluster
         // security group, which EKS deletes next: wait until none is. One that doesn't end in time fails the
@@ -1433,9 +1744,9 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
         if (certificateAuthority != null) {
             yaml.append("    certificateAuthority: ").append(certificateAuthority).append('\n');
         }
-        if (cluster.getKubernetesNetworkConfig() != null && cluster.getKubernetesNetworkConfig().getServiceIpv4Cidr() != null) {
-            yaml.append("    cidr: ").append(cluster.getKubernetesNetworkConfig().getServiceIpv4Cidr()).append('\n');
-        }
+        // nodeadm refuses a config without it ("CIDR is missing in cluster configuration"), as EKS always gives one:
+        // the service CIDR the cluster's k3s runs with.
+        yaml.append("    cidr: ").append(EksClusterManager.serviceCidr(cluster)).append('\n');
         // nodeadm names the node by its instance ID, as Auto Mode's are named and authenticated, not its private DNS name.
         yaml.append("  featureGates:\n    InstanceIdNodeName: true\n");
         yaml.append("  kubelet:\n");

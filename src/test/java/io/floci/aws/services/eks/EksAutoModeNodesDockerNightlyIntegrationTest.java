@@ -88,6 +88,9 @@ class EksAutoModeNodesDockerNightlyIntegrationTest {
                 LOG.warnv("Failed to stop the test cluster: {0}", e.getMessage());
             }
             try {
+                // What DeleteCluster's Auto Mode cleanup does, which deleteClusterForAccount (the stored record only)
+                // does not: the instances, then each instance profile with its role removed first.
+                RequestScopes.runAs(ACCOUNT, REGION, () -> compute.clusterDeleted(cluster, REGION));
                 eksService.deleteClusterForAccount(ACCOUNT, cluster.getName());
             } catch (Exception e) {
                 LOG.warnv("Failed to delete the test cluster: {0}", e.getMessage());
