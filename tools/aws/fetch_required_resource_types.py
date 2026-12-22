@@ -33,9 +33,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+import http_fetch
 
 # The namespaces the source is granted for, each with its page of the Service Authorization Reference.
 PAGES = {
@@ -116,9 +117,7 @@ def build(pages: dict[str, str]) -> dict:
 
 
 def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple[dict[str, str]]:
@@ -158,4 +157,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

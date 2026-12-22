@@ -37,6 +37,7 @@ import re
 import sys
 from pathlib import Path
 
+import http_fetch
 from regen_partitions import latest_version, resolve_botocore_data, strip_source
 from regen_query_services import load_model
 from regen_rest_routes import access_denied_error
@@ -285,4 +286,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

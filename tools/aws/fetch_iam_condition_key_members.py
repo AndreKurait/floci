@@ -48,6 +48,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
 from fetch_eks_conditions import key_rows
 from fetch_iam_account_property_namespaces import (KEYS_PAGE, OPERATION_RE, PARAMETER_RE, REQUEST_PARAMETERS_RE,
                                                    body, fetch_url, text)
@@ -237,4 +238,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))
