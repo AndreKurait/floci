@@ -6,6 +6,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -106,12 +107,22 @@ public class FlinkApplication {
     // .EnvironmentPropertyDescriptions.PropertyGroupDescriptions, built explicitly by the handler.
     private Map<String, Map<String, String>> environmentProperties = new LinkedHashMap<>();
 
+    /** What {@code ApplicationConfiguration.VpcConfigurations} names, of which an application has one at most. */
+    @RegisterForReflection
+    public record VpcConfiguration(List<String> subnetIds, List<String> securityGroupIds) {}
+
+    // Null for an application in no VPC. DescribeApplication gives it with its id and VPC, built by the handler.
+    private VpcConfiguration vpcConfiguration;
+
     // Application snapshots (Flink savepoints), keyed by SnapshotName. Bookkeeping — snapshots are
     // only ever returned via CreateApplicationSnapshot/DescribeApplicationSnapshot/
     // ListApplicationSnapshots, never embedded in ApplicationDetail.
     private Map<String, Snapshot> snapshots = new LinkedHashMap<>();
 
     public FlinkApplication() {}
+
+    public VpcConfiguration getVpcConfiguration() { return vpcConfiguration; }
+    public void setVpcConfiguration(VpcConfiguration vpcConfiguration) { this.vpcConfiguration = vpcConfiguration; }
 
     public FlinkApplication(String applicationName, String applicationArn,
                             String runtimeEnvironment, String serviceExecutionRole,

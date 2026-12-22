@@ -6,6 +6,7 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -30,8 +31,15 @@ import java.util.Map;
 @ApplicationScoped
 public class KinesisAnalyticsV2JsonHandler {
 
+    /** The id of an application's one VPC configuration. */
+    private static final String VPC_CONFIGURATION_ID = "1.1";
+
     private final KinesisAnalyticsV2Service service;
     private final ObjectMapper objectMapper;
+
+    /** Knows the VPC of an application's subnets; set by CDI. */
+    @Inject
+    Ec2Service ec2;
 
     @Inject
     public KinesisAnalyticsV2JsonHandler(KinesisAnalyticsV2Service service, ObjectMapper objectMapper) {
@@ -88,7 +96,8 @@ public class KinesisAnalyticsV2JsonHandler {
         FlinkApplication app = service.createApplication(applicationName, runtimeEnvironment,
                 serviceExecutionRole, applicationDescription, applicationMode,
                 codeBucket, codeKey, codeVersion, parallelism, parseTags(request.path("Tags")),
-                environmentProperties, snapshotsEnabled, region);
+                environmentProperties, snapshotsEnabled, vpcConfiguration(appConfig.path("VpcConfigurations")),
+                region);
         return applicationDetailResponse(app);
     }
 
@@ -371,7 +380,32 @@ public class KinesisAnalyticsV2JsonHandler {
         config.putObject("ApplicationSnapshotConfigurationDescription")
                 .put("SnapshotsEnabled", app.isSnapshotsEnabled());
 
+        if (app.getVpcConfiguration() != null) {
+            FlinkApplication.VpcConfiguration vpc = app.getVpcConfiguration();
+            ObjectNode node = config.putArray("VpcConfigurationDescriptions").addObject();
+            node.put("VpcConfigurationId", VPC_CONFIGURATION_ID);
+            if (ec2 != null) {
+                ec2.subnetMetadata(AwsArnUtils.parse(app.getApplicationArn()).region(), vpc.subnetIds()).stream()
+                        .findFirst().ifPresent(subnet -> node.put("VpcId", subnet.getVpcId()));
+            }
+            vpc.subnetIds().forEach(node.putArray("SubnetIds")::add);
+            vpc.securityGroupIds().forEach(node.putArray("SecurityGroupIds")::add);
+        }
+
         return config;
+    }
+
+    /** The first of {@code ApplicationConfiguration.VpcConfigurations}; null for none. */
+    private static FlinkApplication.VpcConfiguration vpcConfiguration(JsonNode configurations) {
+        JsonNode first = configurations.path(0);
+        return first.isObject() ? new FlinkApplication.VpcConfiguration(strings(first.path("SubnetIds")),
+                strings(first.path("SecurityGroupIds"))) : null;
+    }
+
+    private static List<String> strings(JsonNode values) {
+        List<String> strings = new ArrayList<>();
+        values.forEach(value -> strings.add(JsonNodes.asText(value, null)));
+        return strings;
     }
 
     /** {@code ApplicationConfiguration.EnvironmentProperties.PropertyGroups}: a list of

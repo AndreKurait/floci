@@ -28,6 +28,9 @@ SageMaker Runtime model gives it, and on the inference component its
 `X-Amzn-SageMaker-Target-Model` header names is its `sagemaker:TargetModel` condition key, so a
 policy can allow `company_a/*` alone, as the SageMaker guide's example does.
 
+A model and a training job keep the `VpcConfig` they are created with, and their describe calls return it. Their
+containers join no network of that VPC.
+
 ## Supported Actions
 
 <!-- floci:actions:start -->

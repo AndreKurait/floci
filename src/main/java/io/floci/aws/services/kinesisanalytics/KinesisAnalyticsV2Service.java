@@ -190,10 +190,23 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
                                               Map<String, String> tags,
                                               Map<String, Map<String, String>> environmentProperties,
                                               Boolean snapshotsEnabled, String region) {
+        return createApplication(applicationName, runtimeEnvironment, serviceExecutionRole,
+                applicationDescription, applicationMode, codeS3Bucket, codeS3Key, codeS3ObjectVersion,
+                parallelism, tags, environmentProperties, snapshotsEnabled, null, region);
+    }
+
+    public FlinkApplication createApplication(String applicationName, String runtimeEnvironment,
+                                              String serviceExecutionRole, String applicationDescription,
+                                              String applicationMode, String codeS3Bucket, String codeS3Key,
+                                              String codeS3ObjectVersion, int parallelism,
+                                              Map<String, String> tags,
+                                              Map<String, Map<String, String>> environmentProperties,
+                                              Boolean snapshotsEnabled,
+                                              FlinkApplication.VpcConfiguration vpcConfiguration, String region) {
         try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
             return createApplicationLocked(applicationName, runtimeEnvironment, serviceExecutionRole,
                     applicationDescription, applicationMode, codeS3Bucket, codeS3Key, codeS3ObjectVersion,
-                    parallelism, tags, environmentProperties, snapshotsEnabled, region);
+                    parallelism, tags, environmentProperties, snapshotsEnabled, vpcConfiguration, region);
         }
     }
 
@@ -203,7 +216,9 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
                                                      String codeS3ObjectVersion, int parallelism,
                                                      Map<String, String> tags,
                                                      Map<String, Map<String, String>> environmentProperties,
-                                                     Boolean snapshotsEnabled, String region) {
+                                                     Boolean snapshotsEnabled,
+                                                     FlinkApplication.VpcConfiguration vpcConfiguration,
+                                                     String region) {
         if (applicationName == null || applicationName.isBlank()) {
             throw new AwsException("InvalidArgumentException", "ApplicationName is required", 400);
         }
@@ -258,6 +273,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
         if (snapshotsEnabled != null) {
             app.setSnapshotsEnabled(snapshotsEnabled);
         }
+        app.setVpcConfiguration(vpcConfiguration);
 
         putApplication(app);
         LOG.infov("Created Kinesis Analytics V2 application {0}", applicationName);

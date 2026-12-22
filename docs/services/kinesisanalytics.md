@@ -133,6 +133,12 @@ aws kinesisanalyticsv2 create-application \
 `DescribeApplication` echoes them back under
 `ApplicationConfigurationDescription.EnvironmentPropertyDescriptions.PropertyGroupDescriptions`.
 
+### VPC configuration
+
+An application keeps the `ApplicationConfiguration.VpcConfigurations` it is created with, and `DescribeApplication`
+returns it with the VPC of its subnets under `VpcConfigurationDescriptions`. Its containers join no network of that VPC,
+and `AddApplicationVpcConfiguration`, `DeleteApplicationVpcConfiguration` and an update of it are not supported.
+
 ### Snapshots (savepoints)
 
 `CreateApplicationSnapshot` triggers a real Flink [savepoint](https://nightlies.apache.org/flink/flink-docs-stable/docs/ops/state/savepoints/)

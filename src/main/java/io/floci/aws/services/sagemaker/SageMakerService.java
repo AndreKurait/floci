@@ -118,6 +118,7 @@ public class SageMakerService {
         model.modelName = name;
         model.modelArn = arn(region, SageMakerResourceType.MODEL.resource(name));
         model.executionRoleArn = text(request, "ExecutionRoleArn");
+        model.vpcConfig = vpcConfig(request);
         model.creationTime = nowMillis();
         model.region = region;
         model.accountId = regionResolver.getAccountId();
@@ -128,6 +129,10 @@ public class SageMakerService {
         ObjectNode out = mapper.createObjectNode();
         out.put("ModelArn", model.modelArn);
         return out;
+    }
+
+    private Map<String, Object> vpcConfig(JsonNode request) {
+        return request.path("VpcConfig").isObject() ? map(request.path("VpcConfig")) : null;
     }
 
     public ObjectNode describeModel(JsonNode request, String region) {
@@ -142,6 +147,9 @@ public class SageMakerService {
         }
         if (m.executionRoleArn != null) {
             out.put("ExecutionRoleArn", m.executionRoleArn);
+        }
+        if (m.vpcConfig != null) {
+            out.set("VpcConfig", mapper.valueToTree(m.vpcConfig));
         }
         out.put("CreationTime", EpochSeconds.fromMillis(m.creationTime));
         return out;
@@ -381,6 +389,7 @@ public class SageMakerService {
         job.outputDataConfig = map(request.path("OutputDataConfig"));
         job.resourceConfig = map(request.path("ResourceConfig"));
         job.stoppingCondition = map(request.path("StoppingCondition"));
+        job.vpcConfig = vpcConfig(request);
         job.hyperParameters = stringMap(request.path("HyperParameters"));
         job.tags = tagsFromList(request.path("Tags"));
         trainingJobStore.put(regionKey(region, name), job);
@@ -407,6 +416,9 @@ public class SageMakerService {
         ));
         if (job.roleArn != null) {
             out.put("RoleArn", job.roleArn);
+        }
+        if (job.vpcConfig != null) {
+            out.set("VpcConfig", mapper.valueToTree(job.vpcConfig));
         }
         if (job.trainingStartTime > 0) {
             out.put("TrainingStartTime", EpochSeconds.fromMillis(job.trainingStartTime));
