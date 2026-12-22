@@ -13660,6 +13660,70 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /**
+     * ModifySecurityGroupAttribute's MaxRules. AWS documents the update as asynchronous and as failing "if the security
+     * group has more rules than the new value"; the emulator applies it at once. The new value must differ from the
+     * group's current MaxRules, when it has one. AWS states both refusals but names no error code for either, so
+     * InvalidParameterValue is used. A DryRun is answered after these checks, with DryRunOperation, and changes nothing.
+     */
+    public void modifySecurityGroupMaxRules(String region, String groupId, Integer maxRules, boolean dryRun) {
+        requireMaxRulesInRange(maxRules);
+        synchronized (lockFor(key(region, groupId))) {
+            SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
+            if (sg.getMaxRules() != null && sg.getMaxRules().equals(maxRules)) {
+                throw new AwsException("InvalidParameterValue",
+                        "MaxRules " + maxRules + " is the value the security group already has", 400);
+            }
+            long most = mostRulesOnOneSide(region, sg);
+            if (most > maxRules) {
+                throw new AwsException("InvalidParameterValue", "The security group has " + most
+                        + " rules on one side, more than the new MaxRules " + maxRules, 400);
+            }
+            if (dryRun) {
+                throw dryRunOperation();
+            }
+            sg.setMaxRules(maxRules);
+            securityGroups.put(key(region, groupId), sg);
+        }
+    }
+
+    /**
+     * ResetSecurityGroupAttribute for MaxRules: the group goes back to the account quota. AWS documents the reset as
+     * asynchronous and as failing "if the security group has more rules than the account quota"; the emulator applies
+     * it at once and refuses on that count with InvalidParameterValue, the code AWS names for no refusal here.
+     */
+    public void resetSecurityGroupMaxRules(String region, String groupId, boolean dryRun) {
+        synchronized (lockFor(key(region, groupId))) {
+            SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
+            long most = mostRulesOnOneSide(region, sg);
+            int quota = config.services().servicequotas().rulesPerSecurityGroup();
+            if (most > quota) {
+                throw new AwsException("InvalidParameterValue", "The security group has " + most
+                        + " rules on one side, more than the account quota " + quota, 400);
+            }
+            if (dryRun) {
+                throw dryRunOperation();
+            }
+            sg.setMaxRules(null);
+            securityGroups.put(key(region, groupId), sg);
+        }
+    }
+
+    /** The largest rule count on either side, ingress or egress, and on either IP version. */
+    private long mostRulesOnOneSide(String region, SecurityGroup sg) {
+        long[] ingress = ruleUsage(region, sg.getIpPermissions());
+        long[] egress = ruleUsage(region, sg.getIpPermissionsEgress());
+        return Math.max(Math.max(ingress[0], ingress[1]), Math.max(egress[0], egress[1]));
+    }
+
+    private long[] ruleUsage(String region, List<IpPermission> permissions) {
+        long[] usage = new long[2];
+        for (IpPermission permission : nullToEmpty(permissions)) {
+            addSecurityGroupRuleUsage(region, permission, usage);
+        }
+        return usage;
+    }
+
     /** Check the complete authorization before createRules writes any flattened rules. */
     private void requireSecurityGroupRuleQuota(String region, SecurityGroup group, boolean egress,
                                                List<IpPermission> requested) {

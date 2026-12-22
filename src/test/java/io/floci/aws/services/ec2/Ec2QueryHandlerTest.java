@@ -870,6 +870,66 @@ class Ec2QueryHandlerTest {
     }
 
     @Test
+    void modifySecurityGroupAttributeSetsMaxRulesAndReportsTheUpdateInProgress() {
+        Ec2Service service = mock(Ec2Service.class);
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("GroupId", "sg-0modify000000001");
+        params.putSingle("MaxRules", "25");
+
+        Response response = handler(service).handle("ModifySecurityGroupAttribute", params, "us-east-1");
+
+        assertEquals(200, response.getStatus());
+        verify(service).modifySecurityGroupMaxRules("us-east-1", "sg-0modify000000001", 25, false);
+        String body = response.getEntity().toString();
+        assertTrue(body.contains("<value>25</value>"));
+        assertTrue(body.contains("<status>modify-in-progress</status>"));
+    }
+
+    @Test
+    void modifySecurityGroupAttributeWithoutMaxRulesFailsBeforeAnythingChanges() {
+        Ec2Service service = mock(Ec2Service.class);
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("GroupId", "sg-0modify000000001");
+
+        Response response = handler(service).handle("ModifySecurityGroupAttribute", params, "us-east-1");
+
+        assertEquals(400, response.getStatus());
+        assertTrue(response.getEntity().toString().contains("<Code>MissingParameter</Code>"));
+        verify(service, never()).modifySecurityGroupMaxRules(any(), any(), anyInt(), anyBoolean());
+    }
+
+    @Test
+    void resetSecurityGroupAttributeResetsMaxRulesOfTheNamedGroup() {
+        Ec2Service service = mock(Ec2Service.class);
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("GroupId", "sg-0reset0000000001");
+        params.putSingle("Attribute", "maxRules");
+
+        Response response = handler(service).handle("ResetSecurityGroupAttribute", params, "us-east-1");
+
+        assertEquals(200, response.getStatus());
+        verify(service).resetSecurityGroupMaxRules("us-east-1", "sg-0reset0000000001", false);
+        assertTrue(response.getEntity().toString().contains("<groupId>sg-0reset0000000001</groupId>"));
+    }
+
+    @Test
+    void resetSecurityGroupAttributeNeedsTheMaxRulesAttributeBeforeAnythingChanges() {
+        Ec2Service service = mock(Ec2Service.class);
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("GroupId", "sg-0reset0000000001");
+
+        Response missing = handler(service).handle("ResetSecurityGroupAttribute", params, "us-east-1");
+        assertEquals(400, missing.getStatus());
+        assertTrue(missing.getEntity().toString().contains("<Code>MissingParameter</Code>"));
+
+        params.putSingle("Attribute", "vpcId");
+        Response other = handler(service).handle("ResetSecurityGroupAttribute", params, "us-east-1");
+        assertEquals(400, other.getStatus());
+        assertTrue(other.getEntity().toString().contains("<Code>InvalidParameterValue</Code>"));
+        verify(service, never()).resetSecurityGroupMaxRules(any(), any(), anyBoolean());
+    }
+
+    @Test
     void describeReportsTheRuleLimitOnlyWhereOneIsSet() {
         Ec2Service service = mock(Ec2Service.class);
         SecurityGroup limited = new SecurityGroup();

@@ -450,6 +450,8 @@ public class Ec2QueryHandler {
                 case "RevokeSecurityGroupEgress" -> handleRevokeSecurityGroupEgress(params, region);
                 case "DescribeSecurityGroupRules" -> handleDescribeSecurityGroupRules(params, region);
                 case "ModifySecurityGroupRules" -> handleModifySecurityGroupRules(params, region);
+                case "ModifySecurityGroupAttribute" -> handleModifySecurityGroupAttribute(params, region);
+                case "ResetSecurityGroupAttribute" -> handleResetSecurityGroupAttribute(params, region);
                 case "UpdateSecurityGroupRuleDescriptionsIngress" ->
                         handleUpdateSgRuleDescriptionsIngress(params, region);
                 case "UpdateSecurityGroupRuleDescriptionsEgress" ->
@@ -4660,6 +4662,46 @@ public class Ec2QueryHandler {
             xml.start("item").raw(sgRuleXml(rule, region)).end("item");
         }
         xml.end("securityGroupRuleSet").end("DescribeSecurityGroupRulesResponse");
+        return xmlResponse(xml.build());
+    }
+
+    private Response handleModifySecurityGroupAttribute(MultivaluedMap<String, String> p, String region) {
+        String groupId = requireParameter(p, "GroupId");
+        String maxRulesParam = p.getFirst("MaxRules");
+        if (maxRulesParam == null || maxRulesParam.isEmpty()) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter MaxRules", 400);
+        }
+        int maxRules = integerValue(maxRulesParam);
+        service.modifySecurityGroupMaxRules(region, groupId, maxRules, dryRun(p));
+        XmlBuilder xml = new XmlBuilder()
+                .start("ModifySecurityGroupAttributeResponse", AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .elem("groupId", groupId)
+                .start("maxRulesUpdate")
+                .elem("value", String.valueOf(maxRules))
+                .elem("status", "modify-in-progress")
+                .end("maxRulesUpdate")
+                .end("ModifySecurityGroupAttributeResponse");
+        return xmlResponse(xml.build());
+    }
+
+    private Response handleResetSecurityGroupAttribute(MultivaluedMap<String, String> p, String region) {
+        String groupId = requireParameter(p, "GroupId");
+        String attribute = p.getFirst("Attribute");
+        if (attribute == null || attribute.isEmpty()) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter Attribute", 400);
+        }
+        if (!"maxRules".equals(attribute)) {
+            throw new AwsException("InvalidParameterValue", "Attribute must be maxRules", 400);
+        }
+        service.resetSecurityGroupMaxRules(region, groupId, dryRun(p));
+        XmlBuilder xml = new XmlBuilder()
+                .start("ResetSecurityGroupAttributeResponse", AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .elem("groupId", groupId)
+                .start("maxRulesUpdate")
+                .end("maxRulesUpdate")
+                .end("ResetSecurityGroupAttributeResponse");
         return xmlResponse(xml.build());
     }
 

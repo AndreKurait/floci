@@ -25,10 +25,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -460,6 +463,62 @@ class Ec2SecurityGroupIamIntegrationTest {
         form.putAll(members);
         return form;
     }
+
+    @Test
+    void modifyingMaxRulesNeedsItsOwnActionAndTheGroupsCallerIsDeniedWithout() throws Exception {
+        SignedIamUsers.User root = user(ADMIN);
+        Ec2Client admin = client(ADMIN);
+        String target = group(admin, vpc(admin));
+        SignedIamUsers.User rulesOnly = user(RULES_ONLY);
+        assertEquals(403, ec2(rulesOnly, "ModifySecurityGroupAttribute",
+                Map.of("GroupId", target, "MaxRules", "5")).statusCode());
+        assertNull(maxRulesAsDescribed(root, target));
+
+        SignedIamUsers.User modifyOnly = user(MODIFY_ONLY);
+        assertEquals(200, ec2(modifyOnly, "ModifySecurityGroupAttribute",
+                Map.of("GroupId", target, "MaxRules", "5")).statusCode());
+        assertEquals("5", maxRulesAsDescribed(root, target));
+    }
+
+    @Test
+    void resettingMaxRulesNeedsItsOwnActionAndTheGroupsCallerIsDeniedWithout() throws Exception {
+        SignedIamUsers.User root = user(ADMIN);
+        Ec2Client admin = client(ADMIN);
+        String target = group(admin, vpc(admin));
+        SignedIamUsers.User modifyOnly = user(MODIFY_ONLY);
+        assertEquals(200, ec2(modifyOnly, "ModifySecurityGroupAttribute",
+                Map.of("GroupId", target, "MaxRules", "5")).statusCode());
+
+        assertEquals(403, ec2(modifyOnly, "ResetSecurityGroupAttribute",
+                Map.of("GroupId", target, "Attribute", "maxRules")).statusCode());
+        assertEquals("5", maxRulesAsDescribed(root, target));
+
+        SignedIamUsers.User resetOnly = user(RESET_ONLY);
+        assertEquals(200, ec2(resetOnly, "ResetSecurityGroupAttribute",
+                Map.of("GroupId", target, "Attribute", "maxRules")).statusCode());
+        assertNull(maxRulesAsDescribed(root, target));
+    }
+
+    /** The group's MaxRules as DescribeSecurityGroups reports it, or null when the group has none. */
+    private String maxRulesAsDescribed(SignedIamUsers.User admin, String group) throws Exception {
+        Response response = ec2(admin, "DescribeSecurityGroups", Map.of("GroupId.1", group));
+        assertEquals(200, response.statusCode());
+        Matcher matcher = Pattern.compile("<maxRules>(\\d+)</maxRules>").matcher(response.asString());
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    private static final String RULES_ONLY = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+              "Action":["ec2:AuthorizeSecurityGroupIngress","ec2:AuthorizeSecurityGroupEgress"],
+              "Resource":"*"}]}""";
+
+    private static final String MODIFY_ONLY = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+              "Action":["ec2:ModifySecurityGroupAttribute"],"Resource":"*"}]}""";
+
+    private static final String RESET_ONLY = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+              "Action":["ec2:ResetSecurityGroupAttribute"],"Resource":"*"}]}""";
 
     /** One EC2 Query action, signed as {@code user}, with {@code parameters} sent as given, empty values too. */
     private Response ec2(SignedIamUsers.User user, String action, Map<String, String> parameters) throws Exception {

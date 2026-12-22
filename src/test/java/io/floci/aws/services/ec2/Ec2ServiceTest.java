@@ -12288,6 +12288,85 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void modifyingMaxRulesRefusesAValueBelowTheGroupsRulesOrTheValueItHas() {
+        EmulatorConfig config = mockConfig(true);
+        when(config.services().ec2().enforceSecurityGroupRuleQuota()).thenReturn(true);
+        EmulatorConfig.ServiceQuotasServiceConfig quotas = mock(EmulatorConfig.ServiceQuotasServiceConfig.class);
+        when(config.services().servicequotas()).thenReturn(quotas);
+        when(quotas.rulesPerSecurityGroup()).thenReturn(5);
+        Ec2Service service = mockModeService(config);
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.authorizeSecurityGroupIngress("us-east-1", groupId,
+                List.of(ipv4Permission("10.1.0.0/16"), ipv4Permission("10.2.0.0/16")));
+
+        AwsException below = assertThrows(AwsException.class,
+                () -> service.modifySecurityGroupMaxRules("us-east-1", groupId, 1, false));
+        assertEquals("InvalidParameterValue", below.getErrorCode());
+        service.modifySecurityGroupMaxRules("us-east-1", groupId, 2, false);
+        AwsException same = assertThrows(AwsException.class,
+                () -> service.modifySecurityGroupMaxRules("us-east-1", groupId, 2, false));
+        assertEquals("InvalidParameterValue", same.getErrorCode());
+        assertEquals(2, service.describeSecurityGroups("us-east-1", List.of(groupId), List.of(), Map.of())
+                .getFirst().getMaxRules());
+    }
+
+    @Test
+    void aDryRunModifyingMaxRulesChangesNothing() {
+        EmulatorConfig config = mockConfig(true);
+        EmulatorConfig.ServiceQuotasServiceConfig quotas = mock(EmulatorConfig.ServiceQuotasServiceConfig.class);
+        when(config.services().servicequotas()).thenReturn(quotas);
+        when(quotas.rulesPerSecurityGroup()).thenReturn(5);
+        Ec2Service service = mockModeService(config);
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+
+        AwsException dryRun = assertThrows(AwsException.class,
+                () -> service.modifySecurityGroupMaxRules("us-east-1", groupId, 3, true));
+        assertEquals("DryRunOperation", dryRun.getErrorCode());
+        assertNull(service.describeSecurityGroups("us-east-1", List.of(groupId), List.of(), Map.of())
+                .getFirst().getMaxRules());
+    }
+
+    @Test
+    void resettingMaxRulesIsRefusedWhileTheGroupHoldsMoreRulesThanTheAccountQuota() {
+        EmulatorConfig config = mockConfig(true);
+        EmulatorConfig.ServiceQuotasServiceConfig quotas = mock(EmulatorConfig.ServiceQuotasServiceConfig.class);
+        when(config.services().servicequotas()).thenReturn(quotas);
+        when(quotas.rulesPerSecurityGroup()).thenReturn(2);
+        Ec2Service service = mockModeService(config);
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.setSecurityGroupMaxRules("us-east-1", groupId, 10);
+        service.authorizeSecurityGroupIngress("us-east-1", groupId,
+                List.of(ipv4Permission("10.1.0.0/16"), ipv4Permission("10.2.0.0/16"), ipv4Permission("10.3.0.0/16")));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.resetSecurityGroupMaxRules("us-east-1", groupId, false));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        assertEquals(10, service.describeSecurityGroups("us-east-1", List.of(groupId), List.of(), Map.of())
+                .getFirst().getMaxRules());
+    }
+
+    @Test
+    void aResetGivesTheGroupTheAccountQuotaBackAndADryRunChangesNothing() {
+        EmulatorConfig config = mockConfig(true);
+        EmulatorConfig.ServiceQuotasServiceConfig quotas = mock(EmulatorConfig.ServiceQuotasServiceConfig.class);
+        when(config.services().servicequotas()).thenReturn(quotas);
+        when(quotas.rulesPerSecurityGroup()).thenReturn(5);
+        Ec2Service service = mockModeService(config);
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.setSecurityGroupMaxRules("us-east-1", groupId, 3);
+
+        AwsException dryRun = assertThrows(AwsException.class,
+                () -> service.resetSecurityGroupMaxRules("us-east-1", groupId, true));
+        assertEquals("DryRunOperation", dryRun.getErrorCode());
+        assertEquals(3, service.describeSecurityGroups("us-east-1", List.of(groupId), List.of(), Map.of())
+                .getFirst().getMaxRules());
+
+        service.resetSecurityGroupMaxRules("us-east-1", groupId, false);
+        assertNull(service.describeSecurityGroups("us-east-1", List.of(groupId), List.of(), Map.of())
+                .getFirst().getMaxRules());
+    }
+
+    @Test
     void aMaxRulesOutsideWhatAWSDocumentsIsRefusedAndTheGroupKeepsItsLimit() {
         EmulatorConfig config = mockConfig(true);
         EmulatorConfig.ServiceQuotasServiceConfig quotas = mock(EmulatorConfig.ServiceQuotasServiceConfig.class);
