@@ -1477,6 +1477,33 @@ class EksClusterManagerTest {
             verify(lifecycleManager, times(2)).adopt("cid-1", List.of(6443), Optional.empty());
         }
 
+        /**
+         * An exit Floci didn't cause is logged with its code and the node's last lines, filtered, before anything
+         * else happens to the node; a stop Floci made reads no log.
+         */
+        @Test
+        void anUnexpectedExitIsLoggedWithItsCodeAndTheNodesFilteredLastLines() {
+            Cluster cluster = adoptedNode("cid-1");
+            when(lifecycleManager.probeContainer("cid-1")).thenReturn(ContainerLiveness.NOT_RUNNING);
+            when(lifecycleManager.lastLogLines(eq("cid-1"), eq(EksNodeLogTail.MAX_LINES), any()))
+                    .thenReturn("Starting k3s\nUsing join token K10abc123::server:s3cr3t\nfatal: apiserver exited");
+
+            List<String> logged = LogCapture.capture(EksClusterManager.class,
+                    () -> manager.onNodeContainerExit(cluster, "cid-1", 2)).stream()
+                    .map(LogCapture::formatted).toList();
+
+            String exit = logged.stream().filter(line -> line.contains("without Floci stopping it")).findFirst()
+                    .orElseThrow(() -> new AssertionError("no exit line in " + logged));
+            assertTrue(exit.contains("exited (code 2)"), exit);
+            assertTrue(exit.contains("Starting k3s\n" + EksNodeLogTail.WITHHELD + "\nfatal: apiserver exited"), exit);
+            assertFalse(logged.stream().anyMatch(line -> line.contains("s3cr3t")), logged::toString);
+
+            Cluster stopped = adoptedNode("cid-2");
+            manager.stopCluster(stopped);
+            manager.onNodeContainerExit(stopped, "cid-2", 137);
+            verify(lifecycleManager, never()).lastLogLines(eq("cid-2"), anyInt(), any());
+        }
+
         /** A node Floci let go of, as at a shutdown that leaves it running, isn't started again when it exits. */
         @Test
         void aDetachedNodeIsNotStartedAgain() {

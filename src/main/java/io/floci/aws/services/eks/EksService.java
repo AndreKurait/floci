@@ -220,16 +220,16 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         && entry.value().getArn().equals(cluster.getArn()))
                 .map(AccountAwareStorageBackend.AccountEntry::accountId).findFirst().orElse(null);
         if (accountId == null) {
-            LOG.infov("The k3s node of EKS cluster {0} exited after its cluster was deleted; it isn''t started again",
-                    cluster.getName());
+            LOG.infov("The k3s node of EKS cluster {0} exited (code {1}) after its cluster was deleted; it isn''t "
+                    + "started again", cluster.getName(), String.valueOf(exit.exitCode()));
             return;
         }
         String key = clusterKey(cluster);
         synchronized (capacityLock(accountId, key)) {
             synchronized (clustersBeingDeleted) {
                 if (isClusterDeleting(accountId, cluster) || findClusterForAccount(accountId, key).isEmpty()) {
-                    LOG.infov("The k3s node of EKS cluster {0} exited while its cluster is deleted; it isn''t "
-                            + "started again", cluster.getName());
+                    LOG.infov("The k3s node of EKS cluster {0} exited (code {1}) while its cluster is deleted; it "
+                            + "isn''t started again", cluster.getName(), String.valueOf(exit.exitCode()));
                     return;
                 }
             }

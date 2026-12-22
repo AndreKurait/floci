@@ -277,6 +277,8 @@ public class EksClusterManager
     /** How often a node that keeps exiting is started again within {@link #NODE_RESTART_WINDOW}. */
     static final int MAX_NODE_RESTARTS = 3;
     static final Duration NODE_RESTART_WINDOW = Duration.ofMinutes(10);
+    /** How long reading an exited node container's last lines may take. */
+    private static final Duration NODE_LOG_TAIL_TIMEOUT = Duration.ofSeconds(5);
     static final String LOAD_BALANCING_MANIFEST_FILE = "floci-eks-auto-mode-load-balancing.yaml";
     static final String LOAD_BALANCING_MANIFEST_TAR_ENTRY = "server/manifests/" + LOAD_BALANCING_MANIFEST_FILE;
     // The manifest once load balancing is off: no objects, so k3s deletes the IngressClassParams kind it held before.
@@ -4865,12 +4867,24 @@ public class EksClusterManager
         if (flociStoppedNodeContainers.remove(containerId)) {
             return;
         }
+        // Whatever happens to the node next, this is the one record of why it went: Docker keeps an exited
+        // container's output only until the container is removed.
+        LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}) without Floci stopping it; its "
+                + "last lines, filtered:\n{3}", containerId, cluster.getName(), String.valueOf(exitCode),
+                nodeLogTail(containerId));
         try {
             nodeExitHandler.accept(new NodeExit(cluster, containerId, exitCode));
         } catch (RuntimeException e) {
             LOG.errorv("Could not handle the exit of the k3s node of EKS cluster {0}: {1}", cluster.getName(),
                     e.getMessage());
         }
+    }
+
+    /** The node container's last lines as {@link EksNodeLogTail} lets them into the log; reading them never fails. */
+    private String nodeLogTail(String containerId) {
+        String tail = EksNodeLogTail.of(lifecycleManager.lastLogLines(containerId, EksNodeLogTail.MAX_LINES,
+                NODE_LOG_TAIL_TIMEOUT));
+        return tail.isEmpty() ? "(no output)" : tail;
     }
 
     /** A node container's exit that Floci didn't cause, with its exit code. */
