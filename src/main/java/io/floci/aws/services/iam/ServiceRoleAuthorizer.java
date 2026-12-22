@@ -7,9 +7,13 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
+import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
+import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -40,16 +44,31 @@ public class ServiceRoleAuthorizer {
     private final IamPolicyEvaluator evaluator;
     private final AssumeRolePolicyEvaluator trustEvaluator;
     private final IamConditionContextResolver conditions;
+    private final Instance<ResourcePolicyProvider> resourcePolicies;
 
+    /** The same authorizer with no resource policies to read, for callers that have none. */
+    public ServiceRoleAuthorizer(EmulatorConfig config, IamService iamService,
+                                 IamPolicyEvaluator evaluator,
+                                 AssumeRolePolicyEvaluator trustEvaluator,
+                                 IamConditionContextResolver conditions) {
+        this(config, iamService, evaluator, trustEvaluator, null, conditions);
+    }
+
+    /**
+     * @param resourcePolicies the resource-based policies of the services a permission's resource belongs to, which
+     *                         a Deny in one of them refuses the call as it does a direct request
+     */
     @Inject
     public ServiceRoleAuthorizer(EmulatorConfig config, IamService iamService,
                                  IamPolicyEvaluator evaluator,
                                  AssumeRolePolicyEvaluator trustEvaluator,
+                                 Instance<ResourcePolicyProvider> resourcePolicies,
                                  IamConditionContextResolver conditions) {
         this.config = config;
         this.iamService = iamService;
         this.evaluator = evaluator;
         this.trustEvaluator = trustEvaluator;
+        this.resourcePolicies = resourcePolicies;
         this.conditions = conditions;
     }
 
@@ -130,6 +149,24 @@ public class ServiceRoleAuthorizer {
                     permission.resourceArn(), roleArn, permission.action());
             return Decision.DENY;
         }
-        return evaluator.evaluate(caller, List.of(), permission.action(), permission.resourceArn(), withResource);
+        // The resource's own policy decides as it does for a direct request: a Deny in it refuses the call, and an
+        // Allow in it counts only with the role's own policies when the resource is in another account.
+        List<ResourcePolicy> policies = resource == null ? List.of()
+                : ResourcePolicyProviders.policiesFor(resourcePolicies, resource.service(), permission.action(),
+                        permission.resourceArn());
+        List<String> documents = policies.stream().map(ResourcePolicy::policyDocument)
+                .filter(document -> document != null && !document.isBlank()).toList();
+        RequestPrincipal principal = RequestPrincipal.roleSession(RoleResourceAccessAuthorizer.sessionArn(roleArn),
+                roleArn);
+        ResourcePolicyDecision resourcePolicy = ResourcePolicyProviders.withGrants(resourcePolicies, evaluator,
+                IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
+                        documents.isEmpty() ? null : documents, principal, permission.action(),
+                        permission.resourceArn(), withResource), !documents.isEmpty(), permission.resourceArn()),
+                principal, permission.action(), permission.resourceArn(), withResource, null);
+        String ownerAccount = ResourcePolicyProviders.ownerAccount(policies, permission.resourceArn());
+        ResourceAccountRelationship relationship = RoleResourceAccessAuthorizer.relationship(accountId,
+                ownerAccount == null ? accountId : ownerAccount);
+        return evaluator.evaluateResolvedResourcePolicy(caller, resourcePolicy, relationship, permission.action(),
+                permission.resourceArn(), withResource);
     }
 }

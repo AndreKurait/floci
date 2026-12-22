@@ -6,6 +6,7 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.testing.NoResourceKeys;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -67,6 +68,29 @@ class ServiceRoleAuthorizerTest {
     void trustedRoleWithPermissionsIsAllowed() {
         role(TRUST, ALLOW);
 
+        assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isEmpty());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aDenyInTheTargetsOwnPolicyRefusesTheCall() {
+        role(TRUST, ALLOW);
+        String denyInBucket = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*",
+                "Action":"s3:PutObject","Resource":"*"}]}""";
+        ResourcePolicyProvider s3 = (scope, resourceArn) ->
+                List.of(new ResourcePolicyProvider.ResourcePolicy(denyInBucket, ACCOUNT_ID));
+        Instance<ResourcePolicyProvider> providers = mock(Instance.class);
+        when(providers.iterator()).thenAnswer(ignored -> List.of(s3).iterator());
+        ServiceRoleAuthorizer withPolicies = new ServiceRoleAuthorizer(config, iamService,
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
+                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(),
+                        new IamPolicyEvaluator(JacksonConfig.jsonMapper())),
+                providers, NoResourceKeys.resolver());
+
+        assertTrue(withPolicies.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isPresent());
         assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
                 List.of(PERMISSION)).isEmpty());
     }
