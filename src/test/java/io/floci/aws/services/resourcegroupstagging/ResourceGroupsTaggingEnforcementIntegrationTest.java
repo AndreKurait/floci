@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import tools.jackson.databind.JsonNode;
@@ -316,6 +317,44 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         assertEquals(Map.of("team", "a"), listedTags(arn));
         assertTrue(untag(ACCOUNT, List.of(arn), List.of("team")).isEmpty());
         assertEquals(Map.of(), listedTags(arn));
+    }
+
+    /**
+     * An EC2 resource's own keys reach the owning service's check as they reach EC2's own: a grant of ec2:CreateTags
+     * for the network interfaces of one VPC tags one there through the tagging API, and a grant for another VPC's does
+     * not.
+     */
+    @Test
+    void anEc2GrantConditionedOnTheResourcesVpcHoldsThroughTheTaggingApi() {
+        String vpc;
+        String other;
+        String eni;
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, baseUri)) {
+            vpc = ec2.createVpc(r -> r.cidrBlock("10.207.0.0/16")).vpc().vpcId();
+            other = ec2.createVpc(r -> r.cidrBlock("10.208.0.0/16")).vpc().vpcId();
+            String subnet = ec2.createSubnet(r -> r.vpcId(vpc).cidrBlock("10.207.1.0/24")).subnet().subnetId();
+            eni = ec2.createNetworkInterface(r -> r.subnetId(subnet)).networkInterface().networkInterfaceId();
+            cleanup.register(() -> {
+                try (Ec2Client owner = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1,
+                        baseUri)) {
+                    owner.deleteNetworkInterface(r -> r.networkInterfaceId(eni));
+                    owner.deleteSubnet(r -> r.subnetId(subnet));
+                    owner.deleteVpc(r -> r.vpcId(vpc));
+                    owner.deleteVpc(r -> r.vpcId(other));
+                }
+            });
+        }
+        String arn = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":network-interface/" + eni;
+        String grant = """
+                {"Effect":"Allow","Action":"ec2:CreateTags","Resource":"*",
+                 "Condition":{"StringEquals":{"ec2:Vpc":"arn:aws:ec2:us-east-1:%s:vpc/%s"}}}""";
+        String inItsVpc = user(ACCOUNT, grant.formatted(ACCOUNT, vpc));
+        String inAnother = user(ACCOUNT, grant.formatted(ACCOUNT, other));
+
+        assertAccessDenied(tag(inAnother, List.of(arn), Map.of("team", "a")), arn, "ec2:CreateTags");
+        assertEquals(Map.of(), listedTags(arn));
+        assertTrue(tag(inItsVpc, List.of(arn), Map.of("team", "a")).isEmpty());
+        assertEquals(Map.of("team", "a"), listedTags(arn));
     }
 
     /** "to tag an Amazon S3 bucket, you must also have the s3:GetBucketTagging permission" */

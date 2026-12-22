@@ -2027,9 +2027,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * policies' refusal returned rather than thrown, for a handler that answers a refused entry in that entry and goes
      * on with the others: a Resource Groups Tagging API write checks the tagging permission of the service owning each
      * resource it names so, with the tags it writes as {@code aws:RequestTag/<key>} and {@code aws:TagKeys}. The
-     * resource's keys are read as a request naming it directly reads them
-     * ({@link IamConditionContextResolver#withResourceContext}): its stored tags as {@code aws:ResourceTag/<key>}, for
-     * the action. The caller is the one this filter authorized the request for, looked up by the credential
+     * resource's keys are read as a request naming it directly reads them: an EC2 resource's own keys
+     * ({@link IamConditionContextResolver#withEc2EntryContext}, a network interface's {@code ec2:Vpc}), then its
+     * stored tags as {@code aws:ResourceTag/<key>} ({@link IamConditionContextResolver#withResourceContext}). The
+     * caller is the one this filter authorized the request for, looked up by the credential
      * {@code authorizationHeader} names and never verified a second time. An account's root key is decided as its
      * account's root: its identity allows every action, and the resource's own policy and the service control
      * policies still refuse it by an explicit Deny. Empty when the policies allow the action or nothing is checked
@@ -2037,8 +2038,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public Optional<CallerRefusal> entryRefusal(String authorizationHeader, String action, String resource,
                                                 Map<String, List<String>> requestConditions) {
-        Map<String, List<String>> conditions = conditionContextResolver.withResourceContext(
-                requestConditions == null ? Map.of() : requestConditions, action, resource);
+        // An EC2 resource's own keys first, as a CreateTags or DeleteTags request naming it reads them (a network
+        // interface's ec2:Vpc), then its tags.
+        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        Map<String, List<String>> ec2Keys = conditionContextResolver.withEc2EntryContext(action, resource, region,
+                requestContext.getAccountId(), requestConditions == null ? Map.of() : requestConditions);
+        Map<String, List<String>> conditions = conditionContextResolver.withResourceContext(ec2Keys, action, resource);
         return additionalResourceRefusal(authorizationHeader, action, resource, null, null, null, conditions, true,
                 requestConnection());
     }
