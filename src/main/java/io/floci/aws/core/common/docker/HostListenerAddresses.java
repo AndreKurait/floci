@@ -4,6 +4,7 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
+import io.floci.aws.config.VpcNetworksSwitch;
 import io.floci.aws.core.common.dns.ClientVpcs;
 import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -575,15 +576,8 @@ public class HostListenerAddresses implements ConnectionAdmission {
      * admission alone holds.
      */
     public ConnectionAdmission forVpc(Supplier<VpcResource> resource) {
-        return vpcsHaveNetworks() ? ConnectionAdmission.both(this, new VpcListenerAudience(this, resource)) : this;
-    }
-
-    private boolean vpcsHaveNetworks() {
-        if (config == null || config.services() == null || config.services().ec2() == null
-                || config.services().ec2().vpcNetworks() == null) {
-            return true;
-        }
-        return config.services().ec2().vpcNetworks().enabled() && !config.services().ec2().mock();
+        return VpcNetworksSwitch.on(config)
+                ? ConnectionAdmission.both(this, new VpcListenerAudience(this, resource)) : this;
     }
 
     /**
