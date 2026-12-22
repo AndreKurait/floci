@@ -3365,9 +3365,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Stops each current task whose load balancer targets report {@code unhealthy} once its service's health check
-     * grace period has passed since it started, so the reconciler starts the replacement, as AWS's scheduler does.
-     * During the grace period, and while a target is still initial, draining or unused, a task is left alone.
+     * Stops one current task per tick whose load balancer targets report {@code unhealthy} once its service's health
+     * check grace period has passed since it started, so the reconciler starts the replacement, as AWS's scheduler
+     * does. One stop per tick keeps the replacement on the reconciler's own cadence rather than a burst of them. During
+     * the grace period, and while a target is still initial, draining or unused, a task is left alone.
      */
     private void replaceTasksFailingLoadBalancerChecks(EcsServiceModel svc, List<EcsTask> currentTasks, String region) {
         if (!dockerMode || lbRegistrar == null || svc.getLoadBalancers().isEmpty()) {
@@ -3378,12 +3379,16 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (!pastHealthCheckGracePeriod(task, svc, now) || !lbRegistrar.anyTargetUnhealthy(task)) {
                 continue;
             }
+            String reason = "Task failed ELB health checks";
             try {
-                stopServiceTaskIfUnprotected(task, "Task failed ELB health checks", region);
+                stopServiceTaskIfUnprotected(task, reason, region);
+                LOG.infov("Service reconciler stopped task {0} of service {1}: {2}",
+                        task.getTaskArn(), svc.getServiceName(), reason);
             } catch (Exception e) {
                 LOG.warnv("Service reconciler failed to replace task {0} that fails its load balancer checks: {1}",
                         task.getTaskArn(), e.getMessage());
             }
+            return;
         }
     }
 
