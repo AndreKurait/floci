@@ -369,9 +369,9 @@ class ApsScraperDockerNightlyIntegrationTest {
         }
     }
 
-    // #11774's case, kept as it was for when MSK brokers are on their cluster's VPC network: until then CreateScraper
-    // refuses the scraper, which the case above asserts.
-    @Disabled("Floci refuses a managed Kafka exporter while collectors run on their VPC network alone "
+    // #11774's case, kept as it was for when Floci runs the managed Kafka exporter: until then CreateScraper refuses
+    // the scraper, which the case above asserts.
+    @Disabled("Floci does not run the managed Kafka exporter "
             + "(ScraperCollectorManager.KAFKA_EXPORTER_REFUSED); "
             + "aScraperOfAVpcSourceWithAManagedExporterIsRefusedWhileCollectorsRunOnTheirVpcNetworkAlone asserts it.")
     @Test

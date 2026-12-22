@@ -180,7 +180,7 @@ class ApsScraperServiceTest {
 
         for (AwsException refused : List.of(created, updated)) {
             assertEquals("ValidationException", refused.getErrorCode());
-            assertEquals(ScraperCollectorManager.KAFKA_EXPORTER_REFUSED, refused.getMessage());
+            assertEquals("Floci does not run the managed Kafka exporter.", refused.getMessage());
             assertEquals("OTHER", refused.getExtendedData().get("reason"));
         }
         assertEquals(1, service.listScrapers(REGION, Map.of(), null, null).items().size());
