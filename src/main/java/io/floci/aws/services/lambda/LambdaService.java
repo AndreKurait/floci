@@ -556,6 +556,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 continue;
             }
             if (layerService.isForeignLayerArn(arn)) {
+                if (!layerService.isForeignPartitionLayerArn(arn) && AwsManagedLayers.find(arn).isPresent()) {
+                    // A layer AWS publishes for every account: it resolves for any caller, as on the live service.
+                    LOG.debugv("Layer {0} is an AWS-managed layer; recorded on the function", arn);
+                    continue;
+                }
                 boolean acceptable = !layerService.isForeignPartitionLayerArn(arn)
                         && config != null
                         && config.services().lambda().acceptExternalLayerArns();
