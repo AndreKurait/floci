@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2.model;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonSetter;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -289,7 +290,7 @@ public class LaunchTemplateData {
     /** The tags a launch from this template applies to the instance it creates. */
     @JsonIgnore
     public List<Tag> getInstanceTags() {
-        return tagsForResource("instance");
+        return tagsForResource(Ec2ResourceType.INSTANCE.typeName());
     }
 
     // ── Pre-unified-data schema migration ────────────────────────────────────────────────
@@ -312,7 +313,7 @@ public class LaunchTemplateData {
     @JsonSetter("instanceTags")
     public void setLegacyInstanceTags(List<Tag> tags) {
         if (tags != null && !tags.isEmpty() && tagSpecifications.isEmpty()) {
-            tagSpecifications.add(new TagSpecification("instance", tags));
+            tagSpecifications.add(new TagSpecification(Ec2ResourceType.INSTANCE.typeName(), tags));
         }
     }
 

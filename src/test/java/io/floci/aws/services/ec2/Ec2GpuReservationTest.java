@@ -130,7 +130,8 @@ class Ec2GpuReservationTest {
                 failed.setGpuDevices(null);
             }
             return null;
-        }).when(node.manager).launch(any(), any(ResolvedAmiImage.class), any(), any(), any(), any(), any(), any());
+        }).when(node.manager).launch(any(), any(ResolvedAmiImage.class), any(), any(), any(), any(), any(), any(),
+                any(), any());
         node.launch("g4dn.xlarge");
 
         assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
@@ -210,7 +211,30 @@ class Ec2GpuReservationTest {
         List<Instance> gpu = node.launch("g4dn.xlarge", 1, 3);
 
         assertEquals(node.launch("t3.micro", 1, 3).size(), gpu.size());
-        assertEquals(List.of(List.of(DEVICE_A)), gpu.stream().map(Instance::getGpuDevices).toList());
+        assertEquals(List.of(List.of(DEVICE_A), List.of(DEVICE_B), List.of(DEVICE_C)),
+                gpu.stream().map(Instance::getGpuDevices).toList());
+    }
+
+    @Test
+    void aGpuLaunchUsesCapacityBelowMaxCountWhenMinCountFits() {
+        Node node = new Node(List.of(DEVICE_A, DEVICE_B));
+
+        List<Instance> launched = node.launch("g4dn.xlarge", 1, 3);
+
+        assertEquals(List.of(List.of(DEVICE_A), List.of(DEVICE_B)),
+                launched.stream().map(Instance::getGpuDevices).toList());
+        assertEquals(2, node.instanceCount());
+    }
+
+    @Test
+    void aGpuLaunchBelowMinCountPublishesNoInstanceOrDeviceHold() {
+        Node node = new Node(List.of(DEVICE_A));
+
+        AwsException refused = assertThrows(AwsException.class, () -> node.launch("g4dn.xlarge", 2, 3));
+
+        assertEquals("InsufficientInstanceCapacity", refused.getErrorCode());
+        assertEquals(0, node.instanceCount());
+        assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
     }
 
     /** Index 0 and a UUID can be one card, so a list with both gives no instance a device at all. */

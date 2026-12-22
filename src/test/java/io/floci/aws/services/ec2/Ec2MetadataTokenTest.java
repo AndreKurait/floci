@@ -12,9 +12,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * IMDSv2 session tokens, as documented in the EC2 User Guide: the PUT must carry a TTL between
@@ -57,6 +59,50 @@ class Ec2MetadataTokenTest {
         assertEquals(404, getInstanceId(token).statusCode());
         assertEquals(404, getWithoutToken("/latest/meta-data/instance-id").statusCode());
         server.registerContainer("127.0.0.1", instance.getInstanceId(), instance);
+        assertEquals(404, getInstanceId(fixture.putToken("60").body()).statusCode());
+    }
+
+    /** A terminating instance's source is still registered: it is told its instance is going, not that none is. */
+    @Test
+    void aRevokedInstancesSourceIsToldItsInstanceIsTerminating() throws Exception {
+        fixture.server().revokeInstanceCredentials(instance);
+
+        HttpResponse<String> token = fixture.putToken("60");
+        HttpResponse<String> metadata = getWithoutToken("/latest/meta-data/instance-id");
+
+        for (HttpResponse<String> refused : List.of(token, metadata)) {
+            assertEquals(404, refused.statusCode());
+            assertTrue(refused.body().startsWith("Instance not found: the EC2 instance at source IP 127.0.0.1 is"
+                    + " shutting down or terminated"), refused.body());
+            assertFalse(refused.body().contains(instance.getInstanceId()), refused.body());
+        }
+    }
+
+    @Test
+    void refreshingARevokedSnapshotDoesNotRestoreMetadataAuthentication() throws Exception {
+        Ec2MetadataServer server = fixture.server();
+        String token = fixture.putToken("60").body();
+        assertEquals(200, getInstanceId(token).statusCode());
+        server.revokeInstanceCredentials(instance);
+        Instance current = Ec2MetadataTestFixture.instance(instance.getInstanceId());
+        server.refreshInstance(current);
+        assertEquals(current, server.registeredContainer("127.0.0.1").orElseThrow());
+        assertEquals(404, getInstanceId(token).statusCode());
+        assertEquals(404, getWithoutToken("/latest/meta-data/instance-id").statusCode());
+        assertEquals(404, getInstanceId(fixture.putToken("60").body()).statusCode());
+    }
+
+    @Test
+    void stoppingTheOriginalSnapshotRevokesTheRefreshedToken() throws Exception {
+        Ec2MetadataServer server = fixture.server();
+        String token = fixture.putToken("60").body();
+        Instance current = Ec2MetadataTestFixture.instance(instance.getInstanceId());
+        server.refreshInstance(current);
+        assertEquals(200, getInstanceId(token).statusCode());
+        server.revokeInstanceCredentials(instance);
+        assertEquals(current, server.registeredContainer("127.0.0.1").orElseThrow());
+        assertEquals(404, getInstanceId(token).statusCode());
+        assertEquals(404, getWithoutToken("/latest/meta-data/instance-id").statusCode());
         assertEquals(404, getInstanceId(fixture.putToken("60").body()).statusCode());
     }
 
@@ -125,9 +171,14 @@ class Ec2MetadataTokenTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "/latest/meta-data/instance-id",
+            "/latest/meta-data/services",
+            "/latest/meta-data/services/",
+            "/latest/meta-data/services/partition",
+            "/latest/meta-data/services/domain",
             "/latest/dynamic/instance-identity/document",
             "/latest/user-data",
             "/latest/meta-data/iam/info",
+            "/latest/meta-data/iam/security-credentials",
             "/latest/meta-data/iam/security-credentials/",
             "/latest/meta-data/identity-credentials/ec2/security-credentials/ec2-instance",
             "/latest/meta-data/tags/instance/"
@@ -170,12 +221,21 @@ class Ec2MetadataTokenTest {
 
     /** The token check sits ahead of the routes without claiming the methods IMDS does not serve. */
     @Test
-    void aMethodImdsDoesNotServeIsStillNotFound() throws Exception {
+    void postingToAnUnknownMetadataDirectoryIsStillNotFound() throws Exception {
         setTokenRequirement("required");
         String token = fixture.putToken("60").body();
 
-        assertEquals(404, fixture.send("POST", "/latest/meta-data/", token).statusCode());
-        assertEquals(404, fixture.send("POST", "/latest/meta-data/", null).statusCode());
+        assertEquals(404, fixture.send("POST", "/latest/meta-data/no-such-directory/", token).statusCode());
+        assertEquals(404, fixture.send("POST", "/latest/meta-data/no-such-directory/", null).statusCode());
+    }
+
+    @Test
+    void postingToAnExistingDirectoryIsMethodNotAllowed() throws Exception {
+        setTokenRequirement("required");
+        String token = fixture.putToken("60").body();
+
+        assertEquals(405, fixture.send("POST", "/latest/meta-data/", token).statusCode());
+        assertEquals(405, fixture.send("POST", "/latest/meta-data/", null).statusCode());
     }
 
     @Test
