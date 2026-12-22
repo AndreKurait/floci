@@ -124,9 +124,6 @@ A web identity token's claims are read as the condition keys of the role's trust
 path (`token.actions.githubusercontent.com:sub`), as the IAM user guide's page on condition keys maps them in its
 Default tab, which it says to "use ... if your IdP is not listed in the tab options": each key, the claim it is read
 from and, where the row's own sentence names one, the claim it is read from when that claim has no value ("If no value
-
-import http_fetch
-
 is set for azp, the aud condition key maps to the aud claim"). The guide's page on creating an OIDC identity provider
 names the claim the token's audience, which the provider's client IDs are checked against, is read from: "AWS STS will
 use the value in the azp claim as the aud claim". Both are copied unchanged into
@@ -350,6 +347,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
 from regen_partitions import latest_version, resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
 
