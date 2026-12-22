@@ -164,7 +164,7 @@ is not of its modeled JSON type, a boolean given as text included, with
 | `FLOCI_SERVICES_MEMORYDB_MOCK` | `false` | Track clusters without starting a real Redis container. Useful for IaC tools (Terraform/OpenTofu) when no Docker socket is available |
 | `FLOCI_SERVICES_MEMORYDB_PROXY_BASE_PORT` | `6400` | First host port in the MemoryDB proxy range |
 | `FLOCI_SERVICES_MEMORYDB_PROXY_MAX_PORT` | `6419` | Last host port in the MemoryDB proxy range |
-| `FLOCI_SERVICES_MEMORYDB_DEFAULT_IMAGE` | `valkey/valkey:8` | Docker image for Redis/Valkey containers |
+| `FLOCI_SERVICES_MEMORYDB_DEFAULT_IMAGE` | `valkey/valkey:8@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0` | Docker image for Redis/Valkey containers |
 | `FLOCI_SERVICES_MEMORYDB_DOCKER_NETWORK` | `floci-aws-backend-memorydb`, made for them | Docker network for the Redis/Valkey containers; see [Docker networks](#docker-networks) |
 
 ### Persistence and restart

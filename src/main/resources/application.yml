@@ -752,7 +752,7 @@ floci:
     amazonmq:
       enabled: true
       mock: false
-      default-image: "rabbitmq:3-management"
+      default-image: "rabbitmq:3-management@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69"
       amqp-host-port-base: 5672
       amqp-host-port-max: 5699
       console-host-port-base: 15672
@@ -770,8 +770,8 @@ floci:
       enabled: true
       proxy-base-port: 6379
       proxy-max-port: 6399
-      default-image: "valkey/valkey:8"
-      default-memcached-image: "memcached:1.6"
+      default-image: "valkey/valkey:8@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0"
+      default-memcached-image: "memcached:1.6@sha256:7556bda7586467eb8af585e31bb15d105885ca3aab93e4f60c05178e3ca733ea"
       shell-less-backend: false
       shell-less-backend-dbfilename: dump.rdb
       otel-metrics-enabled: false   # FLOCI_SERVICES_ELASTICACHE_OTEL_METRICS_ENABLED - emit Valkey replication groups' OpenTelemetry metrics to CloudWatch
@@ -782,7 +782,7 @@ floci:
       mock: false
       proxy-base-port: 6400
       proxy-max-port: 6419
-      default-image: "valkey/valkey:8"
+      default-image: "valkey/valkey:8@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0"
     redshift:
       enabled: true
       automated-snapshots-enabled: true

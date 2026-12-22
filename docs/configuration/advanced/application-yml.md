@@ -243,7 +243,7 @@ floci:
       enabled: true
       proxy-base-port: 6379
       proxy-max-port: 6399
-      default-image: "valkey/valkey:8"
+      default-image: "valkey/valkey:8@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0"
       shell-less-backend: false               # true = image has no shell or CLI: flags as container arguments, snapshots via SAVE over RESP + Docker archive API
       shell-less-backend-dbfilename: dump.rdb # snapshot file the server loads at startup; a restore places the snapshot under it
       otel-metrics-enabled: false             # true = emit Valkey replication groups' OpenTelemetry metrics to CloudWatch

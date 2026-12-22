@@ -273,9 +273,10 @@ fi
 # ElastiCacheOTelMetricsDockerNightlyIntegrationTest reads the metrics of a Valkey group on the default image, and
 # VpcListenersDockerNightlyIntegrationTest connects to one.
 starts ElastiCacheOTelMetricsDockerNightlyIntegrationTest VpcListenersDockerNightlyIntegrationTest \
-    && pull valkey/valkey:8
-grep -q '/elasticache/' "$SHARD_FILE" && { pull valkey/valkey:8; pull memcached:1.6; }
-grep -q '/memorydb/'    "$SHARD_FILE" && pull valkey/valkey:8
+    && configured_image elasticache default-image
+grep -q '/elasticache/' "$SHARD_FILE" \
+    && { configured_image elasticache default-image; configured_image elasticache default-memcached-image; }
+grep -q '/memorydb/'    "$SHARD_FILE" && configured_image memorydb default-image
 # Floci pins some images by digest (name:tag@sha256:...). Docker answers such a reference from a local image only
 # when that image's digests include the one named, so pulling the bare tag leaves Floci to download the image again,
 # and a tag that has moved since the pin was written pulls a different image. These are pulled by the exact

@@ -2306,7 +2306,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("false")
         boolean mock();
 
-        @WithDefault("rabbitmq:3-management")
+        @WithDefault("rabbitmq:3-management@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69")
         String defaultImage();
 
         /**
@@ -2362,10 +2362,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("6399")
         int proxyMaxPort();
 
-        @WithDefault("valkey/valkey:8")
+        @WithDefault("valkey/valkey:8@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0")
         String defaultImage();
 
-        @WithDefault("memcached:1.6")
+        @WithDefault("memcached:1.6@sha256:7556bda7586467eb8af585e31bb15d105885ca3aab93e4f60c05178e3ca733ea")
         String defaultMemcachedImage();
 
         /**
@@ -2435,7 +2435,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("6419")
         int proxyMaxPort();
 
-        @WithDefault("valkey/valkey:8")
+        @WithDefault("valkey/valkey:8@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0")
         String defaultImage();
 
         /**

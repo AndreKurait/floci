@@ -158,8 +158,30 @@ def yaml_setting(key: str) -> str:
     return matches[0]
 
 
+def service_setting(service: str, key: str) -> str:
+    """The value application.yml holds for one service's key, read without the script under test."""
+    inside = False
+    for line in (ROOT / "src/main/resources/application.yml").read_text().splitlines():
+        if line == "    " + service + ":":
+            inside = True
+        elif inside and re.match(r"^    [a-z]", line):
+            break
+        elif inside:
+            match = re.match(r'^\s+' + re.escape(key) + r': *"?([^"\s#]+)"?\s*(#.*)?$', line)
+            if match:
+                return match.group(1)
+    raise AssertionError("No " + service + "." + key + " setting")
+
+
 class DigestPinnedImagePrefetchTest(unittest.TestCase):
     """An image Floci starts by name:tag@sha256 is pulled by that reference, so a run needs no second download."""
+    # (a shard entry that selects the service, the service, the key of an image its tests start)
+    service_images = (
+        ("src/test/java/io/floci/aws/services/elasticache/ElastiCacheServiceTest.java", "elasticache", "default-image"),
+        ("src/test/java/io/floci/aws/services/elasticache/ElastiCacheServiceTest.java", "elasticache",
+         "default-memcached-image"),
+        ("src/test/java/io/floci/aws/services/memorydb/MemoryDbServiceTest.java", "memorydb", "default-image"),
+    )
     ecr_shard = "src/test/java/io/floci/aws/services/ecr/EcrServiceTest.java"
     helper_checks = (
         "Ec2GuestShutdownDockerNightlyIntegrationTest", "EksNodeRestartDockerNightlyIntegrationTest",
@@ -216,6 +238,15 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
         self.assertEqual([yaml_setting("socat-image")], socat)
         self.assertIn("@sha256:", socat[0])
         self.assertNotIn("prefetch skipped: ec2.socat-image", log)
+
+    def test_service_shards_pull_the_pinned_reference_floci_starts(self):
+        for shard, service, key in self.service_images:
+            with self.subTest(service + "." + key):
+                image = service_setting(service, key)
+                self.assertIn("@sha256:", image)
+                calls, log = self.shard(shard)
+                self.assertIn(image, self.pulled(calls))
+                self.assertNotIn("prefetch skipped: " + service + "." + key, log)
 
     def test_unrelated_shard_pulls_neither_pinned_image(self):
         calls, _ = self.shard("UnrelatedUnitTest")
