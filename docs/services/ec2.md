@@ -2945,7 +2945,9 @@ the network as it starts, or at the next such launch when it could not then or t
 Launching or starting such an instance is refused while any of the three is not listening there, as when another process
 holds the port, and the next try looks again. None can succeed while `FLOCI_SERVICES_EC2_IMDS_HOST` keeps instance
 metadata on one other address, or `QUARKUS_HTTP_HOST` the API on one address outside loopback. Floci warns at startup
-when the network or a listener there is not ready. The network's DNS needs the listener Floci opens
+when the network or a listener there is not ready, giving the reason for each, and those that are ready serve the
+instances still running there. While an instance is, it tries the rest again, after a second at first and at most every
+30 seconds. The network's DNS needs the listener Floci opens
 for the containers it launches, so leave `FLOCI_DNS_BRIDGE_LISTENER_ENABLED` at `true` and let Floci bind port 53
 (root, `CAP_NET_BIND_SERVICE` or
 `net.ipv4.ip_unprivileged_port_start=53`; see
