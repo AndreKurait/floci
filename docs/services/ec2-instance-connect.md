@@ -45,8 +45,12 @@ IMDS serves the agent's paths under `/latest/meta-data/`:
 On EC2 the chain ends at a public root the AMI already trusts. Floci's ends at its local CA (the
 one `GET /_floci/ca.pem` serves), so at launch Floci adds that CA to the guest's system trust
 store as `Floci_Local_CA.crt` and runs `update-ca-certificates`; the agent finds it as
-`/etc/ssl/certs/Floci_Local_CA.pem`. Images without `update-ca-certificates` are left alone, and
-the agent there refuses Floci's keys.
+`/etc/ssl/certs/Floci_Local_CA.pem`. On an image with `update-ca-trust` instead (Amazon Linux,
+RHEL, Fedora), it is added as `/etc/pki/ca-trust/source/anchors/Floci_Local_CA.pem`, then
+`update-ca-trust extract`, and also put at `/etc/pki/tls/certs/Floci_Local_CA.pem`, the
+`/etc/ssl/certs` name the agent looks for. Images with neither are left alone, and the agent there
+refuses Floci's keys. A [guest VM](ec2.md#guest-vm-images) installs the CA itself, from a read-only
+config disk its emulator attaches, in the same two places.
 
 The agent also checks that it runs on EC2: `/sys/hypervisor/uuid` starting with `ec2`, or the DMI
 `board_asset_tag` equal to the instance ID. A Docker container has neither, so the guest image

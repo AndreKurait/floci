@@ -49,21 +49,21 @@ public class QuickSightController {
     @Path("/dashboards/{id}")
     public Response createDashboard(@PathParam("account") String account, @PathParam("id") String id, String body) {
         requireCallerMayActOnAccount(account);
-        return response(202, service.create(account, "dashboard", id, parse(body)));
+        return response(202, service.create(account, QuickSightResourceType.DASHBOARD.typeName(), id, parse(body)));
     }
 
     @GET
     @Path("/dashboards/{id}")
     public Response describeDashboard(@PathParam("account") String account, @PathParam("id") String id) {
         requireCallerMayActOnAccount(account);
-        return response(200, service.describe(account, "dashboard", id));
+        return response(200, service.describe(account, QuickSightResourceType.DASHBOARD.typeName(), id));
     }
 
     @DELETE
     @Path("/dashboards/{id}")
     public Response deleteDashboard(@PathParam("account") String account, @PathParam("id") String id) {
         requireCallerMayActOnAccount(account);
-        return response(200, service.delete(account, "dashboard", id));
+        return response(200, service.delete(account, QuickSightResourceType.DASHBOARD.typeName(), id));
     }
 
     @POST
@@ -71,21 +71,21 @@ public class QuickSightController {
     public Response createDataSet(@PathParam("account") String account, String body) {
         requireCallerMayActOnAccount(account);
         JsonNode request = parse(body);
-        return response(201, service.create(account, "dataset", JsonNodes.asText(request.path("DataSetId")), request));
+        return response(201, service.create(account, QuickSightResourceType.DATA_SET.typeName(), JsonNodes.asText(request.path("DataSetId")), request));
     }
 
     @GET
     @Path("/data-sets/{id}")
     public Response describeDataSet(@PathParam("account") String account, @PathParam("id") String id) {
         requireCallerMayActOnAccount(account);
-        return response(200, service.describe(account, "dataset", id));
+        return response(200, service.describe(account, QuickSightResourceType.DATA_SET.typeName(), id));
     }
 
     @DELETE
     @Path("/data-sets/{id}")
     public Response deleteDataSet(@PathParam("account") String account, @PathParam("id") String id) {
         requireCallerMayActOnAccount(account);
-        return response(200, service.delete(account, "dataset", id));
+        return response(200, service.delete(account, QuickSightResourceType.DATA_SET.typeName(), id));
     }
 
     @POST
@@ -93,21 +93,21 @@ public class QuickSightController {
     public Response createDataSource(@PathParam("account") String account, String body) {
         requireCallerMayActOnAccount(account);
         JsonNode request = parse(body);
-        return response(202, service.create(account, "datasource", JsonNodes.asText(request.path("DataSourceId")), request));
+        return response(202, service.create(account, QuickSightResourceType.DATA_SOURCE.typeName(), JsonNodes.asText(request.path("DataSourceId")), request));
     }
 
     @GET
     @Path("/data-sources/{id}")
     public Response describeDataSource(@PathParam("account") String account, @PathParam("id") String id) {
         requireCallerMayActOnAccount(account);
-        return response(200, service.describe(account, "datasource", id));
+        return response(200, service.describe(account, QuickSightResourceType.DATA_SOURCE.typeName(), id));
     }
 
     @DELETE
     @Path("/data-sources/{id}")
     public Response deleteDataSource(@PathParam("account") String account, @PathParam("id") String id) {
         requireCallerMayActOnAccount(account);
-        return response(200, service.delete(account, "datasource", id));
+        return response(200, service.delete(account, QuickSightResourceType.DATA_SOURCE.typeName(), id));
     }
 
     @GET

@@ -1,6 +1,9 @@
 package io.floci.aws.services.aps;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamRouteModel;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -18,11 +21,13 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -38,38 +43,59 @@ import java.util.function.Supplier;
  * Floci.
  *
  * <p>The tenant is {@code <accountId>_<workspaceId>}, the {@code user} AMP's troubleshooting guide
- * shows a workspace's samples being ingested for.
+ * shows a workspace's samples being ingested for, of the workspace the path names, which is the one IAM authorized the
+ * request on. Nothing the client sends sets it: {@link CortexSidecarClient} forwards only the headers a Prometheus API
+ * reads, never an {@code X-Scope-OrgID} or a credential.
  *
  * <p>The query goes to Cortex as the client sent it, read from the Vert.x request: once the route filter has
  * moved the request, RESTEasy keeps its query decoded, so a {@code %26} or {@code %2B} in a PromQL expression would
  * otherwise reach Cortex as a separator or a space.
+ *
+ * <p>With IAM enforcement on, each request is authorized as the action of its API, {@code aps:QueryMetrics} on the
+ * workspace's ARN, before it reaches this controller: the route table holds the table's routes as the
+ * {@code aps-prometheus} model, and only that model's routes are matched to a request this controller serves
+ * ({@link IamRouteModel}), so a path no API is served on is matched to no operation and refused, never as the control
+ * plane's DescribeWorkspace or DeleteWorkspace on the workspace's own path.
  */
+@IamRouteModel("aps-prometheus")
 @Path(ApsDataPlaneRouteFilter.INTERNAL_PREFIX + "/workspaces/{workspaceId}/{route: .+}")
 public class ApsDataPlaneController {
 
     private static final String WORKSPACES = "/workspaces/";
+    /** The API whose reply holds the workspace's Alertmanager configuration. */
+    private static final String STATUS_API = "GetAlertManagerStatus";
 
     private final ApsService service;
     private final RegionResolver regionResolver;
     private final CortexSidecarClient cortex;
     private final ApsPrometheusApis apis;
     private final Supplier<String> rawQuery;
+    /** Whether IAM enforcement is on, so a workspace another account shares can be served (ApsService#servedWorkspace). */
+    private final BooleanSupplier iamEnforced;
 
     @Inject
     public ApsDataPlaneController(ApsService service, RegionResolver regionResolver, CortexSidecarClient cortex,
-                                  CurrentVertxRequest currentVertxRequest) {
+                                  CurrentVertxRequest currentVertxRequest, EmulatorConfig config) {
         this(service, regionResolver, cortex, ApsPrometheusApis.table(),
-                () -> currentVertxRequest.getCurrent().request().query());
+                () -> currentVertxRequest.getCurrent().request().query(),
+                () -> config.services().iam().enforcementEnabled());
     }
 
     /** Reads the current request's query string, as the client sent it or null for none, from {@code rawQuery}. */
     ApsDataPlaneController(ApsService service, RegionResolver regionResolver, CortexSidecarClient cortex,
                            ApsPrometheusApis apis, Supplier<String> rawQuery) {
+        this(service, regionResolver, cortex, apis, rawQuery, () -> false);
+    }
+
+    /** As above, asking {@code iamEnforced} whether IAM enforcement is on. */
+    ApsDataPlaneController(ApsService service, RegionResolver regionResolver, CortexSidecarClient cortex,
+                           ApsPrometheusApis apis, Supplier<String> rawQuery, BooleanSupplier iamEnforced) {
         this.service = service;
         this.regionResolver = regionResolver;
         this.cortex = cortex;
         this.apis = apis;
         this.rawQuery = rawQuery;
+        this.iamEnforced = iamEnforced;
     }
 
     @GET
@@ -113,7 +139,9 @@ public class ApsDataPlaneController {
                            InputStream body) {
         // The request's own Region, from its signature or, presigned, its X-Amz-Credential.
         String region = regionResolver.getRegion();
-        PrometheusWorkspace workspace = service.describeWorkspace(region, workspaceId);
+        // Another account's workspace only with IAM enforcement on, where the request was decided on that account's
+        // ARN and its policy shared the API; the tenant below is then that account's.
+        PrometheusWorkspace workspace = service.servedWorkspace(region, workspaceId, iamEnforced.getAsBoolean());
         String routed = uriInfo.getPath().startsWith("/") ? uriInfo.getPath() : "/" + uriInfo.getPath();
         // The path the route filter moved, as the client sent it: /workspaces/<id>/...
         String path = routed.substring(ApsDataPlaneRouteFilter.INTERNAL_PREFIX.length());
@@ -134,13 +162,30 @@ public class ApsDataPlaneController {
         // or replacing one that stopped, is handed them first.
         CortexSidecarClient.Reply reply = cortex.forward(service::syncedCortex, tenant, method, below, rawQuery.get(),
                 name -> requestHeader(headers, name), body);
-        Response.ResponseBuilder response = Response.status(reply.status()).entity(reply.body());
+        Object entity = reply.body();
+        if (STATUS_API.equals(route.get().api())) {
+            // Alertmanager's status holds its configuration, whose SNS receivers carry the key their publishes sign
+            // with. Alertmanager renders the secret masked; it is masked here too, should Cortex not.
+            entity = service.redactPublishKey(tenant, readAll(reply.body()));
+        }
+        Response.ResponseBuilder response = Response.status(reply.status()).entity(entity);
         for (Map.Entry<String, List<String>> header : reply.headers().entrySet()) {
             for (String value : header.getValue()) {
                 response.header(header.getKey(), value);
             }
         }
         return response.build();
+    }
+
+    private static byte[] readAll(InputStream body) {
+        if (body == null) {
+            return new byte[0];
+        }
+        try (body) {
+            return body.readAllBytes();
+        } catch (IOException e) {
+            throw new AwsException("InternalServerException", "Cortex did not answer: " + e.getMessage(), 500);
+        }
     }
 
     private static List<String> requestHeader(HttpHeaders headers, String name) {

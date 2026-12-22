@@ -10,6 +10,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +39,9 @@ class FlociDuckBucketRegionSidecarIntegrationTest {
 
     @Inject
     FlociDuckClient duck;
+
+    @Inject
+    FlociDuckManager duckManager;
 
     @InjectSpy
     S3Service s3Service;
@@ -120,5 +127,35 @@ class FlociDuckBucketRegionSidecarIntegrationTest {
         String written = new String(s3Service.getObject(euBucket, "results/out.csv").getData(), StandardCharsets.UTF_8);
         assertEquals("answer\n7\n", written);
         s3Service.deleteObject(euBucket, "results/out.csv");
+    }
+
+    /**
+     * The container Floci starts requires the token Floci holds, here the one it minted for the process, as no token
+     * is configured: a request without it, or with another, is refused before any SQL runs, and Floci's own requests
+     * carry it. The request is one the sidecar takes, its S3 endpoint among the members it requires, so that the one
+     * carrying the token is answered, not refused as malformed.
+     */
+    @Test
+    void theSidecarRefusesARequestWithoutTheTokenFlociHolds() throws Exception {
+        String url = duckManager.ensureReady();
+        String token = duckManager.token().orElseThrow();
+        HttpClient http = HttpClient.newHttpClient();
+        String body = "{\"sql\":\"SELECT 1 AS one\",\"s3_endpoint\":\"http://127.0.0.1:4566\"}";
+
+        assertEquals(401, http.send(request(url, body, null), HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertEquals(401, http.send(request(url, body, "Bearer not-" + token), HttpResponse.BodyHandlers.ofString())
+                .statusCode());
+        assertEquals(200, http.send(request(url, body, "Bearer " + token), HttpResponse.BodyHandlers.ofString())
+                .statusCode());
+    }
+
+    private static HttpRequest request(String url, String body, String authorization) {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url + "/query"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body));
+        if (authorization != null) {
+            request.header("Authorization", authorization);
+        }
+        return request.build();
     }
 }
