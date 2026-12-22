@@ -735,18 +735,18 @@ See the [CodeArtifact API Reference](https://docs.aws.amazon.com/codeartifact/la
 |---|---|---|
 | `FLOCI_SERVICES_CODEARTIFACT_ENABLED` | `true` | Enable or disable CodeArtifact |
 | `FLOCI_SERVICES_CODEARTIFACT_DOCKER_NETWORK` | `floci-aws-backend-codeartifact`, made for them | Docker network for the Reposilite, Verdaccio, pypiserver, BaGetter and Kellnr containers; see [Backend networks](../configuration/docker.md#backend-networks) |
-| `FLOCI_SERVICES_CODEARTIFACT_MAVEN_IMAGE` | `dzikoysk/reposilite:3.6.3` | Reposilite image used to serve the `maven` format |
+| `FLOCI_SERVICES_CODEARTIFACT_MAVEN_IMAGE` | `dzikoysk/reposilite:3.6.3@sha256:90de4c8e6c0e7e6aef71a4d9e8f3fabb3ac354524e0d0245a8e3fa65bc5832fc` | Reposilite image used to serve the `maven` format |
 | `FLOCI_SERVICES_CODEARTIFACT_MAVEN_URL` | unset | When set, use this URL and skip Reposilite container management |
 | `FLOCI_SERVICES_CODEARTIFACT_MAVEN_TOKEN` | unset | `name:secret` access token for a pre-configured `MAVEN_URL` |
 | `FLOCI_SERVICES_CODEARTIFACT_MAVEN_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for the managed Reposilite container; unset preserves the Docker daemon default |
 | `FLOCI_SERVICES_CODEARTIFACT_MAVEN_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for the managed Reposilite container; 1024 is one CPU; unset preserves the Docker daemon default |
-| `FLOCI_SERVICES_CODEARTIFACT_NPM_IMAGE` | `verdaccio/verdaccio:6.10.4` | Verdaccio image used to serve the `npm` format |
+| `FLOCI_SERVICES_CODEARTIFACT_NPM_IMAGE` | `verdaccio/verdaccio:6.10.4@sha256:43c4067288b050422265407ea2fe747e511fcd0c407a85ec90ab9a326d9400cd` | Verdaccio image used to serve the `npm` format |
 | `FLOCI_SERVICES_CODEARTIFACT_NPM_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for each newly created Verdaccio container; unset preserves the Docker daemon default |
 | `FLOCI_SERVICES_CODEARTIFACT_NPM_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for each newly created Verdaccio container; 1024 is one CPU; unset preserves the Docker daemon default. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
-| `FLOCI_SERVICES_CODEARTIFACT_PYPI_IMAGE` | `pypiserver/pypiserver:v2.4.2` | pypiserver image used to serve the `pypi` format |
+| `FLOCI_SERVICES_CODEARTIFACT_PYPI_IMAGE` | `pypiserver/pypiserver:v2.4.2@sha256:6c4874820281d5045c739f049dc1077d292177d8fd5c18d306b8239439c44925` | pypiserver image used to serve the `pypi` format |
 | `FLOCI_SERVICES_CODEARTIFACT_PYPI_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for each newly created pypiserver container; unset preserves the Docker daemon default |
 | `FLOCI_SERVICES_CODEARTIFACT_PYPI_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for each newly created pypiserver container; 1024 is one CPU; unset preserves the Docker daemon default. These limits apply to the `npm`, `pypi` and `nuget` containers; the managed Reposilite (`maven`) container has its own pair. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
-| `FLOCI_SERVICES_CODEARTIFACT_NUGET_IMAGE` | `bagetter/bagetter:1.6.5` | BaGetter image used to serve the `nuget` format |
+| `FLOCI_SERVICES_CODEARTIFACT_NUGET_IMAGE` | `bagetter/bagetter:1.6.5@sha256:ed12b9450c7fe97df7d18b0ade1e7737abbfc865807e0ff7d5f3535860266241` | BaGetter image used to serve the `nuget` format |
 | `FLOCI_SERVICES_CODEARTIFACT_NUGET_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for each newly created BaGetter container; unset preserves the Docker daemon default |
 | `FLOCI_SERVICES_CODEARTIFACT_NUGET_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for each newly created BaGetter container; 1024 is one CPU; unset preserves the Docker daemon default |
-| `FLOCI_SERVICES_CODEARTIFACT_CARGO_IMAGE` | `ghcr.io/kellnr/kellnr:5.14.1` | Kellnr image used to serve the `cargo` format |
+| `FLOCI_SERVICES_CODEARTIFACT_CARGO_IMAGE` | `ghcr.io/kellnr/kellnr:5.14.1@sha256:1d8989771c3ce3f7d753f01f7859271c18fe18829e178666525c7e7f472f6f6f` | Kellnr image used to serve the `cargo` format |

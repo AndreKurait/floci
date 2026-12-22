@@ -1020,7 +1020,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** {@code name:secret} access token for a pre-configured {@link #mavenUrl()}. */
         Optional<String> mavenToken();
 
-        @WithDefault("dzikoysk/reposilite:3.6.3")
+        @WithDefault("dzikoysk/reposilite:3.6.3@sha256:90de4c8e6c0e7e6aef71a4d9e8f3fabb3ac354524e0d0245a8e3fa65bc5832fc")
         String mavenImage();
 
         /** Optional positive memory limit for the managed Reposilite container. Env: FLOCI_SERVICES_CODEARTIFACT_MAVEN_CONTAINER_MEMORY_MB. */
@@ -1035,7 +1035,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * npm gets one container per CodeArtifact repository, so there is no single external
          * instance to point at.
          */
-        @WithDefault("verdaccio/verdaccio:6.10.4")
+        @WithDefault("verdaccio/verdaccio:6.10.4@sha256:43c4067288b050422265407ea2fe747e511fcd0c407a85ec90ab9a326d9400cd")
         String npmImage();
 
         /** Optional positive memory limit per new Verdaccio container. Env: FLOCI_SERVICES_CODEARTIFACT_NPM_CONTAINER_MEMORY_MB. */
@@ -1050,7 +1050,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * named indexes inside one instance either, so this gets one container per CodeArtifact
          * repository too, and there is no single external instance a URL override could name.
          */
-        @WithDefault("pypiserver/pypiserver:v2.4.2")
+        @WithDefault("pypiserver/pypiserver:v2.4.2@sha256:6c4874820281d5045c739f049dc1077d292177d8fd5c18d306b8239439c44925")
         String pypiImage();
 
         /** Optional positive memory limit per new pypiserver container. Env: FLOCI_SERVICES_CODEARTIFACT_PYPI_CONTAINER_MEMORY_MB. */
@@ -1065,7 +1065,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * feeds inside one instance either, so this gets one container per CodeArtifact
          * repository too, and there is no single external instance a URL override could name.
          */
-        @WithDefault("bagetter/bagetter:1.6.5")
+        @WithDefault("bagetter/bagetter:1.6.5@sha256:ed12b9450c7fe97df7d18b0ade1e7737abbfc865807e0ff7d5f3535860266241")
         String nugetImage();
 
         /** Optional positive memory limit per new BaGetter container. Env: FLOCI_SERVICES_CODEARTIFACT_NUGET_CONTAINER_MEMORY_MB. */
@@ -1080,7 +1080,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * registries inside one instance either, so this gets one container per CodeArtifact
          * repository too, and there is no single external instance a URL override could name.
          */
-        @WithDefault("ghcr.io/kellnr/kellnr:5.14.1")
+        @WithDefault("ghcr.io/kellnr/kellnr:5.14.1@sha256:1d8989771c3ce3f7d753f01f7859271c18fe18829e178666525c7e7f472f6f6f")
         String cargoImage();
     }
 
