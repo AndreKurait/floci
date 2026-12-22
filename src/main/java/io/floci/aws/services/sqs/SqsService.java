@@ -2101,10 +2101,10 @@ public class SqsService implements Resettable, ResourceProvider {
     void putBackReceived(String queueUrl, String receiptHandle, String region) {
         try (Operation operation = resetAdmission.enter()) {
             String storageKey = regionKey(region, queueUrl);
-            Queue queue = getQueueByUrl(storageKey, queueUrl).orElseThrow(SqsService::nonExistentQueue);
+            getQueueByUrl(storageKey, queueUrl).orElseThrow(SqsService::nonExistentQueue);
             ReceiptHandle handle = checkReceiptHandle(storageKey, receiptHandle, false);
             GuardedMessageQueue messages = getOrCreateQueue(storageKey);
-            if (messages.putBack(handle, queue.isFifo()) == GuardedMessageQueue.HandleResult.APPLIED) {
+            if (messages.putBack(handle) == GuardedMessageQueue.HandleResult.APPLIED) {
                 notifyReceivers(storageKey);
             }
         }

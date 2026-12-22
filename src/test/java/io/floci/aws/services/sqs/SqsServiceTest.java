@@ -2491,6 +2491,38 @@ class SqsServiceTest {
     }
 
     @Test
+    void putBackReceived_aMessageReceivedAgainMeanwhile_isLeftAsThatReceiveMadeIt() {
+        Queue queue = sqsService.createQueue("put-back-stale", null, "us-east-1");
+        sqsService.sendMessage(queue.getQueueUrl(), "m", 0, null, null, "us-east-1");
+        // The service hands out its stored message, so the first receive's handle is read before the second receive.
+        String firstHandle = sqsService.receiveMessage(queue.getQueueUrl(), 1, 0, 0, "us-east-1").get(0)
+                .getReceiptHandle();
+        Message second = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, "us-east-1").get(0);
+        assertEquals(2, second.getReceiveCount());
+        assertNotEquals(firstHandle, second.getReceiptHandle());
+
+        sqsService.putBackReceived(queue.getQueueUrl(), firstHandle, "us-east-1");
+
+        assertEquals(List.of(), bodies(sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, "us-east-1")));
+        sqsService.putBackReceived(queue.getQueueUrl(), second.getReceiptHandle(), "us-east-1");
+        List<Message> again = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, "us-east-1");
+        assertEquals(List.of("m"), bodies(again));
+        assertEquals(2, again.get(0).getReceiveCount());
+    }
+
+    @Test
+    void putBackReceived_aMessageThatIsAlreadyVisibleAfterAZeroVisibilityTimeout_isStillNotCounted() {
+        Queue queue = sqsService.createQueue("put-back-zero", null, "us-east-1");
+        sqsService.sendMessage(queue.getQueueUrl(), "m", 0, null, null, "us-east-1");
+        Message received = sqsService.receiveMessage(queue.getQueueUrl(), 1, 0, 0, "us-east-1").get(0);
+
+        sqsService.putBackReceived(queue.getQueueUrl(), received.getReceiptHandle(), "us-east-1");
+
+        List<Message> again = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, "us-east-1");
+        assertEquals(1, again.get(0).getReceiveCount());
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void receiveMessage_staleCachedPolicyWrittenBackAfterChange_isNotUsed() throws Exception {
         Queue dlq = sqsService.createQueue("stale-dlq", null, "us-east-1");
