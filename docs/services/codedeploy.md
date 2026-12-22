@@ -133,7 +133,8 @@ role. With IAM enforcement enabled it must trust CodeDeploy and permit what the 
 The cluster and service a group names, each by name or ARN and the cluster possibly by nothing for the
 `default` cluster, are settled once from the service ECS finds, and every check and call uses it. The
 `ecs:cluster` and `ecs:service` keys hold the ARNs of that cluster and service, and the tags of the
-resource a call acts on are evaluated. A task definition that cannot be found fails the deployment, and a
+resource a call acts on are evaluated (a task set that does not exist yet has none when
+`ecs:CreateTaskSet` is checked). A task definition that cannot be found fails the deployment, and a
 role the task definition leaves unset needs no `iam:PassRole`. The role's trust policy sees the deployment
 group's ARN as `aws:SourceArn` and its account as `aws:SourceAccount`, so the trust policy AWS
 recommends against the confused deputy applies.
