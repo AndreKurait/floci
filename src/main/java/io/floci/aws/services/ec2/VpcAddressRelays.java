@@ -41,7 +41,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>Every relay that may exist is written down in its {@link Placements}, from just before it starts until Docker
  * confirms it removed, so one Docker leaves behind is never lost: its target port stays taken
  * ({@link #targetsPort}), and a restart removes it or, when Docker still does not confirm that, leases its address
- * again ({@link #recoverAll}).
+ * again ({@link #recoverAll}). A relay Docker does not confirm removed is stopped, so that it forwards nothing while
+ * it stays.
  */
 public final class VpcAddressRelays {
 
@@ -312,9 +313,9 @@ public final class VpcAddressRelays {
      * given back. Nothing happens, and Docker is not asked, for an endpoint no relay serves and none is written down
      * for.
      *
-     * @throws IllegalStateException when Docker does not confirm the relay removed: it is still tracked, keeping its
-     *                               address, so the caller keeps what the relay forwards to, and a later stop or
-     *                               serve tries again
+     * @throws IllegalStateException when Docker does not confirm the relay removed: it is stopped, so it forwards
+     *                               nothing, and still tracked, keeping its address, so the caller keeps what the
+     *                               relay forwarded to, and a later stop or serve tries again
      */
     public void stop(String id) {
         if (id == null) {
@@ -338,6 +339,10 @@ public final class VpcAddressRelays {
             }
             lifecycleManager.removeIfExistsStrict(containerName(id));
         } catch (RuntimeException e) {
+            if (current != null) {
+                stopForwarding(current.containerId());
+            }
+            stopForwarding(containerName(id));
             throw new IllegalStateException("Docker did not confirm the relay of endpoint " + id + " removed", e);
         }
         if (current != null) {
@@ -346,6 +351,16 @@ public final class VpcAddressRelays {
         }
         routes.forget(id);
         placed.forEach(placements::remove);
+    }
+
+    /**
+     * Stops a relay container Docker did not confirm removed: a relay forwards only while its endpoint is served, so
+     * one that stays forwards nothing until a later stop or serve removes it.
+     */
+    private void stopForwarding(String container) {
+        if (!lifecycleManager.stop(container, 0)) {
+            LOG.errorv("Docker did not confirm relay {0} stopped either", container);
+        }
     }
 
     /**
@@ -408,8 +423,9 @@ public final class VpcAddressRelays {
 
     /**
      * As Floci starts, takes up every relay an earlier Floci left. One written down is removed when Docker confirms
-     * it, and otherwise tracked with its address leased again, so its subnet and VPC stay in use and nothing else is
-     * given the address, until a later stop or serve removes it; its target port stays taken either way until then.
+     * it, and otherwise stopped, so that it forwards nothing to the earlier Floci's target, and tracked with its
+     * address leased again, so its subnet and VPC stay in use and nothing else is given the address, until a later
+     * stop or serve removes it; its target port stays taken either way until then.
      * One of this Floci's relays Docker still has that is not written down, as a crash before its placement was
      * written leaves, holds no address and is removed.
      */
@@ -427,8 +443,9 @@ public final class VpcAddressRelays {
                     lifecycleManager.removeIfExistsStrict(name);
                     placements.remove(placement);
                 } catch (RuntimeException e) {
-                    LOG.warnv(e, "{0} keeps the relay an earlier Floci left, at {1}, until it can be removed",
+                    LOG.warnv(e, "{0} keeps the relay an earlier Floci left, at {1}, stopped until it can be removed",
                             placement.relay().name(), placement.address());
+                    stopForwarding(name);
                     leases.reclaim(placement.relay().accountId(), placement.relay().region(),
                                     placement.relay().subnetId(), name, List.of(placement.address()),
                                     placement.relay().name())

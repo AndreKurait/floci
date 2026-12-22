@@ -403,15 +403,18 @@ public class MskService implements ResourceProvider, Resettable {
 
     /**
      * Runs the node exporter the cluster's open monitoring asks for beside its broker and serves its brokers in their
-     * VPC, where a scraper reaches them by name. A failure leaves the cluster without it, logged: its broker serves
-     * Kafka all the same.
+     * VPC, where a scraper reaches them by name, for as long as the broker container runs. A failure leaves the
+     * cluster without it, logged: its broker serves Kafka all the same.
      */
     private void startOpenMonitoring(MskCluster cluster) {
         try {
             cluster.setNodeExporterContainerId(redpandaManager.startNodeExporter(cluster));
             if (brokerAddresses.inVpc(cluster)) {
                 redpandaManager.siblingBroker(cluster).ifPresentOrElse(
-                        broker -> brokerAddresses.serve(cluster, broker.address()),
+                        broker -> {
+                            brokerAddresses.serve(cluster, broker.address());
+                            redpandaManager.onBrokerExit(cluster, brokerAddresses::brokerExited);
+                        },
                         () -> LOG.warnv("The brokers of MSK cluster {0} are not served in their VPC: its broker has "
                                 + "no address on Floci''s network", cluster.getClusterName()));
             }

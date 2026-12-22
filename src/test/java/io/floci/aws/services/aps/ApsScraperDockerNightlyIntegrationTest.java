@@ -7,6 +7,7 @@ import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.msk.MskBrokerAddresses;
 import io.floci.aws.services.msk.MskDnsRecordSource;
 import io.floci.aws.services.opensearch.OpenSearchVersions;
 import io.floci.aws.testing.AwsTestClients;
@@ -62,6 +63,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -466,8 +468,8 @@ class ApsScraperDockerNightlyIntegrationTest {
     }
 
     // Catches: open monitoring's node exporter not served at the brokers' addresses in their subnets, so a scraper in
-    // the VPC reaches no broker, the names ListNodes reports not answering those addresses, or a deleted cluster
-    // leaving its relays holding the subnets.
+    // the VPC reaches no broker, the names ListNodes reports not answering those addresses, a relay still forwarding
+    // once its broker exited, or a deleted cluster leaving its relays holding the subnets.
     @Test
     void aScraperOfAVpcSourceWritesTheNodeExporterMetricsOfEachBrokerOfAnOpenMonitoringCluster() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
@@ -549,6 +551,29 @@ class ApsScraperDockerNightlyIntegrationTest {
                                     "/workspaces/" + workspaceId, "node_cpu_seconds_total{job=\"msk-node\"}"),
                                     not(empty())));
                 });
+
+                // The broker's exit stops its relays forwarding: each keeps its address, with nothing listening on
+                // the node exporter's port behind it.
+                for (String relay : brokerRelays()) {
+                    assertEquals(0L, connectToNodeExporterPort(relay), "a relay forwards while its broker runs");
+                }
+                String broker = docker.listContainersCmd().withLabelFilter(ContainerStorageHelper
+                                .resourceIdentityLabels("msk", "aps-node-" + suffix, ACCOUNT, REGION)).exec().stream()
+                        .filter(container -> !"node-exporter".equals(
+                                container.getLabels().get(ContainerStorageHelper.COMPONENT_LABEL)))
+                        .findFirst().orElseThrow().getId();
+                docker.stopContainerCmd(broker).exec();
+                await("the relays forwarding nothing").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(2))
+                        .untilAsserted(() -> {
+                            List<String> relays = brokerRelays();
+                            assertThat(relays, hasSize(2));
+                            for (String relay : relays) {
+                                assertNotEquals(0L, connectToNodeExporterPort(relay), relay);
+                            }
+                        });
+                assertEquals(addresses, given().get("/v1/clusters/{clusterArn}/nodes", clusterArn)
+                        .then().statusCode(200).extract().jsonPath()
+                        .getList("nodeInfoList.brokerNodeInfo.clientVpcIpAddress"), "the relays keep their addresses");
 
                 amp.deleteScraper(r -> r.scraperId(scraperId));
                 amp.waiter().waitUntilScraperDeleted(r -> r.scraperId(scraperId));
@@ -671,6 +696,18 @@ class ApsScraperDockerNightlyIntegrationTest {
         if (failed != null) {
             throw failed;
         }
+    }
+
+    /** The running relays that serve MSK brokers in their VPC. */
+    private List<String> brokerRelays() {
+        return docker.listContainersCmd().withLabelFilter(Map.of(ContainerStorageHelper.SERVICE_LABEL, "msk-broker"))
+                .exec().stream().map(Container::getId).toList();
+    }
+
+    /** The exit status of a connection to the node exporter's port, made inside the relay, which it listens in. */
+    private long connectToNodeExporterPort(String relay) {
+        return ContainerExec.run(docker, relay, new String[] {"socat", "-u", "OPEN:/dev/null",
+                "TCP:127.0.0.1:" + MskBrokerAddresses.NODE_EXPORTER_PORT}, 10).exitCode();
     }
 
     /** Runs {@code command} in a shell in the broker's container, where rpk reaches the broker. */

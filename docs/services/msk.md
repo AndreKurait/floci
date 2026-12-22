@@ -174,8 +174,10 @@ Exporter". It reports the CPU, memory and disks of the Docker host as its contai
   Prometheus scraper in the VPC finds them through `dns_sd_configs` as the AMP user guide describes.
   MSK documents no time to live for these names, so the answers live 60 seconds, Floci's default.
 - **Lifecycle.** While a broker's relay holds its address, `DeleteSubnet` and `DeleteVpc` refuse to
-  remove its subnet and VPC. Deleting the cluster removes its relays, then its node exporter, then
-  its broker. A node exporter that cannot start is logged, and the cluster serves Kafka without it.
+  remove its subnet and VPC. A relay forwards only while the broker container it was started for
+  runs: once that container exits, each relay keeps its address and its name and forwards nothing.
+  Deleting the cluster removes its relays, then its node exporter, then its broker. A node exporter
+  that cannot start is logged, and the cluster serves Kafka without it.
 - **Not yet.** The JMX exporter on port 11001: Redpanda has no JVM, so a cluster that enables only
   it runs nothing. Kafka is not served at the brokers' VPC addresses, and `GetBootstrapBrokers` is
   unchanged. `UpdateMonitoring` is not implemented, so open monitoring is set when the cluster is

@@ -3,6 +3,7 @@ package io.floci.aws.services.msk;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcAddressRelays;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -33,6 +35,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -153,6 +156,104 @@ class MskBrokerAddressesTest {
         assertTrue(addresses.addresses(MskBrokerAddresses.brokerHost(cluster, 1)).isEmpty());
     }
 
+    // Catches: a relay left forwarding its node exporter port once the broker container it was served for exited, or
+    // one giving up its address or its name as it stops forwarding.
+    @Test
+    void aBrokerContainerThatExitsLeavesItsRelaysHoldingTheirAddressesAndNamesWithNothingForwarded() {
+        MskCluster cluster = cluster(ARN, 2, List.of("subnet-a", "subnet-b"));
+        cluster.setContainerId("broker-1");
+        addresses.serve(cluster, "172.17.0.4");
+
+        addresses.brokerExited(cluster, "broker-1");
+
+        assertEquals(Optional.of("10.0.1.20"), addresses.address(cluster, 1));
+        assertEquals(Optional.of("10.0.1.21"), addresses.address(cluster, 2));
+        assertEquals(Optional.of(List.of("10.0.1.20", "10.0.1.21")),
+                addresses.addresses(MskBrokerAddresses.clusterHost(cluster)));
+        assertEquals(2, fixture.placements.all().size());
+        for (VpcAddressRelays.Placement placement : fixture.placements.all()) {
+            assertEquals(List.of(), placement.relay().forwards(), placement.toString());
+            assertNull(placement.relay().targetHost(), placement.toString());
+        }
+        assertEquals(List.of("relay-3", "relay-4"), fixture.present, "each relay is replaced by one forwarding nothing");
+        // Nothing listens behind the address: the relay runs no socat.
+        verify(fixture.builder, times(2)).withEntrypoint(List.of("tail"));
+    }
+
+    // Catches: a broker started again not forwarded to, or forwarded to at other addresses than its relays held.
+    @Test
+    void aBrokerServedAgainAfterItsContainerExitedIsForwardedToAtTheAddressesItsRelaysHeld() {
+        MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
+        cluster.setContainerId("broker-1");
+        addresses.serve(cluster, "172.17.0.4");
+        addresses.brokerExited(cluster, "broker-1");
+
+        cluster.setContainerId("broker-2");
+        addresses.serve(cluster, "172.17.0.5");
+
+        assertEquals(Optional.of("10.0.1.20"), addresses.address(cluster, 1));
+        assertEquals("172.17.0.5", onlyRelay().targetHost());
+        assertEquals(List.of(new VpcAddressRelays.Forward(11002, 11002)), onlyRelay().forwards());
+        addresses.brokerExited(cluster, "broker-2");
+        assertEquals(List.of(), onlyRelay().forwards(), "the new container's exit stops the relay forwarding too");
+    }
+
+    // Catches: the exit of a broker container the relays no longer forward to stopping the ones they do, or an exit
+    // after the cluster was discarded serving its relay again.
+    @Test
+    void onlyTheExitOfTheBrokerContainerTheRelaysForwardToStopsThemForwarding() {
+        MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
+        cluster.setContainerId("broker-1");
+        addresses.serve(cluster, "172.17.0.4");
+        cluster.setContainerId("broker-2");
+        addresses.serve(cluster, "172.17.0.5");
+
+        addresses.brokerExited(cluster, "broker-1");
+        assertEquals("172.17.0.5", onlyRelay().targetHost());
+
+        addresses.discard(cluster);
+        addresses.brokerExited(cluster, "broker-2");
+        assertTrue(fixture.present.isEmpty());
+        assertTrue(fixture.placements.all().isEmpty());
+        assertTrue(fixture.leased.isEmpty());
+    }
+
+    // Catches: an exit reported as the relays are torn down putting a relay back that nothing removes, or one after a
+    // reset ends no longer stopping a relay forwarding.
+    @Test
+    void noExitServesARelayOnceTheRelaysAreTornDownUntilAResetEnds() {
+        MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
+        cluster.setContainerId("broker-1");
+        addresses.serve(cluster, "172.17.0.4");
+
+        addresses.stopManagedContainers();
+        addresses.brokerExited(cluster, "broker-1");
+
+        assertTrue(fixture.present.isEmpty());
+        assertTrue(fixture.placements.all().isEmpty());
+        addresses.afterReset();
+        addresses.serve(cluster, "172.17.0.4");
+        addresses.brokerExited(cluster, "broker-1");
+        assertEquals(List.of(), onlyRelay().forwards());
+    }
+
+    // Catches: a relay Docker does not replace as its broker exits left forwarding to the exited broker's address.
+    @Test
+    @SuppressWarnings("unchecked")
+    void aRelayDockerDoesNotReplaceAsItsBrokerExitsIsRemoved() {
+        MskCluster cluster = cluster(ARN, 1, List.of("subnet-a"));
+        cluster.setContainerId("broker-1");
+        addresses.serve(cluster, "172.17.0.4");
+        doThrow(new IllegalStateException("no relay")).when(fixture.lifecycleManager)
+                .createAndStart(any(ContainerSpec.class), any(Consumer.class));
+
+        addresses.brokerExited(cluster, "broker-1");
+
+        assertTrue(fixture.present.isEmpty());
+        assertTrue(fixture.placements.all().isEmpty());
+        assertTrue(addresses.address(cluster, 1).isEmpty());
+    }
+
     // Catches: relays started for a cluster with no node exporter to reach, or none in a client subnet.
     @Test
     void onlyAClusterWhoseOpenMonitoringRunsTheNodeExporterInClientSubnetsIsServedInItsVpc() {
@@ -213,6 +314,13 @@ class MskBrokerAddressesTest {
         verify(fixture.lifecycleManager, times(2))
                 .removeIfExistsStrict(argThat((String name) -> name.contains(relayId)));
         assertTrue(fixture.placements.all().isEmpty(), "the written-down relay is taken up");
+    }
+
+    /** The one relay written down. */
+    private VpcAddressRelays.Relay onlyRelay() {
+        List<VpcAddressRelays.Placement> placed = fixture.placements.all();
+        assertEquals(1, placed.size(), placed.toString());
+        return placed.getFirst().relay();
     }
 
     /** Open monitoring that has the brokers run the node exporter. */
