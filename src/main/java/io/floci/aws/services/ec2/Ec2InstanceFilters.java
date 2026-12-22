@@ -25,11 +25,11 @@ import java.util.stream.Stream;
  * The values a DescribeInstances filter reads from an instance, by filter name.
  *
  * <p>Each name maps to a getter that returns every value the instance has under it: an instance has one image id
- * but many security groups, block devices and interfaces, and AWS keeps an instance when any of them matches. A
- * filter value matches with the {@code *} and {@code ?} wildcards. The getters read what the response reports, so
- * a script that filters and then acts on what it found acts on the instances it listed.
+ * but many security groups, block devices and interfaces, and the instance is kept when any of its values matches.
+ * A filter value matches with the {@code *} and {@code ?} wildcards. The getters read what the response reports,
+ * so a script that filters and then acts on what it found acts on the instances it listed.
  *
- * <p>A name in the API reference that Floci neither stores nor reports has no getter and matches nothing, and
+ * <p>A name in the API reference that Floci does not report has no getter and matches nothing, and
  * {@link #NAMES_WITHOUT_VALUES} lists them, so a filter can narrow the result and never widens it. The tag
  * filters ({@code tag:<key>}, {@code tag-key}, {@code tag-value}) are answered by the shared tag matcher and are
  * in neither.
@@ -58,8 +58,9 @@ final class Ec2InstanceFilters {
     }
 
     /**
-     * The names DescribeInstances accepts that Floci has no value for: it stores nothing under them and the
-     * response reports nothing, so no instance has one and a filter on them matches nothing.
+     * The names DescribeInstances accepts that the instance response reports no value for, so no instance has one
+     * and a filter on them matches nothing. Floci stores nothing under most of them. {@code spot-instance-request-id}
+     * is the exception: a spot request records its instance, but the response does not report the request id.
      */
     static final Set<String> NAMES_WITHOUT_VALUES = Set.of(
             "affinity",

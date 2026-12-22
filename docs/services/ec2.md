@@ -1291,12 +1291,13 @@ naming different VPCs find nothing.
 | ModifyInstanceAttribute | Updates supported mutable attributes for an instance. `UserData.Value` (base64) needs the instance stopped, as on AWS, and answers `IncorrectInstanceState` otherwise. A group or `SourceDestCheck` change on an instance with more than one network interface answers `InvalidInstanceID` ("There are multiple interfaces attached to instance..."), as on AWS; change each interface with `ModifyNetworkInterfaceAttribute` instead. |
 | ModifyInstanceMetadataOptions | Updates an instance's IMDS options, changing only the fields the request names. An EKS cluster node is refused with `OperationNotPermitted`. |
 
-`DescribeInstances` evaluates every filter name the API reference lists. A value is compared with what the
-response reports for the instance, case-sensitively, and `*` and `?` are wildcards. A name for something Floci
-always reports the same way, such as `hibernation-options.configured` and `enclave-options.enabled` (both
-`false`), matches that value only. Floci keeps no value for the names below, so a filter on one of them matches no
-instance, whatever its values and a wildcard included, and never widens the result. Floci logs each such filter at
-debug level (logger `io.floci.aws.services.ec2.Ec2Service`), so an empty answer can be traced to it:
+`DescribeInstances` evaluates every filter name the API reference lists, and `tag-value`. A value is compared with
+what the response reports for the instance, case-sensitively, and `*` and `?` are wildcards (`?` stands for exactly
+one character). A name for something Floci always reports the same way, such as `hibernation-options.configured`
+and `enclave-options.enabled` (both `false`), matches that value only. The response reports no value for the names
+below, so a filter on one of them matches no instance, whatever its values and a wildcard included, and never
+widens the result. Floci logs each such filter at debug level (logger `io.floci.aws.services.ec2.Ec2Service`), so an
+empty answer can be traced to it:
 
 `affinity`, `boot-mode`, `current-instance-boot-mode`, `kernel-id`, `metadata-options.http-protocol-ipv4`,
 `network-interface.addresses.association.carrier-ip`, `network-interface.addresses.association.customer-owned-ip`,
@@ -1307,6 +1308,9 @@ debug level (logger `io.floci.aws.services.ec2.Ec2Service`), so an empty answer 
 `network-performance-options.bandwidth-weighting`, `outpost-arn`, `placement-partition-number`, `product-code`,
 `product-code.type`, `ramdisk-id`, `requester-id`, `spot-instance-request-id`, `tpm-support`, `usage-operation` and
 `usage-operation-update-time`.
+
+`spot-instance-request-id` is in that list because the instance response does not report the request id, although
+Floci stores the spot request, so it is not answered yet.
 
 ### VPCs
 

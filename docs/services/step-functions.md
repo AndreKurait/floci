@@ -1032,9 +1032,9 @@ for an `IfMatch`, as each header would need on a direct request.
 AWS. A DynamoDB task's policies see the keys a direct request gives: `dynamodb:LeadingKeys` by the
 table's partition key, `dynamodb:Attributes`, `dynamodb:Select` and `dynamodb:ReturnValues`, and
 `dynamodb:EnclosingOperation` for a transaction's items. An S3 put's policies see the keys a direct `PutObject`
-gives its headers (`s3:x-amz-acl`, `s3:x-amz-server-side-encryption`, the tag and Object Lock keys). Every task here also sees the keys its resource
-gives a direct request, as the messaging tasks do: a table's tags as `aws:ResourceTag/<key>`, and a bucket's
-as `aws:ResourceTag/<key>` and `s3:BucketTag/<key>` while attribute-based access control is enabled on the
+gives its headers (`s3:x-amz-acl`, `s3:x-amz-server-side-encryption`, the tag and Object Lock keys).
+Every task here also sees the keys its resource gives a direct request, as the messaging tasks do: a table's
+tags as `aws:ResourceTag/<key>`, and a bucket's as `aws:ResourceTag/<key>` and `s3:BucketTag/<key>` while attribute-based access control is enabled on the
 bucket, as for a direct request. A resource whose keys cannot be read is refused.
 Global tables are not treated apart. With enforcement off nothing here is evaluated.
 
