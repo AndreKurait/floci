@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.NetworksUnreadable;
 import io.floci.aws.services.ec2.net.Ec2ControlNetwork;
 import io.floci.core.docker.ContainerDetector;
@@ -49,6 +50,9 @@ public class Ec2MetadataBindAddresses {
     /** The EC2 control network, whose gateway IMDS also listens on; null outside CDI. */
     @Inject
     Instance<Ec2ControlNetwork> controlNetwork;
+    /** Whose admission guards the {@code docker0} address before IMDS listens there; null outside CDI. */
+    @Inject
+    HostListenerAddresses hostListeners;
 
     @Inject
     public Ec2MetadataBindAddresses(EmulatorConfig config, Config mpConfig, ContainerDetector containerDetector,
@@ -100,7 +104,12 @@ public class Ec2MetadataBindAddresses {
             }
         } else {
             if (config.dns().bridgeListenerEnabled()) {
-                dockerBridge.resolve().ifPresent(relayTargets::add);
+                dockerBridge.resolve().ifPresent(address -> {
+                    if (hostListeners != null) {
+                        hostListeners.guardBridgeSide(address);
+                    }
+                    relayTargets.add(address);
+                });
             }
             controlGateway().ifPresent(relayTargets::add);
             hostOverride(apiHost, relayTargets).ifPresent(relayTargets::add);

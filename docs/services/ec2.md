@@ -1016,7 +1016,8 @@ Floci's address on each Docker network it is on, opened when Floci joins a netwo
 and closed when it leaves. When Docker cannot tell which networks Floci is on, IMDS keeps the listeners it has,
 opens the API's host, and reads the networks again after 1 s, doubling up to 30 s, until a read succeeds.
 Set `imds-host` to listen on one address instead; one outside loopback needs
-`floci.security.allow-unsafe-network-exposure`, as the API's does. With `floci.dns.bridge-listener-enabled=false`
+`floci.security.allow-unsafe-network-exposure`, as the API's does, and on one that is not a wildcard, instances that
+need the EC2 control network are refused. With `floci.dns.bridge-listener-enabled=false`
 and the API on loopback, IMDS natively listens on loopback only, so the containers Floci launches cannot reach it.
 An API on `::` listens on every IPv6 address as well as every IPv4 one, and so does IMDS.
 
@@ -2939,9 +2940,12 @@ so its instances reach neither one another nor any address but its gateway, wher
 metadata, the AWS endpoint and DNS, on that address alone; a host service that listens on every address answers
 there too, as it does on every Docker bridge's gateway. The instance is on its VPC network and the control network
 only, never on Docker's default bridge, has no route beyond those two networks, and gets no SSH host port. Floci makes
-the network as it starts, or at the next such launch when it could not then, refuses one of that name it did not make,
-and removes it at shutdown once nothing is on it. A launch is refused while any of the three cannot listen there, as
-when another process holds the port, and the next launch tries again. The network's DNS needs the listener Floci opens
+the network as it starts, or at the next such launch when it could not then or the network is gone, as after
+`docker network prune`, refuses one of that name it did not make, and removes it at shutdown once nothing is on it.
+Launching or starting such an instance is refused while any of the three is not listening there, as when another process
+holds the port, and the next try looks again. None can succeed while `FLOCI_SERVICES_EC2_IMDS_HOST` keeps instance
+metadata on one other address, or `QUARKUS_HTTP_HOST` the API on one address outside loopback. Floci warns at startup
+when the network or a listener there is not ready. The network's DNS needs the listener Floci opens
 for the containers it launches, so leave `FLOCI_DNS_BRIDGE_LISTENER_ENABLED` at `true` and let Floci bind port 53
 (root, `CAP_NET_BIND_SERVICE` or
 `net.ipv4.ip_unprivileged_port_start=53`; see

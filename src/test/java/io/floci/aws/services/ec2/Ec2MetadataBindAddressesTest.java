@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.NetworksUnreadable;
 import io.floci.aws.services.ec2.net.Ec2ControlNetwork;
 import io.floci.core.docker.ContainerDetector;
@@ -12,6 +13,7 @@ import jakarta.enterprise.inject.Instance;
 import org.eclipse.microprofile.config.Config;
 import org.junit.jupiter.api.Test;
 
+import java.net.InetAddress;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,6 +21,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -68,6 +71,25 @@ class Ec2MetadataBindAddressesTest {
         assertEquals(List.of("127.0.0.1", "172.17.0.1"), addresses.resolve());
         assertNull(addresses.membershipSource());
         verifyNoInteractions(networks);
+    }
+
+    /** Before IMDS listens there, not only once another listener of Floci's happens to have put it on that side. */
+    @Test
+    void nativelyTheDockerBridgeAddressAdmitsOnlyDockerNetworksFromTheFirstConnection() throws Exception {
+        when(detector.isRunningInContainer()).thenReturn(false);
+        when(bridge.resolve()).thenReturn(Optional.of("172.17.0.1"));
+        HostListenerAddresses admission = new HostListenerAddresses(config, () -> "127.0.0.1", detector, bridge,
+                address -> false, Map::of, () -> List.of("172.17.0.0/16"));
+        InetAddress docker0 = InetAddress.getByName("172.17.0.1");
+        InetAddress stranger = InetAddress.getByName("192.0.2.9");
+        assertTrue(admission.admits(docker0, stranger), "nothing guards it yet");
+        Ec2MetadataBindAddresses addresses = addresses("127.0.0.1");
+        addresses.hostListeners = admission;
+
+        assertEquals(List.of("127.0.0.1", "172.17.0.1"), addresses.resolve());
+
+        assertFalse(admission.admits(docker0, stranger));
+        assertTrue(admission.admits(docker0, InetAddress.getByName("172.17.0.5")));
     }
 
     @Test

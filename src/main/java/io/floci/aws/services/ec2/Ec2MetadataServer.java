@@ -648,8 +648,16 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         return listeners.sync();
     }
 
+    /**
+     * Completes once the server listens on {@code address}, or on every address; fails with why when it does not
+     * ({@link NetworkListeners#listeningOn}).
+     */
+    public CompletableFuture<Void> listeningOn(String address) {
+        return listeners.listeningOn(address);
+    }
+
     /** The addresses the server listens on or is opening a listener on. */
-    public Set<String> listenAddresses() {
+    Set<String> listenAddresses() {
         return listeners.addresses();
     }
 
