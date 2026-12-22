@@ -29,7 +29,6 @@ import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -325,8 +324,8 @@ class SqsKeyAuthorizerTest {
         assertThat(refused.getErrorCode(), is("KMS.AccessDeniedException"));
         verify(forwarded).decide(eq(SIGNER), eq(IamAuthorizedActions.forwarded("sqs:ReceiveMessage")),
                 eq(KEY), eq(QUEUE));
-        verify(sqsService).changeMessageVisibility(QUEUE_URL, "handle-one", 0, REGION);
-        verify(sqsService).changeMessageVisibility(QUEUE_URL, "handle-two", 0, REGION);
+        verify(sqsService).putBackReceived(QUEUE_URL, "handle-one", REGION);
+        verify(sqsService).putBackReceived(QUEUE_URL, "handle-two", REGION);
     }
 
     @Test
@@ -336,7 +335,7 @@ class SqsKeyAuthorizerTest {
         assertDoesNotThrow(() -> authorizer.requireReceived(SIGNER, QUEUE_URL, REGION,
                 List.of(received("one", KEY))));
 
-        verify(sqsService, never()).changeMessageVisibility(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService, never()).putBackReceived(anyString(), anyString(), anyString());
     }
 
     @Test

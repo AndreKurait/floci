@@ -288,6 +288,35 @@ class GuardedMessageQueue {
         }
     }
 
+    /**
+     * Puts back a message a receive just returned and its consumer may not read: visible at once, as it was before
+     * that receive, with the receive that took it not counted, so a refused consumer cannot push the message toward
+     * the dead-letter queue's {@code maxReceiveCount}. The first-receive time goes too when no other receive gave it.
+     */
+    HandleResult putBack(ReceiptHandle handle, boolean fifo) {
+        try (Guard _ = hold()) {
+            Message msg = findByMessageId(handle.messageId());
+            Instant now = clock.instant();
+            HandleResult result = checkHandle(msg, handle, fifo, now);
+            if (result == HandleResult.APPLIED) {
+                DeliveryState previous = new DeliveryState(msg);
+                msg.setVisibleAt(now);
+                msg.setReceiveCount(Math.max(0, msg.getReceiveCount() - 1));
+                if (msg.getReceiveCount() == 0) {
+                    msg.setFirstReceiveTimestamp(null);
+                }
+                try {
+                    persist(messages);
+                    changes.signal();
+                } catch (RuntimeException exception) {
+                    previous.restore();
+                    throw exception;
+                }
+            }
+            return result;
+        }
+    }
+
     private Message findByMessageId(String messageId) {
         for (Message msg : messages) {
             if (messageId.equals(msg.getMessageId())) {

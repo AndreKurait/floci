@@ -141,7 +141,7 @@ public class ScheduleInvoker {
         this(sqsService, sqsJson, lambdaService, snsService, eventBridgeService, ecsService,
                 new EcsJsonHandler(ecsService, objectMapper, new HostVolumePolicy(config)), stepFunctionsService,
                 redshiftDataService, null, null, null, null, null, objectMapper, config, regionResolver, serviceRegistry,
-                new SchedulerExecutionRole(config, null, null, null));
+                new SchedulerExecutionRole(config, null, null, null, null));
     }
 
     @Inject
@@ -228,6 +228,10 @@ public class ScheduleInvoker {
                 String queueUrl = AwsArnUtils.arnToQueueUrl(arn, baseUrl);
                 String messageGroupId = target.getSqsParameters() != null
                         ? target.getSqsParameters().getMessageGroupId() : null;
+                Optional<String> keyRefusal = executionRole.queueKeyRefusal(schedule, arn);
+                if (keyRefusal.isPresent()) {
+                    throw new AwsException("AccessDeniedException", keyRefusal.get(), 400);
+                }
                 sqsService.sendMessage(queueUrl, payload, null, messageGroupId, null, targetRegion);
                 LOG.debugv("Scheduler delivered to SQS: {0}", arn);
             }
@@ -565,18 +569,21 @@ public class ScheduleInvoker {
     }
 
     /**
-     * Why Scheduler may not send a dead-letter message, {@code body}, to the queue at {@code queueUrl} in {@code region},
-     * or nothing when it may. AWS sends it as the schedule's execution role, as it delivers the target: Scheduler must
-     * be able to assume the role, and the role must be allowed the SendMessage request as the same request made directly
-     * would be, which a queue of another account allows only through its queue policy.
+     * Why Scheduler may not send a dead-letter message, {@code body}, to the queue {@code queueArn} names, at
+     * {@code queueUrl} in {@code region}, or nothing when it may. AWS sends it as the schedule's execution role, as it
+     * delivers the target: Scheduler must be able to assume the role, and the role must be allowed the SendMessage
+     * request as the same request made directly would be, which a queue of another account allows only through its
+     * queue policy, and the use of the queue's customer managed KMS key, if it has one.
      */
-    public Optional<String> deadLetterRefusal(Schedule schedule, String queueUrl, String body, String region) {
+    public Optional<String> deadLetterRefusal(Schedule schedule, String queueArn, String queueUrl, String body,
+                                              String region) {
         Optional<String> untrusted = executionRole.assumeRefusal(schedule);
         if (untrusted.isPresent()) {
             return untrusted;
         }
         ObjectNode request = objectMapper.createObjectNode().put("QueueUrl", queueUrl).put("MessageBody", body);
-        return executionRole.refusal(schedule, SQS_SEND_MESSAGE, request, region);
+        return executionRole.refusal(schedule, SQS_SEND_MESSAGE, request, region)
+                .or(() -> executionRole.queueKeyRefusal(schedule, queueArn));
     }
 
     /**

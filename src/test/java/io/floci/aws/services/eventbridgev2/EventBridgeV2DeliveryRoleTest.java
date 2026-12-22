@@ -7,6 +7,7 @@ import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
@@ -38,6 +39,7 @@ class EventBridgeV2DeliveryRoleTest {
     private EmulatorConfig config;
     private ServiceRoleAuthorizer serviceRoles;
     private RoleResourceAccessAuthorizer roleAccess;
+    private SqsKeyAuthorizer queueKeys;
     private EventBridgeV2DeliveryRole role;
     private SubscriberV2 subscriber;
 
@@ -46,7 +48,8 @@ class EventBridgeV2DeliveryRoleTest {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         serviceRoles = mock(ServiceRoleAuthorizer.class);
         roleAccess = mock(RoleResourceAccessAuthorizer.class);
-        role = new EventBridgeV2DeliveryRole(config, serviceRoles, roleAccess);
+        queueKeys = mock(SqsKeyAuthorizer.class);
+        role = new EventBridgeV2DeliveryRole(config, serviceRoles, roleAccess, queueKeys);
         ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode();
         invoke.put("TargetArn", QUEUE_ARN);
         invoke.put("RoleArn", ROLE_ARN);
@@ -145,5 +148,34 @@ class EventBridgeV2DeliveryRoleTest {
         assertTrue(role.mayPerform(subscriber, DEAD_LETTER_ACTION, DEAD_LETTER_ARN));
 
         verifyNoInteractions(serviceRoles, roleAccess);
+    }
+
+    @Test
+    void mayUseQueueKey_asksAboutTheDeliveryRoleAndTheQueue() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(queueKeys.roleProducerRefusal(ROLE_ARN, QUEUE_ARN)).thenReturn(Optional.of("no key"));
+
+        assertFalse(role.mayUseQueueKey(subscriber, QUEUE_ARN));
+        assertTrue(role.mayUseQueueKey(subscriber, DEAD_LETTER_ARN));
+
+        verify(queueKeys).roleProducerRefusal(ROLE_ARN, QUEUE_ARN);
+        verify(queueKeys).roleProducerRefusal(ROLE_ARN, DEAD_LETTER_ARN);
+    }
+
+    @Test
+    void mayUseQueueKey_enforcementOff_answersTrueAndAsksNothing() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(false);
+
+        assertTrue(role.mayUseQueueKey(subscriber, QUEUE_ARN));
+
+        verifyNoInteractions(queueKeys);
+    }
+
+    @Test
+    void mayUseQueueKey_withoutAKeyAuthorizer_answersFalseUnderEnforcement() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        EventBridgeV2DeliveryRole unchecked = new EventBridgeV2DeliveryRole(config, serviceRoles, roleAccess, null);
+
+        assertFalse(unchecked.mayUseQueueKey(subscriber, QUEUE_ARN));
     }
 }

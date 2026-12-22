@@ -326,19 +326,27 @@ reused:
   `s3.amazonaws.com`, and an event is not delivered to one that stops allowing it.
 - EventBridge rule targets: a target with no role is checked on the key policy naming `events.amazonaws.com`, and one
   with a role on the role's policies, as for the other permissions it needs. The same holds for a dead-letter queue of
-  the target. EventBridge's pages do not say which of the two AWS evaluates, so the role case is inferred.
+  the target. EventBridge's pages do not say which of the two AWS evaluates, so the role case is inferred. A queue that
+  a subscriber of an EventBridge V2 bus targets, and its dead-letter queue, is checked as the role the subscriber
+  delivers with.
 - SNS subscriptions: delivery, the dead-letter queue and the confirmation message need the key policy to allow
   `sns.amazonaws.com`.
 - API Gateway integrations: checked as the role the integration's credentials name, or as the caller where they pass it
   through.
 - Lambda event source mappings: the function's execution role needs `kms:Decrypt`, as the
   [Lambda guide](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html) says. A mapping whose role
-  is refused reads nothing and logs why.
+  is refused reads nothing and logs why. A message that arrives between that check and the receive is checked again
+  as it is returned, and a refused one is put back with its receive not counted.
 - Step Functions `SendMessage` tasks and EventBridge Scheduler targets send as the role the state machine or the
-  schedule runs as, and are checked as that role. Their AWS pages say nothing about KMS, so this is inferred from the
+  schedule runs as, and are checked as that role, for a queue target and for the schedule's dead-letter queue as well
+  as for the universal `sqs:sendMessage` target. Their AWS pages say nothing about KMS, so this is inferred from the
   role making the send.
 
 Not checked, because the AWS pages do not say what the caller needs: EventBridge Pipes, and `StartMessageMoveTask`.
+
+Not checked, because the sender passes no caller to the queue: the IoT rule action `sqs`, and the `OnFailure`
+destination of a Lambda event source mapping on a stream or a table, which delivers a record's failure details to a
+queue. Both send with no role to check, so a Deny on the queue's key does not stop them.
 
 ## Storage write failures
 

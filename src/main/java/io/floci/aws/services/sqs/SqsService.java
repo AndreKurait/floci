@@ -2093,6 +2093,23 @@ public class SqsService implements Resettable, ResourceProvider {
         }
     }
 
+    /**
+     * Puts back a message a receive returned that its consumer may not read: visible at once and not counted as
+     * received, as if that receive had not taken it ({@link GuardedMessageQueue#putBack}). A message deleted or
+     * received again meanwhile is left alone.
+     */
+    void putBackReceived(String queueUrl, String receiptHandle, String region) {
+        try (Operation operation = resetAdmission.enter()) {
+            String storageKey = regionKey(region, queueUrl);
+            Queue queue = getQueueByUrl(storageKey, queueUrl).orElseThrow(SqsService::nonExistentQueue);
+            ReceiptHandle handle = checkReceiptHandle(storageKey, receiptHandle, false);
+            GuardedMessageQueue messages = getOrCreateQueue(storageKey);
+            if (messages.putBack(handle, queue.isFifo()) == GuardedMessageQueue.HandleResult.APPLIED) {
+                notifyReceivers(storageKey);
+            }
+        }
+    }
+
     private static void rejectUnusableHandle(GuardedMessageQueue.HandleResult result, String receiptHandle,
                                              boolean inBatch) {
         if (result == GuardedMessageQueue.HandleResult.HANDLE_EXPIRED) {

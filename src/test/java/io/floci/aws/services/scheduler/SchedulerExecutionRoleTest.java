@@ -7,6 +7,7 @@ import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.Target;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -23,6 +24,10 @@ import static org.mockito.Mockito.*;
 
 class SchedulerExecutionRoleTest {
 
+    private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/run";
+    private static final String QUEUE_ARN = "arn:aws:sqs:us-east-1:000000000000:sealed";
+    private static final String OTHER_QUEUE_ARN = "arn:aws:sqs:us-east-1:000000000000:plain";
+
     @Test
     void assumeRefusalNamesTheScheduleGroupInTheSchedulesPartition() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
@@ -31,7 +36,8 @@ class SchedulerExecutionRoleTest {
         when(serviceRoles.refusal(anyString(), anyString(), anyString(), anyString(), anyList()))
                 .thenReturn(Optional.empty());
         SchedulerExecutionRole executionRole = new SchedulerExecutionRole(config,
-                mock(RoleResourceAccessAuthorizer.class), serviceRoles, mock(PassedRoleLookups.class));
+                mock(RoleResourceAccessAuthorizer.class), serviceRoles, mock(PassedRoleLookups.class),
+                mock(SqsKeyAuthorizer.class));
         Target target = new Target();
         target.setRoleArn("arn:aws-cn:iam::000000000000:role/run");
         Schedule schedule = new Schedule();
@@ -53,7 +59,7 @@ class SchedulerExecutionRoleTest {
     void withoutRoleAuthorizersEnforcementRefusesTheSchedule(boolean enforced) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(enforced);
-        SchedulerExecutionRole executionRole = new SchedulerExecutionRole(config, null, null, null);
+        SchedulerExecutionRole executionRole = new SchedulerExecutionRole(config, null, null, null, null);
         Target target = new Target();
         target.setRoleArn("arn:aws:iam::000000000000:role/run");
         Schedule schedule = new Schedule();
@@ -78,7 +84,7 @@ class SchedulerExecutionRoleTest {
                 anyString(), anyString(), any(PassedRoleLookups.class)))
                 .thenReturn(Optional.of("User: " + session + " is not authorized to perform: sns:Publish"));
         SchedulerExecutionRole executionRole = new SchedulerExecutionRole(config, roleAccess,
-                mock(ServiceRoleAuthorizer.class), mock(PassedRoleLookups.class));
+                mock(ServiceRoleAuthorizer.class), mock(PassedRoleLookups.class), mock(SqsKeyAuthorizer.class));
         Target target = new Target();
         target.setRoleArn(roleArn);
         Schedule schedule = new Schedule();
@@ -90,5 +96,51 @@ class SchedulerExecutionRoleTest {
 
         assertTrue(message.matches(Pattern.quote("User: " + session + "/")
                 + "[0-9a-f]{32} is not authorized to perform: sns:Publish"), message);
+    }
+
+    @Test
+    void queueKeyRefusalAsksAboutTheExecutionRoleAndTheQueue() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        SqsKeyAuthorizer queueKeys = mock(SqsKeyAuthorizer.class);
+        when(queueKeys.roleProducerRefusal(ROLE_ARN, QUEUE_ARN)).thenReturn(Optional.of("no key"));
+        SchedulerExecutionRole executionRole = new SchedulerExecutionRole(config,
+                mock(RoleResourceAccessAuthorizer.class), mock(ServiceRoleAuthorizer.class),
+                mock(PassedRoleLookups.class), queueKeys);
+
+        assertEquals(Optional.of("no key"), executionRole.queueKeyRefusal(schedule(), QUEUE_ARN));
+        assertEquals(Optional.empty(), executionRole.queueKeyRefusal(schedule(), OTHER_QUEUE_ARN));
+    }
+
+    @Test
+    void queueKeyRefusalWithEnforcementOffAsksNothing() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(false);
+        SqsKeyAuthorizer queueKeys = mock(SqsKeyAuthorizer.class);
+        SchedulerExecutionRole executionRole = new SchedulerExecutionRole(config,
+                mock(RoleResourceAccessAuthorizer.class), mock(ServiceRoleAuthorizer.class),
+                mock(PassedRoleLookups.class), queueKeys);
+
+        assertEquals(Optional.empty(), executionRole.queueKeyRefusal(schedule(), QUEUE_ARN));
+
+        verifyNoInteractions(queueKeys);
+    }
+
+    @Test
+    void queueKeyRefusalWithoutAKeyAuthorizerRefusesUnderEnforcement() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        SchedulerExecutionRole executionRole = new SchedulerExecutionRole(config, null, null, null, null);
+
+        assertEquals(Optional.of("no queue key authorizer"), executionRole.queueKeyRefusal(schedule(), QUEUE_ARN));
+    }
+
+    private static Schedule schedule() {
+        Target target = new Target();
+        target.setRoleArn(ROLE_ARN);
+        Schedule schedule = new Schedule();
+        schedule.setArn("arn:aws:scheduler:us-east-1:000000000000:schedule/default/nightly");
+        schedule.setTarget(target);
+        return schedule;
     }
 }

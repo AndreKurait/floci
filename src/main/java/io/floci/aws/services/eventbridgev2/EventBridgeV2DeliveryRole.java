@@ -9,6 +9,7 @@ import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -26,13 +27,15 @@ public class EventBridgeV2DeliveryRole {
     private final EmulatorConfig config;
     private final ServiceRoleAuthorizer serviceRoles;
     private final RoleResourceAccessAuthorizer roleAccess;
+    private final SqsKeyAuthorizer queueKeys;
 
     @Inject
     public EventBridgeV2DeliveryRole(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles,
-                                     RoleResourceAccessAuthorizer roleAccess) {
+                                     RoleResourceAccessAuthorizer roleAccess, SqsKeyAuthorizer queueKeys) {
         this.config = config;
         this.serviceRoles = serviceRoles;
         this.roleAccess = roleAccess;
+        this.queueKeys = queueKeys;
     }
 
     /**
@@ -83,6 +86,24 @@ public class EventBridgeV2DeliveryRole {
     boolean mayPerform(SubscriberV2 subscriber, String action, String resourceArn) {
         return decide(subscriber, action, (roleArn, owner) -> roleAccess.resourceRefusal(roleArn, action, resourceArn,
                 owner.region())).outcome() == Access.Outcome.ALLOWED;
+    }
+
+    /**
+     * Whether the subscriber's delivery role may use the customer managed KMS key of the queue {@code queueArn} names,
+     * which SQS encrypts what EventBridge sends it with; true for a queue with no such key. It is asked after
+     * {@link #mayCall} or {@link #mayPerform} allowed the send itself, for a target queue and a dead-letter queue
+     * alike. A missing authorizer refuses under IAM enforcement, never allows.
+     */
+    boolean mayUseQueueKey(SubscriberV2 subscriber, String queueArn) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return true;
+        }
+        Optional<String> refusal = queueKeys == null ? Optional.of("no queue key authorizer")
+                : queueKeys.roleProducerRefusal(JsonNodes.asText(subscriber.getInvokeConfiguration().path("RoleArn")),
+                        queueArn);
+        refusal.ifPresent(message -> LOG.infov("EventBridge V2 subscriber {0} may not use the key of queue {1}: {2}",
+                subscriber.getArn(), queueArn, message));
+        return refusal.isEmpty();
     }
 
     private Access access(SubscriberV2 subscriber, String operation, JsonNode request, String region,

@@ -163,7 +163,7 @@ public class SqsKeyAuthorizer {
     private void release(String queueUrl, String region, List<Message> received) {
         for (Message message : received) {
             try {
-                sqsService.changeMessageVisibility(queueUrl, message.getReceiptHandle(), 0, region);
+                sqsService.putBackReceived(queueUrl, message.getReceiptHandle(), region);
             } catch (AwsException expected) {
                 LOG.warnv("Could not put back message {0} of {1} that its consumer may not decrypt: {2}",
                         message.getMessageId(), queueUrl, expected.getMessage());

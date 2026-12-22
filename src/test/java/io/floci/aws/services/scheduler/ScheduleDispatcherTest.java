@@ -793,11 +793,26 @@ class ScheduleDispatcherTest {
     @Test
     void aDeadLetterTheExecutionRoleMayNotSendIsNotSent() {
         Schedule s = failingSchedule("dlq-refused", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 0));
-        when(invoker.deadLetterRefusal(eq(s), eq(DLQ_QUEUE_URL), eq(TARGET_REQUEST), eq("eu-central-1")))
+        when(invoker.deadLetterRefusal(eq(s), eq(DLQ_TARGET_ARN), eq(DLQ_QUEUE_URL), eq(TARGET_REQUEST),
+                eq("eu-central-1")))
                 .thenReturn(Optional.of("User: x is not authorized to perform: sqs:SendMessage"));
 
         dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
 
+        verifyNoInteractions(sqsService);
+    }
+
+    /** The dead-letter queue's ARN is passed on for the key check, and a key refusal sends nothing. */
+    @Test
+    void aDeadLetterTheExecutionRoleMayNotUseTheKeyOfIsNotSent() {
+        Schedule s = failingSchedule("dlq-key-refused", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 0));
+        when(invoker.deadLetterRefusal(eq(s), eq(DLQ_TARGET_ARN), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of("User: x is not authorized to perform: kms:GenerateDataKey"));
+
+        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+
+        verify(invoker).deadLetterRefusal(eq(s), eq(DLQ_TARGET_ARN), eq(DLQ_QUEUE_URL), eq(TARGET_REQUEST),
+                eq("eu-central-1"));
         verifyNoInteractions(sqsService);
     }
 
@@ -807,7 +822,8 @@ class ScheduleDispatcherTest {
 
         dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
 
-        verify(invoker).deadLetterRefusal(eq(s), eq(DLQ_QUEUE_URL), eq(TARGET_REQUEST), eq("eu-central-1"));
+        verify(invoker).deadLetterRefusal(eq(s), eq(DLQ_TARGET_ARN), eq(DLQ_QUEUE_URL), eq(TARGET_REQUEST),
+                eq("eu-central-1"));
         assertEquals(1, deadLetters(1).size());
     }
 
@@ -816,13 +832,13 @@ class ScheduleDispatcherTest {
     void aDeadLetterQueueOfAnotherAccountIsCheckedAsThatAccountsQueue() {
         Schedule s = failingSchedule("dlq-foreign", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 0));
         s.getTarget().setDeadLetterConfig(new DeadLetterConfig("arn:aws:sqs:eu-west-1:111122223333:foreign"));
-        when(invoker.deadLetterRefusal(any(), anyString(), anyString(), anyString()))
+        when(invoker.deadLetterRefusal(any(), anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(Optional.of("no queue policy allows it"));
 
         dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
 
-        verify(invoker).deadLetterRefusal(eq(s), eq("http://localhost:4566/111122223333/foreign"),
-                eq(TARGET_REQUEST), eq("eu-west-1"));
+        verify(invoker).deadLetterRefusal(eq(s), eq("arn:aws:sqs:eu-west-1:111122223333:foreign"),
+                eq("http://localhost:4566/111122223333/foreign"), eq(TARGET_REQUEST), eq("eu-west-1"));
         verifyNoInteractions(sqsService);
     }
 
@@ -835,7 +851,7 @@ class ScheduleDispatcherTest {
         Schedule s = failingSchedule("dlq-check-throws", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 0));
         s.setActionAfterCompletion("DELETE");
         s.setAccountId("000000000000");
-        when(invoker.deadLetterRefusal(any(), anyString(), anyString(), anyString()))
+        when(invoker.deadLetterRefusal(any(), anyString(), anyString(), anyString(), anyString()))
                 .thenThrow(new IllegalStateException("policy unavailable"));
 
         dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));

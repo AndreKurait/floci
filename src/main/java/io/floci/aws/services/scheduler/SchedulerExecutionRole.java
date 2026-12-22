@@ -11,6 +11,7 @@ import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.scheduler.model.Schedule;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -26,18 +27,24 @@ public class SchedulerExecutionRole {
     private final RoleResourceAccessAuthorizer roleAccess;
     private final ServiceRoleAuthorizer serviceRoles;
     private final PassedRoleLookups passedRoles;
+    private final SqsKeyAuthorizer queueKeys;
 
     @Inject
     public SchedulerExecutionRole(EmulatorConfig config, RoleResourceAccessAuthorizer roleAccess,
-                                  ServiceRoleAuthorizer serviceRoles, PassedRoleLookups passedRoles) {
+                                  ServiceRoleAuthorizer serviceRoles, PassedRoleLookups passedRoles,
+                                  SqsKeyAuthorizer queueKeys) {
         this.config = config;
         this.roleAccess = roleAccess;
         this.serviceRoles = serviceRoles;
         this.passedRoles = passedRoles;
+        this.queueKeys = queueKeys;
     }
 
     /** Why the role cannot be checked: under IAM enforcement a missing authorizer refuses, never allows. */
     private static final String NO_ROLE_AUTHORIZER = "no role authorizer";
+
+    /** Why a queue's key cannot be checked: under IAM enforcement a missing authorizer refuses, never allows. */
+    private static final String NO_QUEUE_KEY_AUTHORIZER = "no queue key authorizer";
 
     /** Scheduler gives {@code aws:SourceArn} the schedule group's ARN when it assumes the role. */
     Optional<String> assumeRefusal(Schedule schedule) {
@@ -73,6 +80,21 @@ public class SchedulerExecutionRole {
                 ? invokeRefusal(roleArn, operation, request, owner, region)
                 : roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region, owner.accountId(),
                         passedRoles)).map(message -> AccessDeniedMessages.withCaller(message, sessionArn(roleArn)));
+    }
+
+    /**
+     * Why the role may not use the customer managed KMS key of the queue {@code queueArn} names, which SQS encrypts
+     * what Scheduler sends it with, or nothing when the queue has no such key or the role may. It is asked after
+     * {@link #refusal} allowed the SendMessage request itself, for a target queue and a dead-letter queue alike.
+     */
+    Optional<String> queueKeyRefusal(Schedule schedule, String queueArn) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return Optional.empty();
+        }
+        if (queueKeys == null) {
+            return Optional.of(NO_QUEUE_KEY_AUTHORIZER);
+        }
+        return queueKeys.roleProducerRefusal(schedule.getTarget().getRoleArn(), queueArn);
     }
 
     /**

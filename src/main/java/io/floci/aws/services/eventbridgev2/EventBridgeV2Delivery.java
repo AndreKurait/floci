@@ -700,6 +700,11 @@ public class EventBridgeV2Delivery {
                         + "{1}", subscriber.getArn(), queueArn);
                 return false;
             }
+            if (!role.mayUseQueueKey(subscriber, queueArn)) {
+                LOG.warnv("EventBridge V2 subscriber {0} has a delivery role that may not use the key of its "
+                        + "dead-letter queue {1}", subscriber.getArn(), queueArn);
+                return false;
+            }
             send.run();
             return true;
         } catch (RuntimeException e) {
@@ -1141,6 +1146,9 @@ public class EventBridgeV2Delivery {
         String queueArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn"));
         if (!role.mayCall(subscriber, TargetType.QUEUE.operation(), queueRequest(queueUrl))) {
             return sqsService.queueExists(queueUrl, queue.region()) ? accessDenied(queueArn) : queueNotFound();
+        }
+        if (!role.mayUseQueueKey(subscriber, queueArn)) {
+            return accessDenied(queueArn);
         }
         try {
             checkRequest(entries, queue, queueUrl);

@@ -794,6 +794,44 @@ class SqsEventSourcePollerTest {
                 eq(esm.getQueueUrl()), anyInt(), anyInt(), anyInt(), eq("us-east-1"));
     }
 
+    @Test
+    void aMessageReceivedForAFunctionWhoseRoleMayNotDecryptItIsNotDelivered() {
+        SqsKeyAuthorizer keys = mock(SqsKeyAuthorizer.class);
+        pollerWith(keys);
+        LambdaFunction fn = stubThrowFn();
+        fn.setRole("arn:aws:iam::000000000000:role/reader");
+        EventSourceMapping esm = esm();
+        Message sealed = msgBody("sealed", "{\"type\":\"order\"}");
+        stubReceive(esm, List.of(sealed));
+        doThrow(new AwsException("KMS.AccessDeniedException", "kms:Decrypt is not allowed", 400))
+                .when(keys).requireReceived(Caller.role(fn.getRole()), esm.getQueueUrl(), "us-east-1",
+                        List.of(sealed));
+
+        awaitPoll(poller.pollAndInvoke(esm));
+
+        verify(keys).requireReceived(Caller.role(fn.getRole()), esm.getQueueUrl(), "us-east-1", List.of(sealed));
+        verify(executorService, never()).invoke(any(), any(), any());
+        verify(sqsService, never()).deleteMessage(any(), any(), any());
+    }
+
+    @Test
+    void aMessageReceivedForAFunctionWhoseRoleMayDecryptItIsDelivered() {
+        SqsKeyAuthorizer keys = mock(SqsKeyAuthorizer.class);
+        pollerWith(keys);
+        LambdaFunction fn = stubThrowFn();
+        fn.setRole("arn:aws:iam::000000000000:role/reader");
+        EventSourceMapping esm = esm();
+        Message sealed = msgBody("sealed", "{\"type\":\"order\"}");
+        stubReceive(esm, List.of(sealed));
+        when(executorService.invoke(eq(fn), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult());
+
+        awaitPoll(poller.pollAndInvoke(esm));
+
+        verify(keys).requireReceived(Caller.role(fn.getRole()), esm.getQueueUrl(), "us-east-1", List.of(sealed));
+        verify(executorService).invoke(eq(fn), any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
     private void pollerWith(SqsKeyAuthorizer keys) {
         poller =new SqsEventSourcePoller(mock(Vertx.class), sqsService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), mock(EsmStore.class), emulatorConfig,

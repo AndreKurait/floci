@@ -1048,6 +1048,32 @@ class EventBridgeV2QueueRetryTest {
     }
 
     @Test
+    void refusedKey_existingQueue_isAccessDeniedAndSendsNothing() {
+        when(role.mayUseQueueKey(any(), eq(QUEUE_ARN_PREFIX + "target"))).thenReturn(false);
+        SubscriberV2 subscriber = subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", ""), entry("two", ""));
+
+        awaitDeadLetters(1);
+        assertRecord(record(0), subscriber, "ACCESS_DENIED", accessDenied("target"), "MaximumRetryAttempts", 0);
+        assertEquals(List.of(), delivered);
+    }
+
+    @Test
+    void refusedKey_forTheDeadLetterQueue_retriesTheSendFiveTimesThenDropsIt() {
+        refuse("target");
+        when(role.mayUseQueueKey(any(), eq(QUEUE_ARN_PREFIX + "dead"))).thenReturn(false);
+        subscribe(null, "{\"MaxRetryAttempts\":0}");
+
+        put(entry("one", ""));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> verify(role, times(6))
+                .mayUseQueueKey(any(), eq(QUEUE_ARN_PREFIX + "dead")));
+        assertEquals(List.of(), deadLetters);
+        assertEquals(List.of(), delivered);
+    }
+
+    @Test
     void refusedRole_fifoQueueWhereAnEventHasNoGroup_isAccessDenied() {
         refuse("target.fifo");
         targetName = "target.fifo";

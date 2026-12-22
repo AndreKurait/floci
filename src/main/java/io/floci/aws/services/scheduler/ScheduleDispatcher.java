@@ -370,7 +370,7 @@ public class ScheduleDispatcher implements Resettable {
             String queueUrl = AwsArnUtils.arnToQueueUrl(queueArn, baseUrl);
             String queueRegion = AwsArnUtils.regionOrDefault(queueArn, regionOf(schedule));
             // Sent as the execution role, as AWS sends it: a role that may not send to the queue leaves nothing there.
-            Optional<String> refused = invoker.deadLetterRefusal(schedule, queueUrl, body, queueRegion);
+            Optional<String> refused = invoker.deadLetterRefusal(schedule, queueArn, queueUrl, body, queueRegion);
             if (refused.isPresent()) {
                 LOG.warnv("Schedule {0} sent nothing to its dead-letter queue {1}: {2}", schedule.getArn(), queueArn,
                         refused.get());

@@ -2461,6 +2461,36 @@ class SqsServiceTest {
     }
 
     @Test
+    void putBackReceived_makesTheMessageVisibleAgainWithTheReceiveNotCounted() {
+        Queue queue = sqsService.createQueue("put-back", null, "us-east-1");
+        sqsService.sendMessage(queue.getQueueUrl(), "m", 0, null, null, "us-east-1");
+        Message received = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, "us-east-1").get(0);
+        assertEquals(1, received.getReceiveCount());
+        assertEquals(0, sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, "us-east-1").size());
+
+        sqsService.putBackReceived(queue.getQueueUrl(), received.getReceiptHandle(), "us-east-1");
+
+        List<Message> again = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, "us-east-1");
+        assertEquals(List.of("m"), bodies(again));
+        assertEquals(1, again.get(0).getReceiveCount());
+    }
+
+    @Test
+    void putBackReceived_doesNotPushTheMessageTowardTheDeadLetterQueue() {
+        Queue dlq = sqsService.createQueue("pb-dlq", null, "us-east-1");
+        Queue source = sqsService.createQueue("pb-source",
+                Map.of("RedrivePolicy", redrivePolicy(queueArn("pb-dlq"), 1)), "us-east-1");
+        sqsService.sendMessage(source.getQueueUrl(), "m", 0, null, null, "us-east-1");
+        Message refused = sqsService.receiveMessage(source.getQueueUrl(), 1, 30, 0, "us-east-1").get(0);
+
+        sqsService.putBackReceived(source.getQueueUrl(), refused.getReceiptHandle(), "us-east-1");
+
+        // With maxReceiveCount 1 a counted receive would have moved the message to the dead-letter queue by now.
+        assertEquals(List.of("m"), bodies(sqsService.receiveMessage(source.getQueueUrl(), 1, 30, 0, "us-east-1")));
+        assertEquals(List.of(), bodies(sqsService.peekMessages(dlq.getQueueUrl(), "us-east-1")));
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void receiveMessage_staleCachedPolicyWrittenBackAfterChange_isNotUsed() throws Exception {
         Queue dlq = sqsService.createQueue("stale-dlq", null, "us-east-1");

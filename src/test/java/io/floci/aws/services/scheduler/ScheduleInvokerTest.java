@@ -36,6 +36,7 @@ import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sns.SnsJsonHandler;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsJsonHandler;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
@@ -1419,7 +1420,8 @@ class ScheduleInvokerTest {
                             .map(check -> decision.refusal(check, check.context()))
                             .flatMap(Optional::stream).findFirst();
                 });
-        return new SchedulerExecutionRole(config, roleAccess, serviceRoles, mock(PassedRoleLookups.class));
+        return new SchedulerExecutionRole(config, roleAccess, serviceRoles, mock(PassedRoleLookups.class),
+                mock(SqsKeyAuthorizer.class));
     }
 
     /**
@@ -1476,7 +1478,8 @@ class ScheduleInvokerTest {
         Schedule schedule = scheduleIn("us-east-1", roleTarget(TOPIC_ARN, null));
         String queueUrl = "http://localhost:4566/111122223333/dead-letter";
 
-        assertEquals(Optional.empty(), invoker.deadLetterRefusal(schedule, queueUrl, "{}", "eu-west-1"));
+        assertEquals(Optional.empty(),
+                invoker.deadLetterRefusal(schedule, DEAD_LETTER_ARN, queueUrl, "{}", "eu-west-1"));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(executionRole).refusal(eq(schedule), eq("sqs:SendMessage"), request.capture(), eq("eu-west-1"));
@@ -1485,7 +1488,7 @@ class ScheduleInvokerTest {
         when(executionRole.refusal(any(), eq("sqs:SendMessage"), any(), anyString()))
                 .thenReturn(Optional.of("User: x is not authorized to perform: sqs:SendMessage"));
         assertEquals(Optional.of("User: x is not authorized to perform: sqs:SendMessage"),
-                invoker.deadLetterRefusal(schedule, queueUrl, "{}", "eu-west-1"));
+                invoker.deadLetterRefusal(schedule, DEAD_LETTER_ARN, queueUrl, "{}", "eu-west-1"));
     }
 
     @Test
@@ -1493,9 +1496,58 @@ class ScheduleInvokerTest {
         when(executionRole.assumeRefusal(any())).thenReturn(Optional.of("The role does not trust Scheduler."));
 
         assertEquals(Optional.of("The role does not trust Scheduler."), invoker.deadLetterRefusal(
-                scheduleIn("us-east-1", roleTarget(TOPIC_ARN, null)), "http://localhost:4566/000000000000/dlq", "{}",
-                "us-east-1"));
+                scheduleIn("us-east-1", roleTarget(TOPIC_ARN, null)), DEAD_LETTER_ARN,
+                "http://localhost:4566/000000000000/dlq", "{}", "us-east-1"));
         verify(executionRole, never()).refusal(any(), anyString(), any(), anyString());
+        verify(executionRole, never()).queueKeyRefusal(any(), anyString());
+    }
+
+    private static final String DEAD_LETTER_ARN = "arn:aws:sqs:eu-west-1:111122223333:dead-letter";
+    private static final String SEALED_QUEUE_ARN = "arn:aws:sqs:us-east-1:000000000000:sealed";
+    private static final String KEY_REFUSAL = "User: r is not authorized to perform: kms:GenerateDataKey";
+
+    /** A queue encrypted with a customer managed key takes the execution role's key permissions as well. */
+    @Test
+    void aQueueTargetIsRefusedWhenTheExecutionRoleMayNotUseTheQueuesKey() {
+        when(executionRole.queueKeyRefusal(any(), eq(SEALED_QUEUE_ARN))).thenReturn(Optional.of(KEY_REFUSAL));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> invoke(roleTarget(SEALED_QUEUE_ARN, null), "us-east-1"));
+
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals(KEY_REFUSAL, refused.getMessage());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), any(), any(), anyString());
+    }
+
+    @Test
+    void aQueueTargetTheExecutionRoleMayUseTheKeyOfIsDelivered() {
+        invoke(roleTarget(SEALED_QUEUE_ARN, null), "us-east-1");
+
+        verify(executionRole).queueKeyRefusal(any(), eq(SEALED_QUEUE_ARN));
+        verify(sqsService).sendMessage(eq("http://localhost:4566/000000000000/sealed"), anyString(), isNull(),
+                isNull(), isNull(), eq("us-east-1"));
+    }
+
+    @Test
+    void aDeadLetterIsRefusedWhenTheExecutionRoleMayNotUseTheQueuesKey() {
+        Schedule schedule = scheduleIn("us-east-1", roleTarget(TOPIC_ARN, null));
+        when(executionRole.queueKeyRefusal(any(), eq(DEAD_LETTER_ARN))).thenReturn(Optional.of(KEY_REFUSAL));
+
+        assertEquals(Optional.of(KEY_REFUSAL), invoker.deadLetterRefusal(schedule, DEAD_LETTER_ARN,
+                "http://localhost:4566/111122223333/dead-letter", "{}", "eu-west-1"));
+    }
+
+    @Test
+    void aDeadLetterTheExecutionRoleMayNotSendToIsRefusedWithoutAskingAboutTheKey() {
+        Schedule schedule = scheduleIn("us-east-1", roleTarget(TOPIC_ARN, null));
+        when(executionRole.refusal(any(), eq("sqs:SendMessage"), any(), anyString()))
+                .thenReturn(Optional.of("User: x is not authorized to perform: sqs:SendMessage"));
+
+        assertEquals(Optional.of("User: x is not authorized to perform: sqs:SendMessage"),
+                invoker.deadLetterRefusal(schedule, DEAD_LETTER_ARN, "http://localhost:4566/111122223333/dead-letter",
+                        "{}", "eu-west-1"));
+        verify(executionRole, never()).queueKeyRefusal(any(), anyString());
     }
 
     private RunTaskRequest deliveredRunTask(String region) {

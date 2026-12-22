@@ -257,6 +257,18 @@ public class SqsEventSourcePoller implements Resettable {
                 }
                 List<Message> received = sqsService.receiveMessage(
                         esm.getQueueUrl(), Math.min(10, wanted), visibilityTimeout, 0, esm.getRegion());
+                // A message sent after the check above is checked on the key it was encrypted with, and put back
+                // when the role may not decrypt it.
+                if (keyAuthorizer != null) {
+                    try {
+                        keyAuthorizer.requireReceived(Caller.role(fn.getRole()), esm.getQueueUrl(), esm.getRegion(),
+                                received);
+                    } catch (AwsException e) {
+                        LOG.warnv("ESM {0}: the role of function {1} may not read queue {2}: {3}", esm.getUuid(),
+                                esm.getFunctionName(), esm.getEventSourceArn(), e.getMessage());
+                        return;
+                    }
+                }
 
                 List<Message> messages;
                 Map<String, ReceivedMessage> receivedById;
