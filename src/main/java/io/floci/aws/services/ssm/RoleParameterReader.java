@@ -6,7 +6,9 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.secretsmanager.RoleSecretReader;
+import io.floci.aws.services.ssm.SsmSecureStringReads.Stored;
 import io.floci.aws.services.ssm.SsmService.SecretRead;
+import io.floci.aws.services.ssm.model.Parameter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -17,24 +19,29 @@ import java.util.Optional;
 
 /**
  * Reads a Parameter Store parameter the way a service does when it assumes a customer's role to read one, as Amazon ECS
- * reads a container's secrets with the task execution role: with {@code ssm:GetParameters} on the parameter, and, for
- * one that references a secret, {@code secretsmanager:GetSecretValue} on the secret too ({@link RoleSecretReader}).
+ * reads a container's secrets with the task execution role: with {@code ssm:GetParameters} on the parameter, for a
+ * {@code SecureString} {@code kms:Decrypt} on its key ({@link SsmSecureStringReads}), and for one that references a
+ * secret {@code secretsmanager:GetSecretValue} on the secret ({@link RoleSecretReader}).
  */
 @ApplicationScoped
 public class RoleParameterReader {
 
     private static final Logger LOG = Logger.getLogger(RoleParameterReader.class);
-    private static final String GET_PARAMETERS = "ssm:GetParameters";
+    private static final String OPERATION = "GetParameters";
+    private static final String GET_PARAMETERS = "ssm:" + OPERATION;
 
     private final SsmService ssm;
     private final RoleSecretReader secrets;
     private final ServiceRoleRequestAuthorizer authorizer;
+    private final SsmSecureStringReads secureStrings;
 
     @Inject
-    public RoleParameterReader(SsmService ssm, RoleSecretReader secrets, ServiceRoleRequestAuthorizer authorizer) {
+    public RoleParameterReader(SsmService ssm, RoleSecretReader secrets, ServiceRoleRequestAuthorizer authorizer,
+                               SsmSecureStringReads secureStrings) {
         this.ssm = ssm;
         this.secrets = secrets;
         this.authorizer = authorizer;
+        this.secureStrings = secureStrings;
     }
 
     /**
@@ -43,7 +50,8 @@ public class RoleParameterReader {
      * a role goes through, made before the parameter is looked up.
      *
      * @throws AwsException as Parameter Store answers the role: {@code AccessDeniedException} when it may not read the
-     *         parameter, {@code ValidationException} when it may not read the secret the parameter references,
+     *         parameter or decrypt with its key, {@code InvalidKeyId} when KMS refuses the key itself,
+     *         {@code ValidationException} when it may not read the secret the parameter references,
      *         {@code ParameterNotFound} when there is none
      */
     public String read(ServiceRole role, String nameOrArn, String fallbackRegion) {
@@ -57,8 +65,14 @@ public class RoleParameterReader {
         }
         return RequestScopes.callAsService(account, region, () -> {
             Optional<SecretRead> secret = ssm.secretRead(nameOrArn, region);
-            return secret.isPresent() ? secretValue(role, secret.get(), nameOrArn, account, region)
-                    : ssm.getParameter(nameOrArn, region).getValue();
+            if (secret.isPresent()) {
+                return secretValue(role, secret.get(), nameOrArn, account, region);
+            }
+            Parameter parameter = ssm.getParameter(nameOrArn, region);
+            return Stored.of(parameter)
+                    .map(stored -> secureStrings.plaintext(OPERATION, request, SsmCaller.role(role.arn()), stored,
+                            region))
+                    .orElseGet(parameter::getValue);
         });
     }
 

@@ -244,6 +244,48 @@ class EcsTaskSecretsIntegrationTest {
     }
 
     @Test
+    void aSecureStringUnderACustomerManagedKeyNeedsThePermissionToDecryptWithIt() {
+        String key = RequestScopes.callAs(ACCOUNT, REGION, () -> kms.createKey("task parameter", REGION).getArn());
+        String name = "/" + uniqueName("secure-");
+        String parameter = fixture.secureParameter(ACCOUNT, name, "encrypted", key);
+        String read = statement("Allow", GET_PARAMETERS, parameter);
+        String decrypt = statement("Allow", "kms:Decrypt", key);
+
+        assertRefused(fixture.role(ECS_TASKS, read), name, "kms:Decrypt on resource: " + key);
+        assertRefused(fixture.role(ECS_TASKS, read, statement("Allow", "kms:*", "*"),
+                statement("Deny", "kms:Decrypt", key)), name, "kms:Decrypt");
+        assertRefused(fixture.role(ECS_TASKS, decrypt), name, GET_PARAMETERS);
+        assertTrue(launch(fixture.role(ECS_TASKS, read, decrypt), name).contains("VALUE=encrypted"));
+    }
+
+    /** "kms:Decrypt: Required only if your secret uses a customer managed key and not the default key." */
+    @Test
+    void aSecureStringUnderTheAwsManagedKeyNeedsNoPermissionOnIt() {
+        String name = "/" + uniqueName("secure-");
+        String parameter = fixture.secureParameter(ACCOUNT, name, "encrypted", "alias/aws/ssm");
+        String read = statement("Allow", GET_PARAMETERS, parameter);
+
+        assertTrue(launch(fixture.role(ECS_TASKS, read), name).contains("VALUE=encrypted"));
+        assertRefused(fixture.role(ECS_TASKS, read, statement("Deny", "kms:Decrypt", "*")), name, "kms:Decrypt");
+    }
+
+    @Test
+    void aSecureStringOfAnotherAccountNeedsItsKeysPolicyToAllowTheRole() {
+        String role = fixture.role(ECS_TASKS, statement("Allow", GET_PARAMETERS, "*"),
+                statement("Allow", "kms:Decrypt", "*"));
+        String share = principalStatement("Allow", role, GET_PARAMETERS, "ssm:GetParameter");
+        String otherKey = RequestScopes.callAs(OTHER_ACCOUNT, REGION, () -> kms.createKey("own", REGION).getArn());
+        String unshared = fixture.secureParameter(OTHER_ACCOUNT, "/" + uniqueName("unshared-"), "theirs", otherKey);
+        fixture.parameterPolicy(OTHER_ACCOUNT, unshared, share);
+        assertRefused(role, unshared, "kms:Decrypt");
+
+        String shared = fixture.secureParameter(OTHER_ACCOUNT, "/" + uniqueName("shared-"), "theirs",
+                RoleSecretFixture.sharedKey(kms, role));
+        fixture.parameterPolicy(OTHER_ACCOUNT, shared, share);
+        assertTrue(launch(role, shared).contains("VALUE=theirs"));
+    }
+
+    @Test
     void aRoleThatCannotBeAssumedReadsNothing() {
         String secret = fixture.secret(ACCOUNT, "v");
         String allow = statement("Allow", GET_SECRET_VALUE, "*");

@@ -111,8 +111,8 @@ cannot be read, because the role may not read it or because it does not exist, f
 phase with a `CLIENT_ERROR`, as CodeBuild's
 [troubleshooting page](https://docs.aws.amazon.com/codebuild/latest/userguide/troubleshooting.html) describes for a
 parameter: "Parameter does not exist". With enforcement off, no role is checked, and a variable that cannot be read is
-left out of the build. A secret under a customer managed key also needs `kms:Decrypt` on the key. Whether the role may
-use the KMS key of a `SecureString` parameter is not checked.
+left out of the build. A secret or `SecureString` parameter under a customer managed key also needs `kms:Decrypt` on the
+key.
 
 ## Buildspec Support
 

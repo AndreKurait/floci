@@ -94,8 +94,17 @@ public final class RoleSecretFixture {
 
     /** An advanced parameter, which another account can be given access to, of {@code account}; its ARN. */
     public String parameter(String account, String name, String value) {
+        return parameter(account, name, value, "String", null);
+    }
+
+    /** As {@link #parameter}, but a {@code SecureString} encrypted under {@code key}. */
+    public String secureParameter(String account, String name, String value, String key) {
+        return parameter(account, name, value, "SecureString", key);
+    }
+
+    private String parameter(String account, String name, String value, String type, String key) {
         return RequestScopes.callAs(account, REGION, () -> {
-            ssm.putParameter(name, value, "String", null, false, null, null, null, "Advanced", null, REGION);
+            ssm.putParameter(name, value, type, null, false, null, key, null, "Advanced", null, REGION);
             cleanup.register(() -> RequestScopes.runAs(account, REGION, () -> ssm.deleteParameter(name, REGION)));
             return ssm.getParameter(name, REGION).getArn();
         });
