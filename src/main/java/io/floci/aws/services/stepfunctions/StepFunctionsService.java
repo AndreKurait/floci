@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -159,6 +160,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // measures their deadlines against. Tests move it forward.
     private final LongSupplier nanoTime;
     private final BoundedWaits waits;
+    // null in unit tests that run without IAM enforcement
+    private final EmulatorConfig config;
     private final SignedMarkers listExecutionTokens = new SignedMarkers();
     private final SignedMarkers listVersionTokens = new SignedMarkers();
 
@@ -230,14 +233,23 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 keyAuthorizer, Clock.systemUTC());
     }
 
-    @Inject
     public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                 AslExecutor aslExecutor, ObjectMapper objectMapper,
                                 SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
                                 KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
                                 Clock clock) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher, kmsService,
+                keyAuthorizer, clock, null);
+    }
+
+    @Inject
+    public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                AslExecutor aslExecutor, ObjectMapper objectMapper,
+                                SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
+                                KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
+                                Clock clock, EmulatorConfig config) {
         this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
-                kmsService, keyAuthorizer, clock, System::nanoTime, BoundedWaits.BLOCKING);
+                kmsService, keyAuthorizer, clock, System::nanoTime, BoundedWaits.BLOCKING, config);
     }
 
     public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
@@ -267,6 +279,16 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                          SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
                          KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
                          Clock clock, LongSupplier nanoTime, BoundedWaits waits) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
+                kmsService, keyAuthorizer, clock, nanoTime, waits, null);
+    }
+
+    StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                         AslExecutor aslExecutor, ObjectMapper objectMapper,
+                         SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
+                         KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
+                         Clock clock, LongSupplier nanoTime, BoundedWaits waits, EmulatorConfig config) {
+        this.config = config;
         this.stateMachineStore = storageFactory.create("stepfunctions", "sfn-state-machines.json",
                 new TypeReference<Map<String, StateMachine>>() {});
         this.executionStore = storageFactory.create("stepfunctions", "sfn-executions.json",
@@ -491,6 +513,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         validateStateMachineName(name);
         validateDefinition(definition);
         validateRoleArn(roleArn);
+        requireOwnAccountRole(roleArn, regionResolver.getAccountId());
         validateStateMachineType(type);
         validateConfigurations(loggingConfiguration, tracingConfiguration, encryptionConfiguration);
         validateVersionDescription(publish, versionDescription);
@@ -619,6 +642,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
         if (request.roleArn() != null) {
             validateRoleArn(request.roleArn());
+            requireOwnAccountRole(request.roleArn(), AwsArnUtils.parse(arn).accountId());
         }
         if (request.loggingConfigurationProvided()) {
             validateLoggingConfiguration(request.loggingConfiguration());
@@ -3150,6 +3174,20 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             }
         } catch (IllegalArgumentException e) {
             throw new AwsException("InvalidArn", "Invalid roleArn: '" + roleArn + "'", 400);
+        }
+    }
+
+    /**
+     * Under IAM enforcement, refuses a state machine role of another account than the state machine's, as a role can
+     * be passed only to a service of its own account.
+     */
+    private void requireOwnAccountRole(String roleArn, String accountId) {
+        if (config == null || !config.services().iam().enforcementEnabled()) {
+            return;
+        }
+        if (!AwsArnUtils.parse(roleArn).accountId().equals(accountId)) {
+            throw new AwsException("AccessDeniedException", "The role " + roleArn
+                    + " belongs to another account than the state machine's.", 400);
         }
     }
 

@@ -73,6 +73,9 @@ public class NestedTaskCredentials {
         if (!config.services().iam().enforcementEnabled()) {
             return role.accountId();
         }
+        // The execution role assumes the Credentials role, so it is the state machine's own account's, as everywhere
+        // a task acts as it: a nested execution's assumption is decided here alone.
+        authorizer.requireOwnAccountExecutionRole(machine);
         if (!isNested(integration)) {
             if (!role.accountId().equals(owner.accountId())) {
                 Optional<String> refusal = authorizer.assumeRefusal(machine.getRoleArn(), roleArn,

@@ -1844,6 +1844,7 @@ public class AslExecutor {
             // Credentials name once the execution role has assumed it. The role's policies or the
             // function's have to allow the call, and both when the function is in another account.
             if (iamEnforcementEnabled()) {
+                lambdaTaskAuthorizer.requireOwnAccountExecutionRole(sm);
                 String invokingRoleArn = sm.getRoleArn();
                 if (credentialsRoleArn != null) {
                     Optional<String> assumeRefusal = lambdaTaskAuthorizer.assumeRefusal(sm.getRoleArn(),

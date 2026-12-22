@@ -151,6 +151,7 @@ public class LambdaTaskAuthorizer {
     private void decide(StateMachine machine, String credentialsRoleArn, String refusedError,
                         List<Permission> permissions, boolean checkExecutionRole) {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
+        requireOwnAccountExecutionRole(machine);
         if (checkExecutionRole) {
             IamRole executionRole = access.role(machine.getRoleArn()).orElseThrow(
                     () -> new AslExecutor.FailStateException("States.Permissions",
@@ -202,6 +203,22 @@ public class LambdaTaskAuthorizer {
      *
      * @param functionArn the function, version or alias the task invokes, qualified as it names it
      */
+    /**
+     * Refuses an execution role of another account than the state machine's, which CreateStateMachine and
+     * UpdateStateMachine refuse under IAM enforcement, for a state machine stored before: a role can be passed only to
+     * a service of its own account.
+     *
+     * @throws AslExecutor.FailStateException {@code States.Permissions}
+     */
+    void requireOwnAccountExecutionRole(StateMachine machine) {
+        String roleArn = machine.getRoleArn();
+        String owner = AwsArnUtils.parse(machine.getStateMachineArn()).accountId();
+        if (roleArn == null || !AwsArnUtils.isArn(roleArn) || !owner.equals(AwsArnUtils.parse(roleArn).accountId())) {
+            throw new AslExecutor.FailStateException("States.Permissions",
+                    "The execution role " + roleArn + " belongs to another account than the state machine's.");
+        }
+    }
+
     public Optional<String> refusal(String roleArn, String functionArn) {
         return refusal(roleArn, INVOKE, functionArn);
     }

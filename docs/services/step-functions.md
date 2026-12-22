@@ -205,6 +205,11 @@ The role must exist with its exact ARN in the execution's partition, with IAM en
 a missing or mismatched role fails the task with `States.TaskFailed`, and `Credentials` that do not
 resolve to an object holding only `RoleArn` fail with `States.Runtime`.
 
+The execution role itself, the state machine's `roleArn`, is one of the state machine's own account with IAM
+enforcement on, as a role can be passed only to a service of its own account: `CreateStateMachine` and
+`UpdateStateMachine` refuse another account's with `AccessDeniedException`, and a task of a state machine stored with
+one before fails with `States.Permissions`. Another account's role is reached through a task's `Credentials`.
+
 With IAM enforcement on, the execution role has to be able to assume a role in another account
 before the call: one it cannot assume fails the task with `States.TaskFailed`, or `States.Permissions`
 for a Lambda task, the errors their own checks give. Within one account, each integration's check

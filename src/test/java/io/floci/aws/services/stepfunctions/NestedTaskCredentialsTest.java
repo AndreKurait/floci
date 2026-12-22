@@ -3,19 +3,25 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class NestedTaskCredentialsTest {
     @ParameterizedTest
@@ -31,6 +37,35 @@ class NestedTaskCredentialsTest {
                         "RoleArn", "arn:aws:iam::000000000222:role/target"),
                         resource, JacksonConfig.jsonMapper().createObjectNode(), new StateMachine()));
         verifyNoInteractions(iam, authorizer);
+    }
+
+    /** The execution role assumes a task's Credentials role, nested execution or not, so it is refused there first. */
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:states:::lambda:invoke", "arn:aws:states:::states:startExecution.sync:2",
+            "arn:aws:states:::aws-sdk:sfn:startExecution"})
+    void underEnforcementAnExecutionRoleTheAuthorizerRefusesAssumesNoCredentialsRole(String resource) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        IamService iam = mock(IamService.class);
+        String target = "arn:aws:iam::000000000222:role/target";
+        IamRole role = new IamRole();
+        role.setArn(target);
+        when(iam.findRole("000000000222", "target")).thenReturn(Optional.of(role));
+        LambdaTaskAuthorizer authorizer = mock(LambdaTaskAuthorizer.class);
+        doThrow(new AslExecutor.FailStateException("States.Permissions", "another account's role"))
+                .when(authorizer).requireOwnAccountExecutionRole(any());
+        StateMachine machine = new StateMachine();
+        machine.setStateMachineArn("arn:aws:states:us-east-1:000000000111:stateMachine:parent");
+        machine.setRoleArn("arn:aws:iam::000000000333:role/exec");
+        NestedTaskCredentials credentials = new NestedTaskCredentials(iam, config, authorizer);
+
+        AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
+                () -> credentials.account(JacksonConfig.jsonMapper().createObjectNode().put("RoleArn", target),
+                        resource, JacksonConfig.jsonMapper().createObjectNode().put("StateMachineArn",
+                                "arn:aws:states:us-east-1:000000000222:stateMachine:child"), machine));
+
+        assertEquals("States.Permissions", refused.error);
+        assertEquals("another account's role", refused.cause);
     }
 
     @ParameterizedTest

@@ -468,6 +468,28 @@ class LambdaTaskAuthorizerTest {
         authorizer.authorize(machine(), null, "Ec2.AccessDeniedException", List.of(new Permission("states:DescribeRegions", "*")));
     }
 
+    /** A state machine stored before CreateStateMachine refused another account's role cannot run a task as it. */
+    @Test
+    void anExecutionRoleOfAnotherAccountIsRefusedWhenATaskRuns() {
+        String foreignRole = "arn:aws:iam::" + FUNCTION_ACCOUNT + ":role/sfn-exec";
+        roleWithPolicies(STATES_DESCRIBE_ANYTHING);
+        IamRole foreign = new IamRole();
+        foreign.setArn(foreignRole);
+        foreign.setRoleId(ROLE_ID);
+        foreign.setAssumeRolePolicyDocument(STATES_TRUST);
+        when(iamService.findRole(FUNCTION_ACCOUNT, "sfn-exec")).thenReturn(Optional.of(foreign));
+        StateMachine machine = machine();
+        machine.setRoleArn(foreignRole);
+
+        AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
+                () -> authorizer.authorize(machine, null, "Ec2.AccessDeniedException",
+                        List.of(new Permission("states:DescribeRegions", "*"))));
+
+        assertEquals("States.Permissions", refused.error);
+        assertEquals("The execution role " + foreignRole + " belongs to another account than the state machine's.",
+                refused.cause);
+    }
+
     @Test
     void aPolicyOnOneResourceDoesNotCoverAPermissionOnAnyResource() {
         roleWithPolicies("""
