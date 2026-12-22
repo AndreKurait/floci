@@ -4972,7 +4972,6 @@ public class NativeDynamoDbJsonHandler {
         return Response.ok(response).build();
     }
 
-    private static final int MAX_STATEMENT_LENGTH = 8192;
     private static final int MAX_NEXT_TOKEN_LENGTH = 32768;
     private static final int MAX_CLIENT_REQUEST_TOKEN_LENGTH = 36;
     private static final List<String> PARTIQL_RETURN_VALUES_ON_CONDITION_CHECK_FAILURE = List.of("ALL_OLD", "NONE");
@@ -4985,7 +4984,7 @@ public class NativeDynamoDbJsonHandler {
             validationErrors.add(SmithyValidationErrors.notNull(path));
             return;
         }
-        addLengthError(member, "Statement", path, MAX_STATEMENT_LENGTH, validationErrors);
+        addLengthError(member, "Statement", path, DynamoDbPartiQLParser.MAX_STATEMENT_LENGTH, validationErrors);
     }
 
     private static void addLengthError(JsonNode request, String member, String path, int max,
