@@ -7,24 +7,42 @@ import com.github.dockerjava.api.command.RemoveNetworkCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
+import io.floci.aws.lifecycle.EmulatorLifecycle;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.inithook.InitializationHooksRunner;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.InitLifecycleState;
+import io.floci.core.storage.PersistentPathValidator;
+import io.floci.core.storage.StorageFactory;
+import io.quarkus.runtime.ShutdownEvent;
+import jakarta.annotation.Priority;
+import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
+import jakarta.enterprise.inject.spi.ObserverMethod;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.verification.VerificationMode;
 
+import java.lang.reflect.Method;
 import java.net.BindException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +57,8 @@ import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -468,6 +488,64 @@ class Ec2ControlNetworkTest {
 
         verify(gone).exec();
         verify(docker, never()).removeNetworkCmd(anyString());
+    }
+
+    /**
+     * Shutdown removes the network only after the instances on it have stopped, as one still attached would keep it.
+     * The observers run here in the order of their priorities, as CDI runs them.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void atShutdownItIsRemovedAfterTheInstancesHaveStopped() throws ReflectiveOperationException {
+        Network network = network(owned(), "false", true);
+        Network.ContainerNetworkConfig attached = mock(Network.ContainerNetworkConfig.class);
+        when(network.getContainers()).thenReturn(Map.of("instance", attached));
+        when(inspect.exec()).thenReturn(network);
+        RemoveNetworkCmd remove = mock(RemoveNetworkCmd.class);
+        when(docker.removeNetworkCmd(ID)).thenReturn(remove);
+        Ec2Service instances = mock(Ec2Service.class);
+        doAnswer(stopped -> {
+            when(network.getContainers()).thenReturn(Map.of());
+            return null;
+        }).when(instances).stopManagedContainers();
+        Instance<ContainerTeardown> teardowns = mock(Instance.class);
+        when(teardowns.iterator()).thenAnswer(each -> List.<ContainerTeardown>of(instances).iterator());
+        Instance<ShutdownHook> noHooks = mock(Instance.class);
+        when(noHooks.iterator()).thenAnswer(each -> Collections.emptyIterator());
+        EmulatorLifecycle emulator = new EmulatorLifecycle(mock(StorageFactory.class), mock(ServiceRegistry.class),
+                config, mock(InitializationHooksRunner.class), mock(InitLifecycleState.class), teardowns,
+                mock(Instance.class), mock(Instance.class), mock(Instance.class), noHooks,
+                mock(PersistentPathValidator.class));
+        control.require();
+
+        shutDown(control, emulator);
+
+        InOrder order = inOrder(instances, docker);
+        order.verify(instances).stopManagedContainers();
+        order.verify(docker).removeNetworkCmd(ID);
+        verify(remove).exec();
+    }
+
+    /** Runs the beans' shutdown observers in the order of their priorities, as CDI does. */
+    private static void shutDown(Object... beans) throws ReflectiveOperationException {
+        record Observer(Object bean, Method method, int priority) {}
+        List<Observer> observers = new ArrayList<>();
+        for (Object bean : beans) {
+            for (Method method : bean.getClass().getDeclaredMethods()) {
+                if (method.getParameterCount() == 1 && method.getParameterTypes()[0] == ShutdownEvent.class
+                        && method.getParameters()[0].isAnnotationPresent(Observes.class)) {
+                    Priority priority = method.getParameters()[0].getAnnotation(Priority.class);
+                    observers.add(new Observer(bean, method,
+                            priority == null ? ObserverMethod.DEFAULT_PRIORITY : priority.value()));
+                }
+            }
+        }
+        assertEquals(beans.length, observers.size(), "each bean observes the shutdown once");
+        observers.sort(Comparator.comparingInt(Observer::priority));
+        for (Observer observer : observers) {
+            observer.method().setAccessible(true);
+            observer.method().invoke(observer.bean(), new ShutdownEvent());
+        }
     }
 
     private Map<String, String> owned() {
