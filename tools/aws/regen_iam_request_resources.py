@@ -18,9 +18,6 @@ builds their ARNs from the request. Its primary sources answer different questio
 
 Where botocore gives no identifier example, tools/aws/fetch_ec2_id_examples.py copies examples
 from the EC2 API reference. Their XML paths are matched to modeled response members or shapes
-
-import http_fetch
-
 to derive prefixes, without a handwritten prefix-to-resource mapping.
 
 An operation is checked as its own action, or as the action of another name the reference gives it
@@ -470,6 +467,7 @@ import fetch_sqs_owner_accounts
 import fetch_sqs_redrive_permissions
 import fetch_ssm_session_permissions
 import fetch_verifiedpermissions_alias_permissions
+import http_fetch
 import regen_iam_passed_network_connectors
 from fetch_bedrock_managed_agents_routes import single
 from regen_iam_authorized_actions import (ROUTES as ROUTES_FILE, authorized_actions, fetch_references,
