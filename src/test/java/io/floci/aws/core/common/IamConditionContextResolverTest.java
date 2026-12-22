@@ -525,10 +525,19 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("arn:aws:dynamodb:us-east-1:111122223333:table/t"),
                 grant.get("kms:GrantConstraintSourceArn"));
         assertEquals(List.of("Encrypt", "Decrypt"), grant.get("kms:GrantOperations"));
+        assertEquals(List.of("a"), grant.get("kms:EncryptionContext:Team"));
+        assertEquals(List.of("Team"), grant.get("kms:EncryptionContextKeys"));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"KeyId":"k","GranteePrincipal":"arn:aws:iam::111122223333:root","Operations":["Encrypt"],
+                 "Constraints":{"EncryptionContextSubset":{"Team":"a","Stage":"prod"}}}"""));
+        Map<String, List<String>> subset = resolver.resolve("kms", "kms:CreateGrant", request);
+        assertEquals(List.of("prod"), subset.get("kms:EncryptionContext:Stage"));
+        assertEquals(List.of("Team", "Stage"), subset.get("kms:EncryptionContextKeys"));
         when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
                 {"KeyId":"k","GranteePrincipal":"arn:aws:iam::111122223333:root","Operations":["Encrypt"],
                  "Constraints":{"EncryptionContextEquals":null}}"""));
         assertNull(resolver.resolve("kms", "kms:CreateGrant", request).get("kms:GrantConstraintType"));
+        assertNull(resolver.resolve("kms", "kms:CreateGrant", request).get("kms:EncryptionContextKeys"));
         when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("{\"KeyId\":\"k\",\"NumberOfBytes\":32}"));
         assertEquals(Map.of("kms:EncryptionAlgorithm", List.of("SYMMETRIC_DEFAULT")),
                 resolver.resolve("kms", "kms:GenerateDataKey", request));

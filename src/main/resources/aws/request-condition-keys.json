@@ -1328,6 +1328,8 @@
     ],
     "kms:CreateGrant": [
       "kms:CallerAccount",
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys",
       "kms:GrantConstraintSourceArn",
       "kms:GrantConstraintType",
       "kms:GrantOperations",
@@ -7262,6 +7264,14 @@
       ]
     },
     "kms:CreateGrant": {
+      "kms:EncryptionContext:${EncryptionContextKey}": [
+        "Constraints.EncryptionContextEquals.*()",
+        "Constraints.EncryptionContextSubset.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "Constraints.EncryptionContextEquals.*()",
+        "Constraints.EncryptionContextSubset.*()"
+      ],
       "kms:GrantConstraintSourceArn": [
         "Constraints.SourceArn"
       ],
@@ -10315,6 +10325,8 @@
       "/jobId": "JobId"
     },
     "kms:CreateGrant": {
+      "Constraints.EncryptionContextEquals.*()": "EncryptionContextValue",
+      "Constraints.EncryptionContextSubset.*()": "EncryptionContextValue",
       "Constraints.SourceArn": "GrantConstraintSourceArnType",
       "GranteePrincipal": "PrincipalIdType",
       "GranteeServicePrincipal": "ServicePrincipalType",
@@ -12464,6 +12476,8 @@
       "/jobId": "string"
     },
     "kms:CreateGrant": {
+      "Constraints.EncryptionContextEquals.*()": "string",
+      "Constraints.EncryptionContextSubset.*()": "string",
       "Constraints.SourceArn": "string",
       "GranteePrincipal": "string",
       "GranteeServicePrincipal": "string",

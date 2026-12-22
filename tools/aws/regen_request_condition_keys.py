@@ -66,9 +66,10 @@ it. Two readings say which, and where:
   - `kms`: a request is checked with the caller's account as `kms:CallerAccount`, where the action takes it, and with
     the key of each encryption context pair as `kms:EncryptionContextKeys`, read where
     `kms:EncryptionContext:${EncryptionContextKey}` is (`EncryptionContext.*()`), each pair's key in place of its
-    value. `callerAccountKeys` names the keys holding the caller's account. The KMS developer guide names the
-    parameter of the keys not named as it (`KeyPairSpec` for `kms:DataKeyPairSpec`), and gives three readings of its
-    own: `kms:RequestAlias` holds the alias name a `KeyId` gives as a name or an ARN (`namePrefixes`),
+    value. A CreateGrant, whose request has no `EncryptionContext`, is checked with both keys from the encryption
+    contexts of the grant's constraints (`shaped_members`). `callerAccountKeys` names the keys holding the caller's
+    account. The KMS developer guide names the parameter of the keys not named as it (`KeyPairSpec` for
+    `kms:DataKeyPairSpec`), and gives three readings of its own: `kms:RequestAlias` holds the alias name a `KeyId` gives as a name or an ARN (`namePrefixes`),
     `kms:GrantConstraintType` the names of the encryption context constraints a grant has (`memberNames`), and
     `kms:EncryptionAlgorithm` and `kms:PolicyName` the value a request giving none takes (`memberDefaults`). The
     guide's page on creating multi-Region primary keys gives `kms:MultiRegionKeyType` on CreateKey the value its
@@ -636,6 +637,8 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
             | parameter_candidates(namespace, action, resource_keys)
         for key in candidates:
             member = named_member(name, key, models or {}, listed(types.get(key.lower())))
+            if member is None and shaped_members(name, key, models or {}) is not None:
+                keys.add(key)
             if member is not None and (not types.get(key.lower()) or not types[key.lower()] <= BOOLEAN_KEY_TYPES
                                        or named_type(name, member, models or {}) == "boolean"):
                 keys.add(key)
@@ -971,6 +974,40 @@ def named_member(action: str, key: str, models: dict[str, dict], listed_key: boo
         return None
     path = next(iter(found))
     return clients[path], path
+
+
+def shaped_members(action: str, key: str, models: dict[str, dict]) -> tuple[str, list[str]] | None:
+    """The botocore client and the member paths of a key naming a map and its variable
+    (`kms:EncryptionContext:${EncryptionContextKey}`) that the reference lists on an action whose request has no member
+    of the name: each map it holds, at any depth, of the one shape the model's other requests hold a member of the name
+    in. CreateGrant, which has no `EncryptionContext`, holds the contexts of the grant's constraints in that shape, in
+    `Constraints.EncryptionContextEquals` and `Constraints.EncryptionContextSubset`. None where the key names no such
+    map, or the request holds none (RetireGrant's)."""
+    namespace, local = key.split(":", 1)
+    named = PATH_KEY_RE.fullmatch(local) if namespace in PATH_KEY_NAMESPACES else None
+    if named is None or named["variable"] is None or named["tail"] or "." in named["head"]:
+        return None
+    name = named["head"].lower()
+    found = {}
+    for client, model in sorted(models.items()):
+        operation = model["operations"].get(action.split(":", 1)[1])
+        if operation is None or "input" not in operation or served_unsigned(operation):
+            continue
+        request = operation["input"]["shape"]
+        members = _member_names(model, request)
+        shapes = {spec["shape"] for each in model["operations"].values() if "input" in each
+                  for member, spec in model["shapes"][each["input"]["shape"]].get("members", {}).items()
+                  if member.lower() == name}
+        if len(shapes) != 1 or name in {member.lower() for member in members}:
+            continue
+        shape = next(iter(shapes))
+        if model["shapes"][shape].get("type") != "map":
+            continue
+        paths = [f"{path}.*()" for path in member_paths(model, request, members)
+                 if _path_shape(model, request, path) == shape]
+        if paths and all(_named_readable(model, request, path) for path in paths):
+            found[client] = paths
+    return next(iter(found.items())) if len(found) == 1 else None
 
 
 def _part_named(action: str, operation: str, local: str, model: dict) -> str:
@@ -1496,6 +1533,11 @@ def validate(document: dict) -> list[str]:
     if members.get("kms:Decrypt", {}).get("kms:EncryptionContextKeys") != ["EncryptionContext.*()"]:
         problems.append("kms:Decrypt does not read kms:EncryptionContextKeys from the key of each pair of its "
                         "EncryptionContext")
+    if any(members.get("kms:CreateGrant", {}).get(key) != [
+            "Constraints.EncryptionContextEquals.*()", "Constraints.EncryptionContextSubset.*()"]
+           for key in ("kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys")):
+        problems.append("kms:CreateGrant does not read the encryption context keys from the contexts of its "
+                        "Constraints")
     if "kms:CallerAccount" not in document.get("callerAccountKeys", []) \
             or "kms:CallerAccount" not in actions.get("kms:DescribeKey", []):
         problems.append("kms:DescribeKey does not carry kms:CallerAccount, the caller's account")
@@ -2318,7 +2360,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                 if protocols.setdefault(action, model["metadata"]["protocol"]) != model["metadata"]["protocol"]:
                     raise ValueError(f"{action} is read in {protocols[action]} and in {model['metadata']['protocol']}")
                 continue
-            found = named_member(action, key, models, listed((key_types or {}).get(key)))
+            member = named_member(action, key, models, listed((key_types or {}).get(key)))
+            found = (member[0], [member[1]]) if member is not None else shaped_members(action, key, models)
             if found is None and (key in service["request"] or key in service["stored"]):
                 # A key a page gives for other operations, which this request names no member of, is not read here.
                 continue
@@ -2332,15 +2375,17 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                 # as it (`operation_entries`), each request its own.
                 continue
             protocol = model["metadata"]["protocol"]
-            carried, shape = named_carried(model, model["operations"][operation]["input"]["shape"], found[1])
-            members.setdefault(action, {})[key] = [carried]
-            input_path = _input_path(model, model["operations"][operation]["input"]["shape"], found[1])
-            if carried != input_path:
-                _input_member(inputs, action, carried, input_path)
-            if protocol:
-                # An operation a vendored source gives the parameters of has no botocore shape.
-                shapes.setdefault(action, {})[carried] = shape
-                types.setdefault(action, {})[carried] = model["shapes"][shape]["type"]
+            members.setdefault(action, {})[key] = []
+            for path in found[1]:
+                carried, shape = named_carried(model, model["operations"][operation]["input"]["shape"], path)
+                members[action][key].append(carried)
+                input_path = _input_path(model, model["operations"][operation]["input"]["shape"], path)
+                if carried != input_path:
+                    _input_member(inputs, action, carried, input_path)
+                if protocol:
+                    # An operation a vendored source gives the parameters of has no botocore shape.
+                    shapes.setdefault(action, {})[carried] = shape
+                    types.setdefault(action, {})[carried] = model["shapes"][shape]["type"]
             if protocols.setdefault(action, protocol) != protocol:
                 raise ValueError(f"{action} is read in {protocols[action]} and in {protocol}")
     qualifiers: dict[str, dict] = {}

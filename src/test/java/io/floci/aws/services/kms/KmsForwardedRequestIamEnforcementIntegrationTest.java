@@ -126,6 +126,40 @@ class KmsForwardedRequestIamEnforcementIntegrationTest {
         });
     }
 
+    /** The guide lists both encryption context keys for CreateGrant, whose constraints alone hold a context. */
+    @Test
+    void aGrantTheCallerCreatesItselfIsDecidedWithItsConstraintsEncryptionContext() {
+        String key = customerKey();
+        String userName = "constrained-grant-" + UUID.randomUUID().toString().substring(0, 8);
+        String accessKeyId = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), userName)
+                .accessKeyId();
+        String allow = "{\"Effect\":\"Allow\",\"Action\":\"kms:CreateGrant\",\"Resource\":\"*\"%s}";
+        String onTeam = ",\"Condition\":{\"StringEquals\":{\"kms:EncryptionContext:Team\":\"%s\"}}";
+        List<String> onlyOpen = List.of(allow.formatted(onTeam.formatted("open")),
+                allow.formatted("") + "," + allow.formatted(onTeam.formatted("secret")).replace("Allow", "Deny"),
+                allow.formatted("") + "," + allow.formatted(",\"Condition\":{\"ForAnyValue:StringEquals\":"
+                        + "{\"kms:EncryptionContextKeys\":\"Project\"}}").replace("Allow", "Deny"));
+
+        for (String statements : onlyOpen) {
+            EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), userName, "inline",
+                    "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}");
+            for (String constraint : List.of("EncryptionContextSubset", "EncryptionContextEquals")) {
+                assertEquals(200, createGrant(accessKeyId, key, constraint, "{\"Team\":\"open\"}"), statements);
+                assertEquals(400, createGrant(accessKeyId, key, constraint,
+                        "{\"Team\":\"secret\",\"Project\":\"x\"}"), statements);
+            }
+        }
+    }
+
+    private static int createGrant(String accessKeyId, String key, String constraint, String context) {
+        return given().header("Authorization", auth(accessKeyId, "kms"))
+                .header("X-Amz-Target", "TrentService.CreateGrant").contentType("application/x-amz-json-1.1")
+                .body("{\"KeyId\":\"" + key + "\",\"GranteePrincipal\":\"arn:aws:iam::" + ACCOUNT
+                        + ":root\",\"Operations\":[\"Decrypt\"],\"Constraints\":{\"" + constraint + "\":" + context
+                        + "}}")
+                .port(baseUri.getPort()).when().post("/").then().extract().statusCode();
+    }
+
     @Test
     void aSignerIamCannotTellIsRefusedAndTheAccountsRootIsNot() {
         String key = customerKey();

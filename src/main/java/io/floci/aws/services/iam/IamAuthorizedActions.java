@@ -380,11 +380,6 @@ public final class IamAuthorizedActions {
             this(member, key, arn, bucketKeyArn, provided, Map.of());
         }
 
-        /** Whether the context is held in another member of the request, a grant's constraints. */
-        public boolean inConstraints() {
-            return member.indexOf('.') >= 0;
-        }
-
         /** The ARN the pair holds for an object written with an S3 Bucket Key or without one. */
         public String arn(boolean bucketKey) {
             return bucketKey ? bucketKeyArn : arn;

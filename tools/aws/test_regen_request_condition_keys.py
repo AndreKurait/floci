@@ -154,6 +154,34 @@ def test_the_vendored_table_reads_the_kms_caller_s_account_and_the_key_of_each_e
             "EncryptionContext.*()"]
 
 
+def test_a_map_s_key_a_request_names_nowhere_is_read_from_its_maps_of_that_shape():
+    import regen_request_condition_keys as r
+    context = "kms:EncryptionContext:${EncryptionContextKey}"
+    model = {"metadata": {"protocol": "json"}, "operations": {
+        "Encrypt": {"input": {"shape": "EncryptInput"}}, "CreateGrant": {"input": {"shape": "GrantInput"}},
+        "RetireGrant": {"input": {"shape": "RetireInput"}}},
+        "shapes": {"EncryptInput": {"type": "structure", "members": {"EncryptionContext": {"shape": "Context"}}},
+                   "GrantInput": {"type": "structure", "members": {"Constraints": {"shape": "Constraints"},
+                                                                   "Labels": {"shape": "Labels"}}},
+                   "Constraints": {"type": "structure", "members": {"Subset": {"shape": "Context"},
+                                                                    "Equals": {"shape": "Context"}}},
+                   "RetireInput": {"type": "structure", "members": {"GrantId": {"shape": "String"}}},
+                   "Context": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}},
+                   "Labels": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}},
+                   "String": {"type": "string"}}}
+    models = {"kms": model}
+    assert r.shaped_members("kms:CreateGrant", context, models) == (
+        "kms", ["Constraints.Equals.*()", "Constraints.Subset.*()"])
+    # A request naming the member itself, one holding no such map, and a key naming no map are not read so.
+    assert r.shaped_members("kms:Encrypt", context, models) is None
+    assert r.shaped_members("kms:RetireGrant", context, models) is None
+    assert r.shaped_members("kms:CreateGrant", "kms:EncryptionContext", models) is None
+    # Where the model's other requests hold members of the name in two shapes, neither is the key's.
+    model["operations"]["Other"] = {"input": {"shape": "OtherInput"}}
+    model["shapes"]["OtherInput"] = {"type": "structure", "members": {"EncryptionContext": {"shape": "Labels"}}}
+    assert r.shaped_members("kms:CreateGrant", context, models) is None
+
+
 def test_a_page_s_names_name_prefix_and_default_are_read_where_it_says(monkeypatch, tmp_path):
     import regen_request_condition_keys as r
     page = tmp_path / "keys.json"
@@ -424,6 +452,10 @@ def test_the_vendored_table_reads_the_kms_keys_the_developer_guide_names_the_par
     for part, side in (("kms:ReEncryptFrom", "Source"), ("kms:ReEncryptTo", "Destination")):
         assert members[part][context] == members[part]["kms:EncryptionContextKeys"] == [
             f"{side}EncryptionContext.*()"]
+    # A grant's request holds its context in its constraints alone; RetireGrant's holds none.
+    assert members["kms:CreateGrant"][context] == members["kms:CreateGrant"]["kms:EncryptionContextKeys"] == [
+        "Constraints.EncryptionContextEquals.*()", "Constraints.EncryptionContextSubset.*()"]
+    assert "kms:RetireGrant" not in members
     assert defaults["kms:GetKeyPolicy"] == defaults["kms:PutKeyPolicy"] == {"kms:PolicyName": "default"}
     # A parameter's default the guide does not give the key is not its value: BypassPolicyLockoutSafetyCheck's.
     assert "kms:CreateKey" not in defaults

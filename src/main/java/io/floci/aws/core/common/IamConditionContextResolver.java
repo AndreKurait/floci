@@ -145,7 +145,6 @@ public class IamConditionContextResolver {
     /** The keys of a KMS request's encryption context: each pair's value under its key, and the keys. */
     private static final String ENCRYPTION_CONTEXT_PREFIX = "kms:EncryptionContext:";
     private static final String ENCRYPTION_CONTEXT_KEYS = "kms:EncryptionContextKeys";
-    private static final String GRANT_CONSTRAINTS = "Constraints";
     /** Reads no key holding a variable: a Query form, an XML body or a URL's parameters carry none. */
     private static final Function<String, Map<String, List<String>>> NOTHING_FILLED = member -> Map.of();
     /**
@@ -2654,43 +2653,16 @@ public class IamConditionContextResolver {
         if (carried != null) {
             context.putAll(carried);
         }
-        putGrantedEncryptionContext(context, use, request);
         if (use.unknown().isEmpty()) {
             return context;
         }
-        List<String> unknown = new ArrayList<>(RequestConditionKeys.requestKeys(use.action()));
-        unknown.removeIf(key -> RequestConditionKeys.members(use.action(), key).stream()
-                .noneMatch(member -> use.unknown().contains(member.split("\\.", 2)[0])));
-        if (use.unknown().contains(GRANT_CONSTRAINTS)) {
-            unknown.addAll(List.of(ENCRYPTION_CONTEXT_KEYS, ENCRYPTION_CONTEXT_PREFIX + "*"));
-        }
-        context.put(IamPolicyEvaluator.UNKNOWN_KEYS, List.copyOf(unknown));
+        // A key naming each pair of a map (kms:EncryptionContext:${EncryptionContextKey}) is unknown for every pair.
+        context.put(IamPolicyEvaluator.UNKNOWN_KEYS, RequestConditionKeys.requestKeys(use.action()).stream()
+                .filter(key -> RequestConditionKeys.members(use.action(), key).stream()
+                        .anyMatch(member -> use.unknown().contains(member.split("\\.", 2)[0])))
+                .map(key -> KEY_VARIABLE.matcher(key).replaceFirst("*"))
+                .toList());
         return context;
-    }
-
-    /**
-     * Adds the encryption context keys of a grant {@code request} creates, whose constraints hold the context: the
-     * Service Reference gives {@code kms:CreateGrant} {@code kms:EncryptionContext:${EncryptionContextKey}} and
-     * {@code kms:EncryptionContextKeys}, and its request has no {@code EncryptionContext} of its own for them to be
-     * read from. A context the request sends itself was read with its other members.
-     */
-    private static void putGrantedEncryptionContext(Map<String, List<String>> conditions,
-                                                    IamAuthorizedActions.Forwarded use, JsonNode request) {
-        if (request == null || use.context() == null || !use.context().inConstraints()) {
-            return;
-        }
-        JsonNode held = request;
-        for (String step : use.context().member().split("\\.")) {
-            held = held.path(step);
-        }
-        List<String> keys = new ArrayList<>();
-        held.properties().forEach(pair -> {
-            keys.add(pair.getKey());
-            conditions.put(ENCRYPTION_CONTEXT_PREFIX + pair.getKey(), List.of(JsonNodes.asText(pair.getValue(), "")));
-        });
-        if (!keys.isEmpty()) {
-            conditions.put(ENCRYPTION_CONTEXT_KEYS, List.copyOf(keys));
-        }
     }
 
     /**
