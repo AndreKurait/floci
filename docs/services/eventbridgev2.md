@@ -541,7 +541,8 @@ The request is answered in this order.
 1. A method other than POST is `400`, even on an unknown URL.
 2. A path that is not exactly `/<token>/` or a token that does not belong to the host is `404`. A query string is accepted.
 3. A body over 1048576 bytes is `400`.
-4. A caller that fails authentication is `403`. So is a URL whose source was deleted.
+4. A caller that fails authentication is `403`. So is a URL whose source was deleted, and with IAM enforcement on, one
+   whose source's `RoleArn` may not read the secret (see [IAM](#iam)).
 5. A body that is not one JSON value is `400`.
 
 The answers are `OK`, `Forbidden`, `Bad Request` and `Not Found` as `text/plain`, with `x-amzn-RequestId`.
@@ -626,6 +627,16 @@ name, as on AWS, and checked on the resource their request names: `PutEvents`, `
 checked on the default [EventBridge](eventbridge.md) bus.
 
 The tags of a bus, a subscriber and an event source are read for `aws:ResourceTag` conditions.
+
+The secret of a webhook event source is stored with the caller's own permissions and read with the source's role, as the
+[user guide](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-permissions.html) describes.
+`CreateEventSource` also needs `secretsmanager:CreateSecret` and `secretsmanager:PutSecretValue` on the
+`events-webhook!*` secret, and `RotateWebhookCredentials` needs `secretsmanager:PutSecretValue` on the secret, and
+`secretsmanager:GetSecretValue` for Basic authentication, whose username it keeps. A caller without them is answered
+`AccessDeniedException` (403) and nothing is stored. The source's `RoleArn` must trust `events.amazonaws.com` and be
+allowed `secretsmanager:GetSecretValue` on the secret, and `kms:Decrypt` on a customer managed key the secret is under, or
+every request to the webhook URL is answered `403`. The role's `events:PutWebhookEvents`, and the caller's KMS permissions
+on the secret's key, are not checked.
 
 Where the two APIs share an operation name, the API serving the request decides which resource is
 checked, not the members the request gives. An EventBridge request that adds a V2 bus's

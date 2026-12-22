@@ -78,7 +78,8 @@ class AwsServiceEventSourcesTest {
         secret.setArn("arn:aws:secretsmanager:us-east-1:000000000000:secret:events-webhook!x-AbCdEf");
         when(secrets.createSecret(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(secret);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), secrets, regionResolver, clock,
+                AccountAwareStorageBackend.inMemory(ACCOUNT), secrets, WebhookSourceFixture.unenforced(secrets),
+                regionResolver, clock,
                 "http://floci.test:4566", certificateManager, eventBridge, mock(KmsService.class));
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
