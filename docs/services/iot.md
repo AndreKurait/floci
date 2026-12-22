@@ -568,10 +568,13 @@ Supported rule behavior:
 - `sns` action publishes to an SNS topic through Floci's SNS service boundary.
 - With IAM enforcement on, an `sqs` or `sns` action to a queue or topic encrypted with a customer managed KMS key is
   checked as the role the action's `roleArn` names, on that key's policy and the role's policies, as for the
-  [SQS](sqs.md#the-queues-kms-key) and [SNS](sns.md#the-topics-kms-key) send. The AWS IoT pages do not say what the role
-  needs, so this is inferred from the role making the send. An action the role may not make fails like any other
-  failed action, and the rule's `errorAction` receives it. The role's own `sqs:SendMessage` or `sns:Publish` is not
-  checked.
+  [SQS](sqs.md#the-queues-kms-key) and [SNS](sns.md#the-topics-kms-key) send. The AWS IoT `sqs` and `sns` rule action
+  pages (`sqs-rule-action.html`, `sns-rule-action.html`) say that for a queue or topic encrypted with a customer
+  managed key "the service must have permission to use the AWS KMS key on the caller's behalf", and point to the key
+  management section of the SQS and SNS guides, which name the actions. They do not say whose permission that is, so
+  taking it to be the role the action names, which the pages have make the send, is inferred. An action the
+  role may not make fails like any other failed action, and the rule's `errorAction` receives it. The role's own
+  `sqs:SendMessage` or `sns:Publish` is not checked.
 - `s3` action writes to the configured bucket/key through Floci's S3 service boundary.
 - `dynamoDBv2` action writes JSON object fields as DynamoDB attribute values through Floci's DynamoDB service boundary, as the account that owns the rule.
 - `kinesis` action puts the document into a Kinesis stream through Floci's Kinesis service boundary.

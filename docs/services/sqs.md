@@ -362,8 +362,11 @@ reused:
   encrypted with a customer managed key, that "both your function's execution role and the key's resource-based
   policy" need the relevant permissions. It names no KMS action for an on-success or on-failure destination, so the
   same check there is inferred. A record the role may not send is logged and dropped.
-- AWS IoT rule actions: an `sqs` action, and an `sqs` error action, is checked as the role its `roleArn` names, with the
-  same inference. An action the role may not make fails like any other failed action of the rule.
+- AWS IoT rule actions: an `sqs` action, and an `sqs` error action, is checked as the role its `roleArn` names. The
+  IoT `sqs` rule action page (`sqs-rule-action.html`) says that for a queue encrypted with a customer managed key "the
+  service must have permission to use the AWS KMS key on the caller's behalf" and points to this guide's key
+  management section for the actions. It does not say whose permission that is, so taking it to be the action's role
+  is inferred. An action the role may not make fails like any other failed action of the rule.
 
 Not checked, because the AWS pages do not say what the caller needs: `StartMessageMoveTask`.
 
