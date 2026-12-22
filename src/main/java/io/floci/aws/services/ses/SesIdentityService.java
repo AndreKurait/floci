@@ -92,7 +92,7 @@ public class SesIdentityService implements SesTaggable {
             if (existing != null) {
                 return existing;
             }
-            identity = new Identity(emailAddress, "EmailAddress");
+            identity = newIdentity(emailAddress, "EmailAddress");
             identityStore.put(key, identity);
         }
         LOG.infov("Verified email identity: {0} in region {1}", emailAddress, region);
@@ -118,8 +118,15 @@ public class SesIdentityService implements SesTaggable {
         return identity;
     }
 
+    /** Every identity this service creates is dated on its clock, not on the model's default. */
+    private Identity newIdentity(String name, String identityType) {
+        Identity identity = new Identity(name, identityType);
+        identity.setCreatedAt(Instant.now(clock));
+        return identity;
+    }
+
     private Identity newDomainIdentity(String domain) {
-        Identity identity = new Identity(domain, "Domain");
+        Identity identity = newIdentity(domain, "Domain");
         regenerateDkimTokens(identity);
         identity.setVerificationStatus("Pending");
         identity.setDkimEnabled(true);
@@ -159,7 +166,7 @@ public class SesIdentityService implements SesTaggable {
                 configurationSetExistsCheck.run();
             }
             identity = emailIdentity.contains("@")
-                    ? new Identity(emailIdentity, "EmailAddress")
+                    ? newIdentity(emailIdentity, "EmailAddress")
                     : newDomainIdentity(emailIdentity);
             if (configurationSetName != null) {
                 identity.setConfigurationSetName(configurationSetName);
@@ -335,16 +342,20 @@ public class SesIdentityService implements SesTaggable {
      * and the sending-authorization policy cascade.
      */
     public void delete(String identityValue, String region) {
-        identityStore.delete(identityKey(region, identityValue));
-        invalidateDkimLookupCache(region, identityValue);
+        String key = identityKey(region, identityValue);
+        // The lock every write of an identity takes: a tag write or a save cannot put back what is deleted here.
+        synchronized (identityCreationLock) {
+            identityStore.delete(key);
+            invalidateDkimLookupCache(region, identityValue);
 
-        List<String> keys = new ArrayList<>(identityStore.keys().stream()
-                .filter(k -> k.startsWith(keyPrefix(region)))
-                .toList());
-        for (String storedKey : keys) {
-            Identity storedIdentity = identityStore.get(storedKey).orElse(null);
-            if (storedIdentity != null && identityValue.equals(storedIdentity.getIdentity())) {
-                identityStore.delete(storedKey);
+            List<String> keys = new ArrayList<>(identityStore.keys().stream()
+                    .filter(k -> k.startsWith(keyPrefix(region)))
+                    .toList());
+            for (String storedKey : keys) {
+                Identity storedIdentity = identityStore.get(storedKey).orElse(null);
+                if (storedIdentity != null && identityValue.equals(storedIdentity.getIdentity())) {
+                    identityStore.delete(storedKey);
+                }
             }
         }
     }
@@ -367,17 +378,19 @@ public class SesIdentityService implements SesTaggable {
                     "MailFromDomain must be a domain or an empty string to clear; whitespace is not accepted.", 400);
         }
         String key = identityKey(region, identityValue);
-        Identity identity = identityStore.get(key)
-                .orElseThrow(() -> new AwsException("InvalidParameterValue",
-                        "Identity <" + identityValue + "> does not exist.", 400));
-        identity.setMailFromDomain(clearing ? null : mailFromDomain);
-        identity.setMailFromDomainStatus(clearing ? "Pending" : "Success");
-        if (clearing) {
-            identity.setBehaviorOnMxFailure("UseDefaultValue");
-        } else if (normalizedBehavior != null) {
-            identity.setBehaviorOnMxFailure(normalizedBehavior);
+        synchronized (identityCreationLock) {
+            Identity identity = identityStore.get(key)
+                    .orElseThrow(() -> new AwsException("InvalidParameterValue",
+                            "Identity <" + identityValue + "> does not exist.", 400));
+            identity.setMailFromDomain(clearing ? null : mailFromDomain);
+            identity.setMailFromDomainStatus(clearing ? "Pending" : "Success");
+            if (clearing) {
+                identity.setBehaviorOnMxFailure("UseDefaultValue");
+            } else if (normalizedBehavior != null) {
+                identity.setBehaviorOnMxFailure(normalizedBehavior);
+            }
+            identityStore.put(key, identity);
         }
-        identityStore.put(key, identity);
         LOG.infov("Updated MAIL FROM domain for {0}: domain={1}, behavior={2}",
                 identityValue, mailFromDomain, normalizedBehavior);
     }
@@ -393,7 +406,7 @@ public class SesIdentityService implements SesTaggable {
             if (identityStore.get(key).isPresent()) {
                 return;
             }
-            Identity identity = new Identity(emailAddress, "EmailAddress");
+            Identity identity = newIdentity(emailAddress, "EmailAddress");
             identity.setVerificationStatus("Pending");
             identityStore.put(key, identity);
         }
@@ -542,21 +555,30 @@ public class SesIdentityService implements SesTaggable {
 
     @Override
     public void tag(String identityValue, String region, List<Tag> newTags) {
-        Identity identity = requireForTags(identityValue, region);
-        identity.setTags(SesTags.merge(identity.getTags(), newTags));
-        identityStore.put(identityKey(region, identityValue), identity);
+        String key = identityKey(region, identityValue);
+        // The lock every other write of an identity takes, so none stores the new tags before this write commits.
+        synchronized (identityCreationLock) {
+            Identity identity = requireForTags(identityValue, region);
+            List<Tag> previous = identity.getTags();
+            identity.setTags(SesTags.merge(previous, newTags));
+            SesTags.commit(() -> identityStore.put(key, identity), previous, identity::setTags);
+        }
         LOG.infov("Tagged SES identity: {0} (region {1}, +{2} tags)", identityValue, region, newTags.size());
     }
 
     @Override
     public void untag(String identityValue, String region, List<String> tagKeys) {
-        Identity identity = requireForTags(identityValue, region);
-        Set<String> toRemove = new HashSet<>(tagKeys);
-        // Copy-on-write: the stored list may be immutable, and unlocked readers iterate it.
-        List<Tag> remaining = new ArrayList<>(identity.getTags());
-        remaining.removeIf(t -> toRemove.contains(t.key()));
-        identity.setTags(remaining);
-        identityStore.put(identityKey(region, identityValue), identity);
+        String key = identityKey(region, identityValue);
+        synchronized (identityCreationLock) {
+            Identity identity = requireForTags(identityValue, region);
+            Set<String> toRemove = new HashSet<>(tagKeys);
+            // Copy-on-write: the stored list may be immutable, and unlocked readers iterate it.
+            List<Tag> previous = identity.getTags();
+            List<Tag> remaining = new ArrayList<>(previous);
+            remaining.removeIf(t -> toRemove.contains(t.key()));
+            identity.setTags(remaining);
+            SesTags.commit(() -> identityStore.put(key, identity), previous, identity::setTags);
+        }
         LOG.infov("Untagged SES identity: {0} (region {1}, -{2} keys)", identityValue, region, tagKeys.size());
     }
 
@@ -569,6 +591,13 @@ public class SesIdentityService implements SesTaggable {
     // ──────────────────────── DKIM (second stage) ────────────────────────
 
     public void setDkimAttributes(String identityValue, boolean signingEnabled, String region) {
+        // The lock every write of an identity takes, around the read of the identity and its store.
+        synchronized (identityCreationLock) {
+            setDkimAttributesLocked(identityValue, signingEnabled, region);
+        }
+    }
+
+    private void setDkimAttributesLocked(String identityValue, boolean signingEnabled, String region) {
         if (identityValue == null || identityValue.isBlank()) {
             throw new AwsException("InvalidParameterValue", "Identity is required.", 400);
         }
@@ -646,7 +675,7 @@ public class SesIdentityService implements SesTaggable {
         synchronized (identityCreationLock) {
             identity = identityStore.get(identityKey(region, domain)).orElse(null);
             if (identity == null) {
-                identity = new Identity(domain, "Domain");
+                identity = newIdentity(domain, "Domain");
                 identity.setVerificationStatus("Pending");
                 identity.setDkimEnabled(true);
                 identity.setDkimVerificationStatus("Pending");
@@ -669,6 +698,16 @@ public class SesIdentityService implements SesTaggable {
     public DkimSigningResult putDkimSigningAttributes(String identityValue, String origin,
                                                       String signingSelector, String nextKeyLength,
                                                       String region) {
+        // The lock every write of an identity takes; the Route53 lookup inside refreshIdentityState is already made
+        // under it by createEmailIdentity and the other writers, and Route53 never calls back into SES.
+        synchronized (identityCreationLock) {
+            return putDkimSigningAttributesLocked(identityValue, origin, signingSelector, nextKeyLength, region);
+        }
+    }
+
+    private DkimSigningResult putDkimSigningAttributesLocked(String identityValue, String origin,
+                                                             String signingSelector, String nextKeyLength,
+                                                             String region) {
         // DKIM signing attributes are domain-level; AWS rejects a missing/blank value or an
         // email-address identity here (verified: all return the same 400 "must be a valid domain")
         // rather than mutating state that the email would just inherit back from its parent domain.
@@ -902,7 +941,10 @@ public class SesIdentityService implements SesTaggable {
 
     /** Persists an identity mutated by the facade's cross-domain flows. */
     public void save(Identity identity, String region) {
-        identityStore.put(identityKey(region, identity.getIdentity()), identity);
+        String key = identityKey(region, identity.getIdentity());
+        synchronized (identityCreationLock) {
+            identityStore.put(key, identity);
+        }
     }
 
     private static String keyPrefix(String region) {
