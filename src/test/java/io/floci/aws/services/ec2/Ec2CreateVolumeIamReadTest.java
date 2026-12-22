@@ -71,6 +71,32 @@ class Ec2CreateVolumeIamReadTest {
     }
 
     /**
+     * The check reads a volume for each size the handler takes, and none for one it refuses (requireVolumeSize): a
+     * size of 0 with a snapshot is unset, so the volume takes the snapshot's size; a negative size, and none or 0
+     * without a snapshot, make nothing.
+     */
+    @Test
+    void theCheckReadsAVolumeOnlyForASizeTheHandlerTakes() {
+        Snapshot stored = new Snapshot();
+        stored.setSnapshotId("snap-sized");
+        stored.setVolumeSize(20);
+        stored.setState("completed");
+        stored.setRegion(REGION);
+        stored.setOwnerId(ACCOUNT);
+        rawSnapshots.put(REGION + "::snap-sized", stored);
+        String zone = REGION + "a";
+
+        List<Object> fromSnapshot = reader.made("ec2:CreateVolume", "volume",
+                Map.of("AvailabilityZone", zone, "Size", "0", "SnapshotId", "snap-sized"), REGION);
+        assertEquals(List.of(20), fromSnapshot.stream().map(volume -> ((Volume) volume).getSize()).toList());
+        for (Map<String, String> refused : List.of(Map.of("AvailabilityZone", zone),
+                Map.of("AvailabilityZone", zone, "Size", ""), Map.of("AvailabilityZone", zone, "Size", "0"),
+                Map.of("AvailabilityZone", zone, "Size", "-1", "SnapshotId", "snap-sized"))) {
+            assertEquals(List.of(), reader.made("ec2:CreateVolume", "volume", refused, REGION), refused.toString());
+        }
+    }
+
+    /**
      * The defaults the check read are the ones the create applies: encryption by default turned on between the check
      * and the create does not encrypt the volume the check read as unencrypted, nor does a new default key replace
      * the one it read. A create no check read for takes the Region's defaults as they are.

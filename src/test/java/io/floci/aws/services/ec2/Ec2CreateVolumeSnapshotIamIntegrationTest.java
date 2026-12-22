@@ -9,9 +9,13 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.DisableEbsEncryptionByDefaultRequest;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
+import software.amazon.awssdk.services.ec2.model.Filter;
+import software.amazon.awssdk.services.ec2.model.Volume;
 
 import java.net.URI;
+import java.util.List;
 
 import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.IamTestPolicies.allowAllBut;
@@ -71,6 +75,45 @@ class Ec2CreateVolumeSnapshotIamIntegrationTest {
                 ec2.deleteVolume(r -> r.volumeId(volumeId));
             }
         }
+    }
+
+    /**
+     * A size of 0 with a snapshot counts as unset, so the create makes the snapshot's volume, of its size and
+     * unencrypted as it is, and is checked on that volume: a Deny on unencrypted volumes refuses it and it makes none,
+     * while the same create asking for encryption makes an encrypted volume of the snapshot's size.
+     */
+    @Test
+    void aSizeOfZeroFromASnapshotIsCheckedOnTheVolumeItMakes() throws Exception {
+        try (SignedIamUsers.User owner = SignedIamUsers.createUser(endpoint, "volsnap-", "volsnap",
+                allow("\"ec2:*\"", "*"));
+                Ec2Client ownerEc2 = client(owner)) {
+            ownerEc2.disableEbsEncryptionByDefault(DisableEbsEncryptionByDefaultRequest.builder().build());
+            String snapshotId = snapshot(ownerEc2);
+            String unencryptedDenied = "{\"Version\":\"2012-10-17\",\"Statement\":["
+                    + "{\"Effect\":\"Allow\",\"Action\":\"ec2:*\",\"Resource\":\"*\"},"
+                    + "{\"Effect\":\"Deny\",\"Action\":\"ec2:CreateVolume\",\"Resource\":\"*\",\"Condition\":"
+                    + "{\"Bool\":{\"ec2:Encrypted\":\"false\"}}}]}";
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "volsnap-", "volsnap",
+                    unencryptedDenied);
+                    Ec2Client ec2 = client(user)) {
+                Ec2Exception denied = assertThrows(Ec2Exception.class,
+                        () -> ec2.createVolume(r -> r.availabilityZone(ZONE).snapshotId(snapshotId).size(0)));
+                assertEquals(403, denied.statusCode());
+                assertEquals("UnauthorizedOperation", denied.awsErrorDetails().errorCode());
+                assertEquals(List.of(), volumesFrom(ownerEc2, snapshotId), "a refused create makes no volume");
+
+                String encryptedId = ec2.createVolume(r -> r.availabilityZone(ZONE).snapshotId(snapshotId).size(0)
+                        .encrypted(true)).volumeId();
+                Volume made = ownerEc2.describeVolumes(r -> r.volumeIds(encryptedId)).volumes().getFirst();
+                ec2.deleteVolume(r -> r.volumeId(encryptedId));
+                assertEquals(List.of(1, true), List.of(made.size(), made.encrypted()));
+            }
+        }
+    }
+
+    private static List<String> volumesFrom(Ec2Client ec2, String snapshotId) {
+        return ec2.describeVolumes(r -> r.filters(Filter.builder().name("snapshot-id").values(snapshotId).build()))
+                .volumes().stream().map(Volume::volumeId).toList();
     }
 
     private Ec2Client client(SignedIamUsers.User user) {
