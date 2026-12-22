@@ -2212,7 +2212,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 resource, null, null, null, null,
                 conditionContextResolver.withResourceContext(withForwardedCall(requestConditions, service), action,
                         resource),
-                null, true, false, null).isEmpty();
+                null, true, false, null, null).isEmpty();
     }
 
     /** Ends the forward access session {@code accessKeyId} names, minted in {@code accountId}. */
@@ -2242,9 +2242,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     public static Map<String, List<String>> withForwardedCall(Map<String, List<String>> context, String service) {
         Map<String, List<String>> forwarded = context == null ? new HashMap<>() : new HashMap<>(context);
         IamConditionContextResolver.putForwardedCallValues(forwarded);
-        forwarded.put("aws:CalledVia", List.of(service));
-        forwarded.put("aws:CalledViaFirst", List.of(service));
-        forwarded.put("aws:CalledViaLast", List.of(service));
+        IamConditionContextResolver.putCalledVia(forwarded, service);
         return forwarded;
     }
 
@@ -2353,7 +2351,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         Map<String, List<String>> conditions = conditionContextResolver.withResourceContext(
                 requestConditions == null ? Map.of() : requestConditions, action, resource);
         return additionalResourceRefusal(signedCredential, action, resource, resourcePolicyDecision,
-                resourceOwnerAccountId, null, null, conditions, null, true, connection);
+                resourceOwnerAccountId, null, null, conditions, null, true, connection, null);
     }
 
     /**
@@ -2526,7 +2524,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 requestContext.getAccountId(), requestConditions == null ? Map.of() : requestConditions);
         Map<String, List<String>> conditions = conditionContextResolver.withResourceContext(ec2Keys, action, resource);
         return additionalResourceRefusal(authorizationHeader, action, resource, null, null, null, null, conditions,
-                null, true, requestConnection());
+                null, true, requestConnection(), null);
     }
 
     /**
@@ -2713,8 +2711,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     use.action(), loggable(target.get()));
             throw new AwsException("AccessDenied", "Access Denied", 403);
         }
-        authorizeAdditionalResource(authorizationHeader, use.action(), target.get(), null, null, null,
-                forwardedContext(authorizationHeader, use, target.get(), region, request), false, null);
+        additionalResourceRefusal(authorizationHeader, use.action(), target.get(), null, null, null, null,
+                forwardedContext(authorizationHeader, use, target.get(), region, request), null, false,
+                null, request).ifPresent(refusal -> {
+                    throw new AwsException("AccessDenied", refusal.message(), 403);
+                });
     }
 
     /**
@@ -2726,11 +2727,43 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public Optional<String> forwardedRefusal(String authorizationHeader, IamAuthorizedActions.Forwarded use,
                                              String name, String account, String region, JsonNode request) {
-        return forwardedTarget(authorizationHeader, use, name, account, region).flatMap(target ->
-                additionalResourceRefusal(authorizationHeader, use.action(), target, null, null, null,
-                        null, forwardedContext(authorizationHeader, use, target, region, request), null, false)
-                        .map(refusal -> AccessDeniedMessages.notAuthorized(refusal.callerArn(), use.action(), target,
-                                refusal.reason())));
+        return forwardedTarget(authorizationHeader, use, name, account, region)
+                .flatMap(target -> policiesRefusal(authorizationHeader, use, target, region, request));
+    }
+
+    /**
+     * As {@link #forwardedRefusal(String, IamAuthorizedActions.Forwarded, String, String, String, JsonNode)}, on
+     * {@code target}, the ARN of a resource the caller has found, and with a signer that cannot be told refused rather
+     * than not checked: a header without a readable credential and its scope, or one naming a key IAM does not know.
+     * The legacy key is let through as {@link #filter} lets it.
+     */
+    public Optional<String> forwardedRefusal(String authorizationHeader, IamAuthorizedActions.Forwarded use,
+                                             String target, String region, JsonNode request) {
+        if (!enforces()) {
+            return Optional.empty();
+        }
+        if (!knowsSigner(authorizationHeader)) {
+            LOG.infov("IAM enforcement DENY: action={0} resource={1}, for a signer IAM does not know", use.action(),
+                    loggable(target));
+            return Optional.of(INVALID_SECURITY_TOKEN);
+        }
+        return policiesRefusal(authorizationHeader, use, target, region, request);
+    }
+
+    private boolean knowsSigner(String authorizationHeader) {
+        String akid = authorizationHeader == null ? null : accountResolver.extractAccessKeyId(authorizationHeader);
+        return LEGACY_ACCESS_KEY_ID.equals(akid) || akid != null && extractCredentialScope(authorizationHeader) != null
+                && (akid.equals(resolveCredentialAccountId(akid, authorizationHeader))
+                        || iamService.isKnownAccessKey(akid));
+    }
+
+    private Optional<String> policiesRefusal(String authorizationHeader, IamAuthorizedActions.Forwarded use,
+                                             String target, String region, JsonNode request) {
+        return additionalResourceRefusal(authorizationHeader, use.action(), target, null, null, null, null,
+                forwardedContext(authorizationHeader, use, target, region, request), null, false,
+                requestConnection(), request)
+                .map(refusal -> AccessDeniedMessages.notAuthorized(refusal.callerArn(), use.action(), target,
+                        refusal.reason()));
     }
 
     /** The service a forwarded request goes to, as it holds its resources; null for one holding none by name. */
@@ -2868,7 +2901,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             boolean accountRootChecked, RequestConnection connection) {
         additionalResourceRefusal(authorizationHeader, action, resource, resourcePolicyDecision,
                 resourceOwnerAccountId, authenticationConditions, deniedEvent, requestConditions,
-                providedPolicyDocuments, accountRootChecked, connection).ifPresent(refusal -> {
+                providedPolicyDocuments, accountRootChecked, connection, null).ifPresent(refusal -> {
                     throw new AwsException("AccessDenied", refusal.message(), 403);
                 });
     }
@@ -2885,9 +2918,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             boolean accountRootChecked) {
         return additionalResourceRefusal(authorizationHeader, action, resource, resourcePolicyDecision,
                 resourceOwnerAccountId, authenticationConditions, deniedEvent, requestConditions,
-                providedPolicyDocuments, accountRootChecked, requestConnection());
+                providedPolicyDocuments, accountRootChecked, requestConnection(), null);
     }
 
+    /**
+     * As above, {@code request} being the JSON body the action's service is sent, which a grant on the resource may
+     * decide by ({@link ResourcePolicyProviders#withGrants}); null where it is not known.
+     */
     private Optional<CallerRefusal> additionalResourceRefusal(
             String authorizationHeader,
             String action,
@@ -2898,7 +2935,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             DeniedEvent deniedEvent,
             Map<String, List<String>> requestConditions,
             List<String> providedPolicyDocuments,
-            boolean accountRootChecked, RequestConnection connection) {
+            boolean accountRootChecked, RequestConnection connection, JsonNode request) {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
@@ -2919,7 +2956,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         String accountId = resolveCredentialAccountId(akid, authorizationHeader);
         return resolvedAdditionalResourceRefusal(akid, credentialScope, accountId, action, resource,
                 resourcePolicyDecision, resourceOwnerAccountId, authenticationConditions, deniedEvent,
-                requestConditions, providedPolicyDocuments, false, accountRootChecked, connection);
+                requestConditions, providedPolicyDocuments, false, accountRootChecked, connection, request);
     }
 
     private void authorizeResolvedAdditionalResource(
@@ -2931,7 +2968,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         resolvedAdditionalResourceRefusal(akid, credentialScope, accountId, action, resource,
                 resourcePolicyDecision, resourceOwnerAccountId, authenticationConditions, deniedEvent,
                 requestConditions, providedPolicyDocuments, authenticatedDelegation, accountRootChecked,
-                authenticatedDelegation ? null : requestConnection())
+                authenticatedDelegation ? null : requestConnection(), null)
                 .ifPresent(refusal -> {
                     throw new AwsException("AccessDenied", refusal.message(), 403);
                 });
@@ -2942,7 +2979,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             ResourcePolicyDecision resourcePolicyDecision, String resourceOwnerAccountId,
             Map<String, List<String>> authenticationConditions, DeniedEvent deniedEvent,
             Map<String, List<String>> requestConditions, List<String> providedPolicyDocuments,
-            boolean authenticatedDelegation, boolean accountRootChecked, RequestConnection connection) {
+            boolean authenticatedDelegation, boolean accountRootChecked, RequestConnection connection,
+            JsonNode request) {
         String previousAccountId = requestContext.getAccountId();
         requestContext.setAccountId(accountId);
         try {
@@ -3000,7 +3038,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
 
             Decided decided = decideAs(caller, accountId, region, action, resource, conditionContext,
-                    resourcePolicyDecision, resourceOwnerAccountId, providedPolicyDocuments, connection);
+                    resourcePolicyDecision, resourceOwnerAccountId, providedPolicyDocuments, connection, request);
             if (decided.decision() != Decision.DENY) {
                 return Optional.empty();
             }
@@ -3378,20 +3416,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                              Map<String, List<String>> conditionContext, ResourcePolicyDecision resourcePolicyDecision,
                              String resourceOwnerAccountId) {
         return decideAs(caller, accountId, region, action, resource, conditionContext, resourcePolicyDecision,
-                resourceOwnerAccountId, null, requestConnection());
+                resourceOwnerAccountId, null, requestConnection(), null);
     }
 
     private Decided decideAs(Caller caller, String accountId, String region, String action, String resource,
                              Map<String, List<String>> conditionContext, ResourcePolicyDecision resourcePolicyDecision,
                              String resourceOwnerAccountId, RequestConnection connection) {
         return decideAs(caller, accountId, region, action, resource, conditionContext, resourcePolicyDecision,
-                resourceOwnerAccountId, null, connection);
+                resourceOwnerAccountId, null, connection, null);
     }
 
     private Decided decideAs(Caller caller, String accountId, String region, String action, String resource,
                              Map<String, List<String>> conditionContext, ResourcePolicyDecision resourcePolicyDecision,
                              String resourceOwnerAccountId, List<String> providedPolicyDocuments,
-                             RequestConnection connection) {
+                             RequestConnection connection, JsonNode request) {
         ResourcePolicyDecision effectiveDecision = resourcePolicyDecision;
         String effectiveOwnerAccountId = resourceOwnerAccountId;
         List<String> policyDocs = providedPolicyDocuments;
@@ -3424,7 +3462,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
                             policyDocs.isEmpty() ? null : policyDocs, principal, action, resource, effectiveContext),
                             !policyDocs.isEmpty(), resource),
-                    principal, action, resource, effectiveContext, null);
+                    principal, action, resource, effectiveContext, request);
         }
 
         ResourceAccountRelationship accountRelationship = effectiveOwnerAccountId == null

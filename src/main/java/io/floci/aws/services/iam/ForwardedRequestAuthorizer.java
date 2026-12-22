@@ -1,0 +1,202 @@
+package io.floci.aws.services.iam;
+
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
+import io.floci.aws.services.iam.IamAuthorizedActions.ForwardedContext;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * Decides the requests a service makes to another for a resource it holds, such as the AWS KMS requests on the key a
+ * secret is encrypted with. The generated table says which requests an operation makes and what they carry
+ * ({@link IamAuthorizedActions#forwarded}); the service gives who they are made as, the resource it holds, the name
+ * that resource gives the other service's resource and the values of the request the table can't, and answers each
+ * {@link Decision} itself.
+ */
+@ApplicationScoped
+public class ForwardedRequestAuthorizer {
+
+    private static final Logger LOG = Logger.getLogger(ForwardedRequestAuthorizer.class);
+
+    /**
+     * Who the requests are made as, each of them checked: AWS makes no such request but as some principal. One naming
+     * nobody is refused, so a path that loses its caller is not unchecked.
+     */
+    public sealed interface Caller {
+
+        /**
+         * The signer of the request being served, as {@link IamEnforcementFilter#requestAuthorization} reads it. One
+         * IAM cannot tell is refused, and so is a request nobody signed.
+         */
+        record Signer(String authorization) implements Caller {
+        }
+
+        /** The role an integration or a task calls the service as. */
+        record Role(String roleArn) implements Caller {
+        }
+
+        /**
+         * A service acting on its own behalf, {@code principal}, which the resource's policy alone decides, with the
+         * resource whose configuration triggered the call and its account as {@code aws:SourceArn} and
+         * {@code aws:SourceAccount}, each null where the service sends none.
+         */
+        record Service(String principal, String sourceArn, String sourceAccount) implements Caller {
+        }
+
+        static Caller signer(String authorization) {
+            return new Signer(authorization);
+        }
+
+        static Caller role(String roleArn) {
+            return new Role(roleArn);
+        }
+
+        static Caller service(String principal, String sourceArn, String sourceAccount) {
+            return new Service(principal, sourceArn, sourceAccount);
+        }
+
+        private boolean namesNobody() {
+            String name = switch (this) {
+                case Signer signer -> signer.authorization();
+                case Role role -> role.roleArn();
+                case Service service -> service.principal();
+            };
+            return name == null || name.isBlank();
+        }
+    }
+
+    /** What is decided of the requests. */
+    public sealed interface Decision {
+
+        /** Every request is allowed, or nothing is checked as IAM enforcement is off. */
+        record Allowed() implements Decision {
+        }
+
+        /** One is refused, for the reason {@code message} gives in the words of the service it goes to. */
+        record Refused(String message) implements Decision {
+        }
+
+        /**
+         * The other service holds nothing under {@code name}, so nothing was decided: the caller is not allowed it.
+         * Only a check that runs gives this, so a service also has to tell a missing name itself where enforcement
+         * is off.
+         */
+        record NoSuchKey(String name) implements Decision {
+        }
+    }
+
+    private static final Decision ALLOWED = new Decision.Allowed();
+
+    private final IamEnforcementFilter iamEnforcementFilter;
+    private final RoleResourceAccessAuthorizer roleAccess;
+    private final ServiceCallAuthorizer serviceCalls;
+    private final IamConditionContextResolver conditions;
+    private final ResourceArnBuilder resourceArns;
+
+    @Inject
+    public ForwardedRequestAuthorizer(IamEnforcementFilter iamEnforcementFilter,
+                                      RoleResourceAccessAuthorizer roleAccess, ServiceCallAuthorizer serviceCalls,
+                                      IamConditionContextResolver conditions, ResourceArnBuilder resourceArns) {
+        this.iamEnforcementFilter = iamEnforcementFilter;
+        this.roleAccess = roleAccess;
+        this.serviceCalls = serviceCalls;
+        this.conditions = conditions;
+        this.resourceArns = resourceArns;
+    }
+
+    /** As {@link #decide(Caller, List, String, String, Map)}, for requests the table gives every value of. */
+    public Decision decide(Caller caller, List<Forwarded> uses, String name, String holderArn) {
+        return decide(caller, uses, name, holderArn, Map.of());
+    }
+
+    /**
+     * Decides {@code uses}, made as {@code caller} on the resource {@code name} names, up to the first refused.
+     *
+     * <p>A name that is no ARN, a key ID or an alias, is read in the account and Region of {@code holderArn}, the
+     * resource holding it, whoever the caller is: another account's secret names that account's alias. An AWS managed
+     * key is decided as any other, by its key policy, which lets the principals of its own account use it through its
+     * service and no one else.
+     *
+     * @param contextValues the encryption context's pairs whose value the table leaves to the service
+     *                      ({@link ForwardedContext#given}), by key, and no others
+     * @throws IllegalStateException when {@code contextValues} are not those pairs: a condition on a pair AWS sends
+     *         would be decided as if it sent none
+     */
+    public Decision decide(Caller caller, List<Forwarded> uses, String name, String holderArn,
+                           Map<String, String> contextValues) {
+        Set<String> given = uses.stream().map(Forwarded::context).filter(Objects::nonNull)
+                .flatMap(context -> context.given().stream()).collect(Collectors.toSet());
+        if (!given.equals(contextValues.keySet())) {
+            throw new IllegalStateException("The encryption context of " + uses.stream().map(Forwarded::action).toList()
+                    + " takes the pairs " + given + " from its service, not " + contextValues.keySet());
+        }
+        if (!iamEnforcementFilter.enforces()) {
+            return ALLOWED;
+        }
+        if (caller == null || caller.namesNobody()) {
+            LOG.warnv("IAM enforcement DENY: a request for {0} names no caller", holderArn);
+            return new Decision.Refused("The request names no caller.");
+        }
+        AwsArnUtils.Arn holder = AwsArnUtils.parse(holderArn);
+        for (Forwarded use : uses) {
+            Optional<String> target = target(use, name, holder);
+            if (target.isEmpty()) {
+                return new Decision.NoSuchKey(name);
+            }
+            JsonNode request = use.context() == null ? null : use.context().request(holderArn, contextValues);
+            Optional<String> refusal = switch (caller) {
+                case Caller.Signer signer -> iamEnforcementFilter.forwardedRefusal(signer.authorization(), use,
+                        target.get(), holder.region(), request);
+                case Caller.Role role -> roleAccess.forwardedRefusal(role.roleArn(), use, target.get(),
+                        holder.region(), request);
+                case Caller.Service service -> serviceRefusal(service, use, target.get(), holder, request);
+            };
+            if (refusal.isPresent()) {
+                return new Decision.Refused(refusal.get());
+            }
+        }
+        return ALLOWED;
+    }
+
+    /**
+     * Why the policy of {@code target} refuses {@code service} the request, which it makes itself: with the keys the
+     * request carries and those the resource gives it, but not those of a request made for a principal.
+     */
+    private Optional<String> serviceRefusal(Caller.Service service, Forwarded use, String target,
+                                            AwsArnUtils.Arn holder, JsonNode request) {
+        Map<String, List<String>> carried = request == null ? null
+                : conditions.jsonRequestConditions(use.action(), request, holder.region(), holder.accountId());
+        Map<String, List<String>> keys = conditions.withResourceContext(carried == null ? Map.of() : carried,
+                use.action(), target);
+        return serviceCalls.authorize(service.principal(), use.action(), target, service.sourceArn(),
+                service.sourceAccount(), keys == null ? Map.of() : keys) == IamPolicyEvaluator.Decision.ALLOW
+                ? Optional.empty()
+                : Optional.of(AccessDeniedMessages.notAuthorized(ServicePrincipals.of(service.principal()),
+                        use.action(), target, PolicyType.RESOURCE_BASED_POLICY.noAllow(use.action())));
+    }
+
+    /** The ARN of what {@code name} names for the holder, read as its account, so its AWS managed keys are there. */
+    private Optional<String> target(Forwarded use, String name, AwsArnUtils.Arn holder) {
+        StoredResourceArns service = resourceArns.storedResourceArns(
+                use.action().substring(0, use.action().indexOf(':')));
+        return service == null || name == null || name.isBlank() ? Optional.empty()
+                : RequestScopes.callAs(holder.accountId(), () -> service.findInAccount(use.type(), List.of(name),
+                        holder.accountId(), holder.region()));
+    }
+}

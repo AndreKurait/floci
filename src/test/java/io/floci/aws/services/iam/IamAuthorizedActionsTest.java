@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -958,7 +959,11 @@ class IamAuthorizedActionsTest {
             "\"unless\": \"METADATA_ONLY\"",
             "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"arn\": \"object\"}",
             "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"arn\": \"resource\", "
-                    + "\"bucketKeyArn\": \"bucket\"}"
+                    + "\"bucketKeyArn\": \"bucket\"}",
+            "\"context\": {\"member\": \"EncryptionContext\", \"pairs\": {}}",
+            "\"context\": {\"member\": \"EncryptionContext\", \"pairs\": {\"aws:x\": \"region\"}}",
+            "\"context\": {\"pairs\": {\"aws:x\": \"name\"}}",
+            "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"pairs\": {\"aws:x\": \"name\"}}"
     })
     void aForwardedRequestWithHalfAnOptionOrContextIsRefused(String part) {
         InputStream file = json("""
@@ -972,6 +977,60 @@ class IamAuthorizedActionsTest {
                 () -> IamAuthorizedActions.parse(file));
 
         assertTrue(refused.getMessage().contains("forwarded request"), refused.getMessage());
+    }
+
+    /**
+     * A context whose pairs hold no ARN takes each from the resource's: "The value is the name of the table" and "The
+     * value is the account ID" (DynamoDB), "the volume ID" (Amazon EBS).
+     */
+    @Test
+    void aContextOfPairsHoldsTheResourcesNameAndAccount() throws IOException {
+        InputStream file = json("""
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "forwarded": {"dynamodb": {"GetItem": [{"action": "kms:Decrypt", "type": "key",
+                   "viaService": "kms:ViaService", "endpoint": "dynamodb", "context": {"member": "EncryptionContext",
+                     "pairs": {"aws:dynamodb:tableName": "name", "aws:dynamodb:subscriberId": "account"}}}]}}}
+                """);
+
+        IamAuthorizedActions.ForwardedContext context = IamAuthorizedActions.parse(file).forwarded()
+                .get("dynamodb:GetItem").get(0).context();
+
+        ObjectNode expected = JsonNodeFactory.instance.objectNode();
+        expected.putObject("EncryptionContext").put("aws:dynamodb:tableName", "Books")
+                .put("aws:dynamodb:subscriberId", "111122223333");
+        assertEquals(expected, context.request("arn:aws:dynamodb:us-west-2:111122223333:table/Books"));
+        assertEquals(new IamAuthorizedActions.ForwardedContext("EncryptionContext", null, null, null, false,
+                Map.of("aws:dynamodb:tableName", "name", "aws:dynamodb:subscriberId", "account")), context);
+    }
+
+    /** Secrets Manager's: the secret's ARN, and the version ID, which its request alone can give. */
+    @Test
+    void aContextOfPairsHoldsTheResourcesArnAndWhatTheServiceGives() {
+        IamAuthorizedActions.ForwardedContext context = new IamAuthorizedActions.ForwardedContext("EncryptionContext",
+                null, null, null, false, Map.of("SecretARN", "arn", "SecretVersionId", "given"));
+        String secret = "arn:aws:secretsmanager:us-west-2:111122223333:secret:a-AbCdEf";
+
+        ObjectNode expected = JsonNodeFactory.instance.objectNode();
+        expected.putObject("EncryptionContext").put("SecretARN", secret).put("SecretVersionId", "v1");
+        assertEquals(expected, context.request(secret, Map.of("SecretVersionId", "v1")));
+        assertEquals(Set.of("SecretVersionId"), context.given());
+        assertThrows(IllegalStateException.class, () -> context.request(secret));
+    }
+
+    /** A service's principal is given only where AWS documents that {@code aws:CalledVia} names it. */
+    @Test
+    void aForwardedRequestNamesTheServiceItIsCalledVia() throws IOException {
+        String table = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "forwarded": {"dynamodb": {"GetItem": [{"action": "kms:Decrypt", "type": "key",
+                   "viaService": "kms:ViaService", "endpoint": "dynamodb", "calledVia": "%s"}]}}}
+                """;
+
+        assertEquals("dynamodb.amazonaws.com", IamAuthorizedActions.parse(json(table.formatted(
+                "dynamodb.amazonaws.com"))).forwarded().get("dynamodb:GetItem").get(0).calledVia());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(table.formatted("dynamodb"))));
     }
 
     @Test

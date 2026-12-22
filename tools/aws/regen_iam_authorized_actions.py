@@ -4878,13 +4878,29 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     }
 
 
+# The principal `aws:CalledVia` names a service by in a request it makes for its caller: `dynamodb.amazonaws.com`.
+CALLED_VIA_RE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.amazonaws\.com")
+# A key of a forwarded request's encryption context, `aws:s3:arn`, `PARAMETER_ARN` or Secrets Manager's `SecretARN`, and
+# what a pair of one giving `pairs` may hold.
+CONTEXT_PAIR_VALUES = ("arn", "name", "account", "given")
+CONTEXT_KEY_RE = re.compile(r"[a-z0-9]+(?::[A-Za-z0-9]+)+|[A-Z][A-Z0-9_]*|[A-Z][A-Za-z]+")
+
+
 def _forwarded_context_holds(context) -> bool:
-    """Whether a forwarded request's context is the member carrying it, its pair's key, and the ARN that pair holds: the
-    resource's the operation acts on (`resource`), or S3's without an S3 Bucket Key and with one, and whether the pairs
-    the request provides go beside it."""
-    if not isinstance(context, dict) or not {"member", "key", "arn"} <= set(context) \
-            or re.fullmatch(r"[A-Z][A-Za-z]+", str(context["member"])) is None \
-            or re.fullmatch(r"[a-z0-9]+(?::[A-Za-z0-9]+)+|[A-Z][A-Z0-9_]*", str(context["key"])) is None:
+    """Whether a forwarded request's context is the member carrying it, its pair's key (`aws:s3:arn`, `PARAMETER_ARN`),
+    and the ARN that pair holds: the resource's the operation acts on (`resource`), or S3's without an S3 Bucket Key and
+    with one, and whether the pairs the request provides go beside it. A context of another shape gives `pairs`
+    instead, each key with what it holds (`CONTEXT_PAIR_VALUES`): the resource's whole ARN, its name or its account
+    (DynamoDB's `aws:dynamodb:tableName` and `aws:dynamodb:subscriberId`), or a value the service gives with each
+    request, as no table can (Secrets Manager's `SecretVersionId`)."""
+    if not isinstance(context, dict) or not isinstance(context.get("member"), str) \
+            or re.fullmatch(r"[A-Z][A-Za-z]+", context["member"]) is None:
+        return False
+    if "pairs" in context:
+        return set(context) == {"member", "pairs"} and isinstance(context["pairs"], dict) and bool(context["pairs"]) \
+            and all(CONTEXT_KEY_RE.fullmatch(key) and held in CONTEXT_PAIR_VALUES
+                    for key, held in context["pairs"].items())
+    if not {"key", "arn"} <= set(context) or CONTEXT_KEY_RE.fullmatch(str(context["key"])) is None:
         return False
     if context["arn"] == "resource":
         return set(context) == {"member", "key", "arn"}
@@ -5088,8 +5104,9 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
         for operation, uses in (operations.items() if isinstance(operations, dict) else []):
             for use in (uses if isinstance(uses, list) else [None]):
                 if not isinstance(use, dict) or not {"action", "type", "endpoint"} <= set(use) \
-                        or set(use) - {"action", "type", "viaService", "endpoint", "source", "unless", "when",
-                                       "context"} \
+                        or set(use) - {"action", "type", "viaService", "calledVia", "endpoint", "source", "unless",
+                                       "when", "context"} \
+                        or "calledVia" in use and not CALLED_VIA_RE.fullmatch(str(use["calledVia"])) \
                         or "context" in use and not _forwarded_context_holds(use["context"]) \
                         or "unless" in use and not _forwarded_unless_holds(use["unless"]) \
                         or "when" in use and not _forwarded_when_holds(use["when"]) \

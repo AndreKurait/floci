@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.TaggingApiActions;
 import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -81,6 +82,14 @@ public final class IamAuthorizedActions {
     private static final Set<String> CONTEXT_ARNS = Set.of("object", "bucket");
     /** What the pair holds the ARN of where the service has one for each resource: the resource itself. */
     private static final String RESOURCE_CONTEXT_ARN = "resource";
+    /**
+     * What each of a context's {@code pairs} holds: the resource's ARN, the name or the account in it, or a value the
+     * service gives with each request.
+     */
+    private static final String CONTEXT_ARN = "arn";
+    private static final String CONTEXT_NAME = "name";
+    private static final String CONTEXT_ACCOUNT = "account";
+    private static final String CONTEXT_GIVEN = "given";
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
@@ -235,10 +244,17 @@ public final class IamAuthorizedActions {
      * the service's {@code endpoint}. With {@code source}, it acts on what the source a copy reads holds rather than on
      * what the copy writes: a CopyObject's {@code kms:Decrypt} on the key its source is encrypted with. The request
      * carries {@code context}, where the file gives one, is not made for an operation's request {@code unless}
-     * leaves it out for, and is made only for one {@code when} gives, where the file gives those.
+     * leaves it out for, and is made only for one {@code when} gives, where the file gives those. {@code calledVia} is
+     * the principal {@code aws:CalledVia} names the service by, where the file gives one, as the IAM user guide does
+     * DynamoDB in its requests to AWS KMS.
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
-                            ForwardedUnless unless, ForwardedWhen when, ForwardedContext context) {
+                            ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, String calledVia) {
+
+        public Forwarded(String action, String type, String viaService, String endpoint, boolean source,
+                         ForwardedUnless unless, ForwardedWhen when, ForwardedContext context) {
+            this(action, type, viaService, endpoint, source, unless, when, context, null);
+        }
 
         /** Whether the operation's own request {@code request} has its service make this one. */
         public boolean madeFor(JsonNode request) {
@@ -277,18 +293,60 @@ public final class IamAuthorizedActions {
      * the object was written with go beside it ("Amazon S3 appends the default encryption context of aws:s3:arn to
      * the one that you provide"). The Step Functions guide gives one ARN, that of the {@code resource} the operation
      * acts on ("the value is the resource Amazon Resource Name (ARN)"), and no {@code bucketKeyArn}.
+     *
+     * <p>A service sending other pairs gives {@code pairs} instead, each key with what it holds: the resource's whole
+     * {@code arn}; its {@code name}, what follows its type; its {@code account}; or a value the service gives with each
+     * request ({@code given}), which no resource's ARN holds. DynamoDB sends two, "The value is the name of the table"
+     * and "The value is the account ID", Amazon EBS one, "the volume ID", and Secrets Manager the secret's ARN and
+     * "the version ID". {@code key} and {@code arn} are then null.
      */
-    public record ForwardedContext(String member, String key, String arn, String bucketKeyArn, boolean provided) {
+    public record ForwardedContext(String member, String key, String arn, String bucketKeyArn, boolean provided,
+                                   Map<String, String> pairs) {
+
+        /** A context of the one pair {@code key} holding an ARN. */
+        public ForwardedContext(String member, String key, String arn, String bucketKeyArn, boolean provided) {
+            this(member, key, arn, bucketKeyArn, provided, Map.of());
+        }
 
         /** The ARN the pair holds for an object written with an S3 Bucket Key or without one. */
         public String arn(boolean bucketKey) {
             return bucketKey ? bucketKeyArn : arn;
         }
 
-        /** The body of the request sent with this context: {@code member} holding the one pair, of {@code arn}. */
+        /** The keys of the pairs whose value the service gives with each request. */
+        public Set<String> given() {
+            return pairs.entrySet().stream().filter(pair -> CONTEXT_GIVEN.equals(pair.getValue()))
+                    .map(Map.Entry::getKey).collect(Collectors.toUnmodifiableSet());
+        }
+
+        /** As {@link #request(String, Map)}, for a context whose pairs the resource's ARN gives. */
         public ObjectNode request(String arn) {
+            return request(arn, Map.of());
+        }
+
+        /**
+         * The body of the request sent with this context for the resource {@code arn} names: {@code member} holding the
+         * one pair, of the ARN, or each of {@code pairs}, of what it holds of the ARN or {@code values} gives it.
+         *
+         * @throws IllegalStateException when {@code values} gives none of a pair the service gives: a condition on it
+         *         would be decided as if AWS sent no such pair
+         */
+        public ObjectNode request(String arn, Map<String, String> values) {
             ObjectNode request = JsonNodeFactory.instance.objectNode();
-            request.putObject(member).put(key, arn);
+            ObjectNode context = request.putObject(member);
+            if (pairs.isEmpty()) {
+                context.put(key, arn);
+                return request;
+            }
+            AwsArnUtils.Arn resource = AwsArnUtils.parse(arn);
+            pairs.forEach((name, held) -> context.put(name, switch (held) {
+                case CONTEXT_ARN -> arn;
+                case CONTEXT_ACCOUNT -> resource.accountId();
+                case CONTEXT_NAME -> resource.resourceAfterType();
+                default -> Optional.ofNullable(values.get(name)).filter(value -> !value.isBlank()).orElseThrow(
+                        () -> new IllegalStateException("The request gives no value of the encryption context's "
+                                + name));
+            }));
             return request;
         }
     }
@@ -1632,6 +1690,19 @@ public final class IamAuthorizedActions {
             return null;
         }
         String member = JsonNodes.asText(context.path("member"), null);
+        if (context.has("pairs")) {
+            Map<String, String> pairs = new LinkedHashMap<>();
+            context.path("pairs").properties().forEach(pair ->
+                    pairs.put(pair.getKey(), JsonNodes.asText(pair.getValue(), "")));
+            if (member == null || pairs.isEmpty() || context.size() != 2
+                    || !Set.of(CONTEXT_ARN, CONTEXT_NAME, CONTEXT_ACCOUNT, CONTEXT_GIVEN)
+                            .containsAll(pairs.values())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives a forwarded request a context " + context
+                        + " that is not a member and pairs each holding the resource's ARN, its name, its account or"
+                        + " a value given with the request");
+            }
+            return new ForwardedContext(member, null, null, null, false, Collections.unmodifiableMap(pairs));
+        }
         String key = JsonNodes.asText(context.path("key"), null);
         String arn = JsonNodes.asText(context.path("arn"), null);
         String bucketKeyArn = JsonNodes.asText(context.path("bucketKeyArn"), null);
@@ -1683,9 +1754,11 @@ public final class IamAuthorizedActions {
                 String type = JsonNodes.asText(use.path("type"), null);
                 String viaService = JsonNodes.asText(use.path("viaService"), null);
                 String endpoint = JsonNodes.asText(use.path("endpoint"), null);
+                String calledVia = JsonNodes.asText(use.path("calledVia"), null);
                 int colon = action.indexOf(':');
                 if (colon <= 0 || action.endsWith(":") || action.startsWith(namespace.getKey() + ":")
                         || type == null || endpoint == null
+                        || calledVia != null && !calledVia.equals(ServicePrincipals.of(calledVia))
                         || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " a forwarded request " + use + " that is not another service's"
@@ -1693,7 +1766,7 @@ public final class IamAuthorizedActions {
                 }
                 uses.add(new Forwarded(action, type, viaService, endpoint,
                         JsonNodes.asBoolean(use.path("source"), false), forwardedUnless(use.path("unless")),
-                        forwardedWhen(use.path("when")), forwardedContext(use.path("context"))));
+                        forwardedWhen(use.path("when")), forwardedContext(use.path("context")), calledVia));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(uses));
         }));
