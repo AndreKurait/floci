@@ -20,6 +20,7 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -71,6 +72,10 @@ public class BridgeGatewayRelay {
     private volatile boolean stopped;
     private final Set<String> dockerSubnets = ConcurrentHashMap.newKeySet();
     private volatile long admissionRefreshedAt;
+    /** Gateways relayed on besides the default bridge's ({@link #relayOn}); its own monitor guards the three below. */
+    private final Set<String> extraGateways = new LinkedHashSet<>();
+    private List<Integer> relayPorts;
+    private String relayTarget;
 
     @Inject
     public BridgeGatewayRelay(Vertx vertx, EmulatorConfig config, Config mpConfig,
@@ -139,8 +144,41 @@ public class BridgeGatewayRelay {
             onStop(null);
             return;
         }
-        for (int port : ports) {
-            listen(gateway, port, target, netClient, port == ports.getFirst());
+        synchronized (extraGateways) {
+            relayPorts = ports;
+            relayTarget = target;
+            for (int port : ports) {
+                listen(gateway, port, target, netClient, port == ports.getFirst());
+            }
+            for (String extra : extraGateways) {
+                for (int port : ports) {
+                    listen(extra, port, target, netClient, port == ports.getFirst());
+                }
+            }
+        }
+    }
+
+    /**
+     * Relays on {@code gateway} too, exactly that address, with the same ports and admission: the gateway of a network
+     * whose containers have no route to the default bridge's, as the EC2 control network's. Once per gateway; when the
+     * relay has not started yet, it listens there as it starts, and when it does not run at all, Floci's public
+     * listener does not need it.
+     */
+    public void relayOn(String gateway) {
+        if (gateway == null || gateway.isBlank()) {
+            return;
+        }
+        synchronized (extraGateways) {
+            if (!extraGateways.add(gateway)) {
+                return;
+            }
+            NetClient netClient = client;
+            List<Integer> ports = relayPorts;
+            if (netClient != null && ports != null && !stopped) {
+                for (int port : ports) {
+                    listen(gateway, port, relayTarget, netClient, port == ports.getFirst());
+                }
+            }
         }
     }
 

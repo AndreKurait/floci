@@ -2933,8 +2933,17 @@ to that shared network, since its public address is its address there, where its
 `FLOCI_SERVICES_EC2_VPC_NETWORKS_INTERNAL=true`, Docker publishes no port from the network, so the instance gets no SSH
 host port, which Floci logs once per instance, rather than joining a shared network to get one; leave the setting
 `false` for VPC networks that publish it. An internal network has no route off it either, so only Floci running in a
-container, which joins it, is on the instance's way out; with Floci running natively the instance keeps its attachment
-to the shared network, as before, its way to Floci, which Floci logs once per instance. The SSH host port binds the address it always does (`127.0.0.1` unless
+container, which joins it, is on the instance's way out. With Floci running natively on Linux and security-group
+enforcement off, the instance reaches Floci on the EC2 control network instead: one internal Docker network
+(`floci-aws-ec2-control`, under `floci.docker.resource-namespace` when set) with traffic between its containers off,
+so its instances reach neither one another nor any address but its gateway, where Floci listens for instance
+metadata, the AWS endpoint and DNS, on that address alone; a host service that listens on every address answers
+there too, as it does on every Docker bridge's gateway. The instance is on its VPC network and the control network
+only, never on Docker's default bridge, has no route beyond those two networks, and gets no SSH host port. Floci makes
+the network when it first needs it, refuses one of that name it did not make, and removes it at shutdown once nothing
+is on it. With security-group enforcement on, or on Docker Desktop, which holds a network's gateway in its VM, the
+instance keeps its attachment to the shared network, its way to Floci, which Floci logs once per instance; under
+enforcement its security groups filter that network. The SSH host port binds the address it always does (`127.0.0.1` unless
 `FLOCI_SERVICES_EC2_SSH_HOST_BIND_ADDRESS` sets another). Floci's DNS listens on its own address on each VPC network
 it joins, never on every address. Docker Desktop drops a port published on another network at creation, so there
 the instance gets no SSH host port either, which Floci logs once per instance, unless

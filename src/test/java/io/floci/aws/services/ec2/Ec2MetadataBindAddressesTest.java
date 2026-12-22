@@ -4,9 +4,11 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
 import io.floci.aws.core.common.docker.NetworksUnreadable;
+import io.floci.aws.services.ec2.net.Ec2ControlNetwork;
 import io.floci.core.docker.ContainerDetector;
 import io.smallrye.config.PropertiesConfigSource;
 import io.smallrye.config.SmallRyeConfigBuilder;
+import jakarta.enterprise.inject.Instance;
 import org.eclipse.microprofile.config.Config;
 import org.junit.jupiter.api.Test;
 
@@ -66,6 +68,37 @@ class Ec2MetadataBindAddressesTest {
         assertEquals(List.of("127.0.0.1", "172.17.0.1"), addresses.resolve());
         assertNull(addresses.membershipSource());
         verifyNoInteractions(networks);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void nativelyTheEc2ControlNetworksGatewayIsAddedOnceTheNetworkIsMade() {
+        when(detector.isRunningInContainer()).thenReturn(false);
+        when(bridge.resolve()).thenReturn(Optional.of("172.17.0.1"));
+        Ec2ControlNetwork control = mock(Ec2ControlNetwork.class);
+        when(control.gateway()).thenReturn(Optional.empty(), Optional.of("172.31.0.1"));
+        Instance<Ec2ControlNetwork> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(control);
+        Ec2MetadataBindAddresses addresses = addresses("127.0.0.1");
+        addresses.controlNetwork = instance;
+
+        assertEquals(List.of("127.0.0.1", "172.17.0.1"), addresses.resolve());
+        assertEquals(List.of("127.0.0.1", "172.17.0.1", "172.31.0.1"), addresses.resolve());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void inAContainerTheEc2ControlNetworkIsNotListenedOn() {
+        when(detector.isRunningInContainer()).thenReturn(true);
+        when(networks.resolveListenerAddresses()).thenReturn(Map.of("floci-net", "172.18.0.2"));
+        Ec2ControlNetwork control = mock(Ec2ControlNetwork.class);
+        Instance<Ec2ControlNetwork> instance = mock(Instance.class);
+        Ec2MetadataBindAddresses addresses = addresses("127.0.0.1");
+        addresses.controlNetwork = instance;
+
+        assertEquals(List.of("127.0.0.1", "172.18.0.2"), addresses.resolve());
+        verifyNoInteractions(instance, control);
     }
 
     @Test
