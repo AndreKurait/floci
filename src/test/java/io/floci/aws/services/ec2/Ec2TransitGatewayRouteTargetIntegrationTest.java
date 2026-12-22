@@ -143,6 +143,41 @@ class Ec2TransitGatewayRouteTargetIntegrationTest {
         assertRefused("InvalidTransitGatewayID.Malformed", "Invalid id: \"\"", request -> request.transitGatewayId(""));
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {11, 12})
+    void aBlankControlCharacterTransitGatewayIdProducesAParseableCreateError(int character) {
+        assertRefused("InvalidTransitGatewayID.Malformed", "Invalid id: \"\uFFFD\"",
+                request -> request.transitGatewayId(Character.toString(character)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {11, 12})
+    void aBlankControlCharacterTransitGatewayIdProducesAParseableReplaceError(int character) {
+        client.createRoute(request -> request.routeTableId(table).destinationCidrBlock(DESTINATION)
+                .gatewayId(internetGateway));
+
+        Ec2Exception error = assertThrows(Ec2Exception.class, () -> client.replaceRoute(request -> request
+                .routeTableId(table).destinationCidrBlock(DESTINATION)
+                .transitGatewayId(Character.toString(character))));
+
+        assertEquals("InvalidTransitGatewayID.Malformed", error.awsErrorDetails().errorCode());
+        assertEquals("Invalid id: \"\uFFFD\"", error.awsErrorDetails().errorMessage());
+        assertEquals(internetGateway, route(DESTINATION).gatewayId());
+    }
+
+    @Test
+    void aTransitGatewayAndVpcEndpointCountAsTwoTargets() {
+        attach();
+        assertRefused("InvalidParameterCombination", COMBINED,
+                request -> request.transitGatewayId(gateway).vpcEndpointId("vpce-0123456789abcdef0"));
+    }
+
+    @Test
+    void anUnsupportedVpcEndpointTargetCannotCreateATargetlessRoute() {
+        assertRefused("UnsupportedOperation", "CreateRoute with VpcEndpointId is not supported.",
+                request -> request.vpcEndpointId("vpce-0123456789abcdef0"));
+    }
+
     @Test
     void aTransitGatewayWithAnotherTargetIsRefusedInAwsWording() {
         attach();
