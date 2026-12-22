@@ -387,10 +387,10 @@ role, as documented by AWS.
 
 The value must be between 1 and 1600 characters when supplied.
 With IAM enforcement on, [AppSync targets](#appsync-targets),
-[Redshift Data API targets](#redshift-data-api-targets), Kinesis streams, Step Functions state machines and
-event buses of another account check the role's existence, trust and permissions, including source-rule
-conditions. With enforcement off, these checks are skipped. Other target types store the role as
-configuration without assuming it or enforcing its IAM policies.
+[Redshift Data API targets](#redshift-data-api-targets), Kinesis streams, Step Functions state machines,
+event buses of another account, Lambda functions, SQS queues and SNS topics check the role's existence, trust
+and permissions, including source-rule conditions. With enforcement off, these checks are skipped. Other target
+types store the role as configuration without assuming it or enforcing its IAM policies.
 
 For a Kinesis stream, a state machine and another account's event bus, the target needs a `RoleArn` of the
 rule's account that trusts `events.amazonaws.com` for the rule, and the request EventBridge sends has to be one
@@ -407,6 +407,14 @@ The request is decided for a session IAM issues for the role, as that session's 
 session carries, such as `aws:TokenIssueTime`, is in its context, so the Deny IAM adds when the role's sessions are
 revoked applies, and a resource policy sees the session's ARN, so a `NotPrincipal` Deny refuses a role with a
 permissions boundary. The session is retired when the decision is made.
+
+A Lambda function, SQS queue or SNS topic target may name no role: the user guide says "If no execution role is
+configured, EventBridge uses resource-based policies on the target resource". Without a role, the function's,
+queue's or topic's policy has to allow `events.amazonaws.com` to perform `lambda:InvokeFunction`,
+`sqs:SendMessage` or `sns:Publish`, with the rule as `aws:SourceArn` and its account as `aws:SourceAccount`. With
+a role, the role is checked as above for `lambda:InvokeFunction`, `sqs:SendMessage` or `sns:Publish`, and when the
+target is another account's, its policy has to allow the role too. A delivery that neither allows fails with
+`AccessDeniedException` in the same way.
 
 ## API Destination Targets
 

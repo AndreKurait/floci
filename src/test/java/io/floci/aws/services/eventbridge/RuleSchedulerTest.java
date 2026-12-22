@@ -3,8 +3,6 @@ package io.floci.aws.services.eventbridge;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.ServiceCallAuthorizer;
-import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
@@ -364,9 +362,7 @@ class RuleSchedulerTest {
     }
 
     private static RuleScheduler newScheduler(Vertx vertx, EventBridgeInvoker invoker, Clock clock) {
-        TargetDispatcher dispatcher = new TargetDispatcher(invoker, null, mock(ServiceCallAuthorizer.class),
-                mock(ServiceRoleCallAuthorizer.class),
-                "http://localhost:4566", Clock.systemUTC(), null);
+        TargetDispatcher dispatcher = new TargetDispatcher(invoker, null, "http://localhost:4566", Clock.systemUTC(), null);
         return new RuleScheduler(vertx, testConfig(), JacksonConfig.jsonMapper(), dispatcher, clock);
     }
 

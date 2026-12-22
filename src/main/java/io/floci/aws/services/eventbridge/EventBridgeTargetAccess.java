@@ -5,8 +5,10 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -29,6 +31,11 @@ import java.util.Optional;
  * be in the same account as the event bus", and that "EventBridge now requires all new cross account event bus targets
  * to add IAM roles". A refusal is an {@code AccessDeniedException}, which a delivery does not retry. With enforcement
  * off every delivery is allowed, as before.
+ *
+ * <p>A Lambda function, SQS queue or SNS topic target may name no role ({@link #requireRoleOrPolicy}): "For Lambda,
+ * Amazon SNS, and Amazon SQS resources, EventBridge can use either an IAM execution role or a resource-based policy",
+ * and "If no execution role is configured, EventBridge uses resource-based policies on the target resource". The
+ * target's own policy then has to allow {@code events.amazonaws.com} for the rule.
  */
 @ApplicationScoped
 public class EventBridgeTargetAccess {
@@ -43,29 +50,69 @@ public class EventBridgeTargetAccess {
                                  String operation, JsonNode request, String region);
     }
 
+    /** Why the target's resource-based policy does not allow EventBridge {@code action} for the rule, or nothing. */
+    @FunctionalInterface
+    interface PolicyDecision {
+        Optional<String> refusal(String ruleArn, String ruleAccount, String targetArn, String action);
+    }
+
     private final EmulatorConfig config;
     private final RoleDecision decision;
+    private final PolicyDecision policyDecision;
 
     @Inject
     public EventBridgeTargetAccess(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles,
-                                   RoleResourceAccessAuthorizer roleAccess, ServiceRoleCallAuthorizer roleSessions) {
+                                   RoleResourceAccessAuthorizer roleAccess, ServiceRoleCallAuthorizer roleSessions,
+                                   ServiceCallAuthorizer serviceCalls) {
         this(config, iamDecision(Objects.requireNonNull(serviceRoles), Objects.requireNonNull(roleAccess),
-                Objects.requireNonNull(roleSessions)));
+                Objects.requireNonNull(roleSessions)), policyDecision(Objects.requireNonNull(serviceCalls)));
     }
 
-    private EventBridgeTargetAccess(EmulatorConfig config, RoleDecision decision) {
+    private EventBridgeTargetAccess(EmulatorConfig config, RoleDecision decision, PolicyDecision policyDecision) {
         this.config = Objects.requireNonNull(config);
         this.decision = decision;
+        this.policyDecision = policyDecision;
     }
 
     /**
-     * The decision for an invoker built with no IAM to decide a role with: under IAM enforcement every delivery
-     * through a role is refused, and with enforcement off each is allowed, as with IAM.
+     * The decision for an invoker built with no IAM to decide a role or a policy with: under IAM enforcement every
+     * delivery it decides is refused, and with enforcement off each is allowed, as with IAM.
      */
     public static EventBridgeTargetAccess withoutIam(EmulatorConfig config) {
         return new EventBridgeTargetAccess(config, (roleArn, ruleArn, ruleAccount, targetArn, operation, request,
                                                     region) -> Optional.of("Nothing decides the role " + roleArn
-                + " for " + operation + " here."));
+                + " for " + operation + " here."),
+                (ruleArn, ruleAccount, targetArn, action) -> Optional.of("Nothing decides the policy of " + targetArn
+                        + " for " + action + " here."));
+    }
+
+    /**
+     * Refuses, under IAM enforcement, a delivery to {@code targetArn}, a Lambda function, an SQS queue or an SNS topic,
+     * that neither its role nor its own policy allows: through {@code roleArn} when the target names one, as
+     * {@link #requireAllowed} decides it for {@code operation} and {@code request}; otherwise as
+     * {@code events.amazonaws.com}, which the target's resource-based policy has to allow {@code action} for the rule
+     * {@code ruleArn} of {@code ruleAccount}, its {@code aws:SourceArn} and {@code aws:SourceAccount}, on a target of
+     * the rule's partition.
+     *
+     * @throws AwsException {@code AccessDeniedException} when neither allows the delivery
+     */
+    public void requireRoleOrPolicy(String ruleArn, String ruleAccount, String targetArn, String roleArn,
+                                    String action, String operation, JsonNode request, String region) {
+        if (!enforced()) {
+            return;
+        }
+        if (roleArn != null && !roleArn.isBlank()) {
+            requireAllowed(ruleArn, ruleAccount, targetArn, roleArn, operation, request, region);
+            return;
+        }
+        if (ruleArn == null || !AwsArnUtils.isArn(ruleArn) || ruleAccount == null || ruleAccount.isBlank()) {
+            refuse(ruleArn, targetArn, "No rule names " + targetArn + " as its target.");
+        }
+        if (!inPartition(targetArn, ruleArn, region)) {
+            refuse(ruleArn, targetArn, "The target " + targetArn + " is not of the rule's partition.");
+        }
+        policyDecision.refusal(ruleArn, ruleAccount, targetArn, action)
+                .ifPresent(reason -> refuse(ruleArn, targetArn, reason));
     }
 
     /**
@@ -135,6 +182,15 @@ public class EventBridgeTargetAccess {
                     Optional.of("No session of the role " + roleArn + " could be issued to decide " + operation
                             + " with."));
         };
+    }
+
+    /** The decision IAM makes for a target with no role: its resource-based policy allows EventBridge the action. */
+    private static PolicyDecision policyDecision(ServiceCallAuthorizer serviceCalls) {
+        return (ruleArn, ruleAccount, targetArn, action) ->
+                serviceCalls.authorize("events", action, targetArn, ruleArn, ruleAccount) == Decision.ALLOW
+                        ? Optional.empty()
+                        : Optional.of("The resource-based policy of " + targetArn + " does not allow " + EVENTS
+                                + " to perform " + action + " for " + ruleArn + ".");
     }
 
     /**

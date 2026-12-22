@@ -604,6 +604,15 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * A queue policy that lets EventBridge deliver {@code ruleArn}'s events, which a rule's queue target needs when the
+     * target names no execution role, and IAM enforcement checks.
+     */
+    public static String eventBridgeDeliveryPolicy(String ruleArn) {
+        return queueSendPolicy("{\"Service\":\"events.amazonaws.com\"}",
+                condition("ArnEquals", "aws:SourceArn", ruleArn));
+    }
+
+    /**
      * A queue policy allowing {@code principal}, a statement's Principal as JSON, to send to the queue under
      * {@code condition}, a Condition block as JSON, or unconditionally when it is null.
      */

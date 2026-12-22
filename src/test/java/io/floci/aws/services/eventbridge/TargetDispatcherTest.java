@@ -4,8 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.ServiceCallAuthorizer;
-import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -64,14 +62,13 @@ class TargetDispatcherTest {
     void setUp() {
         lambdaService = mock(LambdaService.class);
         sqsService = mock(SqsService.class);
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.baseUrl()).thenReturn(BASE_URL);
         invoker = new EventBridgeInvoker(
                 lambdaService, sqsService, mock(SnsService.class), JacksonConfig.jsonMapper(), config);
         time = TestTime.startingAt(T0);
         clock = time.clock();
-        dispatcher = new TargetDispatcher(invoker, sqsService, mock(ServiceCallAuthorizer.class),
-                mock(ServiceRoleCallAuthorizer.class), BASE_URL, clock, null);
+        dispatcher = new TargetDispatcher(invoker, sqsService, BASE_URL, clock, null);
     }
 
     @ParameterizedTest
@@ -124,8 +121,7 @@ class TargetDispatcherTest {
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION))
                 .thenThrow(unavailable())
                 .thenReturn(null);
-        TargetDispatcher scheduled = new TargetDispatcher(invoker, sqsService, mock(ServiceCallAuthorizer.class),
-                mock(ServiceRoleCallAuthorizer.class), BASE_URL, clock, time.scheduler());
+        TargetDispatcher scheduled = new TargetDispatcher(invoker, sqsService, BASE_URL, clock, time.scheduler());
         Target target = sqsTarget(null, DLQ_ARN);
 
         scheduled.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
@@ -145,8 +141,7 @@ class TargetDispatcherTest {
     @Test
     void retriesRunFromOnePeriodicTickRatherThanATimerEach() {
         ScheduledExecutorService executor = mock(ScheduledExecutorService.class);
-        TargetDispatcher scheduled = new TargetDispatcher(invoker, sqsService, mock(ServiceCallAuthorizer.class),
-                mock(ServiceRoleCallAuthorizer.class), BASE_URL, clock, executor);
+        TargetDispatcher scheduled = new TargetDispatcher(invoker, sqsService, BASE_URL, clock, executor);
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION)).thenThrow(unavailable());
         Target target = sqsTarget(null, DLQ_ARN);
 
@@ -264,8 +259,7 @@ class TargetDispatcherTest {
     @Test
     void appSyncDeliveryAndRetryKeepTheCurrentGraphqlOperation() {
         invoker = mock(EventBridgeInvoker.class);
-        dispatcher = new TargetDispatcher(invoker, sqsService, mock(ServiceCallAuthorizer.class),
-                mock(ServiceRoleCallAuthorizer.class), BASE_URL, clock, null);
+        dispatcher = new TargetDispatcher(invoker, sqsService, BASE_URL, clock, null);
         doThrow(unavailable()).doNothing().when(invoker)
                 .invokeTarget(any(Target.class), eq(EVENT), eq(REGION), eq(RULE_ARN));
         String endpoint = "arn:aws:appsync:us-east-1:000000000000:endpoints/graphql-api/orders";

@@ -3,21 +3,28 @@ package io.floci.aws.services.eventbridge;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ScpProvider;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.lambda.LambdaLayerPolicyService;
 import io.floci.aws.services.lambda.LambdaResourcePolicyProvider;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
+import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
@@ -81,6 +88,7 @@ class EventBridgeLambdaPermissionTest {
         iam = mock(EmulatorConfig.IamServiceConfig.class);
         when(config.services()).thenReturn(services);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
+        when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
         when(services.iam()).thenReturn(iam);
         when(iam.enforcementEnabled()).thenReturn(true);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
@@ -89,7 +97,6 @@ class EventBridgeLambdaPermissionTest {
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(invocation -> List.of(provider).iterator());
         ServiceCallAuthorizer authorizer = new ServiceCallAuthorizer(config, new IamPolicyEvaluator(mapper), providers);
-        EventBridgeInvoker invoker = new EventBridgeInvoker(lambda, sqs, mock(SnsService.class), mapper, config);
         Clock clock = mock(Clock.class);
         now = new AtomicReference<>(Instant.parse("2026-01-01T00:00:00Z"));
         when(clock.instant()).thenAnswer(invocation -> now.get());
@@ -129,9 +136,18 @@ class EventBridgeLambdaPermissionTest {
         when(scpInstance.isResolvable()).thenReturn(true);
         when(scpInstance.get()).thenReturn(scps);
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
-        ServiceRoleCallAuthorizer roles = new ServiceRoleCallAuthorizer(config, roleService,
-                new AssumeRolePolicyEvaluator(mapper, evaluator), evaluator, providers, scpInstance);
-        dispatcher = new TargetDispatcher(invoker, sqs, authorizer, roles, config.baseUrl(), clock, null);
+        EventBridgeTargetAccess access = new EventBridgeTargetAccess(config,
+                new ServiceRoleAuthorizer(config, roleService, evaluator,
+                        new AssumeRolePolicyEvaluator(mapper, evaluator)),
+                new RoleResourceAccessAuthorizer(roleService, evaluator, providers, scpInstance,
+                        new ResourceArnBuilder(), mock(IamConditionContextResolver.class)),
+                new ServiceRoleCallAuthorizer(config, roleService, new AssumeRolePolicyEvaluator(mapper, evaluator),
+                        evaluator, providers, scpInstance),
+                authorizer);
+        EventBridgeInvoker invoker = new EventBridgeInvoker(lambda, sqs, mock(SnsService.class), null, null, null,
+                null, null, null, null, mock(RedshiftDataService.class), null, mock(ServiceRegistry.class),
+                mock(RegionResolver.class), mapper, config, null, null, access);
+        dispatcher = new TargetDispatcher(invoker, sqs, config.baseUrl(), clock, null);
     }
 
     @ParameterizedTest

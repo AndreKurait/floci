@@ -304,16 +304,30 @@ public class EventBridgeInvoker {
 
         try {
             if (AwsArnUtils.isArnFor(arn, "lambda")) {
+                ObjectNode invoke = objectMapper.createObjectNode();
+                invoke.put("FunctionName", arn);
+                targetAccess.requireRoleOrPolicy(ruleArn, ruleAccount(ruleArn), arn, target.getRoleArn(),
+                        "lambda:InvokeFunction", "lambda:Invoke", invoke, AwsArnUtils.regionOrDefault(arn, region));
                 lambdaService.invokeArn(arn, payload.getBytes(), InvocationType.Event);
                 LOG.debugv("EventBridge delivered to Lambda: {0}", arn);
             } else if (AwsArnUtils.isArnFor(arn, "sqs")) {
                 String queueUrl = AwsArnUtils.arnToQueueUrl(arn, baseUrl);
                 String messageGroupId = target.getSqsParameters() != null
                         ? target.getSqsParameters().getMessageGroupId() : null;
+                ObjectNode sendMessage = objectMapper.createObjectNode();
+                sendMessage.put("QueueUrl", queueUrl);
+                sendMessage.put("MessageBody", payload);
+                targetAccess.requireRoleOrPolicy(ruleArn, ruleAccount(ruleArn), arn, target.getRoleArn(),
+                        "sqs:SendMessage", "sqs:SendMessage", sendMessage, AwsArnUtils.regionOrDefault(arn, region));
                 sqsService.sendMessage(queueUrl, payload, null, messageGroupId, null, region);
                 LOG.debugv("EventBridge delivered to SQS: {0}", arn);
             } else if (AwsArnUtils.isArnFor(arn, "sns")) {
                 String topicRegion = AwsArnUtils.regionOrDefault(arn, region);
+                ObjectNode publish = objectMapper.createObjectNode();
+                publish.put("TopicArn", arn);
+                publish.put("Message", payload);
+                targetAccess.requireRoleOrPolicy(ruleArn, ruleAccount(ruleArn), arn, target.getRoleArn(),
+                        "sns:Publish", "sns:Publish", publish, topicRegion);
                 snsService.publish(arn, null, payload, "EventBridge", topicRegion);
                 LOG.debugv("EventBridge delivered to SNS: {0}", arn);
             } else if (AwsArnUtils.isArnFor(arn, "batch", BatchResourceType.JOB_QUEUE.stem())) {

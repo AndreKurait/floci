@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.eventbridge.EventBridgeInvoker;
@@ -25,6 +26,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
@@ -75,6 +78,9 @@ class EventBridgeCrossTenantTargetsTest {
     private EventBridgeService eventBridgeService;
     private KinesisService kinesisService;
     private StepFunctionsService stepFunctionsService;
+    private LambdaService lambdaService;
+    private SqsService sqsService;
+    private SnsService snsService;
     private EventBridgeInvoker invoker;
 
     @BeforeEach
@@ -112,10 +118,14 @@ class EventBridgeCrossTenantTargetsTest {
         RegionResolver resolver = mock(RegionResolver.class);
         when(resolver.getAccountId()).thenReturn(ACCOUNT);
         when(resolver.getRegion()).thenReturn("us-east-1");
-        invoker = new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),
+        lambdaService = mock(LambdaService.class);
+        sqsService = mock(SqsService.class);
+        snsService = mock(SnsService.class);
+        invoker = new EventBridgeInvoker(lambdaService, sqsService, snsService,
                 null, null, kinesisService, eventBridgeService, null, null, stepFunctionsService,
                 mock(RedshiftDataService.class), null, mock(ServiceRegistry.class), resolver, mapper, config, null,
-                null, new EventBridgeTargetAccess(config, serviceRoles, roleAccess, roleSessions));
+                null, new EventBridgeTargetAccess(config, serviceRoles, roleAccess, roleSessions,
+                        new ServiceCallAuthorizer(config, evaluator, providers)));
     }
 
     // Catches: an event bus of another account delivered to with no role, against the user guide's rule.
@@ -374,6 +384,25 @@ class EventBridgeCrossTenantTargetsTest {
         AwsException refusal = refused(target);
         assertTrue(refusal.getMessage().contains("The role " + target.getRoleArn() + " is not of the rule's partition"),
                 refusal.getMessage());
+    }
+
+    // Catches: a Lambda, SQS or SNS target of another partition with no role, delivered to as its own policy allowed.
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn:aws-cn:lambda:cn-north-1:" + ACCOUNT + ":function:orders",
+            "arn:aws-cn:sqs:cn-north-1:" + ACCOUNT + ":orders",
+            "arn:aws-cn:sns:cn-north-1:" + ACCOUNT + ":orders"})
+    void aTargetOfAnotherPartitionWithNoRoleIsNotDeliveredTo(String targetArn) {
+        busPolicies.put(targetArn, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"events.amazonaws.com"},
+                  "Action":["lambda:InvokeFunction","sqs:SendMessage","sns:Publish"],"Resource":"%s"}]}"""
+                .formatted(targetArn));
+
+        assertTargetNotOfTheRulesPartition(target(targetArn, null));
+
+        verify(lambdaService, never()).invokeArn(any(), any(), any());
+        verify(sqsService, never()).sendMessage(any(), any(), any(), any(), any(), any());
+        verify(snsService, never()).publish(any(), any(), any(), any(), any());
     }
 
     private void assertTargetNotOfTheRulesPartition(Target target) {
