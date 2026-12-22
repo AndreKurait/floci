@@ -93,7 +93,7 @@ class EventBridgeV2EventSourcesTest {
         sources = spy(AccountAwareStorageBackend.<EventSourceV2>inMemory(ACCOUNT));
         keys = new KmsKeyStubs(kms);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                sources, secrets, regionResolver, clock, "http://floci.test:4566",
+                sources, secrets, WebhookSourceFixture.unenforced(secrets), regionResolver, clock, "http://floci.test:4566",
                 certificateManager, eventBridge, kms);
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
@@ -422,7 +422,7 @@ class EventBridgeV2EventSourcesTest {
         AccountAwareStorageBackend<EventSourceV2> failing = spy(
                 AccountAwareStorageBackend.<EventSourceV2>inMemory(ACCOUNT));
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(failing, realSecrets,
-                new RegionResolver(REGION, ACCOUNT), clock, "http://floci.test:4566",
+                WebhookSourceFixture.unenforced(realSecrets), new RegionResolver(REGION, ACCOUNT), clock, "http://floci.test:4566",
                 certificateManager, eventBridge, kms);
         EventBusV2 existing = new EventBusV2();
         existing.setArn(bus);
@@ -448,7 +448,7 @@ class EventBridgeV2EventSourcesTest {
         IllegalStateException failure = new IllegalStateException("disk full");
         doThrow(failure).when(failing).put(any(), any());
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(failing, secrets,
-                new RegionResolver(REGION, ACCOUNT), clock, "http://floci.test:4566",
+                WebhookSourceFixture.unenforced(secrets), new RegionResolver(REGION, ACCOUNT), clock, "http://floci.test:4566",
                 certificateManager, eventBridge, kms);
 
         EventBusV2 existing = new EventBusV2();
@@ -1047,7 +1047,8 @@ class EventBridgeV2EventSourcesTest {
         RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
         secrets = spy(new SecretsManagerService(factory, config, resolver, null,
                 JacksonConfig.jsonMapperBuilder().findAndAddModules().build(), kms));
-        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(sources, secrets, resolver, clock,
+        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(sources, secrets,
+                WebhookSourceFixture.unenforced(secrets), resolver, clock,
                 "http://floci.test:4566", certificateManager, eventBridge, kms);
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),

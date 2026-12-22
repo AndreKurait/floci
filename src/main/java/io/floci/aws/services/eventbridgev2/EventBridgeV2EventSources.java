@@ -22,6 +22,7 @@ import io.floci.aws.services.eventbridgev2.model.RotationRequest;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.lifecycle.Resettable;
@@ -74,6 +75,7 @@ public class EventBridgeV2EventSources implements Resettable {
 
     private final AccountAwareStorageBackend<EventSourceV2> sources;
     private final SecretsManagerService secrets;
+    private final WebhookSecretAccess secretAccess;
     private final RegionResolver regionResolver;
     private final Clock clock;
     private final URI baseUrl;
@@ -85,21 +87,24 @@ public class EventBridgeV2EventSources implements Resettable {
 
     @Inject
     public EventBridgeV2EventSources(StorageFactory storageFactory, SecretsManagerService secrets,
-                                     RegionResolver regionResolver, EmulatorConfig config,
+                                     WebhookSecretAccess secretAccess, RegionResolver regionResolver,
+                                     EmulatorConfig config,
                                      TlsCertificateManager certificateManager, EventBridgeService eventBridge,
                                      KmsService kms) {
         this(storageFactory.create("eventbridgev2", "eventbridgev2-event-sources.json",
                         new TypeReference<Map<String, EventSourceV2>>() {}),
-                secrets, regionResolver, Clock.systemUTC(), config.effectiveBaseUrl(), certificateManager,
+                secrets, secretAccess, regionResolver, Clock.systemUTC(), config.effectiveBaseUrl(), certificateManager,
                 eventBridge, kms);
     }
 
     EventBridgeV2EventSources(AccountAwareStorageBackend<EventSourceV2> sources, SecretsManagerService secrets,
-                              RegionResolver regionResolver, Clock clock, String baseUrl,
+                              WebhookSecretAccess secretAccess, RegionResolver regionResolver, Clock clock,
+                              String baseUrl,
                               TlsCertificateManager certificateManager, EventBridgeService eventBridge,
                               KmsService kms) {
         this.sources = sources;
         this.secrets = secrets;
+        this.secretAccess = secretAccess;
         this.regionResolver = regionResolver;
         this.clock = clock;
         this.baseUrl = URI.create(baseUrl);
@@ -446,6 +451,7 @@ public class EventBridgeV2EventSources implements Resettable {
         }
         requireNotRevoked(source, "EventSource is revoked and its credentials cannot be rotated");
         requireSecretUsable(source, region);
+        secretAccess.requireCallerMayRotate(source.getSecretArn(), WebhookEventsConfigurations.BASIC.equals(authType));
 
         String current = secrets.getSecretValue(source.getSecretArn(), null, null, region).getSecretString();
         String replacement = WebhookEventsConfigurations.BASIC.equals(authType)
@@ -746,7 +752,11 @@ public class EventBridgeV2EventSources implements Resettable {
             secretString = staticToken.hasNonNull("SecretValue") ? staticToken.get("SecretValue").stringValue(null)
                     : generated();
         }
-        return secrets.createSecret("events-webhook!" + UUID.randomUUID(), secretString, null, null, keyIdentifier,
+        String name = "events-webhook!" + UUID.randomUUID();
+        // The secret's random suffix is not assigned yet, and a policy's -?????? matches this one.
+        secretAccess.requireCallerMayStore(name, regionResolver.buildArn("secretsmanager", region,
+                SecretsManagerResourceType.SECRET.prefix() + name + "-??????"));
+        return secrets.createSecret(name, secretString, null, null, keyIdentifier,
                 List.of(new Secret.Tag("aws:secretsmanager:owningService", OWNING_SERVICE)), OWNING_SERVICE,
                 region).getArn();
     }
