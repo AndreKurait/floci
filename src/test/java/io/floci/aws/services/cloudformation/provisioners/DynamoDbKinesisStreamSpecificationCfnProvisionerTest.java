@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.provisioners.DynamoDbCreateCalls.onDemandCreate;
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -89,10 +90,6 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
         ProvisionContext create = ctx();
         return new ProvisionContext(create.engine(), create.region(), create.accountId(),
                 create.stackName(), TABLE_NAME, event -> { }, props(priorProperties));
-    }
-
-    private JsonNode props(String json) throws Exception {
-        return mapper.readTree(json);
     }
 
     private StackResource resource() {
