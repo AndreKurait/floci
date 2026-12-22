@@ -4946,7 +4946,7 @@ public class Ec2QueryHandler {
         for (Image img : images) {
             xml.start("item")
                     .elem("imageId", img.getImageId())
-                    .elem("imageLocation", img.getOwnerId() + "/" + img.getName())
+                    .elem("imageLocation", Ec2Service.imageLocation(img))
                     .elem("imageState", img.getState())
                     .elem("imageOwnerId", img.getOwnerId())
                     .elem("isPublic", String.valueOf(img.isPublic()))

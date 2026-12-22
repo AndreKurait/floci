@@ -15430,6 +15430,67 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     // ─── AMIs ──────────────────────────────────────────────────────────────────
 
+    /**
+     * The filter names DescribeImages documents, plus {@code tag-value}, which EC2 answers on any tagged resource.
+     * A name outside the set is refused with InvalidParameterValue, as AWS refuses it, rather than matching every
+     * image.
+     */
+    static final Set<String> DESCRIBE_IMAGES_FILTER_NAMES = Set.of(
+            "architecture",
+            "block-device-mapping.delete-on-termination",
+            "block-device-mapping.device-name",
+            "block-device-mapping.encrypted",
+            "block-device-mapping.snapshot-id",
+            "block-device-mapping.volume-size",
+            "block-device-mapping.volume-type",
+            "boot-mode",
+            "creation-date",
+            "description",
+            "ena-support",
+            "free-tier-eligible",
+            "hypervisor",
+            "image-allowed",
+            "image-id",
+            "image-type",
+            "image-watermark.source-image-creation-time",
+            "image-watermark.source-image-id",
+            "image-watermark.source-image-region",
+            "image-watermark.watermark-creation-time",
+            "image-watermark.watermark-key",
+            "instance-type-specification.supported-instance-type",
+            "instance-type-specification.unsupported-instance-type",
+            "is-public",
+            "kernel-id",
+            "manifest-location",
+            "name",
+            "owner-alias",
+            "owner-id",
+            "owner-organization-path",
+            "platform",
+            "product-code",
+            "product-code.type",
+            "public-ssm-parameter-name",
+            "ramdisk-id",
+            "root-device-name",
+            "root-device-type",
+            "scan-result.critical-fix-available-since",
+            "scan-result.finding-scan-date",
+            "scan-result.high-fix-available-since",
+            "scan-result.highest-finding-severity-label",
+            "scan-result.informational-fix-available-since",
+            "scan-result.low-fix-available-since",
+            "scan-result.medium-fix-available-since",
+            "source-image-id",
+            "source-image-region",
+            "source-instance-id",
+            "sriov-net-support",
+            "state",
+            "state-reason-code",
+            "state-reason-message",
+            "tag-key",
+            "tag-value",
+            "virtualization-type");
+
     public List<Image> describeImages(String region, List<String> imageIds, List<String> owners) {
         return describeImages(region, imageIds, owners, Map.of());
     }
@@ -15450,6 +15511,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     private List<Image> describeImages(String region, List<String> imageIds, List<String> owners,
                                        List<Map.Entry<String, List<String>>> filters, boolean readOnly) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_IMAGES_FILTER_NAMES);
         List<Image> catalogImages = imageCatalog.images().stream()
                 .filter(Ec2ImageCatalog.CatalogImage::advertised)
                 .filter(img -> img.matchesIdOrAlias(imageIds))
@@ -17853,29 +17915,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private boolean matchesImageFilter(Ec2ImageCatalog.CatalogImage catalogImage, String name, List<String> values) {
-        Image image = catalogImage.toImage();
-        if (isImageTagFilter(name)) {
-            return matchesImageTagFilter(image, name, values);
+        if ("image-id".equals(name)) {
+            // A catalog image answers to its aliases too, which toImage() does not carry.
+            return values != null && !values.isEmpty()
+                    && catalogImage.idsAndAliases().stream().anyMatch(id -> matchesFilterValue(values, id));
         }
-        return switch (name) {
-            case "architecture" -> matchesFilterValue(values, image.getArchitecture());
-            case "block-device-mapping.volume-type" -> matchesFilterValue(values, catalogImage.rootVolumeType);
-            case "hypervisor" -> matchesFilterValue(values, image.getHypervisor());
-            case "image-id" -> catalogImage.idsAndAliases().stream().anyMatch(id -> matchesFilterValue(values, id));
-            case "image-type" -> matchesFilterValue(values, "machine");
-            case "is-public" -> matchesFilterValue(values, String.valueOf(image.isPublic()));
-            case "name" -> matchesFilterValue(values, image.getName());
-            case "owner-alias" -> matchesFilterValue(values, image.getImageOwnerAlias());
-            case "owner-id" -> matchesFilterValue(values, image.getOwnerId());
-            case "root-device-name" -> matchesFilterValue(values, image.getRootDeviceName());
-            case "root-device-type" -> matchesFilterValue(values, image.getRootDeviceType());
-            case "source-image-id" -> matchesSourceImageId(values, image.getCreationSourceImageId());
-            case "source-image-region" -> matchesFilterValue(values, image.getCreationSourceImageRegion());
-            case "source-instance-id" -> matchesFilterValue(values, image.getCreationSourceInstanceId());
-            case "state" -> matchesFilterValue(values, image.getState());
-            case "virtualization-type" -> matchesFilterValue(values, image.getVirtualizationType());
-            default -> true;
-        };
+        return matchesRegisteredImageFilter(catalogImage.toImage(), name, values);
     }
 
     private boolean matchesImageIds(Image image, List<String> imageIds) {
@@ -17932,38 +17977,63 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private boolean matchesRegisteredImageFilter(Image image, String name, List<String> values) {
+        // A filter with no values selects nothing, as it does for every other Describe call.
+        if (values == null || values.isEmpty()) {
+            return false;
+        }
         if (isImageTagFilter(name)) {
             return matchesImageTagFilter(image, name, values);
         }
         return switch (name) {
             case "architecture" -> matchesFilterValue(values, image.getArchitecture());
-            case "block-device-mapping.snapshot-id" -> image.getBlockDeviceMappings().stream()
-                    .map(BlockDeviceMapping::getEbs)
-                    .filter(Objects::nonNull)
-                    .map(EbsBlockDevice::getSnapshotId)
-                    .anyMatch(snapshotId -> matchesFilterValue(values, snapshotId));
-            case "block-device-mapping.volume-type" -> image.getBlockDeviceMappings().stream()
-                    .map(BlockDeviceMapping::getEbs)
-                    .filter(Objects::nonNull)
-                    .map(EbsBlockDevice::getVolumeType)
-                    .anyMatch(volumeType -> matchesFilterValue(values, volumeType));
+            case "block-device-mapping.delete-on-termination" ->
+                    matchesImageEbs(image, values, EbsBlockDevice::getDeleteOnTermination);
+            case "block-device-mapping.device-name" -> image.getBlockDeviceMappings().stream()
+                    .map(BlockDeviceMapping::getDeviceName)
+                    .anyMatch(deviceName -> matchesFilterValue(values, deviceName));
+            case "block-device-mapping.encrypted" -> matchesImageEbs(image, values, EbsBlockDevice::getEncrypted);
+            case "block-device-mapping.snapshot-id" -> matchesImageEbs(image, values, EbsBlockDevice::getSnapshotId);
+            case "block-device-mapping.volume-size" -> matchesImageEbs(image, values, EbsBlockDevice::getVolumeSize);
+            case "block-device-mapping.volume-type" -> matchesImageEbs(image, values, EbsBlockDevice::getVolumeType);
+            case "creation-date" -> matchesFilterValue(values, image.getCreationDate());
             case "description" -> matchesFilterValue(values, image.getDescription());
             case "hypervisor" -> matchesFilterValue(values, image.getHypervisor());
             case "image-id" -> matchesFilterValue(values, image.getImageId());
             case "image-type" -> matchesFilterValue(values, "machine");
             case "is-public" -> matchesFilterValue(values, String.valueOf(image.isPublic()));
+            case "manifest-location" -> matchesFilterValue(values, imageLocation(image));
             case "name" -> matchesFilterValue(values, image.getName());
             case "owner-alias" -> matchesFilterValue(values, image.getImageOwnerAlias());
             case "owner-id" -> matchesFilterValue(values, image.getOwnerId());
+            case "platform" -> matchesFilterValue(values, image.getPlatform());
             case "root-device-name" -> matchesFilterValue(values, image.getRootDeviceName());
             case "root-device-type" -> matchesFilterValue(values, image.getRootDeviceType());
             case "source-image-id" -> matchesSourceImageId(values, image.getCreationSourceImageId());
             case "source-image-region" -> matchesFilterValue(values, image.getCreationSourceImageRegion());
             case "source-instance-id" -> matchesFilterValue(values, image.getCreationSourceInstanceId());
             case "state" -> matchesFilterValue(values, image.getState());
+            case "tag-value" -> image.getTags() != null
+                    && image.getTags().stream().anyMatch(tag -> matchesFilterValue(values, tag.getValue()));
             case "virtualization-type" -> matchesFilterValue(values, image.getVirtualizationType());
-            default -> true;
+            // The rest of the documented names (boot mode, ENA and SR-IOV support, kernel and RAM disk, product
+            // codes, watermarks, scan results, state reasons, and so on) name a value no image here records, so
+            // they match none, as does a name DescribeImages does not document.
+            default -> false;
         };
+    }
+
+    /** The {@code imageLocation} DescribeImages reports, and so the value of its {@code manifest-location} filter. */
+    static String imageLocation(Image image) {
+        return image.getOwnerId() + "/" + image.getName();
+    }
+
+    private static boolean matchesImageEbs(Image image, List<String> values, Function<EbsBlockDevice, Object> field) {
+        return image.getBlockDeviceMappings().stream()
+                .map(BlockDeviceMapping::getEbs)
+                .filter(Objects::nonNull)
+                .map(field)
+                .filter(Objects::nonNull)
+                .anyMatch(value -> matchesFilterValue(values, String.valueOf(value)));
     }
 
     /**
