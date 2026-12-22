@@ -101,6 +101,15 @@ public interface DynamoDbTableAccess {
     /** Detaches the table's resource-based policy; a table with none is left as it is. */
     void deleteResourcePolicy(Scope scope, String tableName);
 
+    /** The resource-based policy attached to the stream {@code streamArn} names, empty when it has none. */
+    Optional<String> streamResourcePolicy(Scope scope, String streamArn);
+
+    /** Attaches {@code policy} to the stream {@code streamArn} names, replacing the one it has. */
+    void putStreamResourcePolicy(Scope scope, String streamArn, String policy);
+
+    /** Detaches the stream's resource-based policy; a stream with none is left as it is. */
+    void deleteStreamResourcePolicy(Scope scope, String streamArn);
+
     Map<String, String> listTagsOfResource(Scope scope, String resourceArn);
 
     void tagResource(Scope scope, String resourceArn, Map<String, String> tags);

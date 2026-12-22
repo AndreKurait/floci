@@ -20,7 +20,6 @@ import io.floci.aws.services.neptune.NeptuneQueryHandler;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
 import io.floci.aws.services.rds.model.BlueGreenDeployment;
-import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterAutomatedBackup;
 import io.floci.aws.services.rds.model.DbClusterEndpoint;
@@ -1506,6 +1505,9 @@ public class RdsQueryHandler {
             List<String> availabilityZones = service.requireClusterAvailabilityZones(region, dbSubnetGroupName,
                     availabilityZone, clusterAvailabilityZones(params));
             availabilityZone = RdsService.clusterWriterZone(availabilityZone, multiAz, availabilityZones);
+            // The request's tags go into the cluster's first write: a read between the create and the response, an
+            // authorization decision on the new cluster, finds them.
+            Map<String, String> tags = parseTags(params);
             DbCluster cluster;
             if (globalClusterIdentifier != null && !globalClusterIdentifier.isBlank()) {
                 cluster = service.createDbClusterInGlobalCluster(globalClusterIdentifier, id, engine,
@@ -1513,24 +1515,18 @@ public class RdsQueryHandler {
                         iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone, multiAz, region,
                         serverlessV2Min, serverlessV2Max, serverlessV2SecondsUntilAutoPause,
                         manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode, storageEncrypted,
-                        requestedPort, protectedCluster);
+                        requestedPort, protectedCluster, tags);
             } else {
                 cluster = service.createDbCluster(id, engine, engineVersion, masterUsername,
                         masterPassword, databaseName, iamEnabled, paramGroupName,
                         dbSubnetGroupName, availabilityZone, multiAz, region,
                         serverlessV2Min, serverlessV2Max, serverlessV2SecondsUntilAutoPause,
                         manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode, storageEncrypted,
-                        requestedPort, protectedCluster);
+                        requestedPort, protectedCluster, tags);
             }
-            Map<String, String> tags = parseTags(params);
             String kmsKeyId = params.getFirst("KmsKeyId");
-            if (!tags.isEmpty()) {
-                service.addTagsToResource(cluster.getDbClusterArn(), tags, region);
-            }
             if (kmsKeyId != null && !kmsKeyId.isBlank()) {
                 cluster = service.setNewDbClusterKmsKeyId(region, id, kmsKeyId);
-            } else if (!tags.isEmpty()) {
-                cluster = service.getDbCluster(id, region);
             }
             // Checks that need the stored cluster; a refusal deletes the cluster this request created.
             try {
@@ -1755,13 +1751,9 @@ public class RdsQueryHandler {
             return AwsQueryResponse.error("InvalidParameterValue", "DBParameterGroupName is required.", AwsNamespaces.RDS, 400);
         }
         try {
+            // Tags given at create are stored with the group's first write, and readable back.
             DbParameterGroup group = service.createDbParameterGroup(
-                    name, family, description, region);
-            // Tags given at create are readable back on a live account.
-            Map<String, String> tags = parseTags(params);
-            if (!tags.isEmpty()) {
-                service.addTagsToResource(group.getDbParameterGroupArn(), tags, region);
-            }
+                    name, family, description, parseTags(params), region);
             String result = paramGroupXml(group);
             return Response.ok(AwsQueryResponse.envelope("CreateDBParameterGroup", AwsNamespaces.RDS, result)).build();
         } catch (AwsException e) {
@@ -1870,11 +1862,8 @@ public class RdsQueryHandler {
             return missing;
         }
         try {
-            DbParameterGroup group = service.copyDbParameterGroup(source, target, description, region);
-            Map<String, String> tags = parseTags(params);
-            if (!tags.isEmpty()) {
-                service.addTagsToResource(group.getDbParameterGroupArn(), tags, region);
-            }
+            DbParameterGroup group = service.copyDbParameterGroup(source, target, description, parseTags(params),
+                    region);
             return Response.ok(AwsQueryResponse.envelope("CopyDBParameterGroup", AwsNamespaces.RDS,
                     paramGroupXml(group))).build();
         } catch (AwsException e) {
@@ -1970,11 +1959,7 @@ public class RdsQueryHandler {
         }
         try {
             DbClusterParameterGroup group = service.createDbClusterParameterGroup(
-                    name, family, description, region);
-            Map<String, String> tags = parseTags(params);
-            if (!tags.isEmpty()) {
-                service.addTagsToResource(group.getDbClusterParameterGroupArn(), tags, region);
-            }
+                    name, family, description, parseTags(params), region);
             String result = clusterParamGroupXml(group);
             return Response.ok(AwsQueryResponse.envelope("CreateDBClusterParameterGroup", AwsNamespaces.RDS, result)).build();
         } catch (AwsException e) {
@@ -2051,11 +2036,8 @@ public class RdsQueryHandler {
             return missing;
         }
         try {
-            DbClusterParameterGroup group = service.copyDbClusterParameterGroup(source, target, description, region);
-            Map<String, String> tags = parseTags(params);
-            if (!tags.isEmpty()) {
-                service.addTagsToResource(group.getDbClusterParameterGroupArn(), tags, region);
-            }
+            DbClusterParameterGroup group = service.copyDbClusterParameterGroup(source, target, description,
+                    parseTags(params), region);
             return Response.ok(AwsQueryResponse.envelope("CopyDBClusterParameterGroup", AwsNamespaces.RDS,
                     clusterParamGroupXml(group))).build();
         } catch (AwsException e) {
@@ -3175,6 +3157,9 @@ public class RdsQueryHandler {
             for (String row : docDbQueryHandler.clusterSnapshotRowsXml(clusterId, params.getFirst("SnapshotType"))) {
                 xml.start("DBClusterSnapshot").raw(row).end("DBClusterSnapshot");
             }
+            for (String row : neptuneQueryHandler.clusterSnapshotRowsXml(clusterId, params.getFirst("SnapshotType"))) {
+                xml.raw(row);
+            }
         }
         xml.end("DBClusterSnapshots");
         return Response.ok(AwsQueryResponse.envelope("DescribeDBClusterSnapshots", AwsNamespaces.RDS, xml.build())).build();
@@ -4100,7 +4085,7 @@ public class RdsQueryHandler {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         return new AwsArnUtils.Arn(parsed.partition(), parsed.service(), parsed.region(), parsed.accountId(),
-                "subgrp:" + name).toString();
+                RdsResourceType.DB_SUBNET_GROUP.prefix() + name).toString();
     }
 
     private String paramGroupInnerXml(DbParameterGroup g) {
@@ -4412,6 +4397,10 @@ public class RdsQueryHandler {
         readTags(params, "Tags.member", tags);
         readTags(params, "Tags.Tag", tags);
         readTags(params, "Tag", tags);
+        RdsService.requireValidTags(tags);
+        if (tags.size() > RdsService.MAX_USER_TAGS) {
+            throw RdsService.tooManyTags();
+        }
         return tags;
     }
 
