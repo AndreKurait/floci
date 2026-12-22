@@ -2,7 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
-import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
@@ -21,11 +21,11 @@ class S3CopySourceVersionIdIntegrationTest {
     private static final String DEST = "copy-source-version-id-dest-it";
     private static final String KEY = "source.txt";
 
-    private static String firstVersionId;
-    private static String latestVersionId;
+    private String firstVersionId;
+    private String latestVersionId;
 
-    @BeforeAll
-    static void createSources() {
+    @BeforeEach
+    void createSources() {
         given().when().put("/" + VERSIONED).then().statusCode(200);
         given().body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
                 .when().put("/" + VERSIONED + "?versioning").then().statusCode(200);

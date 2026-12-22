@@ -66,6 +66,20 @@ The pipeline:
    to produce the final Parquet object back in Floci S3.
 5. The staging object is deleted in a best-effort `finally` block.
 
+With IAM enforcement on, a report is delivered as AWS delivers one, by the billing service: it is written only when
+the destination bucket's policy grants `billingreports.amazonaws.com` `s3:PutObject` on its key, checked with
+`aws:SourceArn` naming the report definition (`arn:aws:cur:<region>:<account>:definition/<reportName>`) and
+`aws:SourceAccount` the report's account, as the bucket policy in the CUR user guide's
+[Setting up an Amazon S3 bucket for Cost and Usage Reports](https://docs.aws.amazon.com/cur/latest/userguide/cur-s3.html)
+does. Without the grant the emission fails with `AccessDenied` and the report status is `ERROR`. The `floci-duck`
+sidecar then writes the report with a short-lived session that reaches only that run's staging object and the
+report's own key.
+
+Two limits remain, as follow-ups. An SSE-KMS destination's key is used as the account's root rather than checked
+against the key policy for the billing service. And because that session is the account root's, a service control
+policy denying the root `s3:PutObject`, or a bucket policy denying principals that are not AWS services (an
+`aws:PrincipalIsAWSService` perimeter), refuses the write although the bucket policy grants the billing service.
+
 ### `FLOCI_SERVICES_CUR_EMIT_MODE`
 
 | Value | Behavior |

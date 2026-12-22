@@ -27,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.List;
@@ -47,6 +48,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -91,7 +94,7 @@ class AthenaServiceTest {
         when(services.athena()).thenReturn(athena);
         when(athena.mock()).thenReturn(false);
 
-        regionResolver = mock(RegionResolver.class);
+        regionResolver = spy(new RegionResolver("us-east-1", "000000000000"));
         service = new AthenaService(storageFactory, duckClient, glueService, s3Service,
                 config, vertx, ddlBuilder, regionResolver, icebergStatements,
                 mock(IamEnforcementFilter.class));
@@ -591,6 +594,35 @@ class AthenaServiceTest {
         synchronized (execution) {
             return execution.getStatus().getState();
         }
+    }
+
+    /**
+     * Under IAM enforcement the engine's S3 requests never sign as the account's id, which IAM takes for the account's
+     * root and checks against nothing: they are the caller's ({@link AthenaForwardAccessTest}).
+     */
+    @Test
+    void underIamEnforcementTheEngineNeverSignsAsTheAccount() {
+        IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
+        when(enforcement.enforces()).thenReturn(true);
+        StorageFactory storageFactory = mock(StorageFactory.class);
+        doAnswer(invocation -> AccountAwareStorageBackend.inMemory("000000000000"))
+                .when(storageFactory).create(anyString(), anyString(), any());
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.athena()).thenReturn(mock(EmulatorConfig.AthenaServiceConfig.class));
+        service = new AthenaService(storageFactory, duckClient, glueService, s3Service, config, vertx, ddlBuilder,
+                regionResolver, icebergStatements, enforcement);
+
+        String id = service.startQueryExecution("SELECT 1", "primary", null,
+                new ResultConfiguration("s3://athena-results/"));
+        await("Athena query " + id + " to finish").atMost(10, TimeUnit.SECONDS).pollInterval(10, TimeUnit.MILLISECONDS)
+                .until(() -> readQueryState(id),
+                        state -> state != QueryExecutionState.QUEUED && state != QueryExecutionState.RUNNING);
+
+        verify(duckClient, never()).execute(anyString(), any(), any(), eq("000000000000"), any());
+        verify(duckClient, never()).query(anyString(), any(), eq("000000000000"));
+        verify(s3Service, never()).createBucket(anyString(), anyString());
     }
 
     @Test
