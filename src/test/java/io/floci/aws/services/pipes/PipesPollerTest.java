@@ -17,6 +17,7 @@ import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.LogCapture;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.BeforeEach;
@@ -354,6 +355,92 @@ class PipesPollerTest {
 
         verify(targetInvoker, never()).invoke(eq(pipe), anyString(), anyString());
         verify(sqsService, never()).deleteMessage(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void warnSourceRefusal_theSameReasonIsLoggedOnceAndAChangedOneAgain() {
+        Pipe pipe = unreadablePipe();
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(PipesPoller.class, () -> {
+            assertTrue(poller.warnSourceRefusal(pipe, "first reason"));
+            assertFalse(poller.warnSourceRefusal(pipe, "first reason"));
+            assertTrue(poller.warnSourceRefusal(pipe, "second reason"));
+            assertFalse(poller.warnSourceRefusal(pipe, "second reason"));
+        }));
+
+        assertEquals(2, warnings.size());
+        assertTrue(warnings.get(0).endsWith("first reason"));
+        assertTrue(warnings.get(1).endsWith("second reason"));
+    }
+
+    @Test
+    void stopPolling_aPipeStartedAgainWarnsOfItsRefusalAgain() {
+        Pipe pipe = unreadablePipe();
+        assertTrue(poller.warnSourceRefusal(pipe, "the pipe role may not use the key"));
+
+        poller.stopPolling(pipe);
+
+        assertTrue(poller.warnSourceRefusal(pipe, "the pipe role may not use the key"));
+    }
+
+    @Test
+    void pollSqs_aPipeRefusedPollAfterPollWarnsOncePerReason() {
+        Pipe pipe = unreadablePipe();
+        when(targetInvoker.sourceKeyRefusal(eq(pipe), anyString(), eq("us-east-1")))
+                .thenReturn(Optional.of("first reason"), Optional.of("first reason"), Optional.of("first reason"),
+                        Optional.of("second reason"), Optional.of("second reason"));
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(PipesPoller.class, () -> {
+            for (int poll = 0; poll < 5; poll++) {
+                poller.pollSqs(pipe, "us-east-1");
+            }
+        }));
+
+        assertEquals(2, warnings.size());
+        assertTrue(warnings.get(0).endsWith("first reason"));
+        assertTrue(warnings.get(1).endsWith("second reason"));
+    }
+
+    @Test
+    void pollSqs_aPipeRefusedAgainAfterAnEmptyReadablePollWarnsAgain() {
+        Pipe pipe = unreadablePipe();
+        when(targetInvoker.sourceKeyRefusal(eq(pipe), anyString(), eq("us-east-1")))
+                .thenReturn(Optional.of("the pipe role may not use the key"), Optional.empty(),
+                        Optional.of("the pipe role may not use the key"));
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(PipesPoller.class, () -> {
+            for (int poll = 0; poll < 3; poll++) {
+                poller.pollSqs(pipe, "us-east-1");
+            }
+        }));
+
+        assertEquals(2, warnings.size());
+    }
+
+    @Test
+    void pollSqs_aMessageRefusedPollAfterPollWarnsOnceWhileTheQueueKeepsReturningIt() {
+        Message message = new Message("{\"n\":1}");
+        message.setMessageId("m1");
+        message.setReceiptHandle("rh1");
+        Pipe pipe = sqsDeliveryPipe(message);
+        when(targetInvoker.receivedKeyRefusal(eq(pipe), anyString(), eq("us-east-1"), any()))
+                .thenReturn(Optional.of("the pipe role may not use the key"));
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(PipesPoller.class, () -> {
+            for (int poll = 0; poll < 3; poll++) {
+                poller.pollSqs(pipe, "us-east-1");
+            }
+        }));
+
+        assertEquals(1, warnings.size());
+    }
+
+    private static Pipe unreadablePipe() {
+        Pipe pipe = new Pipe();
+        pipe.setName("sqs-unreadable");
+        pipe.setSource("arn:aws:sqs:us-east-1:000000000000:encrypted");
+        pipe.setTarget("arn:aws:lambda:us-east-1:000000000000:function:target");
+        return pipe;
     }
 
     private Pipe sqsDeliveryPipe(Message message) {

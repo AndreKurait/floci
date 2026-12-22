@@ -130,7 +130,10 @@ public class SqsKeyAuthorizer {
 
     /**
      * Checks {@code caller} for the messages a receive returned: a poll that waited can return a message sent after
-     * {@link #requireConsumer} looked. The messages are put back, visible as they were, when a key refuses it.
+     * {@link #requireConsumer} looked. The messages are put back, visible as they were, when a key refuses it or the
+     * check fails for any other reason, so that none stays hidden for the rest of its visibility timeout. Each is put
+     * back by the receipt handle it had when this method was called, and a message another consumer has received
+     * since keeps its newer handle and stays with that consumer.
      *
      * @throws AwsException {@code KMS.AccessDeniedException} when the caller's policies or the key's refuse it
      */
@@ -143,11 +146,12 @@ public class SqsKeyAuthorizer {
         if (keyArns.isEmpty()) {
             return;
         }
+        List<Taken> taken = received.stream().map(Taken::of).toList();
         try {
             requireDecryptable(caller, sqsService.receiveKeys(queueUrl, region), keyArns);
-        } catch (AwsException refusal) {
-            release(queueUrl, region, received);
-            throw refusal;
+        } catch (RuntimeException failure) {
+            release(queueUrl, region, taken);
+            throw failure;
         }
     }
 
@@ -160,14 +164,26 @@ public class SqsKeyAuthorizer {
         }
     }
 
-    private void release(String queueUrl, String region, List<Message> received) {
-        for (Message message : received) {
+    /**
+     * Puts every message back whatever happens to the others: one that cannot be put back is logged and the rest
+     * still are, so that none stays hidden and counted as in flight for a consumer that will never see it.
+     */
+    private void release(String queueUrl, String region, List<Taken> taken) {
+        for (Taken message : taken) {
             try {
-                sqsService.putBackReceived(queueUrl, message.getReceiptHandle(), region);
-            } catch (AwsException expected) {
-                LOG.warnv("Could not put back message {0} of {1} that its consumer may not decrypt: {2}",
-                        message.getMessageId(), queueUrl, expected.getMessage());
+                sqsService.putBackReceived(queueUrl, message.receiptHandle(), region);
+            } catch (RuntimeException failure) {
+                LOG.warnv("Could not put back message {0} of {1} that its consumer may not decrypt: {2} ({3})",
+                        message.messageId(), queueUrl, failure.getMessage(), failure.getClass().getSimpleName());
             }
+        }
+    }
+
+    /** A message a receive returned, as it was when it was returned: the stored message takes a new handle later. */
+    private record Taken(String messageId, String receiptHandle) {
+
+        static Taken of(Message message) {
+            return new Taken(message.getMessageId(), message.getReceiptHandle());
         }
     }
 

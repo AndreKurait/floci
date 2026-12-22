@@ -33,6 +33,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -336,6 +337,54 @@ class SqsKeyAuthorizerTest {
                 List.of(received("one", KEY))));
 
         verify(sqsService, never()).putBackReceived(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void aCheckThatFailsWithoutRefusingPutsEveryMessageBackAndThrowsTheFailure() {
+        when(sqsService.receiveKeys(QUEUE_URL, REGION)).thenReturn(new ReceiveKeys(QUEUE, 300, Set.of()));
+        when(forwarded.decide(any(), anyList(), anyString(), anyString()))
+                .thenThrow(new IllegalStateException("The decision broke"));
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> authorizer.requireReceived(SIGNER, QUEUE_URL, REGION,
+                        List.of(received("one", KEY), received("two", KEY))));
+
+        assertThat(failure.getMessage(), is("The decision broke"));
+        verify(sqsService).putBackReceived(QUEUE_URL, "handle-one", REGION);
+        verify(sqsService).putBackReceived(QUEUE_URL, "handle-two", REGION);
+    }
+
+    @Test
+    void aMessageThatCannotBePutBackDoesNotKeepTheOthersHiddenAndTheRefusalIsStillThrown() {
+        when(sqsService.receiveKeys(QUEUE_URL, REGION)).thenReturn(new ReceiveKeys(QUEUE, 300, Set.of()));
+        refuseEveryone();
+        doThrow(new IllegalStateException("The queue is not readable"))
+                .when(sqsService).putBackReceived(QUEUE_URL, "handle-one", REGION);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> authorizer.requireReceived(SIGNER, QUEUE_URL, REGION,
+                        List.of(received("one", KEY), received("two", KEY), received("three", KEY))));
+
+        assertThat(refused.getErrorCode(), is("KMS.AccessDeniedException"));
+        verify(sqsService).putBackReceived(QUEUE_URL, "handle-one", REGION);
+        verify(sqsService).putBackReceived(QUEUE_URL, "handle-two", REGION);
+        verify(sqsService).putBackReceived(QUEUE_URL, "handle-three", REGION);
+    }
+
+    @Test
+    void aMessageIsPutBackByTheHandleItHadWhenItWasReceivedNotOneAnotherReceiveGaveItSince() {
+        Message first = received("one", KEY);
+        when(sqsService.receiveKeys(QUEUE_URL, REGION)).thenReturn(new ReceiveKeys(QUEUE, 300, Set.of()));
+        when(forwarded.decide(any(), anyList(), anyString(), anyString())).thenAnswer(invocation -> {
+            first.setReceiptHandle("handle-of-another-consumer");
+            return REFUSED;
+        });
+
+        assertThrows(AwsException.class,
+                () -> authorizer.requireReceived(SIGNER, QUEUE_URL, REGION, List.of(first)));
+
+        verify(sqsService).putBackReceived(QUEUE_URL, "handle-one", REGION);
+        verify(sqsService, never()).putBackReceived(QUEUE_URL, "handle-of-another-consumer", REGION);
     }
 
     @Test

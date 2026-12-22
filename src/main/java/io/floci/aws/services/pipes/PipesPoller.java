@@ -90,6 +90,8 @@ public class PipesPoller implements Resettable {
     private final ConcurrentHashMap<String, KinesisProgress> kinesisProgress = new ConcurrentHashMap<>();
     /** Per pipe, its DynamoDB Stream progress, which a poll only starts while the pipe polls. */
     private final ConcurrentHashMap<String, DynamoDbProgress> dynamoDbProgress = new ConcurrentHashMap<>();
+    /** Per pipe, why its role may not read its source queue, as last logged: the same reason is not logged again. */
+    private final ConcurrentHashMap<String, String> sourceRefusals = new ConcurrentHashMap<>();
     private final ExecutorService pollExecutor;
 
     @Inject
@@ -194,6 +196,7 @@ public class PipesPoller implements Resettable {
 
     public void stopPolling(Pipe pipe) {
         String pipeKey = pipeKey(pipe);
+        sourceRefusals.remove(pipeKey);
         Long timerId = timerIds.remove(pipeKey);
         if (timerId != null) {
             vertx.cancelTimer(timerId);
@@ -245,6 +248,20 @@ public class PipesPoller implements Resettable {
         });
     }
 
+    /**
+     * Logs why the pipe's role may not read its source queue, once: a pipe polls every second, so the same reason
+     * is not logged again until a poll finds the queue readable or empty, the reason changes or the pipe stops.
+     *
+     * @return whether the reason was logged
+     */
+    boolean warnSourceRefusal(Pipe pipe, String reason) {
+        if (reason.equals(sourceRefusals.put(pipeKey(pipe), reason))) {
+            return false;
+        }
+        LOG.warnv("Pipe {0}: its role may not read queue {1}: {2}", pipe.getName(), pipe.getSource(), reason);
+        return true;
+    }
+
     void pollSqs(Pipe pipe, String region) {
         String queueUrl = AwsArnUtils.arnToQueueUrl(pipe.getSource(), baseUrl);
         int batchSize = getBatchSize(pipe, "SqsQueueParameters");
@@ -252,22 +269,22 @@ public class PipesPoller implements Resettable {
         // that uses a customer managed key: kms:Decrypt. A role that may not reads nothing.
         Optional<String> unreadable = targetInvoker.sourceKeyRefusal(pipe, queueUrl, region);
         if (unreadable.isPresent()) {
-            LOG.warnv("Pipe {0}: its role may not read queue {1}: {2}", pipe.getName(), pipe.getSource(),
-                    unreadable.get());
+            warnSourceRefusal(pipe, unreadable.get());
             return;
         }
         List<Message> messages = sqsService.receiveMessage(queueUrl, Math.min(10, batchSize), 30, 0, region);
         if (messages.isEmpty()) {
+            sourceRefusals.remove(pipeKey(pipe));
             return;
         }
         // A message sent after the check above is checked on the key it was encrypted with, and put back when the
         // role may not decrypt it.
         Optional<String> unreadableMessages = targetInvoker.receivedKeyRefusal(pipe, queueUrl, region, messages);
         if (unreadableMessages.isPresent()) {
-            LOG.warnv("Pipe {0}: its role may not read queue {1}: {2}", pipe.getName(), pipe.getSource(),
-                    unreadableMessages.get());
+            warnSourceRefusal(pipe, unreadableMessages.get());
             return;
         }
+        sourceRefusals.remove(pipeKey(pipe));
         LOG.infov("Pipe {0}: received {1} SQS message(s)", pipe.getName(), messages.size());
 
         List<ObjectNode> recordNodes = buildSqsRecordNodes(messages, pipe);
