@@ -337,6 +337,7 @@ public class ElbV2DataPlane implements Resettable {
     private final Map<String, AtomicInteger> rrCounters = new ConcurrentHashMap<>();
     private final Map<String, String> listenerRegions = new ConcurrentHashMap<>();
     private final ElbV2StickyCookie stickyCookie = new ElbV2StickyCookie();
+    private final TargetConnectFailureLog targetConnectFailures = new TargetConnectFailureLog();
 
     private final ProxyPeerAddresses peerAddresses;
 
@@ -1667,10 +1668,22 @@ public class ElbV2DataPlane implements Resettable {
                         LOG.debugv("ELBv2 listener {0}: the client left before its target connection to {1}:{2} was made",
                                 listener.arn(), host, String.valueOf(port));
                     } else {
-                        // A silent close leaves the client with only an end of stream, so the cause is named here.
-                        LOG.warnv("ELBv2 listener {0} could not connect to its target {1}:{2} ({3} path): {4}",
-                                listener.arn(), host, String.valueOf(port), nativeNode ? "namespace proxy" : "direct",
-                                err.toString());
+                        // A silent close leaves the client with only an end of stream, so the cause is named here,
+                        // at warning once per listener, target and path in each window and at debug in between.
+                        String path = nativeNode ? "namespace proxy" : "direct";
+                        TargetConnectFailureLog.Decision decision =
+                                targetConnectFailures.record(listener.arn(), host, port, path);
+                        if (!decision.warn()) {
+                            LOG.debugv("ELBv2 listener {0} could not connect to its target {1}:{2} ({3} path): {4}",
+                                    listener.arn(), host, String.valueOf(port), path, err.toString());
+                        } else if (decision.suppressed() == 0) {
+                            LOG.warnv("ELBv2 listener {0} could not connect to its target {1}:{2} ({3} path): {4}",
+                                    listener.arn(), host, String.valueOf(port), path, err.toString());
+                        } else {
+                            LOG.warnv("ELBv2 listener {0} could not connect to its target {1}:{2} ({3} path): {4}"
+                                    + " (and {5} more since the previous warning)", listener.arn(), host,
+                                    String.valueOf(port), path, err.toString(), String.valueOf(decision.suppressed()));
+                        }
                     }
                     socket.close();
                 });
