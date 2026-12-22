@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 
 /**
@@ -43,12 +44,7 @@ public class SnsQueryHandler {
     @Inject
     public SnsQueryHandler(SnsService snsService, SnsKeyAuthorizer keyAuthorizer) {
         this.snsService = snsService;
-        this.keyAuthorizer = keyAuthorizer;
-    }
-
-    /** A handler beside the topics alone, as the tests of the services that publish to a topic build one. */
-    public SnsQueryHandler(SnsService snsService) {
-        this(snsService, null);
+        this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
     }
 
     /**
@@ -394,9 +390,7 @@ public class SnsQueryHandler {
     }
 
     private void requireProducerKey(Caller caller, String topicArn) {
-        if (keyAuthorizer != null) {
-            keyAuthorizer.requireProducer(caller, topicArn);
-        }
+        keyAuthorizer.requireProducer(caller, topicArn);
     }
 
     private Response handlePublish(MultivaluedMap<String, String> params, String region, Caller caller) {

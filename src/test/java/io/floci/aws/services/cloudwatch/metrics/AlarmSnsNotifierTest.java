@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,6 +15,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -28,6 +30,7 @@ class AlarmSnsNotifierTest {
     private static final String REGION = "us-east-1";
     private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:alarms";
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final SnsKeyAuthorizer keys = mock(SnsKeyAuthorizer.class);
     private SnsService sns;
     private CloudWatchMetricsService service;
     private MetricAlarm alarm;
@@ -36,7 +39,7 @@ class AlarmSnsNotifierTest {
     void setUp() {
         sns = mock(SnsService.class);
         service = new CloudWatchMetricsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(REGION, "000000000000"), new AlarmSnsNotifier(sns, mapper));
+                new RegionResolver(REGION, "000000000000"), new AlarmSnsNotifier(sns, mapper, keys));
         alarm = new MetricAlarm();
         alarm.setAlarmName("test-alarm");
         alarm.setActionsEnabled(true);
@@ -48,6 +51,22 @@ class AlarmSnsNotifierTest {
         alarm.setMetricName("Errors");
         alarm.setNamespace("Local/PoC");
         service.putMetricAlarm(alarm, REGION);
+    }
+
+    @Test
+    void anAlarmIsNotPublishedToATopicWhoseKeyRefusesCloudWatch() {
+        when(keys.serviceRefusal("cloudwatch", TOPIC, alarm.getAlarmArn(), "000000000000"))
+                .thenReturn(Optional.of("not authorized to perform: kms:GenerateDataKey"));
+
+        service.setAlarmState("test-alarm", "ALARM", "breached", null, REGION);
+
+        verify(keys).serviceRefusal("cloudwatch", TOPIC, alarm.getAlarmArn(), "000000000000");
+        verifyNoInteractions(sns);
+    }
+
+    @Test
+    void aNotifierIsNotBuiltWithoutTheKeyCheck() {
+        assertThrows(NullPointerException.class, () -> new AlarmSnsNotifier(sns, mapper, null));
     }
 
     @Test

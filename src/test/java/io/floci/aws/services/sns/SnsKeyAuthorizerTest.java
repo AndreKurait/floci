@@ -1,6 +1,7 @@
 package io.floci.aws.services.sns;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Decision;
@@ -67,6 +68,13 @@ class SnsKeyAuthorizerTest {
 
     private KeyRefusal keyState(String state, String code) {
         return new KeyRefusal(state, new AwsException(code, "Key is " + state, 400));
+    }
+
+    @Test
+    void aHandlerIsNotBuiltWithoutTheKeyCheck() {
+        assertThrows(NullPointerException.class, () -> new SnsQueryHandler(snsService, null));
+        assertThrows(NullPointerException.class,
+                () -> new SnsJsonHandler(snsService, null, JacksonConfig.jsonMapper()));
     }
 
     @Test

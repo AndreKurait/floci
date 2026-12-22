@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -38,12 +39,7 @@ public class AlarmSnsNotifier {
     public AlarmSnsNotifier(SnsService snsService, ObjectMapper objectMapper, SnsKeyAuthorizer keyAuthorizer) {
         this.snsService = snsService;
         this.objectMapper = objectMapper;
-        this.keyAuthorizer = keyAuthorizer;
-    }
-
-    /** A notifier that leaves the key of an encrypted topic unchecked, for tests of what it sends. */
-    AlarmSnsNotifier(SnsService snsService, ObjectMapper objectMapper) {
-        this(snsService, objectMapper, null);
+        this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
     }
 
     record Notification(String topicArn, String message, String subject, String region, String alarmArn) {}
@@ -132,9 +128,6 @@ public class AlarmSnsNotifier {
      * says for an alarm that publishes to an encrypted topic.
      */
     private Optional<String> keyRefusal(Notification notification) {
-        if (keyAuthorizer == null) {
-            return Optional.empty();
-        }
         AwsArnUtils.Arn alarm = AwsArnUtils.parse(notification.alarmArn());
         return keyAuthorizer.serviceRefusal("cloudwatch", notification.topicArn(), notification.alarmArn(),
                 alarm.accountId());

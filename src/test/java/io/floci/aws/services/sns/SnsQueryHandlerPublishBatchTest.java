@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 /**
  * Tests that SnsQueryHandler.handle("PublishBatch", ...) parses per-entry
@@ -32,7 +33,7 @@ class SnsQueryHandlerPublishBatchTest {
 
     @BeforeEach
     void setUp() {
-        handler = new SnsQueryHandler(fixture.snsService);
+        handler = new SnsQueryHandler(fixture.snsService, mock(SnsKeyAuthorizer.class));
     }
 
     @Test

@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * SNS JSON protocol handler (application/x-amz-json-1.0).
@@ -39,13 +40,8 @@ public class SnsJsonHandler {
     @Inject
     public SnsJsonHandler(SnsService snsService, SnsKeyAuthorizer keyAuthorizer, ObjectMapper objectMapper) {
         this.snsService = snsService;
-        this.keyAuthorizer = keyAuthorizer;
+        this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
         this.objectMapper = objectMapper;
-    }
-
-    /** A handler beside the topics alone, as the tests of the services that publish to a topic build one. */
-    public SnsJsonHandler(SnsService snsService, ObjectMapper objectMapper) {
-        this(snsService, null, objectMapper);
     }
 
     /**
@@ -122,9 +118,7 @@ public class SnsJsonHandler {
     }
 
     private void requireProducerKey(Caller caller, String topicArn) {
-        if (keyAuthorizer != null) {
-            keyAuthorizer.requireProducer(caller, topicArn);
-        }
+        keyAuthorizer.requireProducer(caller, topicArn);
     }
 
     private Response handleCreateTopic(JsonNode request, String region) {

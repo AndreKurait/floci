@@ -19,6 +19,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /**
  * Tests that SnsJsonHandler.handle("PublishBatch", ...) refuses a request it cannot read as a whole.
@@ -34,7 +35,7 @@ class SnsJsonHandlerPublishBatchTest {
 
     @BeforeEach
     void setUp() {
-        handler = new SnsJsonHandler(fixture.snsService, objectMapper);
+        handler = new SnsJsonHandler(fixture.snsService, mock(SnsKeyAuthorizer.class), objectMapper);
     }
 
     @Test

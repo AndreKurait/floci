@@ -11,6 +11,7 @@ import io.floci.aws.services.cloudwatch.metrics.model.AlarmMetricDataQuery;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -67,7 +68,7 @@ class CloudWatchPromQlAlarmTest {
         sns = mock(SnsService.class);
         RegionResolver regions = new RegionResolver(REGION, "000000000000");
         service = new CloudWatchMetricsService(new InMemoryStorage<>(), new InMemoryStorage<>(), regions,
-                new AlarmSnsNotifier(sns, MAPPER));
+                new AlarmSnsNotifier(sns, MAPPER, mock(SnsKeyAuthorizer.class)));
         json = new CloudWatchMetricsJsonHandler(service, new CloudWatchDashboardsService(new InMemoryStorage<>(),
                 regions), new CloudWatchMetricStreamsService(new InMemoryStorage<>(), regions), MAPPER, null, null);
         query = new CloudWatchMetricsQueryHandler(service, null, null, null, null);
