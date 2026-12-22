@@ -8,6 +8,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.RelayLogs;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.RouteTable;
@@ -62,6 +63,7 @@ public final class VpcAddressRelays {
     private final Map<String, Served> served = new ConcurrentHashMap<>();
     /** Locks by endpoint, striped so they stay bounded: a serve and a stop of one endpoint never interleave. */
     private final Object[] locks = new Object[LOCK_STRIPES];
+    private volatile RelayLogs relayLogs;
 
     /**
      * @param leases           leases the relays' addresses
@@ -90,6 +92,11 @@ public final class VpcAddressRelays {
         for (int i = 0; i < LOCK_STRIPES; i++) {
             locks[i] = new Object();
         }
+    }
+
+    /** Makes what the relays print part of the Floci log, so a relay that cannot reach its target is named. */
+    public void relayLogs(RelayLogs relayLogs) {
+        this.relayLogs = relayLogs;
     }
 
     /** A port a relay listens on at its address, and the port of its target it forwards each connection to. */
@@ -245,6 +252,10 @@ public final class VpcAddressRelays {
                 placements.put(new Placement(relay, lease.address()));
             }).containerId();
             served.put(relay.id(), new Served(relay, containerId, address.get()));
+            RelayLogs logs = relayLogs;
+            if (logs != null) {
+                logs.follow(containerId, relay.name());
+            }
             LOG.infov("{0} served at {1}, relayed to {2} on ports {3}", relay.name(), address.get(),
                     relay.targetHost(), relay.forwards());
             queueRoutes(relay.id());

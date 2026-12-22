@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.RelayLogs;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
@@ -64,6 +65,11 @@ public class RdsEndpointAddresses implements VpcDependencyProvider, ContainerTea
     private final RegionResolver regionResolver;
     private final DockerHostResolver dockerHostResolver;
     private final VpcAddressRelays relays;
+
+    @Inject
+    void relayLogs(RelayLogs logs) {
+        relays.relayLogs(logs);
+    }
     /**
      * The relay id of each endpoint name Floci knows, lowercase: Floci's DNS server answers from it, an instance's
      * name staying known while it is stopped, until it is deleted or taken out of its VPC.

@@ -13,6 +13,7 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
+import io.floci.aws.core.common.docker.RelayLogs;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /** A managed public destination. Native routes and NATs remain outside its TCP forwarding. */
@@ -48,6 +50,7 @@ final class VpcAwsApiBridge {
     private String applied;
     private boolean listenersStarted;
     private String sourcePeer;
+    private Supplier<RelayLogs> relayLogs = () -> null;
 
     VpcAwsApiBridge(EmulatorConfig config, DockerClient docker, ContainerBuilder containers,
                     ContainerLifecycleManager lifecycle, ObjectMapper mapper, ContainerReachableEndpoint endpoint) {
@@ -153,6 +156,7 @@ final class VpcAwsApiBridge {
                         ContainerStorageHelper.SERVICE_LABEL, SERVICE))
                 .build();
         String id = lifecycle.createAndStart(spec).containerId();
+        followLog(id);
         namespace = new NetworkNamespaceLease(id, null);
         try {
             InspectContainerResponse inspection = docker.inspectContainerCmd(id).exec();
@@ -182,6 +186,17 @@ final class VpcAwsApiBridge {
                 failure.addSuppressed(cleanupFailure);
             }
             throw failure;
+        }
+    }
+
+    void relayLogs(Supplier<RelayLogs> relayLogs) {
+        this.relayLogs = relayLogs;
+    }
+
+    private void followLog(String id) {
+        RelayLogs logs = relayLogs.get();
+        if (logs != null) {
+            logs.follow(id, "vpc-aws-api");
         }
     }
 

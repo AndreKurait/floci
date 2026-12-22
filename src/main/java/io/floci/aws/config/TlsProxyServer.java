@@ -632,6 +632,8 @@ public class TlsProxyServer {
             LoadBalancerProxySources.Ticket listener = port == config.tls().httpsPort()
                     ? loadBalancerSources.ticket(frontSocket.remoteAddress().hostAddress()) : null;
             if (ticket != null && listener != null) {
+                LOG.warnv("TLS proxy: closing a connection from {0}: that source address is admitted both as the "
+                        + "public AWS API bridge and as a load balancer proxy", frontSocket.remoteAddress());
                 frontSocket.close();
                 return;
             } else if (listener != null) {
@@ -702,7 +704,8 @@ public class TlsProxyServer {
                     }
                 }
             } catch (IllegalArgumentException failure) {
-                LOG.debug("TLS proxy: rejected managed proxy preface");
+                LOG.warnv("TLS proxy: closing a connection from {0}: rejected managed proxy preface: {1}",
+                        socket.remoteAddress(), failure.getMessage());
                 socket.close();
             }
         });
@@ -792,7 +795,8 @@ public class TlsProxyServer {
                 hello.close();
                 connectTlsBackend(socket, pending, port, selected, addresses);
             } catch (RuntimeException failure) {
-                LOG.debugv("TLS proxy: invalid or unavailable shared TLS route: {0}", failure.getMessage());
+                LOG.warnv("TLS proxy: closing a connection from {0}: invalid or unavailable shared TLS route: {1}",
+                        socket.remoteAddress(), failure.getMessage());
                 socket.close();
             }
         };
