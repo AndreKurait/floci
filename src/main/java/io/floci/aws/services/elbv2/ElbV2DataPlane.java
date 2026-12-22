@@ -518,10 +518,9 @@ public class ElbV2DataPlane implements Resettable {
         // Certificate ownership and material resolution must precede every port gate.
         ListenerBinding prepared = live || tls && !config.services().elbv2().mock() && !stopping
                 ? binding(listener, region) : null;
-        BooleanSupplier publication = tls
-                ? () -> requested.getAsBoolean() && publishNetworkTlsListener(listener, region, prepared, rules)
-                : () -> requested.getAsBoolean() && dropNetworkTlsListener(listener.getListenerArn());
         String arn = listener.getListenerArn();
+        // A listener Floci's address serves replaces any network TLS listener its ARN had on the frontends.
+        BooleanSupplier publication = () -> requested.getAsBoolean() && dropNetworkTlsListener(arn);
         ListenerBinding expected = listenerBindings.get(arn);
         Integer runtimePort = expected == null ? previousPort : Integer.valueOf(expected.port());
         List<Integer> ports = Stream.of(previousPort, runtimePort, listener.getPort())
@@ -540,13 +539,16 @@ public class ElbV2DataPlane implements Resettable {
                     return false;
                 }
                 if (!live) {
-                    if (!publication.getAsBoolean()) {
+                    if (!requested.getAsBoolean()) {
                         return false;
                     }
+                    // The binding this listener replaces goes first: it forgets the frontend selection and closes
+                    // the owned listener under this ARN, which a network TLS listener published here then takes.
                     if (expected != null) {
                         dropBinding(arn, expected);
                     }
-                    return true;
+                    return tls ? publishNetworkTlsListener(listener, region, prepared, rules)
+                            : dropNetworkTlsListener(arn);
                 }
                 return installBinding(arn, expected, prepared, region,
                         () -> compileRules(rules.get()), publication, true);
