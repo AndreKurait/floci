@@ -41,6 +41,27 @@ Floci emulates Amazon Data Firehose for streaming data ingestion and delivery to
     - **Record separator.** Floci appends a newline after any record that does not already end with one, so the delivered object is newline-delimited. Real AWS concatenates the record bytes verbatim and inserts no separator. Three records of `abc` are delivered as the 9 bytes `abcabcabc`, not as 12 bytes with separators. Producers that rely on the delimiter therefore work against Floci and not against AWS, which is why AWS's own guidance is to put the delimiter inside the record. The newline also breaks binary records, such as a processor that gzips each record into one member of a multi-member gzip object. Set `floci.services.firehose.append-record-newline` (env: `FLOCI_SERVICES_FIREHOSE_APPEND_RECORD_NEWLINE`) to `false` to concatenate records verbatim, as AWS does.
     - **Optional destination.** Floci accepts a delivery stream with no destination configuration at all, and one whose destination omits `BucketARN` or `RoleARN`; with no destination it delivers to `floci-firehose-results`. AWS requires exactly one complete destination: it answers `InvalidArgumentException` ("Exactly one destination configuration is supported for a Firehose") when none is given, and `ValidationException` ("Member must not be null") for a destination missing `bucketARN` or `roleARN`. The default bucket is a local-development convenience with no AWS equivalent.
 
+### Writing as the destination's role
+
+With [IAM enforcement](iam.md) on, Firehose writes to a stream's own S3 destination as that destination's `RoleARN`, as
+on AWS: the role must trust `firehose.amazonaws.com`, with a trust policy condition on `aws:SourceArn` matched against
+the delivery stream ARN, `aws:SourceAccount` and `sts:ExternalId` against the stream's account, as the trust policy in
+the Firehose developer guide's [Grant Firehose access to an Amazon S3
+destination](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html#using-iam-s3) conditions it; and
+its identity policies, permissions boundary, the account's SCPs and the bucket's policy must allow `s3:PutObject` on
+each object written: the delivered data, a dynamic partition's object, a converted Parquet object and the error output
+of a conversion or a transformation. A refused write delivers nothing, keeps the records buffered and tries again at
+the next flush, as AWS retries a delivery S3 refuses. The destination bucket has to exist: Floci creates none for the
+role. `floci-duck` converts a Parquet batch with a short-lived session that reaches only that batch's objects in the
+staging bucket. A stream with no S3 destination of its own delivers nothing under enforcement: its records stay
+buffered, since Floci's default `floci-firehose-results` is an ordinary bucket of the account that no role governs,
+and AWS requires a destination. With enforcement off, no role is checked and such a stream writes to
+`floci-firehose-results`.
+
+Not changed yet under enforcement, as follow-ups: an SSE-KMS destination's `kms:GenerateDataKey` is not checked as the
+destination's role; a Kinesis data stream source is read without checking the role's `kinesis:GetRecords`; and the
+writes to non-S3 destinations (OpenSearch, an HTTP endpoint, Redshift's `COPY` itself) are not checked as a role.
+
 ## Compression
 
 `CompressionFormat` is applied to the delivered object, adding the key extension and `Content-Encoding` AWS pairs with each format:
@@ -203,7 +224,9 @@ the same principal and allow `s3:GetObject` on it and `s3:ListBucket` on the int
 role of another account is refused. A refused staging write keeps the records buffered and tries again at the next
 flush, exactly like a failed S3 write. A refused load follows the usual retry path against the object already staged,
 so the batch is not staged twice, and once the `RetryOptions` window is over the batch is given up and its staged object
-is kept, as for any failed load. With enforcement off, no role is checked. The S3 backup write is not checked yet.
+is kept, as for any failed load. With enforcement off, no role is checked. The S3 backup write is checked as the
+backup's own `RoleARN`, as a write to an S3 destination is (see [Writing as the destination's
+role](#writing-as-the-destinations-role)).
 
 A JDBC connection that stops answering is dropped after 150 seconds.
 
