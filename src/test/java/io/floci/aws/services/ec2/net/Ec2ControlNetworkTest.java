@@ -22,6 +22,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.verification.VerificationMode;
 
 import java.net.BindException;
 import java.util.HashMap;
@@ -34,6 +35,7 @@ import java.util.concurrent.CompletableFuture;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
@@ -47,6 +49,9 @@ class Ec2ControlNetworkTest {
 
     /** A gateway this host holds, as Docker gives the host its bridge's gateway. */
     private static final String GATEWAY = "127.0.0.1";
+    private static final String OTHER_GATEWAY = "192.0.2.1";
+    private static final String SUBNET = "198.51.100.0/24";
+    private static final String ID = "1f0c";
 
     private EmulatorConfig config;
     private ContainerLifecycleManager lifecycle;
@@ -64,6 +69,8 @@ class Ec2ControlNetworkTest {
     @SuppressWarnings("unchecked")
     void setUp() {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().ec2().enabled()).thenReturn(true);
+        when(config.services().ec2().imdsHost()).thenReturn(Optional.empty());
         when(config.services().ec2().vpcNetworks().enabled()).thenReturn(true);
         when(config.services().ec2().mock()).thenReturn(false);
         when(config.services().ec2().vpcNetworks().internal()).thenReturn(true);
@@ -80,7 +87,7 @@ class Ec2ControlNetworkTest {
         when(docker.createNetworkCmd()).thenReturn(create);
         detector = mock(ContainerDetector.class);
         relay = mock(BridgeGatewayRelay.class);
-        when(relay.relayOn(anyString())).thenReturn(CompletableFuture.completedFuture(null));
+        when(relay.relayOn(anyString(), anyCollection())).thenReturn(CompletableFuture.completedFuture(null));
         dns = mock(EmbeddedDnsServer.class);
         when(dns.getServerIp()).thenReturn(Optional.of("172.17.0.1"));
         listenerAddresses = mock(HostListenerAddresses.class);
@@ -88,12 +95,13 @@ class Ec2ControlNetworkTest {
         when(addressesInstance.isResolvable()).thenReturn(true);
         when(addressesInstance.get()).thenReturn(listenerAddresses);
         imds = mock(Ec2MetadataServer.class);
-        when(imds.listenAddresses()).thenReturn(Set.of());
+        when(imds.listeningOn(anyString())).thenReturn(CompletableFuture.completedFuture(null));
         when(imds.syncListeners()).thenReturn(CompletableFuture.completedFuture(null));
         Instance<Ec2MetadataServer> imdsInstance = mock(Instance.class);
         when(imdsInstance.isResolvable()).thenReturn(true);
         when(imdsInstance.get()).thenReturn(imds);
-        control = new Ec2ControlNetwork(config, lifecycle, detector, relay, dns, addressesInstance, imdsInstance);
+        control = new Ec2ControlNetwork(config, lifecycle, detector, relay, dns, addressesInstance, imdsInstance,
+                address -> Set.of(GATEWAY, OTHER_GATEWAY).contains(address));
     }
 
     @Test
@@ -117,24 +125,110 @@ class Ec2ControlNetworkTest {
         assertEquals(ContainerStorageHelper.ownerIdentity(config),
                 labels.getValue().get(ContainerStorageHelper.OWNER_LABEL));
         verify(listenerAddresses).guardBridgeSide(GATEWAY);
-        verify(relay).relayOn(GATEWAY);
+        verify(relay).relayOn(GATEWAY, List.of(SUBNET));
         verify(dns).resolverOnLocalAddress(GATEWAY);
-        verify(imds).syncListeners();
+        verify(imds).listeningOn(GATEWAY);
         assertEquals(Optional.of(GATEWAY), control.gateway());
     }
 
     @Test
-    void anOwnedNetworkIsAdoptedAndItsDnsListenerOpenedOnce() {
+    void anOwnedNetworkIsAdoptedAndWhileItIsThereFlociKeepsItsGateway() {
         Network found = network(owned(), "false", true);
         when(inspect.exec()).thenReturn(found);
-        when(imds.listenAddresses()).thenReturn(Set.of(), Set.of(GATEWAY));
 
-        control.require();
-        control.require();
+        assertEquals(control.require(), control.require());
 
         verify(docker, never()).createNetworkCmd();
-        verify(dns, times(1)).resolverOnLocalAddress(GATEWAY);
-        verify(imds, times(1)).syncListeners();
+        assertFlociLeft(never(), GATEWAY);
+    }
+
+    /**
+     * {@code docker network prune} removes a network nothing is on, as the control network is until the first launch:
+     * the next launch makes it again, and one with its old gateway keeps the listeners there.
+     */
+    @Test
+    void aNetworkRemovedSinceIsMadeAgainAtTheNextLaunch() {
+        Network first = network(owned(), "false", true);
+        Network second = network(owned(), "false", true);
+        when(second.getId()).thenReturn("2e1d");
+        when(inspect.exec()).thenReturn(first).thenThrow(new NotFoundException("pruned")).thenReturn(second);
+        control.require();
+        verify(docker, never()).createNetworkCmd();
+
+        assertEquals(GATEWAY, control.require().gateway());
+
+        verify(docker).createNetworkCmd();
+        verify(relay, times(2)).relayOn(GATEWAY, List.of(SUBNET));
+        assertFlociLeft(never(), GATEWAY);
+    }
+
+    @Test
+    void theListenersMoveToTheGatewayOfTheNetworkMadeInItsPlace() {
+        Network first = network(owned(), "false", true);
+        Network second = network(owned(), "false", true, "192.0.2.0/24", OTHER_GATEWAY);
+        when(second.getId()).thenReturn("2e1d");
+        when(inspect.exec()).thenReturn(first).thenThrow(new NotFoundException("pruned")).thenReturn(second);
+        control.require();
+
+        assertEquals(new Ec2ControlNetwork.Placement(control.networkName(), OTHER_GATEWAY), control.require());
+
+        assertFlociLeft(times(1), GATEWAY);
+        verify(listenerAddresses).guardBridgeSide(OTHER_GATEWAY);
+        verify(relay).relayOn(OTHER_GATEWAY, List.of("192.0.2.0/24"));
+        verify(dns).resolverOnLocalAddress(OTHER_GATEWAY);
+        verify(imds).listeningOn(OTHER_GATEWAY);
+        assertEquals(Optional.of(OTHER_GATEWAY), control.gateway());
+    }
+
+    /** An instance there would reach that network's containers, and Floci would answer them on its old gateway. */
+    @Test
+    void aNetworkAnotherPutInItsPlaceIsRefusedAndFlociLeavesItsGateway() {
+        Network first = network(owned(), "false", true);
+        Network foreign = network(Map.of(), "false", true);
+        when(foreign.getId()).thenReturn("2e1d");
+        when(inspect.exec()).thenReturn(first, foreign);
+        control.require();
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, control::require);
+
+        assertTrue(refused.getMessage().contains("did not make it"), refused.getMessage());
+        assertFlociLeft(times(1), GATEWAY);
+        assertEquals(Optional.empty(), control.gateway());
+        verify(docker, never()).createNetworkCmd();
+    }
+
+    /** A failed read says nothing about the network, so its instances keep Floci. */
+    @Test
+    void aLaunchIsRefusedWhileDockerCannotBeReadAndTheListenersStay() {
+        Network found = network(owned(), "false", true);
+        when(inspect.exec()).thenReturn(found).thenThrow(new IllegalStateException("Docker is unreachable"));
+        control.require();
+
+        assertThrows(IllegalStateException.class, control::require);
+
+        assertFlociLeft(never(), GATEWAY);
+        assertEquals(Optional.of(GATEWAY), control.gateway());
+    }
+
+    /** One restored at startup, before IMDS starts, still learns where it reaches Floci. */
+    @Test
+    void anInstanceAlreadyOnItIsToldItsGatewayWithNoListenerAsked() {
+        Network found = network(owned(), "false", true);
+        when(inspect.exec()).thenReturn(found);
+
+        assertEquals(new Ec2ControlNetwork.Placement(control.networkName(), GATEWAY), control.locate());
+        assertEquals(GATEWAY, control.locate().gateway());
+
+        verify(inspect, times(1)).exec();
+        verify(relay, never()).relayOn(anyString(), anyCollection());
+        verify(dns, never()).resolverOnLocalAddress(anyString());
+        verify(imds, never()).listeningOn(anyString());
+    }
+
+    private void assertFlociLeft(VerificationMode mode, String gateway) {
+        verify(relay, mode).leave(gateway);
+        verify(dns, mode).leaveLocalAddress(gateway);
+        verify(imds, mode).syncListeners();
     }
 
     @Test
@@ -147,7 +241,7 @@ class Ec2ControlNetworkTest {
         IllegalStateException refused = assertThrows(IllegalStateException.class, control::require);
 
         assertTrue(refused.getMessage().contains("did not make it"), refused.getMessage());
-        verify(relay, never()).relayOn(anyString());
+        verify(relay, never()).relayOn(anyString(), anyCollection());
         verify(dns, never()).resolverOnLocalAddress(anyString());
         assertEquals(Optional.empty(), control.gateway());
     }
@@ -160,7 +254,7 @@ class Ec2ControlNetworkTest {
 
         assertThrows(IllegalStateException.class, control::require);
 
-        verify(relay, never()).relayOn(anyString());
+        verify(relay, never()).relayOn(anyString(), anyCollection());
     }
 
     /** An instance there would have no AWS endpoint, or would send its requests to whatever holds the port. */
@@ -168,7 +262,7 @@ class Ec2ControlNetworkTest {
     void itIsRefusedWhileTheAwsEndpointRelayCannotListenOnItsGatewayAndTriedAgain() {
         Network found = network(owned(), "false", true);
         when(inspect.exec()).thenReturn(found);
-        when(relay.relayOn(GATEWAY))
+        when(relay.relayOn(GATEWAY, List.of(SUBNET)))
                 .thenReturn(CompletableFuture.failedFuture(new BindException("Address already in use")))
                 .thenReturn(CompletableFuture.completedFuture(null));
 
@@ -177,20 +271,36 @@ class Ec2ControlNetworkTest {
         assertEquals("The AWS endpoint relay could not listen on the EC2 control network's gateway " + GATEWAY
                 + ": Address already in use", refused.getMessage());
         assertEquals(GATEWAY, control.require().gateway());
-        verify(relay, times(2)).relayOn(GATEWAY);
+        verify(relay, times(2)).relayOn(GATEWAY, List.of(SUBNET));
+    }
+
+    /** With imds-host on another address no launch can have metadata there, so the refusal names the setting. */
+    @ParameterizedTest
+    @CsvSource(nullValues = "unset", value = {"unset, IMDS could not listen",
+            "127.0.0.2, 'IMDS, which floci.services.ec2.imds-host (FLOCI_SERVICES_EC2_IMDS_HOST) puts on one address,"
+                    + " could not listen'"})
+    void itIsRefusedWhileInstanceMetadataIsNotListeningOnItsGateway(String imdsHost, String refusal) {
+        when(config.services().ec2().imdsHost()).thenReturn(Optional.ofNullable(imdsHost));
+        Network found = network(owned(), "false", true);
+        when(inspect.exec()).thenReturn(found);
+        when(imds.listeningOn(GATEWAY)).thenReturn(CompletableFuture.failedFuture(new BindException("why")));
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, control::require);
+
+        assertEquals(refusal + " on the EC2 control network's gateway " + GATEWAY + ": why", refused.getMessage());
     }
 
     @Test
     void aGatewayThisHostDoesNotHoldIsRefused() {
         Network network = network(owned(), "false", true);
         when(network.getIpam()).thenReturn(new Network.Ipam().withConfig(
-                new Network.Ipam.Config().withSubnet("192.0.2.0/24").withGateway("192.0.2.1")));
+                new Network.Ipam.Config().withSubnet("203.0.113.0/24").withGateway("203.0.113.1")));
         when(inspect.exec()).thenReturn(network);
 
         IllegalStateException refused = assertThrows(IllegalStateException.class, control::require);
 
         assertTrue(refused.getMessage().contains("does not hold"), refused.getMessage());
-        verify(relay, never()).relayOn(anyString());
+        verify(relay, never()).relayOn(anyString(), anyCollection());
     }
 
     @Test
@@ -217,8 +327,8 @@ class Ec2ControlNetworkTest {
         assertTrue(refused.getMessage().contains(change), refused.getMessage());
         verify(docker, never()).inspectNetworkCmd();
         verify(docker, never()).createNetworkCmd();
-        verify(relay, never()).relayOn(anyString());
-        verify(imds, never()).syncListeners();
+        verify(relay, never()).relayOn(anyString(), anyCollection());
+        verify(imds, never()).listeningOn(anyString());
         assertEquals(Optional.empty(), control.gateway());
     }
 
@@ -235,18 +345,47 @@ class Ec2ControlNetworkTest {
     }
 
     /**
-     * Where instances are not placed on the control network, a missing DNS listener costs them nothing: Floci in a
-     * container joins its VPC networks, security-group enforcement and Docker Desktop keep the shared network, and
-     * no internal VPC network needs another way to Floci.
+     * After a restart, instances running on the control network have no Floci until it is ready, and the next launch
+     * may be long in coming, so startup says why at a level that shows.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"in a container", "enforcement", "docker desktop", "not internal"})
+    @ValueSource(strings = {"another's network", "relay", "dns", "imds", "docker"})
+    void startupWarnsOnceOfWhateverKeepsItFromBeingReady(String missing) {
+        Network found = network("another's network".equals(missing) ? Map.of() : owned(), "false", true);
+        when(inspect.exec()).thenReturn(found);
+        CompletableFuture<Void> refused = CompletableFuture.failedFuture(new BindException("the cause"));
+        switch (missing) {
+            case "relay" -> when(relay.relayOn(anyString(), anyCollection())).thenReturn(refused);
+            case "dns" -> when(dns.resolverOnLocalAddress(anyString()))
+                    .thenThrow(new IllegalStateException("the cause"));
+            case "imds" -> when(imds.listeningOn(anyString())).thenReturn(refused);
+            case "docker" -> when(inspect.exec()).thenThrow(new IllegalStateException("the cause"));
+            default -> { }
+        }
+
+        List<String> warnings = startupWarnings();
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().startsWith("EC2 instances on internal VPC networks will not start"),
+                warnings.toString());
+        assertTrue(warnings.getFirst().contains("another's network".equals(missing) ? "did not make it" : "the cause"),
+                warnings.toString());
+    }
+
+    /**
+     * Where instances are not placed on the control network, a missing DNS listener costs them nothing: Floci in a
+     * container joins its VPC networks, security-group enforcement and Docker Desktop keep the shared network, and
+     * no internal VPC network needs another way to Floci. Without the EC2 service no instance is launched.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"in a container", "enforcement", "docker desktop", "not internal", "ec2 off"})
     void whereItDoesNotServeStartupMakesNothingAndWarnsOfNothing(String where) {
         when(dns.getServerIp()).thenReturn(Optional.empty());
         switch (where) {
             case "in a container" -> when(detector.isRunningInContainer()).thenReturn(true);
             case "enforcement" -> when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
             case "docker desktop" -> when(lifecycle.isDockerDesktop()).thenReturn(true);
+            case "ec2 off" -> when(config.services().ec2().enabled()).thenReturn(false);
             default -> when(config.services().ec2().vpcNetworks().internal()).thenReturn(false);
         }
 
@@ -254,7 +393,7 @@ class Ec2ControlNetworkTest {
 
         assertThrows(IllegalStateException.class, control::require);
         verify(docker, never()).createNetworkCmd();
-        verify(relay, never()).relayOn(anyString());
+        verify(relay, never()).relayOn(anyString(), anyCollection());
         verify(dns, never()).resolverOnLocalAddress(anyString());
     }
 
@@ -310,8 +449,25 @@ class Ec2ControlNetworkTest {
 
         when(network.getContainers()).thenReturn(Map.of());
         control.onStop(null);
-        verify(docker).removeNetworkCmd(control.networkName());
+        verify(inspect, times(2)).withNetworkId(ID);
+        verify(docker).removeNetworkCmd(ID);
         verify(remove).exec();
+    }
+
+    /** Removed by its ID, which a network another made under its name since does not have. */
+    @Test
+    void atShutdownANetworkAnotherPutInItsPlaceIsLeftAlone() {
+        Network network = network(owned(), "false", true);
+        when(inspect.exec()).thenReturn(network);
+        control.require();
+        InspectNetworkCmd gone = mock(InspectNetworkCmd.class);
+        when(gone.exec()).thenThrow(new NotFoundException("removed"));
+        when(inspect.withNetworkId(ID)).thenReturn(gone);
+
+        control.onStop(null);
+
+        verify(gone).exec();
+        verify(docker, never()).removeNetworkCmd(anyString());
     }
 
     private Map<String, String> owned() {
@@ -320,8 +476,13 @@ class Ec2ControlNetworkTest {
     }
 
     private Network network(Map<String, String> labels, String icc, boolean internal) {
+        return network(labels, icc, internal, SUBNET, GATEWAY);
+    }
+
+    private Network network(Map<String, String> labels, String icc, boolean internal, String subnet, String gateway) {
         String name = control.networkName();
         Network network = mock(Network.class);
+        when(network.getId()).thenReturn(ID);
         when(network.getName()).thenReturn(name);
         when(network.getLabels()).thenReturn(labels);
         Map<String, String> options = new HashMap<>();
@@ -332,7 +493,7 @@ class Ec2ControlNetworkTest {
         when(network.getInternal()).thenReturn(internal);
         when(network.getEnableIPv6()).thenReturn(false);
         when(network.getIpam()).thenReturn(new Network.Ipam().withConfig(
-                new Network.Ipam.Config().withSubnet("198.51.100.0/24").withGateway(GATEWAY)));
+                new Network.Ipam.Config().withSubnet(subnet).withGateway(gateway)));
         when(network.getContainers()).thenReturn(Map.of());
         return network;
     }

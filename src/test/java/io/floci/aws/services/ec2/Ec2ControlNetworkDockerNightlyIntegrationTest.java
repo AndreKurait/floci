@@ -127,6 +127,9 @@ class Ec2ControlNetworkDockerNightlyIntegrationTest {
             String vpcB = client.createVpc(r -> r.cidrBlock("10.194.0.0/16")).vpc().vpcId();
             String subnetA = client.createSubnet(r -> r.vpcId(vpcA).cidrBlock("10.193.1.0/24")).subnet().subnetId();
             String subnetB = client.createSubnet(r -> r.vpcId(vpcB).cidrBlock("10.194.1.0/24")).subnet().subnetId();
+            // As docker network prune removes the network Floci made at startup with nothing on it: a launch makes it
+            // again, and Floci answers on its gateway as before.
+            docker.removeNetworkCmd(controlNetwork.networkName()).exec();
             Instance a = launch(subnetA);
             Instance b = launch(subnetB);
             String bystander = null;

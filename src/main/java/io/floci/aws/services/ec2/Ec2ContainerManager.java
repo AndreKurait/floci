@@ -2056,7 +2056,7 @@ public class Ec2ContainerManager {
             hosts.add("");
         }
         if (instance.getDockerContainerId() != null) {
-            hosts.add(metadataHost(instance, instance.getDockerContainerId()));
+            hosts.add(metadataHost(instance, instance.getDockerContainerId(), false));
         }
         return hosts.stream().map(host -> host == null ? "" : host).toList();
     }
@@ -2589,14 +2589,15 @@ public class Ec2ContainerManager {
     }
 
     /**
-     * As above, for an instance started again: its VPC's network when its container is on it, as it is when the
-     * launch joined it. One the launch left on the bridge keeps {@code resolve()}, which it reaches.
+     * As above, for an instance launched before: its VPC's network when its container is on it, as it is when the
+     * launch joined it. One the launch left on the bridge keeps {@code resolve()}, which it reaches. One that is
+     * {@code starting} again on the EC2 control network needs Floci listening there, as a launch does.
      */
-    private String metadataHost(Instance instance, String containerId) {
-        // One on the EC2 control network reaches Floci at its gateway alone, made again or adopted after a restart.
+    private String metadataHost(Instance instance, String containerId, boolean starting) {
+        // One on the EC2 control network reaches Floci at its gateway alone.
         Ec2ControlNetwork control = controlNetwork;
         if (control != null && control.applies() && isOnNetwork(containerId, control.networkName())) {
-            return control.require().gateway();
+            return (starting ? control.require() : control.locate()).gateway();
         }
         String vpcNetwork = instance.getVpcId() == null ? null : vpcNetworkManager.networkNameFor(
                         instance.getOwnerId(), instance.getRegion(), instance.getVpcId())
@@ -2606,7 +2607,7 @@ public class Ec2ContainerManager {
 
     /**
      * The address {@code instance} reaches Floci at, as its IMDS relay dials it ({@link #metadataHost(Instance,
-     * String)}), or the Docker host for an instance without a container.
+     * String, boolean)}), or the Docker host for an instance without a container.
      */
     String flociHostFor(Instance instance) {
         String containerId = instance.getDockerContainerId();
@@ -2616,7 +2617,7 @@ public class Ec2ContainerManager {
         // An instance whose security groups are enforced joined its firewall helper's namespace: the helper holds
         // the network attachments, as at launch.
         ProtectedNamespace namespace = protectedNamespace(instance);
-        return metadataHost(instance, namespace != null ? namespace.helperId() : containerId);
+        return metadataHost(instance, namespace != null ? namespace.helperId() : containerId, false);
     }
 
     /** Whether the container is attached to {@code network}; false when it can't be inspected. */
@@ -3238,7 +3239,8 @@ public class Ec2ContainerManager {
                         registerProtectedStartAddress(instance, namespace.transportAddress(), addedMetadataAddresses);
                     }
                     configureLinkLocalMetadataEndpoint(namespace.helperId(), instance,
-                            metadataHost(instance, namespace.helperId()), config.services().ec2().imdsPort(), true);
+                            metadataHost(instance, namespace.helperId(), true), config.services().ec2().imdsPort(),
+                            true);
                     preparePublicAddressRouting(namespace.helperId(), instance);
                     if (instance.getPublicIpAddress() != null || AutomaticPublicAddress.isDue(instance, true)) {
                         exposeReachablePublicAddress(instance);
@@ -3389,8 +3391,9 @@ public class Ec2ContainerManager {
                     }
                     if (setUpMetadataEndpoint) {
                         try {
-                            configureLinkLocalMetadataEndpoint(containerId, instance, metadataHost(instance, containerId),
-                                    config.services().ec2().imdsPort(), false, stillRunning);
+                            configureLinkLocalMetadataEndpoint(containerId, instance,
+                                    metadataHost(instance, containerId, true), config.services().ec2().imdsPort(),
+                                    false, stillRunning);
                         } catch (RuntimeException failure) {
                             LOG.warnv("Could not restore the IMDS endpoint of EC2 instance {0}: {1}",
                                     instanceId, failure.getMessage());

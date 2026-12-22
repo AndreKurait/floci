@@ -11,19 +11,23 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -73,6 +77,43 @@ class EmbeddedDnsNetworkListenerTest {
         }
         assertEquals(Optional.empty(), server.getServerIp());
         assertEquals(List.of(), server.networkResolverIps());
+    }
+
+    /** Once its network is gone, the address may be another network's gateway, whose containers it does not serve. */
+    @Test
+    void anAddressItLeavesIsClosedAndCanBeServedAgain() throws Exception {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.dns().listenAddress()).thenReturn(Optional.of("127.0.0.2"));
+        Vertx vertx = Vertx.vertx();
+        EmbeddedDnsServer server = new EmbeddedDnsServer(config, mock(ContainerDetector.class), vertx,
+                List.of(), List.of(), List.of(), mock(CurrentContainerNetworkResolver.class), 0);
+        try {
+            server.resolverOnLocalAddress("127.0.0.1");
+            int port = server.listenerPort();
+            assertTrue(connects("127.0.0.1", port));
+
+            server.leaveLocalAddress("127.0.0.1");
+            server.leaveLocalAddress("127.0.0.2");
+
+            assertEquals(List.of(), server.networkResolverIps());
+            await().atMost(Duration.ofSeconds(5)).until(() -> !connects("127.0.0.1", port));
+            assertTrue(connects("127.0.0.2", port), "the containers' own listener stays");
+            await().atMost(Duration.ofSeconds(5)).ignoreException(IllegalStateException.class)
+                    .until(() -> "127.0.0.1".equals(server.resolverOnLocalAddress("127.0.0.1")));
+            assertTrue(connects("127.0.0.1", port));
+        } finally {
+            server.stop();
+            vertx.close().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static boolean connects(String address, int port) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(address, port), 2000);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private static void assertAnswer(byte[] response) {

@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -14,23 +15,25 @@ import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.core.docker.ContainerDetector;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.interceptor.Interceptor;
 import org.jboss.logging.Logger;
 
-import java.net.InetAddress;
-import java.net.NetworkInterface;
-import java.net.SocketException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Predicate;
 
 /**
  * The Docker network an EC2 instance reaches Floci on when Floci runs natively and the instance's VPC network is
@@ -44,8 +47,9 @@ import java.util.concurrent.TimeoutException;
  * joins its VPC networks; and Docker Desktop holds a network's gateway in its VM, not on the host.
  *
  * <p>The network carries {@link ContainerStorageHelper#COMPONENT_LABEL} {@value #COMPONENT} and Floci's owner label.
- * One of its name that this Floci did not make, or with other options, is refused, never used. It is kept while
- * Floci runs, as its listeners are bound to its gateway, and removed at shutdown once nothing is on it.
+ * One of its name that this Floci did not make, or with other options, is refused, never used: each launch looks at the
+ * network again, and one removed since, as {@code docker network prune} removes a network nothing is on, is made
+ * again. Floci keeps it while it runs and removes it at shutdown once nothing is on it.
  */
 @ApplicationScoped
 public class Ec2ControlNetwork {
@@ -57,9 +61,18 @@ public class Ec2ControlNetwork {
     static final String ICC_OPTION = "com.docker.network.bridge.enable_icc";
     static final String MASQUERADE_OPTION = "com.docker.network.bridge.enable_ip_masquerade";
     private static final long LISTENER_WAIT_SECONDS = 10;
+    /** After the emulator's own steps: at startup they start IMDS, and at shutdown they stop the instances. */
+    private static final int AFTER_LIFECYCLE = Interceptor.Priority.APPLICATION + 600;
 
     /** Where an instance on the control network is and reaches Floci. */
     public record Placement(String network, String gateway) {}
+
+    /** The network made or adopted, by its Docker ID, which one made again under its name does not share. */
+    private record Made(String id, Placement placement, List<String> subnets) {
+        private String gateway() {
+            return placement.gateway();
+        }
+    }
 
     /** The embedded DNS server, which the control network's instances need as their resolver, is not listening. */
     private static final class DnsNotListening extends IllegalStateException {
@@ -75,17 +88,29 @@ public class Ec2ControlNetwork {
     private final EmbeddedDnsServer dns;
     private final Instance<HostListenerAddresses> listenerAddresses;
     private final Instance<Ec2MetadataServer> metadataServer;
+    private final Predicate<String> hostAddress;
 
-    /** The network once made or adopted; guarded by this object's monitor. */
-    private Placement placement;
-    /** Whether the DNS listener on the gateway is up; guarded by this object's monitor. */
-    private boolean dnsBound;
+    /**
+     * The network once made or adopted. Written under this object's monitor and read without it: {@link #require} holds
+     * the monitor while it waits for IMDS's listeners, whose own sync, as its retry timer's, reads {@link #gateway}
+     * while {@code require} may be waiting for that sync to end.
+     */
+    private volatile Made made;
 
     @Inject
     public Ec2ControlNetwork(EmulatorConfig config, ContainerLifecycleManager lifecycleManager,
                              ContainerDetector containerDetector, BridgeGatewayRelay relay, EmbeddedDnsServer dns,
                              Instance<HostListenerAddresses> listenerAddresses,
                              Instance<Ec2MetadataServer> metadataServer) {
+        this(config, lifecycleManager, containerDetector, relay, dns, listenerAddresses, metadataServer,
+                NetworkExposureGuard::isAddressOfThisHost);
+    }
+
+    /** {@code hostAddress} tells whether an IP literal is assigned to one of this host's interfaces. */
+    Ec2ControlNetwork(EmulatorConfig config, ContainerLifecycleManager lifecycleManager,
+                      ContainerDetector containerDetector, BridgeGatewayRelay relay, EmbeddedDnsServer dns,
+                      Instance<HostListenerAddresses> listenerAddresses, Instance<Ec2MetadataServer> metadataServer,
+                      Predicate<String> hostAddress) {
         this.config = config;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
@@ -93,6 +118,7 @@ public class Ec2ControlNetwork {
         this.dns = dns;
         this.listenerAddresses = listenerAddresses;
         this.metadataServer = metadataServer;
+        this.hostAddress = hostAddress;
     }
 
     /**
@@ -109,13 +135,13 @@ public class Ec2ControlNetwork {
     }
 
     /** The control network's gateway, once the network is made or adopted. */
-    public synchronized Optional<String> gateway() {
-        return Optional.ofNullable(placement).map(Placement::gateway);
+    public Optional<String> gateway() {
+        return Optional.ofNullable(made).map(Made::gateway);
     }
 
     /** The control network's name, once it is made or adopted. */
-    public synchronized Optional<String> network() {
-        return Optional.ofNullable(placement).map(Placement::network);
+    public Optional<String> network() {
+        return Optional.ofNullable(made).map(known -> known.placement().network());
     }
 
     /** The Docker name of the control network. */
@@ -124,25 +150,36 @@ public class Ec2ControlNetwork {
     }
 
     /**
-     * The control network, made or adopted, with Floci's IMDS, API relay and DNS listening on its gateway.
+     * The control network, made or adopted, with Floci's IMDS, API relay and DNS listening on its gateway, for an
+     * instance about to start there. The network is looked at each time: one that is gone is made again, and Floci's
+     * listeners go where its gateway does.
      *
      * @throws IllegalStateException when it does not apply, Docker Desktop runs it, the embedded DNS server is not
-     *     listening, a network of its name is not this Floci's, the host does not hold its gateway, or a listener
-     *     cannot open there: an instance placed on it then would have no way to Floci, so its launch is refused, and
-     *     the next one tries again
+     *     listening, a network of its name is not this Floci's, the host does not hold its gateway, or a listener is
+     *     not open there: an instance placed on it then would have no way to Floci, so its launch is refused, and the
+     *     next one tries again
      */
     public synchronized Placement require() {
-        if (placement == null) {
-            placement = materialize();
-            LOG.infov("EC2 instances on internal VPC networks reach Floci on its control network {0} at {1}",
-                    placement.network(), placement.gateway());
-        }
-        bindListeners(placement);
-        return placement;
+        Made current = materialize();
+        openListeners(current);
+        return current.placement();
     }
 
-    void onStart(@Observes StartupEvent event) {
-        if (!applies()) {
+    /**
+     * Where an instance already on the control network reaches Floci. It adopts the network when this Floci has not,
+     * but opens and checks no listener, unlike {@link #require}: Floci restores its instances before IMDS starts.
+     */
+    public Placement locate() {
+        Made known = made;
+        return known != null ? known.placement() : adopt();
+    }
+
+    private synchronized Placement adopt() {
+        return materialize().placement();
+    }
+
+    void onStart(@Observes @Priority(AFTER_LIFECYCLE) StartupEvent event) {
+        if (!applies() || !config.services().ec2().enabled() || lifecycleManager.isDockerDesktop()) {
             return;
         }
         try {
@@ -151,33 +188,37 @@ public class Ec2ControlNetwork {
             // It opens only as Floci starts, so each launch that needs the network will be refused: said here once.
             LOG.warnv("EC2 instances on internal VPC networks will not start: {0}", e.getMessage());
         } catch (RuntimeException e) {
-            // Its listeners may start after this; each launch that needs the network tries again, and is refused
-            // while it cannot be had.
-            LOG.debugv("EC2 control network not ready at startup: {0}", e.getMessage());
+            LOG.warnv("EC2 instances on internal VPC networks will not start, and those running may not reach Floci,"
+                    + " until the control network they reach it on is ready, which each launch tries again: {0}",
+                    e.getMessage());
         }
     }
 
-    void onStop(@Observes ShutdownEvent event) {
-        Placement made;
-        synchronized (this) {
-            made = placement;
-        }
-        if (made == null) {
+    synchronized void onStop(@Observes @Priority(AFTER_LIFECYCLE) ShutdownEvent event) {
+        Made known = made;
+        if (known == null) {
             return;
         }
+        String name = known.placement().network();
         try {
+            // By its ID: another network may have its name by now.
             DockerClient docker = lifecycleManager.getDockerClient();
-            Network network = inspect(docker, made.network());
+            Network network = inspect(docker, known.id());
             if (network != null && (network.getContainers() == null || network.getContainers().isEmpty())) {
-                docker.removeNetworkCmd(made.network()).exec();
-                LOG.infov("Removed the EC2 control network {0}", made.network());
+                docker.removeNetworkCmd(known.id()).exec();
+                LOG.infov("Removed the EC2 control network {0}", name);
             }
         } catch (RuntimeException e) {
-            LOG.debugv("Could not remove the EC2 control network {0}: {1}", made.network(), e.getMessage());
+            LOG.debugv("Could not remove the EC2 control network {0}: {1}", name, e.getMessage());
         }
     }
 
-    private Placement materialize() {
+    /**
+     * The network as Docker has it now, made when it is not there. When it is no longer the one Floci listens for, and
+     * its gateway is another or it is refused, Floci's listeners leave the old gateway. A failed read of Docker leaves
+     * them alone, as it says nothing about the network. The caller holds this object's monitor.
+     */
+    private Made materialize() {
         if (!applies()) {
             throw new IllegalStateException("The EC2 control network serves only Floci running natively on Linux,"
                     + " with internal VPC networks and security-group enforcement off");
@@ -191,6 +232,31 @@ public class Ec2ControlNetwork {
         DockerClient docker = lifecycleManager.getDockerClient();
         String name = networkName();
         Network network = inspect(docker, name);
+        Made known = made;
+        boolean kept = known != null && network != null && Objects.equals(known.id(), network.getId());
+        Made current;
+        try {
+            current = check(docker, name, network);
+        } catch (RuntimeException e) {
+            if (known != null && !kept) {
+                leave(known);
+            }
+            throw e;
+        }
+        if (known != null && !known.gateway().equals(current.gateway())) {
+            leave(known);
+        }
+        made = current;
+        if (!kept) {
+            LOG.infov("EC2 instances on internal VPC networks reach Floci on its control network {0} at {1}", name,
+                    current.gateway());
+        }
+        return current;
+    }
+
+    /** {@code found}, or the network made when it is null, once seen to be this Floci's, with its gateway here. */
+    private Made check(DockerClient docker, String name, Network found) {
+        Network network = found;
         if (network == null) {
             create(docker, name);
             network = inspect(docker, name);
@@ -203,7 +269,7 @@ public class Ec2ControlNetwork {
         if (gateway == null) {
             throw new IllegalStateException("The EC2 control network " + name + " has no IPv4 gateway");
         }
-        if (!isLocalAddress(gateway)) {
+        if (!hostAddress.test(gateway)) {
             throw new IllegalStateException("This host does not hold " + gateway + ", the EC2 control network "
                     + name + "'s gateway, so Floci cannot listen there");
         }
@@ -211,7 +277,23 @@ public class Ec2ControlNetwork {
         if (addresses != null) {
             addresses.guardBridgeSide(gateway);
         }
-        return new Placement(name, gateway);
+        List<String> subnets = BridgeGatewayRelay.subnetsOfCreated(network);
+        // Its instances' first queries and connections to Floci's listeners need no read of Docker's networks.
+        DockerNetworkSubnets.PROCESS.register(subnets);
+        return new Made(network.getId(), new Placement(name, gateway), subnets);
+    }
+
+    /** Closes Floci's listeners on the gateway of {@code gone}, a network Docker no longer has. */
+    private void leave(Made gone) {
+        LOG.infov("The EC2 control network {0} is gone or was replaced: Floci leaves its gateway {1}",
+                gone.placement().network(), gone.gateway());
+        made = null;
+        relay.leave(gone.gateway());
+        dns.leaveLocalAddress(gone.gateway());
+        if (metadataServer.isResolvable()) {
+            // Which no longer finds the gateway among its addresses.
+            metadataServer.get().syncListeners();
+        }
     }
 
     /**
@@ -230,22 +312,17 @@ public class Ec2ControlNetwork {
                 + cause + " and restart Floci, or run Floci in a container, which joins its VPC networks");
     }
 
-    /** The relay, DNS and IMDS on exactly the gateway; the relay and IMDS only add it once. */
-    private void bindListeners(Placement made) {
-        await(relay.relayOn(made.gateway()), "The AWS endpoint relay", made);
-        if (!dnsBound) {
-            dns.resolverOnLocalAddress(made.gateway());
-            dnsBound = true;
-        }
-        if (metadataServer.isResolvable()) {
-            Ec2MetadataServer imds = metadataServer.get();
-            if (!imds.listenAddresses().contains(made.gateway())) {
-                await(imds.syncListeners(), "IMDS", made);
-            }
-        }
+    /** The relay, DNS and IMDS on exactly the gateway, each opened there once and refused while it is not open. */
+    private void openListeners(Made made) {
+        String gateway = made.gateway();
+        await(relay.relayOn(gateway, made.subnets()), "The AWS endpoint relay", gateway);
+        dns.resolverOnLocalAddress(gateway);
+        boolean oneAddress = config.services().ec2().imdsHost().filter(host -> !host.isBlank()).isPresent();
+        await(metadataServer.get().listeningOn(gateway), oneAddress ? "IMDS, which floci.services.ec2.imds-host"
+                + " (FLOCI_SERVICES_EC2_IMDS_HOST) puts on one address," : "IMDS", gateway);
     }
 
-    private static void await(CompletableFuture<Void> opening, String listener, Placement made) {
+    private static void await(CompletableFuture<Void> opening, String listener, String gateway) {
         try {
             opening.get(LISTENER_WAIT_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
@@ -255,7 +332,7 @@ public class Ec2ControlNetwork {
             String cause = e instanceof TimeoutException ? "it did not open within " + LISTENER_WAIT_SECONDS
                     + " seconds" : e.getCause().getMessage();
             throw new IllegalStateException(listener + " could not listen on the EC2 control network's gateway "
-                    + made.gateway() + ": " + cause, e);
+                    + gateway + ": " + cause, e);
         }
     }
 
@@ -266,8 +343,6 @@ public class Ec2ControlNetwork {
         docker.createNetworkCmd().withName(name).withDriver("bridge").withInternal(true).withEnableIpv6(false)
                 .withOptions(Map.of(ICC_OPTION, "false", MASQUERADE_OPTION, "false"))
                 .withLabels(ContainerStorageHelper.CONTAINER_LABEL_ALIASES.withLegacyAliases(labels)).exec();
-        // Its instances' first queries and connections to Floci's listeners need no read of Docker's networks.
-        DockerNetworkSubnets.PROCESS.registerCreated(docker, name);
         LOG.infov("Created the EC2 control network {0}", name);
     }
 
@@ -296,14 +371,6 @@ public class Ec2ControlNetwork {
             return docker.inspectNetworkCmd().withNetworkId(name).exec();
         } catch (NotFoundException e) {
             return null;
-        }
-    }
-
-    private static boolean isLocalAddress(String address) {
-        try {
-            return NetworkInterface.getByInetAddress(InetAddress.ofLiteral(address)) != null;
-        } catch (SocketException | IllegalArgumentException e) {
-            return false;
         }
     }
 }
