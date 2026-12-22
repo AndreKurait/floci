@@ -8,6 +8,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.RelayLogs;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
@@ -66,6 +67,11 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
     private final RegionResolver regionResolver;
     private final DockerHostResolver dockerHostResolver;
     private final VpcAddressRelays relays;
+
+    @Inject
+    void relayLogs(RelayLogs logs) {
+        relays.relayLogs(logs);
+    }
     private final VpcAddressRelays.Placements placements;
     private final Supplier<String> listenerHost;
     /** Locks by load balancer, striped so they stay bounded: one load balancer's nodes change one way at a time. */
