@@ -39,6 +39,7 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.net.InetAddress;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -644,6 +645,111 @@ class ContainerLifecycleManagerNetworkTest {
         ArgumentCaptor<HostConfig> hostConfig = ArgumentCaptor.forClass(HostConfig.class);
         verify(createCmd).withHostConfig(hostConfig.capture());
         return hostConfig.getValue();
+    }
+
+    /**
+     * Floci creates no default bridge, so nothing else registers it: a container placed there registers its subnets,
+     * once, and the first datagram from a new container on it, its first DNS query, is admitted at once on the bridge
+     * side, while a source on no Docker network still is not.
+     */
+    @Test
+    void aContainerOnTheDefaultBridgeRegistersItsSubnetsSoItsFirstDatagramIsAdmitted() throws Exception {
+        InspectNetworkCmd inspect = mock(InspectNetworkCmd.class, RETURNS_SELF);
+        when(dockerClient.inspectNetworkCmd()).thenReturn(inspect);
+        Network bridge = defaultBridge("172.17.0.0/16");
+        when(inspect.exec()).thenReturn(bridge);
+        DockerNetworkSubnets subnets = new DockerNetworkSubnets();
+        ContainerLifecycleManager manager = manager();
+        manager.networkSubnets = subnets;
+        HostListenerAddresses addresses = bridgeSideOn("172.17.0.1", subnets);
+        InetAddress docker0 = InetAddress.getByName("172.17.0.1");
+        InetAddress guest = InetAddress.getByName("172.17.0.5");
+        InetAddress stranger = InetAddress.getByName("192.0.2.9");
+        assertEquals(ConnectionAdmission.Verdict.READ_DOCKER, addresses.datagramVerdict(docker0, guest),
+                "before the container is placed there its first datagram would wait for a read");
+
+        manager.create(new ContainerSpec("busybox:stable"));
+        manager.create(new ContainerSpec("busybox:stable"));
+
+        verify(inspect).withNetworkId("bridge");
+        verify(inspect, times(1)).exec();
+        assertEquals(ConnectionAdmission.Verdict.ADMIT, addresses.datagramVerdict(docker0, guest));
+        assertEquals(ConnectionAdmission.Verdict.READ_DOCKER, addresses.datagramVerdict(docker0, stranger));
+        assertFalse(addresses.admits(docker0, stranger), "a source on no Docker network is still refused");
+    }
+
+    /** A container on a network of its own does not read the default bridge; one read that fails is tried again. */
+    @Test
+    void onlyAContainerOnTheDefaultBridgeReadsItAndAFailedReadIsTriedAgain() {
+        InspectNetworkCmd inspect = mock(InspectNetworkCmd.class, RETURNS_SELF);
+        when(dockerClient.inspectNetworkCmd()).thenReturn(inspect);
+        Network bridge = defaultBridge("172.17.0.0/16");
+        when(inspect.exec()).thenThrow(new IllegalStateException("Docker is busy")).thenReturn(bridge);
+        DockerNetworkSubnets subnets = new DockerNetworkSubnets();
+        ContainerLifecycleManager manager = manager();
+        manager.networkSubnets = subnets;
+
+        manager.create(spec("container:helper", Map.of(), List.of()));
+        verify(dockerClient, never()).inspectNetworkCmd();
+
+        manager.create(new ContainerSpec("busybox:stable"));
+        assertFalse(subnets.contains("172.17.0.5"), "a failed read registers nothing");
+        manager.create(new ContainerSpec("busybox:stable"));
+        assertTrue(subnets.contains("172.17.0.5"));
+    }
+
+    /**
+     * A named network Floci did not create, a compose project's bridge say, is registered as the default bridge is; one
+     * that shares a LAN's range, a macvlan network, is never trusted, and is not read again.
+     */
+    @Test
+    void aNamedBridgeNetworkIsRegisteredAndALanNetworkIsNot() {
+        InspectNetworkCmd inspect = mock(InspectNetworkCmd.class);
+        InspectNetworkCmd compose = mock(InspectNetworkCmd.class, RETURNS_SELF);
+        InspectNetworkCmd lan = mock(InspectNetworkCmd.class, RETURNS_SELF);
+        when(dockerClient.inspectNetworkCmd()).thenReturn(inspect);
+        when(inspect.withNetworkId("project_default")).thenReturn(compose);
+        when(inspect.withNetworkId("lan")).thenReturn(lan);
+        Network composeNetwork = network("bridge", "10.89.0.0/24");
+        Network lanNetwork = network("macvlan", "192.168.1.0/24");
+        when(compose.exec()).thenReturn(composeNetwork);
+        when(lan.exec()).thenReturn(lanNetwork);
+        DockerNetworkSubnets subnets = new DockerNetworkSubnets();
+        ContainerLifecycleManager manager = manager();
+        manager.networkSubnets = subnets;
+
+        manager.create(spec("project_default", Map.of(), List.of()));
+        manager.create(spec("lan", Map.of(), List.of()));
+        // Read once: a later placement does not read it again, even were it to report itself a bridge. Lenient, as the
+        // point is that nothing reads it.
+        lenient().when(lanNetwork.getDriver()).thenReturn("bridge");
+        manager.create(spec("lan", Map.of(), List.of()));
+
+        assertTrue(subnets.contains("10.89.0.7"));
+        assertFalse(subnets.contains("192.168.1.7"), "a LAN's range is never admitted");
+    }
+
+    private static Network defaultBridge(String subnet) {
+        return network("bridge", subnet);
+    }
+
+    private static Network network(String driver, String subnet) {
+        Network network = mock(Network.class, RETURNS_DEEP_STUBS);
+        when(network.getDriver()).thenReturn(driver);
+        Network.Ipam.Config config = mock(Network.Ipam.Config.class);
+        // Lenient: an untrusted network's subnets are never read.
+        lenient().when(config.getSubnet()).thenReturn(subnet);
+        lenient().when(network.getIpam().getConfig()).thenReturn(List.of(config));
+        return network;
+    }
+
+    private HostListenerAddresses bridgeSideOn(String bridgeAddress, DockerNetworkSubnets subnets) {
+        DockerBridgeAddress bridge = mock(DockerBridgeAddress.class);
+        when(bridge.resolve()).thenReturn(Optional.of(bridgeAddress));
+        HostListenerAddresses addresses = new HostListenerAddresses(config, () -> "127.0.0.1", containerDetector,
+                bridge, address -> false, Map::of, List::of, subnets);
+        addresses.guardBridgeSideIfBridge(bridgeAddress);
+        return addresses;
     }
 
     @Test
