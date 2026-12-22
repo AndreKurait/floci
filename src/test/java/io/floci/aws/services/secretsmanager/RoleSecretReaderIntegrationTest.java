@@ -86,7 +86,7 @@ class RoleSecretReaderIntegrationTest {
         RequestScopes.runAs(OTHER_ACCOUNT, REGION, () -> kms.putKeyPolicy(key,
                 policyOf(principalStatement("Allow", role, "kms:Decrypt")), REGION));
         assertEquals("svc", read(role, secret));
-        assertEquals(secret, requireReadable(role, secret));
+        assertEquals(CREDENTIALS, version(role, secret));
     }
 
     /** "You can't use the AWS managed key (aws/secretsmanager) for cross-account access." */
@@ -100,9 +100,8 @@ class RoleSecretReaderIntegrationTest {
         assertDenied(role, secret);
     }
 
-    /** The check alone refuses what the read does, for a caller that reads the value through another service. */
     @Test
-    void theSecretsKeyIsCheckedWithAndWithoutReadingTheValue() {
+    void aRoleNeedsTheKeyOfTheSecretItReads() {
         String key = key(ACCOUNT);
         String secret = fixture.secret(ACCOUNT, CREDENTIALS, key);
         assertDenied(fixture.role(DMS, statement("Allow", GET_SECRET_VALUE, secret)), secret);
@@ -111,13 +110,13 @@ class RoleSecretReaderIntegrationTest {
                 statement("Allow", "kms:Decrypt", key));
         String name = secret.substring(secret.lastIndexOf(':') + 1, secret.lastIndexOf('-'));
         assertEquals("svc", read(role, name));
-        assertEquals(secret, requireReadable(role, name));
+        assertEquals(CREDENTIALS, version(role, name));
 
         RequestScopes.runAs(ACCOUNT, REGION, () -> kms.disableKey(key, REGION));
         assertEquals(Failure.UNREADABLE,
                 assertThrows(SecretReadException.class, () -> read(role, secret)).failure());
         assertEquals("DecryptionFailure",
-                assertThrows(AwsException.class, () -> requireReadable(role, secret)).getErrorCode());
+                assertThrows(AwsException.class, () -> version(role, secret)).getErrorCode());
     }
 
     private String key(String account) {
@@ -125,8 +124,9 @@ class RoleSecretReaderIntegrationTest {
                 () -> kms.createKey("role secret", REGION).getArn());
     }
 
-    private String requireReadable(String role, String secret) {
-        return reader.requireReadable(new ServiceRole(role, ACCOUNT, DMS, null), secret, null, null, REGION);
+    private String version(String role, String secret) {
+        return reader.readVersion(new ServiceRole(role, ACCOUNT, DMS, null), secret, null, null, REGION)
+                .getSecretString();
     }
 
     private String read(String role, String secret) {
@@ -137,6 +137,6 @@ class RoleSecretReaderIntegrationTest {
         assertEquals(Failure.ACCESS_DENIED,
                 assertThrows(SecretReadException.class, () -> read(role, secret)).failure());
         assertEquals("AccessDeniedException",
-                assertThrows(AwsException.class, () -> requireReadable(role, secret)).getErrorCode());
+                assertThrows(AwsException.class, () -> version(role, secret)).getErrorCode());
     }
 }

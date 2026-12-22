@@ -126,6 +126,11 @@ tags and resource policy, and for `kms:Decrypt` on its key:
   of a Step Functions task or AppSync data source, and the role an EventBridge rule, a pipe or a schedule delivers as.
 - DMS endpoints and Redshift federated queries, for the role they read the secret with.
 
+RDS Data, Step Functions, AppSync, EventBridge, Pipes and Scheduler also check the caller's own policies on the ARN as
+the request gives it. For them a policy allowing the full ARN alone refuses a partial one, and a role of AppSync,
+EventBridge, Pipes or Scheduler needs a policy of its own that allows the ARN: a grant by the secret's tags or in its
+resource policy is not enough yet.
+
 **Not covered.** These still read a secret without checking the role or caller for `secretsmanager:GetSecretValue` or
 for the secret's key, and still get a value whose key is disabled or deleted: ECS container secrets, the
 `secrets-manager` variables of a CodeBuild buildspec, CloudFormation dynamic references and secret resources, Firehose

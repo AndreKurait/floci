@@ -1000,7 +1000,8 @@ not hold is evaluated on `workgroup/*`.
 `secretsmanager:GetSecretValue` on an RDS Data `SecretArn` is what the Aurora user guide says the Data API needs of its
 caller: "Data API transparently calls Secrets Manager, which allows (or denies) the user's request for the secret." It
 is a generated companion of the Data API's operations, from the guide's minimum policy, so a direct Data API request
-needs it too ([RDS Data](rds-data.md)). A `SecretArn` that is not a secret's ARN needs nothing more.
+needs it too ([RDS Data](rds-data.md)). The permission is decided on the full ARN of the secret found, also when
+`SecretArn` gives its name or leaves out the random suffix.
 
 A request whose member names nothing it can reach has only the role checks, and its service answers
 it: no `TableName` in an optimized task or no recognised item in a transaction, a transaction's table
