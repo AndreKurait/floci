@@ -158,6 +158,27 @@ class RuntimeApiPeerPinningTest {
         assertEquals(ConnectionAdmission.Verdict.REFUSE, peers.verdict(local, InetAddress.getByName("0.0.0.0")));
     }
 
+    /**
+     * The server exists before its environment's network, whose preparation takes longer than the whole wait on a busy
+     * host. A runtime that then connects a moment before the pin used to be refused, which failed its environment.
+     */
+    @Test
+    @Timeout(10)
+    void theWaitCountsFromTheFirstConnectionNotFromTheServersCreation() throws Exception {
+        RuntimeApiPeers peers = new RuntimeApiPeers(1);
+        InetAddress local = InetAddress.getByName("172.17.0.1");
+        InetAddress container = InetAddress.getByName("172.17.0.2");
+        Thread.sleep(1_500);
+
+        assertEquals(ConnectionAdmission.Verdict.AWAIT, peers.verdict(local, container));
+        CompletableFuture<Boolean> wait = peers.awaitVerdict(local, container).toCompletableFuture();
+        assertFalse(wait.isDone(), "the connection's wait was already over when it arrived");
+        peers.pin(List.of("172.17.0.2"));
+
+        assertTrue(wait.get(5, TimeUnit.SECONDS));
+        assertEquals(ConnectionAdmission.Verdict.ADMIT, peers.verdict(local, container));
+    }
+
     /** Only the runtime's and its extensions' few connections may wait for one server's pin; a further one is refused. */
     @Test
     @Timeout(10)

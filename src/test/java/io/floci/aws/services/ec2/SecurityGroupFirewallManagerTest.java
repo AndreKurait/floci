@@ -23,6 +23,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.core.docker.DockerHostResolver;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
@@ -96,6 +97,22 @@ class SecurityGroupFirewallManagerTest {
                 manager.vpcForClient("172.18.0.3"));
         verify(lifecycle, times(reuseHelper ? 0 : 1)).removeIfExistsStrict("helper-a");
         verify(lifecycle, never()).removeIfExistsStrict("helper-b");
+    }
+
+    /** A client no source of this manager's admitted, such as a bridge-mode ECS task, has no policy and no routes. */
+    @Test
+    void withVpcRoutingOnOnlyAnAdmittedNamespaceHasVpcRoutes() {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        SecurityGroupFirewallManager manager = SecurityGroupDnsFixture.manager(mock(DockerClient.class),
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerLifecycleManager.class), routing);
+        registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
+        assertTrue(manager.hasVpcRoutes("172.18.0.9"), "without VPC routing there is nothing to lack");
+
+        when(routing.enabled()).thenReturn(true);
+        assertTrue(manager.hasVpcRoutes("172.18.0.2"));
+        assertFalse(manager.hasVpcRoutes("172.18.0.9"));
+        manager.unregister("eni-a");
+        assertFalse(manager.hasVpcRoutes("172.18.0.2"), "its address may be another container's now");
     }
 
     @Test

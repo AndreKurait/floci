@@ -1,5 +1,6 @@
 package io.floci.aws.services.elbv2;
 
+import io.floci.aws.config.AwsEndpointSpoofing;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LoadBalancerProxySources.Backend;
 import io.floci.aws.config.ProxyPeerAddresses;
@@ -220,7 +221,18 @@ public class ElbV2DataPlane implements Resettable {
     private final Map<String, OwnedListener> ownedListeners = new ConcurrentHashMap<>();
     private volatile boolean stopping;
 
-    private record OwnedListener(int port, boolean secure, Runnable close, ReloadingKeyManager keyManager) {}
+    /**
+     * A listener's stream on a loopback port. {@code namedPort} is that port once a public network load balancer's
+     * TLS stream listens on it, for the TLS proxy to send the names the listener serves to; 0 otherwise.
+     */
+    private record OwnedListener(int port, boolean secure, Runnable close, ReloadingKeyManager keyManager,
+                                 AtomicInteger namedPort) {
+        private OwnedListener(int port, boolean secure, Runnable close, ReloadingKeyManager keyManager) {
+            this(port, secure, close, keyManager, new AtomicInteger());
+        }
+    }
+
+    private final AtomicBoolean networkNamesRouted = new AtomicBoolean();
     /** Each listener's own socket, by listener ARN, while its load balancer has nodes in its VPC. */
     private final Map<String, DedicatedSocket> dedicatedSockets = new ConcurrentHashMap<>();
     /** Locks by listener, striped so they stay bounded: one listener's own socket starts once at a time. */
@@ -1064,8 +1076,8 @@ public class ElbV2DataPlane implements Resettable {
     /**
      * The loopback port and identity of the HTTPS listener behind the TLS proxy that claims {@code serverName}
      * on {@code port}, by the same selection as a Host header but without the sole-listener
-     * fallback. Inside Floci's endpoint suffixes, only a load balancer's generated DNS name
-     * can claim the connection.
+     * fallback. Inside Floci's endpoint suffixes, only a load balancer's generated DNS name, or a
+     * public Route 53 record of it that is no AWS endpoint's name, can claim the connection.
      */
     private ServerNameTarget serverNameTarget(int port, String serverName, boolean allowAliases) {
         PortState state = portStates.get(port);
@@ -1073,13 +1085,63 @@ public class ElbV2DataPlane implements Resettable {
         if (backend <= 0) {
             return null;
         }
-        RoutingView routing = state.routing;
-        if (!allowAliases) {
-            String arn = routing.hosts().get(serverName);
-            return arn == null ? null : new ServerNameTarget(backend, arn);
-        }
-        RoutedListener listener = resolveListener(routing, serverName, false);
+        RoutedListener listener = claimingListener(state.routing, serverName, allowAliases);
         return listener == null ? null : new ServerNameTarget(backend, listener.arn());
+    }
+
+    private RoutedListener claimingListener(RoutingView routing, String serverName, boolean allowAliases) {
+        if (allowAliases) {
+            return resolveListener(routing, serverName, false);
+        }
+        String arn = routing.hosts().get(serverName);
+        if (arn != null) {
+            return routing.listeners().get(arn);
+        }
+        return AwsEndpointSpoofing.isHostedZoneName(serverName) ? resolveAlias(routing, publicAlias(serverName)) : null;
+    }
+
+    /**
+     * Lets the TLS proxy send the names an internet-facing network load balancer's TLS listener serves to its stream.
+     * On AWS any client reaches such a listener at the load balancer's public DNS name, not only one in its VPC. An
+     * internal load balancer's names stay inside its VPC.
+     */
+    private void serveByName(String arn, String region, ListenerBinding binding, OwnedListener selected, int stream) {
+        if (region == null || !binding.nodeTls()) {
+            return;
+        }
+        LoadBalancer balancer = elbV2Service.getLoadBalancerForListener(region, arn, binding.loadBalancerArn());
+        if (balancer == null || !"internet-facing".equals(balancer.getScheme())) {
+            return;
+        }
+        selected.namedPort().set(stream);
+        if (networkNamesRouted.compareAndSet(false, true)) {
+            tlsProxyServer.routeServerNames(port -> ownedListeners.values().stream()
+                    .anyMatch(owned -> owned.port() == port && owned.namedPort().get() > 0), this::networkNameTarget);
+        }
+    }
+
+    private ServerNameTarget networkNameTarget(int port, String serverName, boolean allowAliases) {
+        RoutedListener listener = claimingListener(networkRouting(port), serverName, allowAliases);
+        OwnedListener owned = listener == null ? null : ownedListeners.get(listener.arn());
+        int stream = owned == null ? 0 : owned.namedPort().get();
+        return stream == 0 ? null : new ServerNameTarget("127.0.0.1", stream, listener.arn(), true);
+    }
+
+    /** The TLS listeners on {@code port} that {@link #serveByName} has given a stream. */
+    private RoutingView networkRouting(int port) {
+        Map<String, String> hosts = new HashMap<>();
+        Map<String, RoutedListener> listeners = new HashMap<>();
+        ownedListeners.forEach((arn, owned) -> {
+            NetworkTlsListener tls = tlsListeners.get(arn);
+            RoutedListener listener = owned.port() != port || owned.namedPort().get() == 0 ? null
+                    : tls == null ? routedListener(arn) : routed(arn, tls);
+            ListenerBinding binding = tls == null ? listenerBindings.get(arn) : tls.binding();
+            if (listener != null && binding != null) {
+                hosts.put(binding.host(), arn);
+                listeners.put(arn, listener);
+            }
+        });
+        return new RoutingView(hosts, listeners, null);
     }
 
     /** Whether an HTTPS listener on {@code port} is listening on loopback behind the TLS proxy right now. */
@@ -1242,12 +1304,17 @@ public class ElbV2DataPlane implements Resettable {
 
     /**
      * A network load balancer's TLS listener: its certificates, region and compiled rules, kept apart from the
-     * listeners Floci's own address serves. Floci's address never serves it, so it takes no part in port ownership.
+     * listeners that hold a port of Floci's own address. It never holds one, so it takes no part in port ownership.
      */
     private record NetworkTlsListener(ListenerBinding binding, String region,
                                       AtomicReference<List<CompiledRule>> chain) {}
 
-    /** The TLS listeners of network load balancers, by listener ARN, each served on its load balancer's frontends only. */
+    private static RoutedListener routed(String arn, NetworkTlsListener tls) {
+        return new RoutedListener(arn, tls.region(), tls.binding().canonicalHostedZoneId(), tls.chain().get(),
+                tls.binding().certificateHosts(), false);
+    }
+
+    /** The TLS listeners of network load balancers, by listener ARN, each served on its load balancer's frontends. */
     private final Map<String, NetworkTlsListener> tlsListeners = new ConcurrentHashMap<>();
 
     private static boolean isNetworkTlsListener(Listener listener) {
@@ -1261,7 +1328,8 @@ public class ElbV2DataPlane implements Resettable {
     /**
      * Serves a network load balancer's TLS listener on the load balancer's frontends, as a PrivateLink endpoint or a
      * client in the VPC reaches it: TLS ends at the listener with its certificates, and the decrypted stream goes to
-     * the target as a TCP listener's does. Floci's own address serves no TLS listener, so none takes a port there.
+     * the target as a TCP listener's does. None takes a port of Floci's own address; {@link #serveByName} has an
+     * internet-facing one's names reach it there on the shared HTTPS port.
      */
     private boolean publishNetworkTlsListener(Listener listener, String region, ListenerBinding prepared,
                                               Supplier<List<Rule>> rules) {
@@ -1303,14 +1371,15 @@ public class ElbV2DataPlane implements Resettable {
                 socket.close();
                 return;
             }
-            RoutedListener listener = new RoutedListener(arn, tls.region(), binding.canonicalHostedZoneId(),
-                    tls.chain().get(), binding.certificateHosts(), false);
+            RoutedListener listener = routed(arn, tls);
             RequestScopes.runAs(AwsArnUtils.parse(arn).accountId(), tls.region(),
                     () -> dispatchTcpConnection(socket, listener, binding));
         });
         server.listen().onSuccess(ready -> frontendTask(() -> {
             LOG.infov("ELBv2 NLB TLS listener {0} started on local port {1}: published as port {2} of {3}",
                     arn, String.valueOf(ready.actualPort()), String.valueOf(binding.port()), binding.loadBalancerArn());
+            NetworkTlsListener tls = tlsListeners.get(arn);
+            serveByName(arn, tls == null ? null : tls.region(), binding, selected, ready.actualPort());
             vpcNetworks.publishFrontend(arn, binding.loadBalancerArn(), binding.port(), selected,
                     new Backend(ready.actualPort(), true, () -> !stopping && ownedListeners.get(arn) == selected));
         })
@@ -1346,10 +1415,12 @@ public class ElbV2DataPlane implements Resettable {
             RequestScopes.runAs(AwsArnUtils.parse(arn).accountId(), listener.region(),
                     () -> dispatchTcpConnection(socket, listener, binding));
         });
-        server.listen().onSuccess(ready -> frontendTask(() ->
-                vpcNetworks.publishFrontend(arn, binding.loadBalancerArn(), binding.port(), selected,
-                        new Backend(ready.actualPort(), binding.secure(),
-                                () -> !stopping && ownedListeners.get(arn) == selected, !binding.secure())))
+        server.listen().onSuccess(ready -> frontendTask(() -> {
+            serveByName(arn, listenerRegions.get(arn), binding, selected, ready.actualPort());
+            vpcNetworks.publishFrontend(arn, binding.loadBalancerArn(), binding.port(), selected,
+                    new Backend(ready.actualPort(), binding.secure(),
+                            () -> !stopping && ownedListeners.get(arn) == selected, !binding.secure()));
+        })
                 .whenComplete((done, failure) -> {
                     if (failure != null) {
                         ownedListenerFailed(arn, selected, failure);

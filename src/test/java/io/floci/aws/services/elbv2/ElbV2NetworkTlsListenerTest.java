@@ -2,6 +2,7 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LoadBalancerProxySources.Backend;
+import io.floci.aws.config.TlsProxyFixture;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
@@ -26,6 +27,8 @@ import io.vertx.core.net.NetServerOptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.mockito.invocation.Invocation;
@@ -36,6 +39,7 @@ import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManagerFactory;
 import java.io.DataInputStream;
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -64,13 +68,15 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
  * A network load balancer's TLS listener ends TLS with its certificate on the load balancer's frontends and relays
- * the decrypted bytes to its target, as a PrivateLink endpoint's client reaches it. Floci's own address serves none.
+ * the decrypted bytes to its target, as a PrivateLink endpoint's client reaches it. None takes a port of Floci's own
+ * address; an internet-facing load balancer's is reached there by name.
  */
 @ResourceLock(ParallelLocks.PORTS)
 class ElbV2NetworkTlsListenerTest {
@@ -301,6 +307,87 @@ class ElbV2NetworkTlsListenerTest {
         }
     }
 
+    /**
+     * A client outside the VPC reaches an internet-facing load balancer's TLS listener at its names, as on AWS: Floci's
+     * shared HTTPS port hands it the connection by server name. Without that the name is unclaimed there, so it goes to
+     * Floci's API or to the configured TLS fallback, which may send it straight back.
+     */
+    @ParameterizedTest
+    @Timeout(40)
+    @CsvSource({"false, router.example.test", "false, edge.elb.example.test", "true, router.example.test",
+            "true, edge.elb.example.test"})
+    void anInternetFacingLoadBalancersTlsListenerIsReachedByNameOnTheSharedHttpsPort(boolean securityGroups, String name)
+            throws Exception {
+        Vertx vertx = Vertx.vertx();
+        GeneratedCertificate certificate = new CertificateGenerator().generateSelfSignedCertificate(
+                "router.example.test", List.of("edge.elb.example.test"), KeyAlgorithm.RSA_2048);
+        NetServer target = echoTarget(vertx);
+        int port = FreePorts.anyInterfacePort();
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        when(networks.healthProbeProxy(any(), eq(LB))).thenReturn(ElbV2VpcNetworkManager.BackendProxy.DIRECT);
+        ElbV2DataPlane plane = plane(vertx, networks, target.actualPort());
+        when(plane.config.tls().enabled()).thenReturn(true);
+        when(plane.config.tls().httpsPort()).thenReturn(port);
+        LoadBalancer balancer = plane.elbV2Service.getLoadBalancer(REGION, LB);
+        balancer.setScheme("internet-facing");
+        if (securityGroups) {
+            balancer.setSecurityGroups(List.of("sg-1"));
+            when(plane.elbV2Service.originSecurityGroups(LISTENER)).thenReturn(Set.of("sg-1"));
+        }
+        try (TlsProxyFixture proxy = new TlsProxyFixture(vertx, plane.config, target.actualPort(), target.actualPort())) {
+            plane.tlsProxyServer = proxy.server();
+            Listener listener = new Listener();
+            listener.setListenerArn(LISTENER);
+            listener.setLoadBalancerArn(LB);
+            listener.setPort(port);
+            servesTls(plane, listener, certificate);
+            publishRuntime(plane, listener, REGION, null, List.of(forwardRule()));
+            verify(networks, timeout(10_000)).publishFrontend(eq(LISTENER), eq(LB), eq(port), any(), any());
+
+            SSLContext trust = trust(certificate);
+            try (SSLSocket client = open(trust, port, name, "")) {
+                assertEquals(Pem.parseCertificate(certificate.certificatePem()),
+                        client.getSession().getPeerCertificates()[0]);
+                client.getOutputStream().write("ping".getBytes(StandardCharsets.US_ASCII));
+                assertEquals("target got: ping", new String(client.getInputStream().readNBytes(16),
+                        StandardCharsets.US_ASCII));
+            }
+            removeRuntime(plane, LISTENER, port);
+            assertThrows(IOException.class, () -> open(trust, port, name, "").close(),
+                    "a deleted listener's name is no longer claimed");
+        } finally {
+            plane.shutdown();
+            target.close();
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /** An internal load balancer is reached only from its VPC, so Floci's own address claims none of its names. */
+    @Test
+    @Timeout(40)
+    void anInternalLoadBalancersNamesAreNotClaimedOnTheSharedHttpsPort() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        NetServer target = echoTarget(vertx);
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        ElbV2DataPlane plane = plane(vertx, networks, target.actualPort());
+        plane.elbV2Service.getLoadBalancer(REGION, LB).setScheme("internal");
+        try {
+            Listener listener = new Listener();
+            listener.setListenerArn(LISTENER);
+            listener.setLoadBalancerArn(LB);
+            listener.setPort(443);
+            servesTls(plane, listener, new CertificateGenerator().generateSelfSignedCertificate(
+                    "router.example.test", List.of(), KeyAlgorithm.RSA_2048));
+            publishRuntime(plane, listener, REGION, null, List.of(forwardRule()));
+            verify(networks, timeout(10_000)).publishFrontend(eq(LISTENER), eq(LB), eq(443), any(), any());
+            verify(plane.tlsProxyServer, never()).routeServerNames(any(), any());
+        } finally {
+            plane.shutdown();
+            target.close();
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
     /** A connection that cannot reach its target is closed with the reason in the log, not silently. */
     @Test
     @Timeout(40)
@@ -476,11 +563,15 @@ class ElbV2NetworkTlsListenerTest {
     }
 
     private static SSLSocket open(SSLContext context, int port) throws Exception {
+        return open(context, port, "router.example.test", "PROXY TCP4 192.0.2.1 192.0.2.2 40000 443\r\n");
+    }
+
+    private static SSLSocket open(SSLContext context, int port, String name, String preface) throws Exception {
         Socket tcp = new Socket();
         tcp.connect(new InetSocketAddress("127.0.0.1", port), 2000);
         tcp.setSoTimeout(5000);
-        tcp.getOutputStream().write("PROXY TCP4 192.0.2.1 192.0.2.2 40000 443\r\n".getBytes(StandardCharsets.US_ASCII));
-        SSLSocket tls = (SSLSocket) context.getSocketFactory().createSocket(tcp, "router.example.test", port, true);
+        tcp.getOutputStream().write(preface.getBytes(StandardCharsets.US_ASCII));
+        SSLSocket tls = (SSLSocket) context.getSocketFactory().createSocket(tcp, name, port, true);
         try {
             SSLParameters parameters = tls.getSSLParameters();
             parameters.setEndpointIdentificationAlgorithm("HTTPS");

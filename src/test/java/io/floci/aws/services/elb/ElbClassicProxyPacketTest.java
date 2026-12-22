@@ -67,7 +67,7 @@ class ElbClassicProxyPacketTest {
         URI host = URI.create(System.getProperty("floci.test.classic.docker-host",
                 "unix:///var/run/docker.sock"));
         try (FlociDockerHttpClient transport = new FlociDockerHttpClient.Builder()
-                .dockerHost(host).responseTimeout(Duration.ofSeconds(10)).build();
+                .dockerHost(host).responseTimeout(Duration.ofSeconds(60)).build();
              DockerClient docker = DockerClientImpl.getInstance(DefaultDockerClientConfig.createDefaultConfigBuilder()
                      .withDockerHost(host.toString()).build(), transport)) {
             EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);

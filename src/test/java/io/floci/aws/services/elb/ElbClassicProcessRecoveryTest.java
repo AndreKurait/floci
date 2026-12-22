@@ -266,7 +266,7 @@ class ElbClassicProcessRecoveryTest {
         URI host = URI.create("unix:///var/run/docker.sock");
         return DockerClientImpl.getInstance(DefaultDockerClientConfig.createDefaultConfigBuilder()
                         .withDockerHost(host.toString()).build(),
-                new FlociDockerHttpClient.Builder().dockerHost(host).responseTimeout(Duration.ofSeconds(10)).build());
+                new FlociDockerHttpClient.Builder().dockerHost(host).responseTimeout(Duration.ofSeconds(60)).build());
     }
 
     private static String createContainer(DockerClient docker, Path directory, String suffix,
