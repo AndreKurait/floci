@@ -126,6 +126,13 @@ public class LambdaPodSpecFactory {
         runtime.set("env", toEnvVars(nodes, env));
         runtime.set("volumeMounts", runtimeMounts);
         runtime.set("resources", resources);
+        // No raw sockets, as AWS Lambda gives a function none and the docker launcher drops them: without them a
+        // function cannot forge another pod's address, which is what its Runtime API server tells its own runtime by.
+        ObjectNode capabilities = nodes.objectNode();
+        capabilities.set("drop", nodes.arrayNode().add("NET_RAW"));
+        ObjectNode securityContext = nodes.objectNode();
+        securityContext.set("capabilities", capabilities);
+        runtime.set("securityContext", securityContext);
 
         if (imageConfig != null && !imageConfig.entryPoint().isEmpty()) {
             runtime.set("command", stringArray(nodes, escapeDollars(imageConfig.entryPoint())));

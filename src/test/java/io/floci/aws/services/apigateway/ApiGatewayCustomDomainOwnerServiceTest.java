@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -151,6 +152,26 @@ class ApiGatewayCustomDomainOwnerServiceTest {
         verify(domains(), never()).scanAllAccountEntries(any());
     }
 
+    @Test
+    void dnsReadsThePublishedTargetAcrossOwnersWithoutGrantingManagementAccess() {
+        putDomain(OWNER, OTHER_REGION);
+        assertEquals(new ApiGatewayService.DomainDnsTarget("owner-zone"),
+                service.findDomainDnsTarget((DOMAIN + ".regional.local.").toUpperCase()).orElseThrow());
+        assertTrue(service.findDomainDnsTarget("other." + DOMAIN + ".regional.local").isEmpty());
+        assertTrue(service.findDomainDnsTarget(DOMAIN).isEmpty());
+        assertEquals("NotFoundException",
+                assertThrows(AwsException.class, () -> service.getDomainName(OTHER_REGION, DOMAIN)).getErrorCode());
+    }
+
+    @Test
+    void dnsRefusesConflictingPublicTargetsInsteadOfChoosingAnOwner() {
+        putDomain(OWNER, REGION);
+        putDomain(OTHER_ACCOUNT, OTHER_REGION);
+        assertEquals("ConflictException", assertThrows(AwsException.class,
+                () -> service.findDomainDnsTarget(DOMAIN + ".regional.local")).getErrorCode());
+    }
+
+    @SuppressWarnings("unchecked")
     private void putDomain(String account, String region) {
         putDomain(account, region, DOMAIN);
     }
@@ -158,6 +179,9 @@ class ApiGatewayCustomDomainOwnerServiceTest {
     private void putDomain(String account, String region, String name) {
         CustomDomain domain = new CustomDomain();
         domain.setDomainName(name);
+        domain.setEndpointConfigurationType("REGIONAL");
+        domain.setRegionalDomainName(name + ".regional.local");
+        domain.setRegionalHostedZoneId("owner-zone");
         domains().putForAccount(account, region + "::" + name, domain);
     }
 

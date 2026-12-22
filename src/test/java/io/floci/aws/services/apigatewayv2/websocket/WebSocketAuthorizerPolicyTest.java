@@ -1,8 +1,11 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.apigateway.AuthorizerPolicyEvaluator;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.AuthorizerPolicyFixtures;
@@ -11,6 +14,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -67,6 +71,51 @@ class WebSocketAuthorizerPolicyTest {
         assertPolicy(statements, expectedStatus, "127.0.0.1", secureTransport);
     }
 
+    /**
+     * A WebSocket API's authorizer is a REQUEST one; CreateAuthorizer gives JWT as "supported only for HTTP APIs". One
+     * of another type, or of none, decides nothing, so the connection is refused as for a broken authorizer, and no
+     * Lambda is called.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"JWT", ""})
+    void anAuthorizerThatIsNotARequestOneRefusesTheConnection(String type) {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        ApiGatewayV2Service gateway = mock(ApiGatewayV2Service.class);
+        LambdaService lambda = mock(LambdaService.class);
+        Authorizer authorizer = new Authorizer();
+        authorizer.setAuthorizerType(type.isEmpty() ? null : type);
+        when(gateway.getAuthorizer("us-east-1", "api", "auth")).thenReturn(authorizer);
+        WebSocketAuthorizerService service = new WebSocketAuthorizerService(gateway, lambda,
+                new WebSocketProxyEventBuilder(mapper, new RegionResolver("us-east-1", "000000000000")), mapper,
+                new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)));
+
+        WebSocketAuthorizerService.AuthorizerResult result = service.invokeAndEvaluate(
+                new ConnectionInfo("connection", "api", "test", "us-east-1", 0, 0, "127.0.0.1", "agent"), "auth",
+                Map.of(), Map.of(), new RequestConnection("127.0.0.1", false, Map.of()), Map.of());
+
+        assertFalse(result.allowed());
+        assertEquals(500, result.statusCode());
+        verifyNoInteractions(lambda);
+    }
+
+    /** An authorizer that no longer exists is not looked past: its lookup fails, and no Lambda is called. */
+    @Test
+    void anAuthorizerThatIsGoneFailsTheConnection() {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        ApiGatewayV2Service gateway = mock(ApiGatewayV2Service.class);
+        LambdaService lambda = mock(LambdaService.class);
+        when(gateway.getAuthorizer("us-east-1", "api", "auth"))
+                .thenThrow(new AwsException("NotFoundException", "Authorizer not found", 404));
+        WebSocketAuthorizerService service = new WebSocketAuthorizerService(gateway, lambda,
+                new WebSocketProxyEventBuilder(mapper, new RegionResolver("us-east-1", "000000000000")), mapper,
+                new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)));
+
+        assertThrows(RuntimeException.class, () -> service.invokeAndEvaluate(
+                new ConnectionInfo("connection", "api", "test", "us-east-1", 0, 0, "127.0.0.1", "agent"), "auth",
+                Map.of(), Map.of(), new RequestConnection("127.0.0.1", false, Map.of()), Map.of()));
+        verifyNoInteractions(lambda);
+    }
+
     private void assertPolicy(String statements, int expectedStatus, String sourceIp) throws Exception {
         assertPolicy(statements, expectedStatus, sourceIp, false);
     }
@@ -80,8 +129,8 @@ class WebSocketAuthorizerPolicyTest {
         authorizer.setAuthorizerType("REQUEST");
         authorizer.setAuthorizerUri("arn:aws:lambda:us-east-1:000000000000:function:authorizer");
         when(gateway.getAuthorizer("us-east-1", "api", "auth")).thenReturn(authorizer);
-        WebSocketProxyEventBuilder builder =
-                new WebSocketProxyEventBuilder(mapper, new RegionResolver("us-east-1", "000000000000"));
+        RegionResolver regions = new RegionResolver("us-east-1", "000000000000");
+        WebSocketProxyEventBuilder builder = new WebSocketProxyEventBuilder(mapper, regions);
         when(lambda.invokeTarget(eq("us-east-1"), eq("arn:aws:lambda:us-east-1:000000000000:function:" + "authorizer"), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenAnswer(invocation -> {
                     JsonNode event = mapper.readTree((byte[]) invocation.getArgument(2));
@@ -93,7 +142,8 @@ class WebSocketAuthorizerPolicyTest {
                     return new InvokeResult(200, null, payload.getBytes(StandardCharsets.UTF_8), null, "request");
                 });
         WebSocketAuthorizerService service = new WebSocketAuthorizerService(gateway, lambda, builder, mapper,
-                new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)));
+                new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)),
+                mock(ServiceCallAuthorizer.class), regions, mock(ServiceRoleCallAuthorizer.class));
         WebSocketAuthorizerService.AuthorizerResult result = service.invokeAndEvaluate(
                 new ConnectionInfo("connection", "api", "test", "us-east-1", 0, 0, sourceIp, "agent"), "auth",
                 Map.of(), Map.of(), new RequestConnection(sourceIp, secureTransport, Map.of()), Map.of());

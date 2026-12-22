@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.sfn.model.SfnException;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
@@ -57,8 +58,11 @@ class StepFunctionsDescribeStateMachineForExecutionIntegrationTest {
         assertEquals(FIRST, described.definition());
         assertEquals(ROLE, described.roleArn());
         assertEquals(created.creationDate(), described.updateDate());
-        assertEquals(before.revisionId(), described.revisionId());
-        assertEquals(before.loggingConfiguration(), described.loggingConfiguration());
+        assertNull(described.revisionId());
+        assertEquals(before.loggingConfiguration().level(), described.loggingConfiguration().level());
+        assertEquals(before.loggingConfiguration().includeExecutionData(),
+                described.loggingConfiguration().includeExecutionData());
+        assertEquals(before.loggingConfiguration().destinations(), described.loggingConfiguration().destinations());
         assertEquals(before.tracingConfiguration(), described.tracingConfiguration());
         assertEquals(before.encryptionConfiguration(), described.encryptionConfiguration());
     }

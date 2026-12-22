@@ -169,6 +169,25 @@ class StepFunctionsServiceKeyCheckTest {
         assertEquals("token", service.getActivityTask(activity, "worker").getTaskToken());
     }
 
+    /** Rewriting an activity's tags, as a stack update does, leaves the key it is encrypted with as it was. */
+    @Test
+    void replacingTheTagsOfAnEncryptedActivityKeepsItsEncryption() {
+        String arn = service.createActivity("work", REGION, Map.of("team", "a", "env", "dev"), encryptedWith(KEY),
+                checkedKey -> { }).getActivityArn();
+        JsonNode encryption = service.describeActivity(arn).getEncryptionConfiguration();
+        assertEquals(KEY, encryption.path("kmsKeyId").asString());
+
+        service.replaceActivityTags(arn, Map.of("team", "b"));
+
+        Activity after = service.describeActivity(arn);
+        assertEquals(Map.of("team", "b"), after.getTags());
+        assertEquals(encryption, after.getEncryptionConfiguration());
+        assertEquals("work", after.getName());
+        assertEquals(arn, after.getActivityArn());
+        service.replaceActivityTags(arn, Map.of());
+        assertEquals(encryption, service.describeActivity(arn).getEncryptionConfiguration());
+    }
+
     /** A task scheduled while no activity had the ARN was checked on no key, so it is not one of the new activity's. */
     @Test
     void aTaskScheduledForNoActivityDoesNotReachOneMadeUnderAKey() {

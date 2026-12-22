@@ -9,6 +9,7 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.ActivityTask;
 import io.floci.aws.services.stepfunctions.model.Execution;
+import io.floci.aws.services.stepfunctions.model.ExecutionConfiguration;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.MockedTestCase;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -151,16 +152,16 @@ class StepFunctionsServicePersistenceTest {
         machines.putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, updated);
         storage.flushAll();
 
-        StateMachine described = serviceWithStorage(new PersistentTestStorageFactory(tempDir))
+        ExecutionConfiguration described = serviceWithStorage(new PersistentTestStorageFactory(tempDir))
                 .describeStateMachineForExecution(EXECUTION_ARN);
 
-        assertEquals(STATE_MACHINE_ARN, described.getStateMachineArn());
-        assertEquals(stateMachine.getDefinition(), described.getDefinition());
-        assertEquals(stateMachine.getRoleArn(), described.getRoleArn());
+        assertEquals(STATE_MACHINE_ARN, described.stateMachineArn());
+        assertEquals(stateMachine.getDefinition(), described.definition());
+        assertEquals(stateMachine.getRoleArn(), described.roleArn());
     }
 
     @Test
-    void anExecutionRecordedWithoutItsConfigurationFallsBackToTheStateMachine() {
+    void anExecutionWithoutCapturedConfigurationNeverReadsTheCurrentDefinition() {
         SharedStorageFactory storage = new SharedStorageFactory();
         executionStore(storage).putForAccount(DEFAULT_ACCOUNT, EXECUTION_ARN, running(EXECUTION_ARN));
         StepFunctionsService service = serviceWithStorage(storage);
@@ -172,8 +173,9 @@ class StepFunctionsServicePersistenceTest {
         storage.create("stepfunctions", "sfn-state-machines.json",
                 new TypeReference<Map<String, StateMachine>>() {})
                 .putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, stateMachine());
-        assertEquals(stateMachine().getDefinition(),
-                service.describeStateMachineForExecution(EXECUTION_ARN).getDefinition());
+        AwsException unavailable = assertThrows(AwsException.class,
+                () -> service.describeStateMachineForExecution(EXECUTION_ARN));
+        assertEquals("UnsupportedOperation", unavailable.getErrorCode());
     }
 
     @Test
@@ -464,6 +466,10 @@ class StepFunctionsServicePersistenceTest {
     }
 
     private StepFunctionsService serviceWithStorage(StorageFactory storage, AslExecutor executor) {
+        Mockito.when(regionResolver.getAccountId()).thenReturn(DEFAULT_ACCOUNT);
+        Mockito.when(regionResolver.getRegion()).thenReturn("us-east-1");
+        Mockito.when(regionResolver.getPartition()).thenReturn("aws");
+        Mockito.when(regionResolver.partitionForRegion("us-east-1")).thenReturn("aws");
         return new StepFunctionsService(storage, regionResolver, executor,
                 JacksonConfig.jsonMapper(), mockLoader, Mockito.mock(StepFunctionsEventPublisher.class),
                 Mockito.mock(KmsService.class),

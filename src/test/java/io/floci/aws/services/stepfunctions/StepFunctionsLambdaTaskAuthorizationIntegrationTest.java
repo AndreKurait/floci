@@ -4,6 +4,7 @@ import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -21,8 +22,8 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.UUID;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -304,10 +305,6 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
         .then();
     }
 
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
-    }
-
     private static ArgumentMatcher<LambdaFunction> isFunction(String functionArn) {
         return fn -> fn != null && functionArn.equals(fn.getFunctionArn());
     }
@@ -316,7 +313,8 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
         lambda(account)
                 .body("""
                         {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler",
-                         "Role":"arn:aws:iam::%s:role/lambda-role"}""".formatted(name, account))
+                         "Role":"%s"}""".formatted(name, createRole(account, "lambda-exec-" + suffix(), "/",
+                                 IamTestPolicies.LAMBDA_TRUST_POLICY, IamTestPolicies.EMPTY_POLICY_DOCUMENT)))
         .when()
                 .post("/2015-03-31/functions")
         .then()

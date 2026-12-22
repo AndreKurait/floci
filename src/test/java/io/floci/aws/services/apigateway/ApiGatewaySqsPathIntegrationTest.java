@@ -26,6 +26,7 @@ class ApiGatewaySqsPathIntegrationTest {
     private static String deploymentId;
     private static final String QUEUE_NAME = "apigw-sqs-proxy-test-queue";
     private static final String ACCOUNT_ID = "000000000000";
+    private static final String TARGET_REGION = "eu-west-1";
 
     @BeforeAll
     static void configureRestAssured() {
@@ -35,6 +36,8 @@ class ApiGatewaySqsPathIntegrationTest {
     @Test @Order(1)
     void setup_createSqsQueue() {
         given()
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT_ID + "/20260101/"
+                        + TARGET_REGION + "/sqs/aws4_request, SignedHeaders=host, Signature=test")
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "CreateQueue")
                 .formParam("QueueName", QUEUE_NAME)
@@ -87,7 +90,7 @@ class ApiGatewaySqsPathIntegrationTest {
         ObjectNode integrationNode = mapper.createObjectNode();
         integrationNode.put("type", "AWS");
         integrationNode.put("httpMethod", "POST");
-        integrationNode.put("uri", "arn:aws:apigateway:eu-west-1:sqs:path/" + ACCOUNT_ID + "/" + QUEUE_NAME);
+        integrationNode.put("uri", "arn:aws:apigateway:" + TARGET_REGION + ":sqs:path/" + ACCOUNT_ID + "/" + QUEUE_NAME);
         
         ObjectNode requestParameters = mapper.createObjectNode();
         requestParameters.put("integration.request.header.Content-Type", "'application/x-www-form-urlencoded'");
@@ -144,6 +147,8 @@ class ApiGatewaySqsPathIntegrationTest {
 
         // Verify message is in queue
         given()
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT_ID + "/20260101/"
+                        + TARGET_REGION + "/sqs/aws4_request, SignedHeaders=host, Signature=test")
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "ReceiveMessage")
                 .formParam("QueueUrl", "http://localhost:4566/" + ACCOUNT_ID + "/" + QUEUE_NAME)
@@ -167,6 +172,8 @@ class ApiGatewaySqsPathIntegrationTest {
 
         // Verify message is in queue
         given()
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT_ID + "/20260101/"
+                        + TARGET_REGION + "/sqs/aws4_request, SignedHeaders=host, Signature=test")
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "ReceiveMessage")
                 .formParam("QueueUrl", "http://localhost:4566/" + ACCOUNT_ID + "/" + QUEUE_NAME)

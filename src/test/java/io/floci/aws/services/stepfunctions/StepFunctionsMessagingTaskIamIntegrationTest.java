@@ -746,6 +746,9 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
                 "Targets", List.of(Map.of("Id", "1", "Arn", sink.arn()))));
         cleanup.register(() -> events(account, "RemoveTargets", Map.of("Rule", rule, "EventBusName", bus,
                 "Ids", List.of("1"))));
+        // The queue lets EventBridge deliver the rule's events, as a target with no execution role needs.
+        sink.setPolicy(EnforcementFixtures.eventBridgeDeliveryPolicy("arn:aws:events:" + REGION + ":" + account
+                + ":rule/" + ("default".equals(bus) ? "" : bus + "/") + rule));
         return sink;
     }
 

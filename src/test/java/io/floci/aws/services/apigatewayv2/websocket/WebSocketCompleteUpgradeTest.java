@@ -41,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -188,8 +189,10 @@ class WebSocketCompleteUpgradeTest {
         when(gateway.getIntegration("us-east-1", "api1", "int1")).thenReturn(new Integration());
         WebSocketIntegrationInvoker invoker = mock(WebSocketIntegrationInvoker.class);
         ArgumentCaptor<String> event = ArgumentCaptor.forClass(String.class);
-        when(invoker.invoke(eq("us-east-1"), any(), eq("$disconnect"), event.capture(), any(), any(), any()))
-                .thenReturn(new WebSocketIntegrationInvoker.IntegrationResult(200, null, null));
+        // The caller the upgrade verified is read from the manager's record, which the reset cleared: the integration
+        // is invoked as needing a caller and having none, so one that acts as its caller is refused.
+        when(invoker.invoke(eq("us-east-1"), eq("api1"), eq("dev"), eq("$disconnect"), any(), event.capture(), any(),
+                any(), any(), isNull())).thenReturn(new WebSocketIntegrationInvoker.IntegrationResult(200, null, null));
         Vertx vertx = mock(Vertx.class);
         when(vertx.executeBlocking(any(Callable.class))).thenAnswer(invocation -> {
             Promise<Object> result = Promise.promise();

@@ -121,6 +121,8 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
         RuntimeApiServer runtimeApiServer = runtimeApiServerFactory.create();
         runtimeApiServer.setFunctionMetadata(fn.getFunctionName(), fn.getVersion(), fn.getHandler(),
                 fn.getAccountId());
+        // The process runs on this host and connects over loopback: no container may poll or answer its server.
+        runtimeApiServer.pinLoopbackOnly();
 
         Process process = null;
         Optional<SessionCreds> roleCredentials = Optional.empty();

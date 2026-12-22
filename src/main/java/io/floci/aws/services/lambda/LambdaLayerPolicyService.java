@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
@@ -44,7 +45,8 @@ public class LambdaLayerPolicyService {
     private static final int STATEMENT_ID_MAX_LENGTH = 100;
     private static final String ACTION_PATTERN = "lambda:GetLayerVersion";
     private static final int ACTION_MAX_LENGTH = 22;
-    private static final String PRINCIPAL_PATTERN = "\\d{12}|\\*|arn:(aws[a-zA-Z-]*):iam::\\d{12}:root";
+    private static final String PRINCIPAL_PATTERN = "\\d{12}|\\*|arn:(aws[a-zA-Z-]*):iam::\\d{12}:" // partition-literal[arn-regex]: accepts every partition id (aws plus any suffix)
+            + IamResourceType.ROOT.prefix();
     private static final String ORGANIZATION_ID_PATTERN = "o-[a-z0-9]{10,32}";
     private static final int ORGANIZATION_ID_MAX_LENGTH = 34;
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
@@ -165,7 +167,7 @@ public class LambdaLayerPolicyService {
     public List<Map<String, Object>> policyStatements(String layerVersionArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(layerVersionArn);
         String[] parts = arn.resource().split(":");
-        if (parts.length != 3 || !"layer".equals(parts[0])) {
+        if (parts.length != 3 || !LambdaResourceType.LAYER.stem().equals(parts[0])) {
             return List.of();
         }
         long number;
@@ -188,7 +190,7 @@ public class LambdaLayerPolicyService {
                 throw e;
             }
             String layerArn = AwsArnUtils.looksLikeArn(layerName) ? layerName
-                    : AwsArnUtils.Arn.of("lambda", region, regionResolver.getAccountId(), "layer:" + layerName)
+                    : AwsArnUtils.Arn.of("lambda", region, regionResolver.getAccountId(), LambdaResourceType.LAYER.prefix() + layerName)
                             .toString();
             throw new AwsException("ResourceNotFoundException",
                     "Layer version " + layerArn + ":" + versionNumber + " does not exist.", 404);
@@ -223,7 +225,7 @@ public class LambdaLayerPolicyService {
     private Object principal(String principal, String region) {
         if (ACCOUNT_ID.matcher(principal).matches()) {
             String partition = regionResolver.partitionForRegion(region);
-            return Map.of("AWS", AwsArnUtils.Arn.global(partition, "iam", principal, "root").toString());
+            return Map.of("AWS", AwsArnUtils.Arn.global(partition, "iam", principal, IamResourceType.ROOT.prefix()).toString());
         }
         return "*".equals(principal) ? principal : Map.of("AWS", principal);
     }

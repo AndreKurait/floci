@@ -1,7 +1,9 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
+import io.floci.aws.services.iam.ResourcePolicyProviders;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -11,6 +13,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -134,6 +137,41 @@ class ApiGatewayResourcePolicyProviderTest {
 
         assertEquals(List.of(new ResourcePolicy("not json", OWNER)),
                 provider.getResourcePolicies("execute-api", CALL));
+    }
+
+    @Test
+    void expandsOnlyResourcesWithoutChangingStoredPolicy() {
+        String arn = "arn:aws-cn:execute-api:cn-north-1:111122223333:api/prod/GET/items";
+        String policy = """
+                {"Statement":[{"Effect":"Allow","Principal":"*","Action":"execute-api:Invoke",
+                  "Resource":["execute-api:/prod/GET/items","*"],
+                  "Condition":{"StringEquals":{"literal":"execute-api:/unchanged"}}},
+                  {"Effect":"Deny","NotResource":"execute-api:/prod/GET/items"}]}
+                """;
+        when(apiGatewayService.findRestApiPolicy("111122223333", "cn-north-1", "api")).thenReturn(Optional.of(policy));
+        JsonNode document = objectMapper.readTree(
+                provider.getResourcePolicies("execute-api", arn).getFirst().policyDocument());
+        assertEquals(arn, document.at("/Statement/0/Resource/0").asString());
+        assertEquals("*", document.at("/Statement/0/Resource/1").asString());
+        assertEquals(arn, document.at("/Statement/1/NotResource").asString());
+        assertEquals("execute-api:/unchanged", document.at("/Statement/0/Condition/StringEquals/literal").asString());
+    }
+
+    @Test
+    void returnsOwnerWithoutPolicyAndDoesNotSwallowStorageErrors() {
+        List<ResourcePolicy> policies = provider.getResourcePolicies("execute-api", CALL);
+        assertTrue(policies.isEmpty());
+        assertEquals(OWNER, ResourcePolicyProviders.ownerAccount(policies, CALL));
+        when(apiGatewayService.findRestApiPolicy(OWNER, REGION, API))
+                .thenThrow(new AwsException("InternalFailure", "failure", 500));
+        assertThrows(AwsException.class, () -> provider.getResourcePolicies("execute-api", CALL));
+    }
+
+    @Test
+    void aStoredJsonNullIsSuppliedAsItIs() {
+        store(REGION, "null");
+
+        assertEquals(List.of(new ResourcePolicy("null", OWNER)), provider.getResourcePolicies("execute-api", CALL));
     }
 
     private void store(String region, String policy) {

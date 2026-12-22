@@ -402,7 +402,8 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
      * {@code /{stage}/@connections[/{connectionId}]} (raw or percent-encoded {@code @}).
      */
     private static boolean isConnectionsManagementPath(String path) {
-        return path != null && (path.contains("/@connections") || path.contains("/%40connections"));
+        return path != null && (path.contains(ExecuteApiResourceType.CONNECTIONS.prefix())
+                || path.contains(ExecuteApiResourceType.CONNECTIONS.encodedPrefix()));
     }
 
     private static String stripPort(String host) {

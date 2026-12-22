@@ -97,7 +97,8 @@ public class LambdaConcurrencyController {
     public Response getFunctionConcurrency(@Context HttpHeaders headers,
                                            @PathParam("functionName") String functionName) {
         String region = regionResolver.resolveRegion(headers);
-        Integer reserved = lambdaService.getFunctionConcurrency(region, functionName);
+        Integer reserved = lambdaService.readInNamedAccount(region, functionName,
+                () -> lambdaService.getFunctionConcurrency(region, functionName));
         ObjectNode root = objectMapper.createObjectNode();
         if (reserved != null) {
             root.put("ReservedConcurrentExecutions", reserved);

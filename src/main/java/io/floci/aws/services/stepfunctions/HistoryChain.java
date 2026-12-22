@@ -1,7 +1,9 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 
+import java.time.Clock;
 import java.util.AbstractList;
 import java.util.Collection;
 import java.util.List;
@@ -20,6 +22,7 @@ final class HistoryChain {
     private final AtomicLong producedEventCount;
     private final AtomicBoolean ended;
     private final HistoryChain parent;
+    private final Clock clock;
     private final DataKeyUse dataKey;
     private volatile boolean abandoned;
     private String activeStateType;
@@ -29,11 +32,12 @@ final class HistoryChain {
     private long tailEventId;
 
     private HistoryChain(List<HistoryEvent> history, AtomicLong producedEventCount, AtomicBoolean ended,
-                         HistoryChain parent, long lastEventId, DataKeyUse dataKey) {
+                         HistoryChain parent, long lastEventId, Clock clock, DataKeyUse dataKey) {
         this.history = history;
         this.producedEventCount = producedEventCount;
         this.ended = ended;
         this.parent = parent;
+        this.clock = clock;
         this.lastEventId = lastEventId;
         this.tailEventId = lastEventId;
         this.dataKey = dataKey;
@@ -41,25 +45,39 @@ final class HistoryChain {
 
     /** Starts at 0, not at ExecutionStarted. AWS leaves the first state's Entered event unchained. */
     static HistoryChain of(List<HistoryEvent> history) {
-        return of(history, DataKeyRenewal.NONE, 0L);
+        return of(history, Clock.systemUTC());
+    }
+
+    /** Every event of the chain, and of the chains forked from it, is stamped on {@code clock}. */
+    static HistoryChain of(List<HistoryEvent> history, Clock clock) {
+        return of(history, clock, DataKeyRenewal.NONE, 0L);
     }
 
     /** The chain of an execution whose start was granted its data key at {@code grantedAtNanos}. */
     static HistoryChain of(List<HistoryEvent> history, DataKeyRenewal dataKey, long grantedAtNanos) {
-        return new HistoryChain(history, new AtomicLong(history.size()), new AtomicBoolean(), null, 0L,
-                new DataKeyUse(dataKey, grantedAtNanos));
+        return of(history, Clock.systemUTC(), dataKey, grantedAtNanos);
     }
 
-    /**
-     * A Distributed Map item is a child execution. Its events are counted, not kept. It runs under the key of the
-     * execution that started it.
-     */
+    /** The execution's event clock and data-key renewal state, shared by its descendant chains. */
+    static HistoryChain of(List<HistoryEvent> history, Clock clock, DataKeyRenewal dataKey, long grantedAtNanos) {
+        return new HistoryChain(history, new AtomicLong(history.size()), new AtomicBoolean(), null, 0L,
+                clock, new DataKeyUse(dataKey, grantedAtNanos));
+    }
+
+    /** A legacy child without a customer key; its events are counted, not kept. */
+    static HistoryChain ofChildExecution() {
+        return new HistoryChain(new CountOnlyHistory(), new AtomicLong(), new AtomicBoolean(), null, 0L,
+                Clock.systemUTC(), new DataKeyUse(DataKeyRenewal.NONE, 0L));
+    }
+
+    /** A child execution counts its own events and shares its parent's clock and customer key. */
     HistoryChain childExecution() {
-        return new HistoryChain(new CountOnlyHistory(), new AtomicLong(), new AtomicBoolean(), null, 0L, dataKey);
+        return new HistoryChain(new CountOnlyHistory(), new AtomicLong(), new AtomicBoolean(), null, 0L,
+                clock, dataKey);
     }
 
     HistoryChain fork() {
-        return new HistoryChain(history, producedEventCount, ended, this, lastEventId, dataKey);
+        return new HistoryChain(history, producedEventCount, ended, this, lastEventId, clock, dataKey);
     }
 
     /**
@@ -293,6 +311,7 @@ final class HistoryChain {
                 AslExecutor.countTowardsHistoryEventLimit(producedEventCount);
             }
             HistoryEvent event = new HistoryEvent();
+            event.setTimestamp(EpochSeconds.fromMillis(clock.millis()));
             event.setId(history.size() + 1L);
             event.setPreviousEventId(previousEventId);
             event.setType(type);

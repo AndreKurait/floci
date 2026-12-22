@@ -6,10 +6,14 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SignedMarkers;
+import io.floci.aws.core.common.concurrent.DeadlineWaits;
+import io.floci.aws.core.common.concurrent.KeyedWorkQueue;
+import io.floci.aws.core.common.docker.TransientDockerFailure;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
+import io.floci.aws.services.lambda.launcher.RetainedLaunchException;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -35,6 +39,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -57,12 +62,14 @@ public class ProvisionedConcurrencyPool implements Resettable {
     private final LambdaRuntimeLauncher launcher;
     private final LambdaFunctionStore functions;
     private final LambdaAliasStore aliases;
+    private final LambdaConcurrencyLimiter concurrencyLimiter;
     private final StorageBackend<String, Configuration> storage;
     private final Clock clock;
     private final int maxPerFunction;
     private final int maxTotal;
     private final boolean ephemeral;
     private final long drainTimeoutNanos;
+    private final DeadlineWaits waits;
     private final Map<String, Allocation> allocations = new HashMap<>();
     private final SignedMarkers listMarkers = new SignedMarkers();
     private final Map<ContainerHandle, Allocation> leases = new HashMap<>();
@@ -72,6 +79,10 @@ public class ProvisionedConcurrencyPool implements Resettable {
     private final Map<ContainerHandle, CountDownLatch> stopping = new HashMap<>();
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final ScheduledExecutorService scheduler;
+    private final KeyedWorkQueue<String> reconciliation = new KeyedWorkQueue<>(
+            "lambda-capacity-work", 1, 1, ignored -> reconcileSafely());
+    /** A teardown is announced ({@link #beginTeardown}): nothing new is launched, and what runs keeps serving. */
+    private boolean draining;
     private boolean stopped;
     private int activeLaunches;
     private long shutdownDeadlineNanos;
@@ -117,18 +128,32 @@ public class ProvisionedConcurrencyPool implements Resettable {
     @Inject
     public ProvisionedConcurrencyPool(LambdaRuntimeLauncher launcher, LambdaFunctionStore functions,
                                      LambdaAliasStore aliases, StorageFactory storageFactory,
-                                     EmulatorConfig config, Clock clock) {
+                                     EmulatorConfig config, Clock clock, LambdaConcurrencyLimiter concurrencyLimiter) {
         this(launcher, functions, aliases, storageFactory.create("lambda",
                         "lambda-provisioned-concurrency.json", new TypeReference<>() {}),
                 clock, WarmPool.resolveMaxPerFunction(config), 0,
-                config.services().lambda().ephemeral(), WarmPool.resolveDrainTimeout(config));
+                config.services().lambda().ephemeral(), WarmPool.resolveDrainTimeout(config), concurrencyLimiter);
+    }
+
+    ProvisionedConcurrencyPool(LambdaRuntimeLauncher launcher, LambdaFunctionStore functions,
+                              LambdaAliasStore aliases, StorageFactory storageFactory,
+                              EmulatorConfig config, Clock clock) {
+        this(launcher, functions, aliases, storageFactory, config, clock, new LambdaConcurrencyLimiter());
     }
 
     ProvisionedConcurrencyPool(LambdaRuntimeLauncher launcher, LambdaFunctionStore functions,
                               LambdaAliasStore aliases, StorageBackend<String, Configuration> storage,
                               Clock clock, int maxPerFunction, int maxTotal, boolean ephemeral, int drainSeconds) {
         this(launcher, functions, aliases, storage, clock, maxPerFunction, maxTotal, ephemeral,
-                drainSeconds, Executors.newSingleThreadScheduledExecutor(
+                drainSeconds, new LambdaConcurrencyLimiter());
+    }
+
+    ProvisionedConcurrencyPool(LambdaRuntimeLauncher launcher, LambdaFunctionStore functions,
+                              LambdaAliasStore aliases, StorageBackend<String, Configuration> storage,
+                              Clock clock, int maxPerFunction, int maxTotal, boolean ephemeral, int drainSeconds,
+                              LambdaConcurrencyLimiter concurrencyLimiter) {
+        this(launcher, functions, aliases, storage, clock, maxPerFunction, maxTotal, ephemeral,
+                drainSeconds, concurrencyLimiter, Executors.newSingleThreadScheduledExecutor(
                         Thread.ofPlatform().daemon().name("lambda-provisioned-concurrency").factory()));
     }
 
@@ -136,9 +161,31 @@ public class ProvisionedConcurrencyPool implements Resettable {
                               LambdaAliasStore aliases, StorageBackend<String, Configuration> storage,
                               Clock clock, int maxPerFunction, int maxTotal, boolean ephemeral, int drainSeconds,
                               ScheduledExecutorService scheduler) {
+        this(launcher, functions, aliases, storage, clock, maxPerFunction, maxTotal, ephemeral,
+                drainSeconds, new LambdaConcurrencyLimiter(), scheduler);
+    }
+
+    ProvisionedConcurrencyPool(LambdaRuntimeLauncher launcher, LambdaFunctionStore functions,
+                              LambdaAliasStore aliases, StorageBackend<String, Configuration> storage,
+                              Clock clock, int maxPerFunction, int maxTotal, boolean ephemeral, int drainSeconds,
+                              LambdaConcurrencyLimiter concurrencyLimiter, ScheduledExecutorService scheduler) {
+        this(launcher, functions, aliases, storage, clock, maxPerFunction, maxTotal, ephemeral,
+                drainSeconds, concurrencyLimiter, scheduler, DeadlineWaits.SYSTEM);
+    }
+
+    /**
+     * @param waits the time source of every drain deadline, including the one
+     *              {@link #stopManagedContainers(long)} is handed, and the bounded waits that honor it
+     */
+    ProvisionedConcurrencyPool(LambdaRuntimeLauncher launcher, LambdaFunctionStore functions,
+                              LambdaAliasStore aliases, StorageBackend<String, Configuration> storage,
+                              Clock clock, int maxPerFunction, int maxTotal, boolean ephemeral, int drainSeconds,
+                              LambdaConcurrencyLimiter concurrencyLimiter, ScheduledExecutorService scheduler,
+                              DeadlineWaits waits) {
         this.launcher = launcher;
         this.functions = functions;
         this.aliases = aliases;
+        this.concurrencyLimiter = concurrencyLimiter;
         this.storage = storage;
         this.clock = clock;
         this.maxPerFunction = maxPerFunction;
@@ -146,6 +193,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
         this.ephemeral = ephemeral;
         this.drainTimeoutNanos = TimeUnit.SECONDS.toNanos(drainSeconds);
         this.scheduler = scheduler;
+        this.waits = waits;
     }
 
     @PostConstruct
@@ -155,15 +203,16 @@ public class ProvisionedConcurrencyPool implements Resettable {
                     ? aware.scanAllAccounts() : storage.scan(ignored -> true);
             for (Configuration configuration : stored) {
                 allocations.put(configuration.key(), new Allocation(configuration));
+                concurrencyLimiter.setProvisioned(configuration.functionArn(),
+                        configuration.qualifier(), configuration.requested());
             }
         }
-        scheduler.scheduleWithFixedDelay(() -> {
-            try {
-                reconcileSafely();
-            } catch (RuntimeException failure) {
-                LOG.errorv(failure, "Provisioned concurrency reconciliation failed");
-            }
-        }, 0, 1, TimeUnit.SECONDS);
+        scheduler.scheduleWithFixedDelay(this::requestReconciliation, 0, 10, TimeUnit.SECONDS);
+    }
+
+    /** Local transitions wake one serial reconciler; periodic repair covers missed external changes. */
+    void requestReconciliation() {
+        reconciliation.submit("capacity");
     }
 
     public Status put(String region, String name, String qualifier, int count, String account) {
@@ -189,7 +238,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
         List<ContainerHandle> retired = List.of();
         Status result;
         synchronized (lock) {
-            if (stopped) {
+            if (stopped || draining) {
                 throw new AwsException("ResourceConflictException", "Lambda executor is stopping", 409);
             }
             if (hasPendingTeardown(target)) {
@@ -209,15 +258,12 @@ public class ProvisionedConcurrencyPool implements Resettable {
                     otherFunction += entry.configuration.requested();
                 }
             }
-            if (otherFunction + count > maxPerFunction
-                    || (maxTotal > 0 && otherTotal + count > maxTotal)) {
-                throw invalid("Requested provisioned concurrency exceeds the configured local warm-pool capacity");
-            }
             LambdaFunction latest = functions.getForAccount(target.account(), target.region(), target.name()).orElseThrow(
                     () -> missing("Function no longer exists"));
             Integer reserved = latest.getReservedConcurrentExecutions();
             if (reserved != null && otherFunction + count > reserved) {
-                throw invalid("Provisioned concurrency cannot exceed the function's reserved concurrency");
+                throw invalid("Requested Provisioned Concurrency should not be greater than "
+                        + "the reservedConcurrentExecution for function");
             }
             if (versionConflict) {
                 throw new AwsException("ResourceConflictException",
@@ -230,7 +276,19 @@ public class ProvisionedConcurrencyPool implements Resettable {
                     && previous.configuration.requested() == count && !"FAILED".equals(previous.status)) {
                 return status(previous);
             }
-            putInAccount(storage, target.account(), target.key(), target);
+            Integer previousCount = concurrencyLimiter.validateAndSetProvisioned(
+                    target.functionArn(), target.qualifier(), count);
+            try {
+                if (otherFunction + count > maxPerFunction
+                        || (maxTotal > 0 && otherTotal + count > maxTotal)) {
+                    throw invalid("Requested provisioned concurrency exceeds the configured local warm-pool capacity");
+                }
+                putInAccount(storage, target.account(), target.key(), target);
+            } catch (RuntimeException failure) {
+                concurrencyLimiter.rollbackProvisionedIfExpected(
+                        target.functionArn(), target.qualifier(), count, previousCount);
+                throw failure;
+            }
             Allocation next = new Allocation(target);
             allocations.put(target.key(), next);
             if (previous != null) {
@@ -261,7 +319,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
         Integer limit = LambdaPagination.requireMaxItems(maxItems, 50);
         LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolveWithRegion(region, name, null);
         String owner = ref.account() == null ? account : ref.account();
-        String functionArn = AwsArnUtils.Arn.of("lambda", region, owner, "function:" + ref.name()).toString();
+        String functionArn = AwsArnUtils.Arn.of("lambda", region, owner, LambdaResourceType.FUNCTION.prefix() + ref.name()).toString();
         functions.getForAccount(owner, region, ref.name())
                 .orElseThrow(() -> missing("Function not found: " + functionArn));
         reconcile();
@@ -316,6 +374,9 @@ public class ProvisionedConcurrencyPool implements Resettable {
             }
         }
         stop(discarded);
+        if (!discarded.isEmpty()) {
+            requestReconciliation();
+        }
         return selected;
     }
 
@@ -329,7 +390,10 @@ public class ProvisionedConcurrencyPool implements Resettable {
             retire = failed || !current(allocation) || !healthy(handle);
             if (retire) {
                 allocation.handles.remove(handle);
-                pendingTeardown.add(handle);
+                // A reset may already have stopped and forgotten this environment while it was leased.
+                if (owned.containsKey(handle)) {
+                    pendingTeardown.add(handle);
+                }
             } else {
                 handle.setState(ContainerState.WARM);
                 allocation.idle.addLast(handle);
@@ -340,11 +404,12 @@ public class ProvisionedConcurrencyPool implements Resettable {
             long deadline;
             synchronized (lock) {
                 shutdownDrain = stopped;
-                long now = System.nanoTime();
+                long now = waits.nanoTime();
                 deadline = stopped && shutdownDeadlineNanos > now
                         ? shutdownDeadlineNanos : now + drainTimeoutNanos;
             }
             stop(List.of(handle), shutdownDrain, deadline);
+            requestReconciliation();
         }
         return true;
     }
@@ -380,6 +445,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
                         && (qualifier == null || qualifier.equals(value.qualifier()))) {
                     deleteInAccount(storage, value.account(), value.key());
                     allocations.remove(value.key());
+                    concurrencyLimiter.clearProvisioned(value.functionArn(), value.qualifier());
                     retired.addAll(retire(entry));
                 }
             }
@@ -402,7 +468,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
     void reconcileSafely() {
         List<ContainerHandle> retry;
         synchronized (lock) {
-            if (stopped) {
+            if (stopped || draining) {
                 return;
             }
             retry = new ArrayList<>(pendingTeardown);
@@ -414,7 +480,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
     void reconcile() {
         List<ContainerHandle> retired = new ArrayList<>();
         synchronized (lock) {
-            if (stopped) {
+            if (stopped || draining) {
                 return;
             }
             for (Allocation previous : new ArrayList<>(allocations.values())) {
@@ -473,7 +539,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
     }
 
     private String pointedVersion(Configuration configuration) {
-        if (configuration.qualifier().matches("[0-9]+")) {
+        if (isPublishedVersion(configuration.qualifier())) {
             return configuration.version();
         }
         return aliases.getForAccount(configuration.account(), configuration.region(),
@@ -483,14 +549,14 @@ public class ProvisionedConcurrencyPool implements Resettable {
 
     private Allocation refreshAlias(Allocation previous, List<ContainerHandle> retired) {
         Configuration value = previous.configuration;
-        if (value.qualifier().matches("[0-9]+")) {
+        if (isPublishedVersion(value.qualifier())) {
             return previous;
         }
         LambdaAlias alias = aliases.getForAccount(value.account(), value.region(), value.name(), value.qualifier())
                 .orElse(null);
         if (alias == null || Objects.equals(value.version(), alias.getFunctionVersion())
                 || (alias.getRoutingConfig() != null && !alias.getRoutingConfig().isEmpty())
-                || alias.getFunctionVersion() == null || !alias.getFunctionVersion().matches("[0-9]+")) {
+                || alias.getFunctionVersion() == null || !isPublishedVersion(alias.getFunctionVersion())) {
             return previous;
         }
         if (functions.getForAccount(value.account(), value.region(), value.name()).isEmpty()) {
@@ -521,12 +587,12 @@ public class ProvisionedConcurrencyPool implements Resettable {
             if ("$LATEST".equals(version)) {
                 throw invalid("Provisioned Concurrency Configs cannot be applied to unpublished function versions.");
             }
-            if (version != null && version.matches("[0-9]+")) {
+            if (version != null && isPublishedVersion(version)) {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(functionArn);
                 functions.getForAccount(arn.accountId(), arn.region(), fn.getFunctionName(), version)
                         .ifPresent(ProvisionedConcurrencyPool::validateSupportedTarget);
             }
-            if (version != null && version.matches("[0-9]+") && allocations.values().stream()
+            if (version != null && isPublishedVersion(version) && allocations.values().stream()
                     .anyMatch(entry -> functionArn.equals(entry.configuration.functionArn())
                             && !qualifier.equals(entry.configuration.qualifier())
                             && version.equals(pointedVersion(entry.configuration)))) {
@@ -567,22 +633,113 @@ public class ProvisionedConcurrencyPool implements Resettable {
         }
     }
 
+    /** Launch attempts for one environment: a Docker hiccup that fails one is cured by another, not by failing all. */
+    private static final int LAUNCH_ATTEMPTS = 3;
+
+    /**
+     * Launches one execution environment, again, after a short pause, while the launcher fails for a reason another
+     * attempt can cure (a Docker server error, a conflict, a timeout), so one environment's hiccup neither fails the
+     * allocation nor disturbs the others, which are launched on their own. A failed launch whose container could not
+     * be removed ({@link RetainedLaunchException}) is never retried: that container is still there, and another
+     * attempt would start a duplicate environment beside it.
+     */
+    /** How many times one environment is launched again after its runtime exits at once. */
+    static final int MAX_EARLY_EXIT_RELAUNCHES = 2;
+    /** An exit this soon after the environment started is a failed start, not a function that ran and crashed. */
+    static final long EARLY_EXIT_WINDOW_MS = 15_000;
+
+    /**
+     * Whether {@code failure} is the runtime of an environment ending within {@link #EARLY_EXIT_WINDOW_MS} of its
+     * start. A function whose init code crashes does that on every attempt and fails after the relaunches; one that
+     * runs longer first, or fails for any other reason, fails at once.
+     */
+    private boolean exitedEarly(ExecutionException failure, long launchedAtMs) {
+        Throwable cause = failure.getCause();
+        return cause != null && cause.getMessage() != null && cause.getMessage().startsWith("Lambda runtime exited:")
+                && clock.millis() - launchedAtMs <= EARLY_EXIT_WINDOW_MS;
+    }
+
+    private ContainerHandle launchProvisionedEnvironment(LambdaFunction fn) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return launcher.launchProvisioned(fn);
+            } catch (RuntimeException failure) {
+                if (attempt >= LAUNCH_ATTEMPTS || failure instanceof RetainedLaunchException
+                        || !TransientDockerFailure.in(failure)) {
+                    throw failure;
+                }
+                LOG.warnv("Retrying a provisioned Lambda environment launch (attempt {0}) after: {1}", attempt + 1,
+                        failure.toString());
+                try {
+                    Thread.sleep(250L * attempt);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw failure;
+                }
+            }
+        }
+    }
+
+    /** Whether a queued launch may still start; one a teardown overtook leaves the queue without a container. */
+    private boolean admitLaunch(Allocation allocation) {
+        synchronized (lock) {
+            if (stopped || draining) {
+                finishedLaunching(allocation);
+                return false;
+            }
+            return true;
+        }
+    }
+
     private void initialize(Allocation allocation, LambdaFunction fn) {
         ContainerHandle handle = null;
         boolean retained = false;
         List<ContainerHandle> retired = List.of();
         try {
-            handle = launcher.launchProvisioned(fn);
-            synchronized (lock) {
-                owned.put(handle, allocation.configuration);
-                finishedLaunching(allocation);
-                if (!current(allocation)) {
+            int relaunches = 0;
+            while (true) {
+                if (!admitLaunch(allocation)) {
                     return;
                 }
-                allocation.handles.add(handle);
+                handle = launchProvisionedEnvironment(fn);
+                long launchedAtMs = clock.millis();
+                synchronized (lock) {
+                    owned.put(handle, allocation.configuration);
+                    finishedLaunching(allocation);
+                    if (!current(allocation)) {
+                        return;
+                    }
+                    allocation.handles.add(handle);
+                }
+                long timeoutMs = Math.max(130, fn.getTimeout()) * 1000L;
+                handle.getRuntimeApiServer().onRuntimeFailure(this::requestReconciliation);
+                try {
+                    handle.getRuntimeApiServer().awaitInitialization(timeoutMs);
+                    break;
+                } catch (ExecutionException failure) {
+                    if (relaunches >= MAX_EARLY_EXIT_RELAUNCHES || !exitedEarly(failure, launchedAtMs)) {
+                        throw failure;
+                    }
+                    relaunches++;
+                    ContainerHandle exited = handle;
+                    synchronized (lock) {
+                        allocation.handles.remove(exited);
+                        allocation.idle.remove(exited);
+                        if (!current(allocation)) {
+                            throw failure;
+                        }
+                        // The replacement is one more launch of this allocation, as reconcile counts them.
+                        allocation.launching++;
+                        launchingAllocations.add(allocation);
+                    }
+                    handle = null;
+                    LOG.warnv("The runtime of a provisioned Lambda environment for {0} exited {1} ms after it started"
+                            + " ({2}); launching it again, relaunch {3} of {4}", fn.getFunctionName(),
+                            clock.millis() - launchedAtMs, failure.getCause().getMessage(), relaunches,
+                            MAX_EARLY_EXIT_RELAUNCHES);
+                    stop(List.of(exited));
+                }
             }
-            long timeoutMs = Math.max(130, fn.getTimeout()) * 1000L;
-            handle.getRuntimeApiServer().awaitInitialization(timeoutMs);
             synchronized (lock) {
                 currentFunction(allocation.configuration);
                 if (current(allocation) && healthy(handle)) {
@@ -624,7 +781,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
             long deadline;
             synchronized (lock) {
                 shutdownDrain = stopped;
-                long now = System.nanoTime();
+                long now = waits.nanoTime();
                 deadline = stopped && shutdownDeadlineNanos > now
                         ? shutdownDeadlineNanos : now + drainTimeoutNanos;
             }
@@ -674,7 +831,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
     }
 
     private void stop(List<ContainerHandle> handles, boolean shutdownDrain) {
-        stop(handles, shutdownDrain, System.nanoTime() + drainTimeoutNanos);
+        stop(handles, shutdownDrain, waits.nanoTime() + drainTimeoutNanos);
     }
 
     private void stop(List<ContainerHandle> handles, boolean shutdownDrain, long deadlineNanos) {
@@ -691,7 +848,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
             }
         }
         ContainerTeardowns.stopInParallel(handles, handle -> stop(handle, shutdownDrain, deadlineNanos),
-                LOG, deadlineNanos);
+                LOG, deadlineNanos, waits);
     }
 
     private void stop(ContainerHandle handle, boolean shutdownDrain, long deadlineNanos) {
@@ -713,7 +870,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
             // drain instead of returning while it runs, or issuing another Docker stop.
             if (shutdownDrain) {
                 try {
-                    completion.await(Math.max(0, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
+                    waits.await(completion, Math.max(0, deadlineNanos - waits.nanoTime()));
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                 }
@@ -726,6 +883,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
                 pendingTeardown.remove(handle);
                 owned.remove(handle);
             }
+            requestReconciliation();
         } catch (RuntimeException failure) {
             LOG.warnv(failure, "Could not stop provisioned Lambda environment {0}", handle.getContainerId());
         } finally {
@@ -754,7 +912,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
             throw invalid("Weighted aliases are not supported for provisioned concurrency");
         }
         String version = alias == null ? qualifier : alias.getFunctionVersion();
-        if (version == null || !version.matches("[0-9]+")) {
+        if (version == null || !isPublishedVersion(version)) {
             throw invalid("Provisioned concurrency requires an immutable published version");
         }
         LambdaFunction fn = functions.getForAccount(target.account(), region, target.name(), version)
@@ -772,9 +930,9 @@ public class ProvisionedConcurrencyPool implements Resettable {
         }
         LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolveWithRegion(region, name, qualifier);
         account = ref.account() != null ? ref.account() : account;
-        boolean publishedVersion = qualifier.matches("[0-9]+");
+        boolean publishedVersion = isPublishedVersion(qualifier);
         String qualifiedArn = AwsArnUtils.Arn.of("lambda", region, account,
-                "function:" + ref.name() + ":" + qualifier).toString();
+                LambdaResourceType.FUNCTION.prefix() + ref.name() + ":" + qualifier).toString();
         String notFoundMessage = (publishedVersion ? "Function not found: " : "Cannot find alias arn: ")
                 + qualifiedArn;
         LambdaFunction latest = functions.getForAccount(account, region, ref.name())
@@ -790,10 +948,24 @@ public class ProvisionedConcurrencyPool implements Resettable {
         return new Target(account, region, ref.name(), baseArn(latest), qualifier, alias);
     }
 
+    /** Published versions contain one or more ASCII digits; avoid compiling a regex per reconciliation. */
+    static boolean isPublishedVersion(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char digit = value.charAt(i);
+            if (digit < '0' || digit > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private LambdaFunction currentFunction(Configuration configuration) {
         functions.getForAccount(configuration.account(), configuration.region(), configuration.name())
                 .orElseThrow(TargetUnavailableException::new);
-        if (!configuration.qualifier().matches("[0-9]+")) {
+        if (!isPublishedVersion(configuration.qualifier())) {
             LambdaAlias alias = aliases.getForAccount(configuration.account(), configuration.region(),
                     configuration.name(), configuration.qualifier()).orElseThrow(TargetUnavailableException::new);
             if (!configuration.version().equals(alias.getFunctionVersion())
@@ -817,20 +989,31 @@ public class ProvisionedConcurrencyPool implements Resettable {
     private static String baseArn(LambdaFunction fn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(fn.getFunctionArn());
         return new AwsArnUtils.Arn(arn.partition(), "lambda", arn.region(), arn.accountId(),
-                "function:" + fn.getFunctionName()).toString();
+                LambdaResourceType.FUNCTION.prefix() + fn.getFunctionName()).toString();
     }
 
     @Override
     public void clear() {
         stopManagedContainers();
         synchronized (lock) {
+            List<Configuration> configured = storage instanceof AccountAwareStorageBackend<Configuration> aware
+                    ? aware.scanAllAccounts() : storage.scan(ignored -> true);
             storage.clear();
+            configured.forEach(value -> concurrencyLimiter.clearProvisioned(value.functionArn(), value.qualifier()));
             stopped = false;
+            draining = false;
+        }
+    }
+
+    /** Launches nothing more; the environments already here serve until {@link #stopManagedContainers} stops them. */
+    void beginTeardown() {
+        synchronized (lock) {
+            draining = true;
         }
     }
 
     public void stopManagedContainers() {
-        stopManagedContainers(System.nanoTime() + drainTimeoutNanos);
+        stopManagedContainers(waits.nanoTime() + drainTimeoutNanos);
     }
 
     void stopManagedContainers(long deadlineNanos) {
@@ -849,8 +1032,8 @@ public class ProvisionedConcurrencyPool implements Resettable {
         synchronized (lock) {
             try {
                 long remaining;
-                while (activeLaunches > 0 && (remaining = deadlineNanos - System.nanoTime()) > 0) {
-                    TimeUnit.NANOSECONDS.timedWait(lock, remaining);
+                while (activeLaunches > 0 && (remaining = deadlineNanos - waits.nanoTime()) > 0) {
+                    waits.waitOn(lock, remaining);
                 }
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
@@ -875,6 +1058,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
 
     void closeExecutors() {
         scheduler.shutdownNow();
+        reconciliation.close();
         workers.shutdownNow();
     }
 
@@ -882,6 +1066,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
     public void afterReset() {
         synchronized (lock) {
             stopped = false;
+            draining = false;
         }
     }
 

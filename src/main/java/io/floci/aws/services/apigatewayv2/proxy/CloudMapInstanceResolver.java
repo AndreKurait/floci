@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigatewayv2.proxy;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.services.cloudmap.CloudMapResourceType;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Service;
@@ -27,7 +28,7 @@ public class CloudMapInstanceResolver {
 
     // group 1 = service id, group 2 = optional attribute filter query
     static final Pattern CLOUD_MAP_SERVICE_ARN = Pattern.compile(
-            "^arn:" + AwsArnUtils.PARTITION_REGEX + ":servicediscovery:[^:]+:[^:]*:service/([^/?]+)(?:\\?(.*))?$");
+            "^arn:" + AwsArnUtils.PARTITION_REGEX + ":servicediscovery:[^:]+:[^:]*:" + CloudMapResourceType.SERVICE.prefix() + "([^/?]+)(?:\\?(.*))?$");
 
     private static final String ATTRIBUTE_IPV4 = "AWS_INSTANCE_IPV4";
     private static final String ATTRIBUTE_PORT = "AWS_INSTANCE_PORT";
