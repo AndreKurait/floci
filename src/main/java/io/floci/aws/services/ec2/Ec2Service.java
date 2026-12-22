@@ -9786,8 +9786,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     "A root volume replacement task is already in progress for instance '" + instanceId + "'.", 400);
         }
         if (snapshotId != null) {
-            requireFound(snapshots.get(key(region, snapshotId)).isPresent(),
-                    "InvalidSnapshot.NotFound", "The snapshot '" + snapshotId + "' does not exist.");
+            requireNotFailed(requireSnapshot(region, snapshotId));
+        }
+        if (imageId != null) {
+            requireNotDeregistered(region, imageId);
         }
         // shortcut: a snapshot restore recreates the guest from the instance's current image, since
         // a snapshot holds no container file system here; upgrade when snapshots capture one.

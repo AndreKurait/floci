@@ -307,6 +307,7 @@ class Ec2EbsKmsIamIntegrationTest {
         String key = key();
         String other = key();
         String snapshot = snapshot(key);
+        String instance = asAdmin(admin -> launched(admin, r -> { }).instanceId());
         for (String policy : List.of(policy(EC2), denied("kms:Decrypt", key), denied(DATA_KEY, other))) {
             asUser(policy, user -> {
                 Snapshot copy = copied(user, snapshot, other);
@@ -318,6 +319,8 @@ class Ec2EbsKmsIamIntegrationTest {
                 assertCode("IncorrectState", () -> user.registerImage(r -> r.name("ebs-kms-" + UUID.randomUUID())
                         .rootDeviceName("/dev/xvda").blockDeviceMappings(b -> b.deviceName("/dev/xvda")
                                 .ebs(e -> e.snapshotId(copy.snapshotId())))));
+                assertCode("IncorrectState", () -> user.createReplaceRootVolumeTask(r -> r.instanceId(instance)
+                        .snapshotId(copy.snapshotId())));
             });
         }
         String[] made = new String[1];
@@ -339,6 +342,11 @@ class Ec2EbsKmsIamIntegrationTest {
     void copyingAnImageElsewhereNeedsTheKeysOfItsSnapshots() throws Exception {
         String key = key();
         String image = image(snapshot(key));
+        String instance = asAdmin(ELSEWHERE, admin -> run(admin, r -> r.placement(p -> p.availabilityZone("eu-north-1a")),
+                "elsewhere").instanceId());
+        cleanup.register(() -> asAdmin(ELSEWHERE, admin -> admin.terminateInstances(r -> r.instanceIds(instance))));
+        // Describing a launched instance is what shows it running.
+        assertEquals("running", asAdmin(ELSEWHERE, admin -> instance(admin, instance)).state().nameAsString());
         for (String policy : List.of(denied("kms:Decrypt", key), ALLOWED)) {
             boolean refused = !policy.equals(ALLOWED);
             asUser(policy, ELSEWHERE, user -> {
@@ -359,6 +367,8 @@ class Ec2EbsKmsIamIntegrationTest {
                             + UUID.randomUUID()).sourceImageId(copy).sourceRegion(ELSEWHERE.id())));
                     assertCode("InvalidAMIID.Unavailable", () -> user.runInstances(r -> r.imageId(copy)
                             .instanceType(InstanceType.T3_MICRO).minCount(1).maxCount(1)));
+                    assertCode("InvalidAMIID.Unavailable", () -> user.createReplaceRootVolumeTask(r -> r
+                            .instanceId(instance).imageId(copy)));
                 }
             });
         }

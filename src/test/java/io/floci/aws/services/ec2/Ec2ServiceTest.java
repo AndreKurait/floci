@@ -906,6 +906,22 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void replaceRootVolumeTaskRefusesADeregisteredImage() {
+        Ec2Service service = mockModeService();
+        String instanceId = runningMockInstance(service);
+        String image = service.registerImage("us-east-1", "replacement", null, null, null, List.of()).getImageId();
+        service.deregisterImage("us-east-1", image, false);
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createReplaceRootVolumeTask("us-east-1",
+                instanceId, image, null, false, null, List.of(), false));
+
+        assertEquals("InvalidAMIID.Unavailable", refused.getErrorCode());
+        assertEquals("ami-test", describedInstance(service, instanceId).getImageId());
+        assertEquals(List.of(), service.describeReplaceRootVolumeTasks("us-east-1", List.of(), List.of(), null, null)
+                .items());
+    }
+
+    @Test
     void replaceRootVolumeTaskIsDescribedByIdAndByInstanceFilterAndPaged() {
         Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
                 mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
