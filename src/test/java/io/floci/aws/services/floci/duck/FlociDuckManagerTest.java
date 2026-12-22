@@ -5,6 +5,7 @@ import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
@@ -127,6 +128,8 @@ class FlociDuckManagerTest {
         assertTrue(spec.getValue().init());
         assertEquals(0, spec.getValue().portBindings().get(3000));
         assertEquals(List.of(3000), spec.getValue().loopbackPortBindings());
+        assertEquals("duck", spec.getValue().labels().get(ContainerStorageHelper.SERVICE_LABEL),
+                "the sidecar's service names it in floci.docker.service-memory-mb");
     }
 
     /** The container holds no S3 credential of its own; each request names the one its S3 calls sign with. */

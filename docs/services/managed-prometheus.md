@@ -547,6 +547,12 @@ reason, before anything is minted or started, and an update with `exporters` `[]
 exporter. The rest of this section describes the exporter as Floci runs it once the brokers are on
 their cluster's VPC network.
 
+The collector resolves names through Floci's DNS server, so the guide's Open Monitoring scrape works
+for the node exporter: an MSK cluster whose open monitoring enables it serves each broker at an
+address in its client subnet, under the broker names `ListNodes` reports, and a `dns_sd_configs`
+job of type `A` on port 11002, naming either the brokers or the cluster's own name, scrapes them
+(see the MSK page's [Open monitoring](msk.md#open-monitoring)). JMX on port 11001 does not answer.
+
 A `kafkaConfiguration` exporter is the user guide's managed Kafka exporter. Floci runs it as
 kafka_exporter (`FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE`, `danielqsj/kafka-exporter:v1.12.0` by
 default) in the collector's network namespace, reading the MSK cluster's Redpanda broker, so the
@@ -577,8 +583,7 @@ rest) reach the destination under the same names and labels.
   another address, is restarted the same way.
 - **Not yet.** The exporter reads the broker over its plaintext listener, not the IAM listener on
   9098, whatever the scraper's subnets and security groups, and with no MSK cluster policy to
-  check; the brokers are not placed in their VPC, so Open Monitoring's JMX and node exporter
-  targets on ports 11001 and 11002 do not answer. The guide says the collector sets the job's scrape
+  check. The guide says the collector sets the job's scrape
   interval but not to what, so the configured one applies. A group without members reports only
   `kafka_consumergroup_members`, not its committed offsets. The exporter's own log lines are not
   sent to the scraper's log group.

@@ -556,6 +556,10 @@ floci:
     # and every interface otherwise. An address outside loopback needs
     # floci.security.allow-unsafe-network-exposure.
     # published-port-bind-address: 0.0.0.0
+    # FLOCI_DOCKER_SERVICE_MEMORY_MB_<SERVICE>: the memory limit of each container a service runs, in MiB, by its
+    # io.floci.service label. A container whose request sets its own limit keeps it. No service is limited by default.
+    # service-memory-mb:
+    #   rds: 1024
     docker-config-path: ""
     # extra-labels:                 # Extra Docker labels applied to every Floci-created container and volume
     #   - key: "com.example.project"  #   (FLOCI_DOCKER_EXTRA_LABELS_0__KEY / _0__VALUE; increment the index for more;
@@ -726,6 +730,7 @@ floci:
       mock: false
       scram-reconciliation-interval-ms: 5000
       default-image: "redpandadata/redpanda:v26.3.1"
+      node-exporter-image: "prom/node-exporter:v1.13.1"   # FLOCI_SERVICES_MSK_NODE_EXPORTER_IMAGE
       kafka-host-port-base: 9300
       kafka-host-port-max: 9399
       # bootstrap-hostname: unset by default, so GetBootstrapBrokers returns the broker's
@@ -1316,8 +1321,8 @@ floci:
       enabled: true
       mock: false
       default-postgres-image: "postgres:16-alpine"
-      supported-versions: "2.11.2,2.11.0,2.10.5,2.10.3,2.10.1,2.9.3,2.9.2,2.8.4,2.8.1,2.7.2"
-      default-version: "2.10.5"
+      supported-versions: "3.3.1,3.2.1,3.0.6,2.11.2,2.11.0,2.10.5,2.10.3,2.10.1,2.9.3,2.9.2,2.8.4,2.8.1,2.7.2"
+      default-version: "3.3.1"
       proxy-base-port: 8700
       proxy-max-port: 8799
       data-path: ./data/mwaa

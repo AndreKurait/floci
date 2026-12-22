@@ -59,7 +59,8 @@ class MskTagCommitTest {
         when(regions.getRegion()).thenReturn("us-east-1");
         when(regions.getAccountId()).thenReturn(ACCOUNT);
         when(regions.getDefaultRegion()).thenReturn("us-east-1");
-        service = new MskService(storageFactory, config, regions, Mockito.mock(RedpandaManager.class));
+        service = new MskService(storageFactory, config, regions, Mockito.mock(RedpandaManager.class),
+                Mockito.mock(MskBrokerAddresses.class));
     }
 
     @Test

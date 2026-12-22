@@ -17,6 +17,8 @@ import io.floci.aws.testing.TestTime;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -25,6 +27,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -35,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
@@ -254,6 +258,42 @@ class AslExecutorEcsRunTaskModeTest {
         verify(ecsService).stopTask(any(), eq(task("RUNNING").getTaskArn()),
                 eq("The Task state in AWS Step Functions execution [" + execution.getExecutionArn()
                         + "] which was managing this resource was aborted"), eq(REGION));
+    }
+
+    /**
+     * Under enforcement the call stopping the task is checked as the task's role, as the same call made directly is.
+     * Refused, it is not made and the task runs on: "it is possible that Step Functions will be unable to cancel the
+     * task. Reasons for this include, but are not limited to: Your IAM execution role lacks permission to make the
+     * corresponding API call".
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void underEnforcementTheTaskIsStoppedOnlyWhenTheRoleMayStopIt(boolean allowed) {
+        LambdaTaskAuthorizer authorizer = mock(LambdaTaskAuthorizer.class);
+        when(authorizer.cancelRefusal(any(), any(), any()))
+                .thenReturn(allowed ? Optional.empty() : Optional.of("not authorized"));
+        // As the real one, at least one set of condition keys: the check's own where the request carries none.
+        when(authorizer.checkContexts(any(), any(), any(), any(), any())).thenReturn(List.of(Map.of()));
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        executor = executorBuilder().config(config).lambdaTaskAuthorizer(authorizer)
+                .sleeper(nanos -> time.sleepAdvancing(Duration.ofNanos(nanos))).build();
+        launchOneTask();
+        when(ecsService.describeTasks(any(), any(), any())).thenReturn(List.of(task("RUNNING")));
+
+        Execution execution = runDefinition("""
+                {"StartAt": "RunTask", "States": {"RunTask": {"Type": "Task",
+                  "Resource": "arn:aws:states:::ecs:runTask.sync", "TimeoutSeconds": 1, "End": true}}}
+                """, "{\"Cluster\":\"default\",\"TaskDefinition\":\"my-task-def\"}");
+
+        assertEquals("States.Timeout", execution.getError());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<LambdaTaskAuthorizer.Permission>> checked = ArgumentCaptor.forClass(List.class);
+        verify(authorizer).cancelRefusal(any(), isNull(), checked.capture());
+        // The request names the task by ARN and by its cluster and id, as a StopTask made directly does: one task.
+        assertEquals(List.of(new LambdaTaskAuthorizer.Permission("ecs:StopTask", task("RUNNING").getTaskArn())),
+                checked.getValue().stream().distinct().toList());
+        verify(ecsService, times(allowed ? 1 : 0)).stopTask(any(), any(), any(), any());
     }
 
     @Test

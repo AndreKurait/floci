@@ -39,7 +39,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -1044,14 +1043,16 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     public Execution startExecution(String stateMachineArn, String name, String input, String region) {
         checkStartRequest("StartExecution", stateMachineArn, name);
         TestCaseSelection selection = splitTestCaseSuffix(stateMachineArn);
-        if (hasInvalidExecutionNameCharacter(name) || hasNonXmlCharacter(name)) {
+        boolean invalidName = hasInvalidExecutionNameCharacter(name) || hasNonXmlCharacter(name);
+        String inputProblem = ExecutionInputs.problem(input);
+        if (invalidName || inputProblem != null) {
             describeStateMachine(unqualifiedStateMachineArn(selection.stateMachineArn()));
-            throw invalidExecutionName(name);
+            throw invalidName ? invalidExecutionName(name) : invalidExecutionInput(inputProblem);
         }
         ResolvedStateMachine resolved = resolveStateMachineForExecution(selection.stateMachineArn());
         StateMachine sm = resolved.stateMachine();
         MockedTestCase mockedTestCase = resolveMockedTestCase(sm, selection);
-        validateExecutionInput(input);
+        String executionInput = input != null ? input : "{}";
         String execName = name != null ? name : UUID.randomUUID().toString();
         boolean express = "EXPRESS".equals(sm.getType());
         // An EXPRESS name is not unique on AWS: every start is its own execution that runs alongside
@@ -1065,7 +1066,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 : regionResolver.buildArn("states", region, StepFunctionsResourceType.EXECUTION.prefix() + sm.getName() + ":" + execName);
 
         // A repeated start encrypts nothing anew, so it is answered whatever its role may do by now.
-        Optional<Execution> repeated = express ? Optional.empty() : repeatedStart(sm, arn, input);
+        Optional<Execution> repeated = express ? Optional.empty() : repeatedStart(sm, arn, executionInput);
         if (repeated.isPresent()) {
             return repeated.get();
         }
@@ -1076,7 +1077,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         Execution exec;
         ExecutionHistory history;
         synchronized (executionStartLock) {
-            repeated = express ? Optional.empty() : repeatedStart(sm, arn, input);
+            repeated = express ? Optional.empty() : repeatedStart(sm, arn, executionInput);
             if (repeated.isPresent()) {
                 return repeated.get();
             }
@@ -1094,7 +1095,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             }
             exec.setStartedConfiguration(startedConfiguration(sm));
             exec.setName(execName);
-            exec.setInput(input);
+            exec.setInput(executionInput);
             exec.setStatus("RUNNING");
             history = new ExecutionHistory(eventCount -> {
                 if (eventCount % HISTORY_PERSIST_CHECKPOINT == 0) {
@@ -1106,7 +1107,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             startEvent.setId(1L);
             startEvent.setPreviousEventId(0L);
             startEvent.setType("ExecutionStarted");
-            startEvent.setDetails(Map.of("input", input != null ? input : "{}",
+            startEvent.setDetails(Map.of("input", executionInput,
                                          "roleArn", sm.getRoleArn() != null ? sm.getRoleArn() : "",
                                          "inputDetails", Map.of("truncated", false)));
             exec.setHistory(history);
@@ -1146,9 +1147,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             return existing;
         }
         Execution prior = existing.get();
+        // An execution saved before an absent input was stored as {} holds null.
+        String priorInput = prior.getInput() != null ? prior.getInput() : "{}";
         if ("STANDARD".equals(stateMachine.getType())
                 && "RUNNING".equals(prior.getStatus())
-                && Objects.equals(prior.getInput(), input)) {
+                && priorInput.equals(input)) {
             return existing;
         }
         throw new AwsException("ExecutionAlreadyExists", "Execution already exists: " + arn, 400);
@@ -1183,9 +1186,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                     "Service integration mocking is not supported for the StartSyncExecution operation.",
                     400);
         }
-        if (hasInvalidExecutionNameCharacter(name)) {
+        boolean invalidName = hasInvalidExecutionNameCharacter(name);
+        String inputProblem = ExecutionInputs.problem(input);
+        if (invalidName || inputProblem != null) {
             validateStateMachineArn(unqualifiedStateMachineArn(stateMachineArn));
-            throw invalidExecutionName(name);
+            throw invalidName ? invalidExecutionName(name) : invalidExecutionInput(inputProblem);
         }
         // A bare trailing '#' is not stripped on this operation: Step Functions Local looks up
         // the raw ARN and fails with StateMachineDoesNotExist, so Floci does the same.
@@ -1195,7 +1200,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             throw new AwsException("StateMachineTypeNotSupported",
                     "StartSyncExecution is only supported for EXPRESS state machines", 400);
         }
-        validateExecutionInput(input);
+        String executionInput = input != null ? input : "{}";
         DataKeyRenewal dataKey = dataKeyRenewal(sm, RoleUse.SYNCHRONOUS_EXPRESS, "StartSyncExecution");
         encryptionKey(sm).ifPresent(keyCheck);
         dataKey.request().run();
@@ -1218,7 +1223,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         exec.setStateMachineAliasArn(resolved.aliasArn());
         exec.setStartedConfiguration(startedConfiguration(sm));
         exec.setName(execName);
-        exec.setInput(input);
+        exec.setInput(executionInput);
         exec.setStatus("RUNNING");
 
         ArrayList<HistoryEvent> history = new ArrayList<>();
@@ -1227,7 +1232,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         startEvent.setId(1L);
         startEvent.setPreviousEventId(0L);
         startEvent.setType("ExecutionStarted");
-        startEvent.setDetails(Map.of("input", input != null ? input : "{}",
+        startEvent.setDetails(Map.of("input", executionInput,
                                      "roleArn", sm.getRoleArn() != null ? sm.getRoleArn() : "",
                                      "inputDetails", Map.of("truncated", false)));
         history.add(startEvent);
@@ -2998,20 +3003,6 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
     }
 
-    private void validateExecutionInput(String input) {
-        if (input == null) {
-            return;
-        }
-        try {
-            if (objectMapper.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                    .readTree(input).isMissingNode()) {
-                throw new AwsException("InvalidExecutionInput", "The provided JSON input data is not valid.", 400);
-            }
-        } catch (JacksonException e) {
-            throw new AwsException("InvalidExecutionInput", "The provided JSON input data is not valid.", 400);
-        }
-    }
-
     private void checkStartRequest(String operation, String stateMachineArn, String name) {
         ObjectNode request = objectMapper.createObjectNode();
         request.put("stateMachineArn", stateMachineArn);
@@ -3037,9 +3028,17 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     private static AwsException invalidExecutionName(String name) {
+        return new AwsException("InvalidName", utf8Encodable("Invalid Name: '" + name + "'"), 400);
+    }
+
+    private static AwsException invalidExecutionInput(String problem) {
+        return new AwsException("InvalidExecutionInput",
+                utf8Encodable("Invalid State Machine Execution Input: '" + problem + "'"), 400);
+    }
+
+    private static String utf8Encodable(String text) {
         // An unpaired surrogate has no UTF-8 form, and AWS answers "?" in its place.
-        String encodable = new String(name.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
-        return new AwsException("InvalidName", "Invalid Name: '" + encodable + "'", 400);
+        return new String(text.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
     }
 
     private static void validateStateMachineName(String name) {

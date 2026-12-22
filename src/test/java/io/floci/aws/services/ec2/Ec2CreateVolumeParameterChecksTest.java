@@ -8,8 +8,8 @@ import static io.floci.aws.testing.Ec2QueryHandlerFixtures.send;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 
 /**
- * CreateVolume's own checks of its parameters, sent through the Query handler: a Size or Iops given must be greater
- * than zero, refused before anything else is read.
+ * CreateVolume's own checks of its parameters, sent through the Query handler: a Size of zero with no snapshot and
+ * an Iops of zero are refused before anything else is read.
  */
 class Ec2CreateVolumeParameterChecksTest {
 
@@ -18,7 +18,8 @@ class Ec2CreateVolumeParameterChecksTest {
     @Test
     void aSizeOfZeroIsRefused() {
         assertError(send(handler, "CreateVolume", "AvailabilityZone", "us-east-1a", "Size", "0"),
-                "InvalidParameterValue", "Size must be greater than zero.");
+                "InvalidParameterValue", "The volume size is invalid for gp2 volumes: 0 GiB. gp2 volumes must be "
+                        + "at least 1 GiB in size. Please specify a volume size above the minimum limit.");
     }
 
     @Test

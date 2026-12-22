@@ -160,6 +160,7 @@ final class AslExecutorFixture {
         private RedshiftDataJsonHandler redshiftDataHandler;
         private ServiceRegistry serviceRegistry;
         private LambdaTaskAuthorizer lambdaTaskAuthorizer;
+        private NestedTaskCredentials nestedTaskCredentials;
         private Duration expressMaxExecutionTime;
         private LongSupplier nanoTime;
         private AslExecutor.NestedWaiter nestedWaiter;
@@ -312,6 +313,11 @@ final class AslExecutorFixture {
             return this;
         }
 
+        Builder nestedTaskCredentials(NestedTaskCredentials nestedTaskCredentials) {
+            this.nestedTaskCredentials = nestedTaskCredentials;
+            return this;
+        }
+
         Builder expressMaxExecutionTime(Duration expressMaxExecutionTime) {
             this.expressMaxExecutionTime = expressMaxExecutionTime;
             return this;
@@ -360,7 +366,9 @@ final class AslExecutorFixture {
                     schedulerService, schedulerController, rdsDataService, objectMapper,
                     jsonataEvaluator != null ? jsonataEvaluator : new JsonataEvaluator(objectMapper),
                     sfnService, config, vertx, customResourceLiveness, clock, sleeper, maxWaitSeconds,
-                    redshiftDataHandler, serviceRegistry, mock(NestedTaskCredentials.class), lambdaTaskAuthorizer,
+                    redshiftDataHandler, serviceRegistry,
+                    nestedTaskCredentials != null ? nestedTaskCredentials : mock(NestedTaskCredentials.class),
+                    lambdaTaskAuthorizer,
                     expressMaxExecutionTime,
                     nanoTime, null, emrTaskInvoker, emrServerlessTaskInvoker, null, nestedWaiter,
                     eventBridgeInvoker, null, waits, null,

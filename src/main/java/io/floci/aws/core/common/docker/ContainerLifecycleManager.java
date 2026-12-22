@@ -2716,6 +2716,8 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         // Memory limit
         if (spec.hasMemoryLimit()) {
             hostConfig.withMemory(spec.memoryBytes());
+        } else {
+            ContainerStorageHelper.applyServiceMemory(config, spec.labels(), hostConfig);
         }
         Map<String, Ulimit> resourceLimits = new TreeMap<>();
         for (Ulimit limit : linux.ulimits()) {
