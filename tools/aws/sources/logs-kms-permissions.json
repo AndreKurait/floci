@@ -1,0 +1,79 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
+      "https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_AssociateKmsKey.html",
+      "https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateLogGroup.html"
+    ],
+    "fetcher": "tools/aws/fetch_logs_kms_permissions.py",
+    "retrieved": "2026-12-22",
+    "note": "What the CloudWatch Logs user guide says a caller, and CloudWatch Logs itself, need of AWS KMS for a log group encrypted with a customer managed key, and how the API reference says an unusable key is refused, each sentence and policy statement's actions as they stand."
+  },
+  "associate": {
+    "sentence": "The IAM principal that calls CreateLogGroup with a kmsKeyId parameter, or calls AssociateKmsKey, must have kms:DescribeKey permission on the specified KMS key. If the caller does not have this permission, the API call will fail with an AccessDeniedException.",
+    "operations": [
+      "AssociateKmsKey",
+      "CreateLogGroup"
+    ],
+    "member": "kmsKeyId",
+    "action": "kms:DescribeKey",
+    "error": "AccessDeniedException",
+    "statement": [
+      "kms:Describe*"
+    ]
+  },
+  "readWrite": {
+    "sentence": "If the IAM principal also needs to read or write encrypted log data (for example, calling PutLogEvents, GetLogEvents, FilterLogEvents, or StartQuery on a log group encrypted with a customer managed KMS key), the principal needs additional AWS KMS permissions. The following example key policy statement grants the full set of permissions needed for both associating a key and reading or writing encrypted log data:",
+    "operations": [
+      "FilterLogEvents",
+      "GetLogEvents",
+      "PutLogEvents",
+      "StartQuery"
+    ],
+    "statement": [
+      "kms:Encrypt",
+      "kms:ReEncrypt*",
+      "kms:Decrypt",
+      "kms:GenerateDataKey*",
+      "kms:Describe*"
+    ]
+  },
+  "service": {
+    "sentences": [
+      "CloudWatch Logs must have permissions for the KMS key whenever encrypted data is requested.",
+      "If you revoke CloudWatch Logs access to an associated key or delete an associated KMS key, your encrypted data in CloudWatch Logs can no longer be retrieved.",
+      "Next, revoke all permissions except Decrypt from the old key."
+    ],
+    "encrypting": [
+      "kms:Encrypt",
+      "kms:Decrypt",
+      "kms:ReEncrypt*",
+      "kms:GenerateDataKey*",
+      "kms:Describe*"
+    ],
+    "reading": [
+      "kms:Decrypt"
+    ]
+  },
+  "retained": "All previously ingested data that was encrypted with the KMS key remains encrypted with the KMS key. CloudWatch Logs can still return that data after the KMS key is disassociated, because CloudWatch Logs can still continue to reference the key. However, if the key is later disabled, then CloudWatch Logs is unable to read the logs that were encrypted with that key.",
+  "viaService": {
+    "sentence": "CloudWatch Logs uses kms:ViaService to make calls to AWS KMS on the customer's behalf.",
+    "key": "kms:ViaService",
+    "value": "logs.region.amazonaws.com"
+  },
+  "context": {
+    "sentence": "CloudWatch Logs now supports encryption context, using kms:EncryptionContext:aws:logs:arn as the key and the ARN of the log group as the value for that key.",
+    "key": "aws:logs:arn",
+    "arn": "log group"
+  },
+  "unusable": {
+    "AssociateKmsKey": {
+      "sentence": "If you attempt to associate a KMS key with a log group but the KMS key does not exist or the KMS key is disabled, you receive an InvalidParameterException error.",
+      "error": "InvalidParameterException"
+    },
+    "CreateLogGroup": {
+      "sentence": "If you attempt to associate a KMS key with the log group but the KMS key does not exist or the KMS key is disabled, you receive an InvalidParameterException error.",
+      "error": "InvalidParameterException"
+    }
+  }
+}

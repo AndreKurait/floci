@@ -58,7 +58,7 @@ class CloudWatchLogsAccountPolicyDeletionTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), 10_000, resolver);
         handler = new CloudWatchLogsHandler(
                 logs, service, mock(CloudWatchLogsMetricFilterService.class), MAPPER,
-                mock(CloudWatchLogsSubscriptionAdmissionService.class));
+                mock(CloudWatchLogsSubscriptionAdmissionService.class), mock(LogGroupKeyAuthorizer.class));
     }
 
     @ParameterizedTest

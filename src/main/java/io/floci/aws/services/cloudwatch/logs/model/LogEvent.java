@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 @RegisterForReflection
@@ -19,6 +20,13 @@ public class LogEvent {
      * Matches CloudWatch Logs, which returns same-timestamp events in ingestion order.
      */
     private long sequence;
+    /**
+     * The KMS key the event was encrypted with as it was stored, which it stays encrypted with after the log group's
+     * key is changed or disassociated; null for CloudWatch Logs' own encryption, and for an event stored before Floci
+     * recorded it.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String kmsKeyId;
 
     public LogEvent() {}
 
@@ -52,4 +60,7 @@ public class LogEvent {
 
     public long getSequence() { return sequence; }
     public void setSequence(long sequence) { this.sequence = sequence; }
+
+    public String getKmsKeyId() { return kmsKeyId; }
+    public void setKmsKeyId(String kmsKeyId) { this.kmsKeyId = kmsKeyId; }
 }

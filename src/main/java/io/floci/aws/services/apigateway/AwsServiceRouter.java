@@ -150,8 +150,9 @@ public class AwsServiceRouter {
      * @param region      the AWS region
      * @param caller      who the integration calls the service as, which Step Functions checks on the customer
      *                    managed key of the data it reads or writes, Parameter Store on the key a SecureString value
-     *                    it decrypts is encrypted under and the secret a reference names, and Secrets Manager on the
-     *                    key a secret's value is encrypted with and each secret of a batch
+     *                    it decrypts is encrypted under and the secret a reference names, Secrets Manager on the
+     *                    key a secret's value is encrypted with and each secret of a batch, and CloudWatch Logs on
+     *                    the key of a log group
      * @return the service response
      */
     public Response invoke(String service, String action, JsonNode requestBody, String region,
@@ -171,7 +172,7 @@ public class AwsServiceRouter {
                         ? ssmHandler.handle(action, requestBody, region, caller.authorization(), null)
                         : ssmHandler.handleAsRole(action, requestBody, region, caller.roleArn());
                 case "kinesis" -> kinesisHandler.handle(action, requestBody, region);
-                case "logs" -> logsHandler.handle(action, requestBody, region);
+                case "logs" -> logsHandler.handle(action, requestBody, region, caller.caller());
                 case "monitoring" -> metricsHandler.handle(action, requestBody, region);
                 case "secretsmanager" -> secretsManagerHandler.handle(action, requestBody, region, caller.caller());
                 case "kms" -> kmsHandler.handle(action, requestBody, region);

@@ -424,6 +424,9 @@ RDS_DATA_SECRET_PERMISSIONS = REPO_ROOT / "tools/aws/sources/rds-data-secret-per
 # tools/aws/fetch_ssm_kms_permissions.py copies them.
 SSM_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ssm-kms-permissions.json"
 SECRETSMANAGER_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-kms-permissions.json"
+# The CloudWatch Logs user guide's AWS KMS permissions a caller, and CloudWatch Logs itself, need for a log group
+# encrypted with a customer managed key: tools/aws/fetch_logs_kms_permissions.py copies them.
+LOGS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/logs-kms-permissions.json"
 # What the AWS KMS developer guide says each KMS condition key holds: tools/aws/fetch_kms_conditions.py copies it.
 KMS_CONDITION_KEYS = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
 # The Systems Manager user guide's and the Amazon ECS developer guide's sentences on a parameter referencing a Secrets
@@ -1445,6 +1448,13 @@ def load_forwarded_calls(source: Path = KMS_CONDITION_KEYS) -> list[dict]:
     operations and the sentences saying so (`fetch_kms_conditions`, `forwardedCalls`). The file is required: without it
     a key policy allowing kms:CreateGrant to AWS services alone would refuse them."""
     return json.loads(source.read_text(encoding="utf-8"))["forwardedCalls"]
+
+
+def load_logs_kms_permissions(source: Path = LOGS_KMS_PERMISSIONS) -> dict:
+    """The vendored CloudWatch Logs pages' sentences and statements on the AWS KMS permissions a caller and CloudWatch
+    Logs need for a log group encrypted with a customer managed key (`fetch_logs_kms_permissions`). The file is
+    required: without it a read of such a log group would need nothing beside its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
 
 
 def load_ssm_kms_permissions(source: Path = SSM_KMS_PERMISSIONS) -> dict:
@@ -3492,6 +3502,99 @@ def forwarded_keys(documents: list[dict], calls: list[dict]) -> dict[str, list[s
     return {action: sorted(keys) for action, keys in sorted(found.items())}
 
 
+def _matching(document: dict, patterns: list[str]) -> list[str]:
+    """The actions of the namespace the reference lists that match one of a policy statement's `patterns`."""
+    namespace = document["Name"]
+    found = set()
+    for pattern in patterns:
+        matched = [f"{namespace}:{entry['Name']}" for entry in document.get("Actions") or []
+                   if fnmatch.fnmatchcase(f"{namespace}:{entry.get('Name', '')}".lower(), pattern.lower())]
+        if not matched:
+            raise ValueError(f"a policy statement allows {pattern}, which the Service Reference does not list")
+        found.update(matched)
+    return sorted(found)
+
+
+def logs_forwarded(documents: list[dict], source: dict,
+                   requests: dict[str, dict[str, dict[str, str | None]]] | None = None
+                   ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a CloudWatch Logs operation has CloudWatch Logs make as the caller on the customer managed
+    key of its log group, from the vendored pages (`source`, `load_logs_kms_permissions`).
+
+    An operation associating the key needs the action the page says it must have (kms:DescribeKey), which sends no
+    encryption context. One the page names as reading or writing encrypted log data "needs additional AWS KMS
+    permissions", for which it gives one statement and does not say which operation needs which:
+
+    - one the Service Reference does not mark as writing reads what is encrypted, and needs the action the page leaves
+      CloudWatch Logs on an old key to do that (kms:Decrypt), which must be one of the statement's;
+    - one it marks as writing (PutLogEvents) is given EVERY action of the statement beyond associating's whose AWS KMS
+      operation takes the data's encryption context, as the alternatives its need is among. A caller allowed none of
+      them can't write, whichever CloudWatch Logs asks for; the page says no more, so a caller lacking only some is not
+      known to be refused. kms:ReEncrypt* is no alternative: AWS KMS's ReEncrypt takes ciphertext, never log data.
+
+    Each carries, as `forwarded`'s do, the key it acts on, its `ViaService` key, which the page gives the value
+    `logs.region.amazonaws.com`, naming CloudWatch Logs' endpoint, the principal the CalledVia keys name CloudWatch
+    Logs by ("When FAS requests are made, aws:CalledVia ... condition keys are populated with the service principal of
+    the service that initiated the FAS call", the IAM user guide), and the encryption context the page gives, the log
+    group's ARN under `aws:logs:arn`, in the member botocore gives the action's request (`requests` by namespace,
+    `request_members` unless given). An action the reference does not give a key alone, a read's that botocore gives no
+    encryption context, or an operation the reference does not list fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    logs = by_name.get("logs")
+    if logs is None or "kms" not in by_name:
+        return {}
+    via = source["viaService"]
+    if via["key"] != "kms:ViaService" or via["value"] != "logs.region.amazonaws.com":
+        raise ValueError(f"the CloudWatch Logs guide gives {via['key']} the value {via['value']}, not CloudWatch Logs' "
+                         f"endpoint")
+    if source["context"]["arn"] != "log group":
+        raise ValueError(f"the CloudWatch Logs guide's encryption context holds the ARN of the "
+                         f"{source['context']['arn']}, not of the log group")
+    members = (requests or {}).get("kms") if requests is not None else request_members("kms")
+    context = {"member": "EncryptionContext", "key": source["context"]["key"], "arn": "resource"}
+
+    def use(action: str) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"CloudWatch Logs needs {action}, which the Service Reference does not give a key alone")
+        carries = context["member"] in (members or {}).get(action.split(":", 1)[1], {})
+        return {**_forwarded_use(action, listed, kinds[0], "logs"), "calledVia": "logs.amazonaws.com",
+                **({"context": context} if carries else {})}
+
+    associating = _matching(by_name["kms"], source["associate"]["statement"])
+    if source["associate"]["action"] not in associating:
+        raise ValueError(f"the CloudWatch Logs guide says associating a key needs {source['associate']['action']}, "
+                         f"which its statement does not allow")
+    additional = [action for action in _matching(by_name["kms"], source["readWrite"]["statement"])
+                  if action not in associating]
+    reading = source["service"]["reading"]
+    if len(reading) != 1 or reading[0] not in additional:
+        raise ValueError(f"the CloudWatch Logs guide says CloudWatch Logs reads with {reading}, which is not one action "
+                         f"its statement allows a caller: {additional}")
+    found = {name: [use(source["associate"]["action"])] for name in source["associate"]["operations"]}
+    for name in source["readWrite"]["operations"]:
+        listed, _ = _action_and_types(by_name, f"logs:{name}")
+        writes = ((listed or {}).get("Annotations") or {}).get("Properties", {}).get("IsWrite")
+        if not isinstance(writes, bool):
+            raise ValueError(f"the Service Reference does not say whether logs:{name} writes")
+        found[name] = [each for each in map(use, additional if writes else reading) if "context" in each]
+        if not found[name]:
+            raise ValueError(f"botocore gives no AWS KMS action logs:{name} needs an encryption context")
+    unlisted = sorted(set(found) - {operation.get("Name") for operation in logs.get("Operations") or []})
+    if unlisted:
+        raise ValueError(f"the CloudWatch Logs guide names {unlisted}, which the Service Reference does not list")
+    return {"logs": dict(sorted(found.items()))}
+
+
+def with_logs_grant(grants: dict | None, source: dict) -> dict | None:
+    """The service principal grants with the statement the CloudWatch Logs guide allows CloudWatch Logs a key in use
+    (`source`, `load_logs_kms_permissions`), whose principal names a Region the others' do not."""
+    if grants is None:
+        return None
+    return {**grants, "grants": grants["grants"] + [
+        {"page": source["_source"]["pages"][0], "service": "logs", "actions": source["service"]["encrypting"]}]}
+
+
 def ssm_forwarded(documents: list[dict], source: dict, model: dict | None = None,
                   requests: dict[str, dict[str, dict[str, str | None]]] | None = None
                   ) -> dict[str, dict[str, list[dict]]]:
@@ -4963,14 +5066,16 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "forwarded": {**forwarded(documents, page),
                       **stepfunctions_forwarded(documents, load_stepfunctions_kms_permissions()),
                       **ssm_forwarded(documents, load_ssm_kms_permissions()),
-                      **secretsmanager_forwarded(documents, load_secretsmanager_kms_permissions())},
+                      **secretsmanager_forwarded(documents, load_secretsmanager_kms_permissions()),
+                      **logs_forwarded(documents, load_logs_kms_permissions())},
         "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
         "neededOn": needed_on(documents),
         **({"postObject": post} if post else {}),
         **({"postObjectFields": post_fields} if post_fields else {}),
-        "serviceGrants": service_grants(documents, load_service_principal_grants()),
+        "serviceGrants": service_grants(documents, with_logs_grant(load_service_principal_grants(),
+                                                                   load_logs_kms_permissions())),
         "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
         "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
         "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
@@ -6023,6 +6128,13 @@ def main(argv: list[str] | None = None) -> int:
                           file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_logs_kms_permissions
+                if fetch_logs_kms_permissions.stale(load_logs_kms_permissions(),
+                                                    fetch_logs_kms_permissions.fetch_all()):
+                    print(f"error: {LOGS_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the CloudWatch "
+                          f"Logs guides do (run tools/aws/fetch_logs_kms_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_elbv2_access_log_delivery
                 if fetch_elbv2_access_log_delivery.stale(
                         load_elbv2_access_log_delivery(),
@@ -6227,14 +6339,16 @@ def main(argv: list[str] | None = None) -> int:
                     "forwarded": {**forwarded(documents, page),
                                   **stepfunctions_forwarded(documents, stepfunctions_permissions),
                                   **ssm_forwarded(documents, ssm_permissions),
-                                  **secretsmanager_forwarded(documents, load_secretsmanager_kms_permissions())},
+                                  **secretsmanager_forwarded(documents, load_secretsmanager_kms_permissions()),
+                                  **logs_forwarded(documents, load_logs_kms_permissions())},
                     "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
                     "withoutPermissions": without_permissions(documents),
                     "neededOn": needed_on(documents),
                     **({"postObject": post} if post else {}),
                     **({"postObjectFields": post_fields} if post_fields else {}),
-                    "serviceGrants": service_grants(documents, load_service_principal_grants()),
+                    "serviceGrants": service_grants(documents, with_logs_grant(load_service_principal_grants(),
+                                                                               load_logs_kms_permissions())),
                     "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
                     "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
                     "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),

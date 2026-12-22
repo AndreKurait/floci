@@ -5223,3 +5223,65 @@ def test_secretsmanager_kms_uses_the_pages_do_not_give_are_refused() -> None:
                                        {**source, "context": {**source["context"], "pairs": pairs}})
     # An operation the reference does not list is left out, as `forwarded` leaves one out.
     assert r.secretsmanager_forwarded(secretsmanager_documents(), source, {"RotateSecret": ("kms:Decrypt",)}) == {}
+
+
+def logs_documents(**changed: dict) -> list[dict]:
+    """The Service Reference's CloudWatch Logs operations and the AWS KMS actions the guide's statements match."""
+    kms_action = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    written = {"FilterLogEvents": False, "GetLogEvents": False, "PutLogEvents": True, "StartQuery": False}
+    return [{"Name": "logs",
+             "Operations": [{"Name": name} for name in ("AssociateKmsKey", "CreateLogGroup", *written)],
+             "Actions": [{"Name": name, "Annotations": {"Properties": {"IsWrite": writes}}}
+                         for name, writes in written.items()], **changed},
+            {"Name": "kms", "Actions": [{"Name": name, **kms_action} for name in (
+                "Decrypt", "DescribeKey", "Encrypt", "GenerateDataKey", "GenerateMac", "ReEncryptFrom", "ReEncryptTo")]
+                + [{"Name": "DescribeCustomKeyStores"}]}]
+
+
+LOGS_KMS_REQUESTS = {"kms": {"DescribeKey": {"KeyId": None}, "ReEncrypt": {"SourceEncryptionContext": None}, **{
+    name: {"KeyId": None, "EncryptionContext": None} for name in ("Decrypt", "Encrypt", "GenerateDataKey")}}}
+
+
+def test_a_log_groups_reads_need_decrypt_and_its_writes_one_of_what_the_guide_gives_a_caller() -> None:
+    source = r.load_logs_kms_permissions()
+    found = r.logs_forwarded(logs_documents(), source, LOGS_KMS_REQUESTS)
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "logs", "calledVia": "logs.amazonaws.com"}
+    data = {**use, "context": {"member": "EncryptionContext", "key": "aws:logs:arn", "arn": "resource"}}
+    assert found == {"logs": {
+        "AssociateKmsKey": [{"action": "kms:DescribeKey", **use}],
+        "CreateLogGroup": [{"action": "kms:DescribeKey", **use}],
+        "FilterLogEvents": [{"action": "kms:Decrypt", **data}],
+        "GetLogEvents": [{"action": "kms:Decrypt", **data}],
+        "PutLogEvents": [{"action": f"kms:{name}", **data} for name in ("Decrypt", "Encrypt", "GenerateDataKey")],
+        "StartQuery": [{"action": "kms:Decrypt", **data}],
+    }}
+    assert r.logs_forwarded(logs_documents()[1:], source, LOGS_KMS_REQUESTS) == {}
+    grants = r.service_grants(logs_documents(), r.with_logs_grant({"grants": []}, source))
+    assert grants == {"logs": {"kms": [f"kms:{name}" for name in (
+        "Decrypt", "DescribeCustomKeyStores", "DescribeKey", "Encrypt", "GenerateDataKey", "ReEncryptFrom",
+        "ReEncryptTo")]}}
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"viaService": {"key": "kms:ViaService", "value": "s3.region.amazonaws.com"}}, "endpoint"),
+    ({"context": {"key": "aws:logs:arn", "arn": "log stream"}}, "not of the log group"),
+    ({"associate": {"operations": ["CreateLogGroup"], "action": "kms:Decrypt", "statement": ["kms:Describe*"]}},
+     "which its statement does not allow"),
+    ({"service": {"reading": ["kms:GenerateMac"]}}, "not one action"),
+    ({"readWrite": {"operations": ["GetLogEvents"], "statement": ["kms:Unlisted*", "kms:Decrypt"]}},
+     "does not list"),
+    ({"readWrite": {"operations": ["GetLogRecord"], "statement": ["kms:Decrypt"]}}, "does not say whether"),
+])
+def test_logs_kms_permissions_the_reference_does_not_bear_out_are_refused(changed: dict, message: str) -> None:
+    source = {**r.load_logs_kms_permissions(), **changed}
+    with pytest.raises(ValueError, match=message):
+        r.logs_forwarded(logs_documents(), source, LOGS_KMS_REQUESTS)
+
+
+def test_a_logs_operation_the_reference_does_not_list_or_a_read_with_no_context_is_refused() -> None:
+    source = r.load_logs_kms_permissions()
+    with pytest.raises(ValueError, match="names .'AssociateKmsKey', 'CreateLogGroup'"):
+        r.logs_forwarded(logs_documents(Operations=[{"Name": name} for name in source["readWrite"]["operations"]]),
+                         source, LOGS_KMS_REQUESTS)
+    with pytest.raises(ValueError, match="an encryption context"):
+        r.logs_forwarded(logs_documents(), source, {"kms": {}})

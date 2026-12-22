@@ -20,6 +20,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1049,6 +1050,33 @@ class CloudWatchLogsServiceTest {
         service.associateKmsKey("/app/logs", other, REGION);
 
         assertEquals(other, service.describeLogGroups("/app/logs", REGION).getFirst().getKmsKeyId());
+    }
+
+    /** "All previously ingested data that was encrypted with the KMS key remains encrypted with the KMS key." */
+    @Test
+    void eachEventKeepsTheKeyItWasStoredUnder() {
+        service.createLogGroup("/app/logs", null, null, REGION);
+        service.createLogStream("/app/logs", "s", REGION);
+        Runnable store = () -> service.putLogEvents("/app/logs", "s",
+                List.of(Map.of("timestamp", 1L, "message", "m")), REGION);
+        store.run();
+        service.associateKmsKey("/app/logs", KEY_ARN, REGION);
+        store.run();
+        service.disassociateKmsKey("/app/logs", REGION);
+        store.run();
+        // A put checked for the key associated as it began is stored under it.
+        service.putLogEvents("/app/logs", "s", List.of(Map.of("timestamp", 1L, "message", "m")), KEY_ARN, REGION);
+
+        List<Set<String>> read = new ArrayList<>();
+        List<LogEvent> events = service.getLogEvents("/app/logs", "s", null, null, 0, true, null, REGION,
+                (group, keys) -> read.add(keys)).events();
+        assertEquals(Arrays.asList(null, KEY_ARN, null, KEY_ARN), events.stream().map(LogEvent::getKmsKeyId).toList());
+        service.getLogEvents("/app/logs", "s", null, null, 1, true, null, REGION, (group, keys) -> read.add(keys));
+        service.filterLogEvents("/app/logs", null, null, null, null, "nothing", 0, null, REGION,
+                (group, keys) -> read.add(keys));
+        service.startQuery(List.of("/app/logs"), 0, 1, "fields @message", null, REGION,
+                (group, keys) -> read.add(keys));
+        assertEquals(List.of(Set.of(KEY_ARN), Set.of(), Set.of(KEY_ARN), Set.of(KEY_ARN)), read);
     }
 
     @Test

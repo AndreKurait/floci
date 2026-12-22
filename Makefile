@@ -1066,6 +1066,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_secretsmanager_required_permissions.py \
 	tools/aws/sources/secretsmanager-kms-permissions.json tools/aws/fetch_secretsmanager_kms_permissions.py \
 	tools/aws/test_fetch_secretsmanager_kms_permissions.py \
+	tools/aws/sources/logs-kms-permissions.json tools/aws/fetch_logs_kms_permissions.py \
+	tools/aws/test_fetch_logs_kms_permissions.py \
 	tools/aws/sources/kms-condition-keys.json tools/aws/fetch_kms_conditions.py tools/aws/test_fetch_kms_conditions.py \
 	tools/aws/sources/lambda-response-permissions.json tools/aws/fetch_lambda_response_permissions.py \
 	tools/aws/test_fetch_lambda_response_permissions.py \
