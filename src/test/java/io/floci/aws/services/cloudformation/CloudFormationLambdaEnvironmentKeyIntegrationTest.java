@@ -229,7 +229,7 @@ class CloudFormationLambdaEnvironmentKeyIntegrationTest {
                   "FunctionName": "%s", "Runtime": "nodejs22.x", "Handler": "index.handler", "Role": "%s",
                   "Code": {"ZipFile": "exports.handler = async () => 'ok';"}, %s
                   "Environment": {"Variables": {"SECRET": "value"}}}}}}
-                """.formatted(deployment.function(), role, key == null ? "" : "\"KMSKeyArn\": \"" + key + "\",");
+                """.formatted(deployment.function(), role, key == null ? "" : "\"KmsKeyArn\": \"" + key + "\",");
     }
 
     private void assertRefused(Deployment deployment) {

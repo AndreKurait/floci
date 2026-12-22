@@ -47,6 +47,7 @@ class LambdaCfnProvisionerTest {
     private static final Caller CALLER = Caller.role("arn:aws:iam::000000000000:role/stack-role");
     private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:";
     private static final String TEMPLATE_TAG_KEYS_ATTR = "FlociLambdaTemplateTagKeys";
+    private static final String KMS_KEY_ARN = "arn:aws:kms:us-east-1:000000000000:key/k1";
     private static final String CSC_ARN =
             "arn:aws:lambda:us-east-1:000000000000:code-signing-config:csc-0123456789abcdef0";
 
@@ -372,6 +373,26 @@ class LambdaCfnProvisionerTest {
                 argThat(request -> "".equals(((Map<?, ?>) request.get("DurableConfig")).get("KMSKeyArn"))),
                 eq(CALLER));
         verify(lambda, times(1)).getFunction(REGION, "my-fn");
+    }
+
+    /** A template calls the property {@code KmsKeyArn}, Lambda's API {@code KMSKeyArn}. */
+    @Test
+    void kmsKeyFromTheTemplateReachesCreateFunction() {
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(lambdaFunction("my-fn"));
+
+        provisioner.provision(function(null), props("my-fn").put("KmsKeyArn", KMS_KEY_ARN), ctx());
+
+        assertEquals(KMS_KEY_ARN, capturedCreateRequest().get("KMSKeyArn"));
+    }
+
+    @Test
+    void inPlaceUpdateClearsAKmsKeyTheTemplateDrops() {
+        stubInPlaceUpdate("my-fn", Map.of()).setKmsKeyArn(KMS_KEY_ARN);
+
+        provisioner.provision(function("my-fn"), props("my-fn"), updateCtx("my-fn"));
+
+        verify(lambda).updateFunctionConfiguration(eq(REGION), eq("my-fn"),
+                argThat(request -> request.containsKey("KMSKeyArn") && request.get("KMSKeyArn") == null), eq(CALLER));
     }
 
     @Test

@@ -358,7 +358,6 @@ AWS::Lambda::EventSourceMapping	TumblingWindowInSeconds	documented as ignored (d
 AWS::Lambda::Function	AcceleratorConfig	accepted and ignored; accelerator memory settings are not passed to the Lambda service
 AWS::Lambda::Function	CapacityProviderConfig	accepted and ignored
 AWS::Lambda::Function	FunctionScalingConfig	accepted and ignored
-AWS::Lambda::Function	KmsKeyArn	accepted and ignored
 AWS::Lambda::Function	PublishToLatestPublished	accepted and ignored
 AWS::Lambda::Function	RuntimeConfig	accepted and ignored; runtime ARN and alias settings are not passed to the Lambda service
 AWS::Lambda::Function	RuntimeManagementConfig	accepted and ignored
