@@ -201,14 +201,15 @@ public class OpenSearchVpcEndpointService {
      * made it. Null for a public domain, which any VPC reaches.
      */
     public VpcResource vpcOf(String domainArn) {
-        Domain domain = domains.findDomainByArn(domainArn).orElse(null);
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(domainArn);
+        // A connection has no request, and so no caller whose account the domain could be looked up in.
+        Domain domain = domains.findDomainForAccount(arn.accountId(), domainArn).orElse(null);
         if (domain == null) {
             return VpcResource.UNKNOWN;
         }
         if (domain.getVpcOptions() == null) {
             return null;
         }
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(domainArn);
         VpcResource vpc = in(arn.accountId(), arn.region(), domain.getVpcOptions());
         for (AccountAwareStorageBackend.AccountEntry<OpenSearchVpcEndpoint> endpoint
                 : endpoints.scanAllAccountEntries(key -> key.startsWith(arn.region() + "::"))) {

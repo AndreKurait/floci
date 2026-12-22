@@ -370,6 +370,18 @@ class VpcListenerAudienceTest {
         assertFalse(admission.admits(ip(BRIDGE), ip("192.0.2.40")));
     }
 
+    // Catches: a container that dials Floci's link-local address on its bridge taken for a client outside Docker.
+    @Test
+    void aLinkLocalAddressIsRefusedUnlessItIsThisHosts() {
+        for (String peer : List.of("fe80::42:acff:fe12:7", "169.254.10.5")) {
+            assertFalse(listener(() -> IN_X).admits(ip(WILDCARD), ip(peer)), peer);
+            assertTrue(listener(() -> null).admits(ip(WILDCARD), ip(peer)), "a public resource, from " + peer);
+        }
+
+        ConnectionAdmission onItsHost = addresses(Set.of("169.254.10.5")).forVpc(() -> IN_X);
+        assertTrue(onItsHost.admits(ip(WILDCARD), ip("169.254.10.5")));
+    }
+
     // Catches: an address taken for one outside Docker after a network that holds it was made.
     @Test
     void anAddressOutsideDockerIsPlacedAgainOnceANetworkHoldsIt() {

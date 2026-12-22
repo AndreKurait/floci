@@ -41,7 +41,7 @@ class OpenSearchDomainVpcTest {
     void aVpcDomainIsReachedInItsOwnVpcAndEachOfItsEndpoints() {
         Domain domain = new Domain();
         domain.setVpcOptions(options("vpc-1", "subnet-1"));
-        when(domains.findDomainByArn(ARN)).thenReturn(Optional.of(domain));
+        when(domains.findDomainForAccount(ACCOUNT, ARN)).thenReturn(Optional.of(domain));
         VpcResource own = NamedVpcs.named(ACCOUNT, REGION, "vpc-1", "subnet-1");
         assertEquals(own, service.vpcOf(ARN));
 
@@ -52,12 +52,24 @@ class OpenSearchDomainVpcTest {
         assertEquals(own.and(NamedVpcs.named(OTHER, REGION, "vpc-2", "subnet-2")), service.vpcOf(ARN));
     }
 
+    // Catches: a domain looked up in the default account, which a connection without a request falls back to, and so
+    // every workload in a VPC refused by the domains of all other accounts.
+    @Test
+    void aDomainIsFoundInTheAccountItsArnNames() {
+        String arn = ARN.replace(ACCOUNT, OTHER);
+        Domain domain = new Domain();
+        domain.setVpcOptions(options("vpc-1", "subnet-1"));
+        when(domains.findDomainForAccount(OTHER, arn)).thenReturn(Optional.of(domain));
+
+        assertEquals(NamedVpcs.named(OTHER, REGION, "vpc-1", "subnet-1"), service.vpcOf(arn));
+    }
+
     @Test
     void aPublicDomainIsReachedInAnyVpcAndADeletedOneInNone() {
-        when(domains.findDomainByArn(ARN)).thenReturn(Optional.of(new Domain()));
+        when(domains.findDomainForAccount(ACCOUNT, ARN)).thenReturn(Optional.of(new Domain()));
         assertNull(service.vpcOf(ARN));
 
-        when(domains.findDomainByArn(ARN)).thenReturn(Optional.empty());
+        when(domains.findDomainForAccount(ACCOUNT, ARN)).thenReturn(Optional.empty());
         assertEquals(VpcResource.UNKNOWN, service.vpcOf(ARN));
     }
 
