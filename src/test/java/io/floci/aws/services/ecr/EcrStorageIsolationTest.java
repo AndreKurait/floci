@@ -513,6 +513,26 @@ class EcrStorageIsolationTest {
     }
 
     @ParameterizedTest
+    @MethodSource("sameScopeScenes")
+    void anOlderBareRepositoryKeepsItsImagesWhenAnotherAccountHasARepositoryOfThatName(Scene scene) {
+        service.createRepository(scene.ownerStorage(), scene.callerRegistryId(), null, null, null, null, null,
+                scene.callerRegion());
+        service.createRepository(scene.ownerStorage(), THIRD_ACCOUNT, null, null, null, null, null,
+                scene.callerRegion());
+        registry.create(scene.ownerStorage());
+        registry.put(scene.ownerStorage(), "older", manifest("bare"));
+
+        service.reconcileFromCatalog(registry.catalog());
+
+        assertEquals(List.of(scene.ownerStorage()),
+                names(service.describeRepositories(null, scene.callerRegistryId(), scene.callerRegion())));
+        assertEquals(Set.of("older"), tagsOf(service.listImages(scene.ownerStorage(), scene.callerRegistryId(),
+                scene.callerRegion(), null, null).items()));
+        assertEquals(Set.of(), tagsOf(service.listImages(scene.ownerStorage(), THIRD_ACCOUNT, scene.callerRegion(),
+                null, null).items()));
+    }
+
+    @ParameterizedTest
     @MethodSource("otherAccountSameScopeScenes")
     void theCatalogReconcileRecoversTheNamedRepositoryWhenTheOlderBareOneKeepsItsImagesElsewhere(Scene scene) {
         service.createRepository(scene.ownerStorage(), scene.callerRegistryId(), null, null, null, null, null,

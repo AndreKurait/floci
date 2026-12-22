@@ -3358,7 +3358,12 @@ public class EcrService implements ResourceProvider, Resettable {
         }
         if (catalog.contains(repoName)) {
             String currentKey = region + "::" + account + "::" + repoName;
-            boolean otherScopeClaimsIt = hasOtherScopeClaim(repoName, currentKey);
+            // An entry that spells this account and Region is theirs alone: another scope's repository of that name
+            // never resolves to it, by the check above.
+            boolean spellsThisScope = EcrStorageNames.scopeOf(repoName)
+                    .filter(spelled -> spelled.account().equals(account) && spelled.region().equals(region))
+                    .isPresent();
+            boolean otherScopeClaimsIt = !spellsThisScope && hasOtherScopeClaim(repoName, currentKey);
             if (!otherScopeClaimsIt) {
                 return repoName;
             }
