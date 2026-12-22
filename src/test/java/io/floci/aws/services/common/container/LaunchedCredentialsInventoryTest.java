@@ -19,15 +19,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * Keeps the credentials Floci writes into a container it launches in one place, {@link LaunchedContainerAwsEnv}, so
  * its rule holds for every launcher: with IAM enforcement on, a workload that brings no credentials of its own and no
  * role session gets none. A source outside it that writes an {@code AWS_ACCESS_KEY_ID}, {@code AWS_SECRET_ACCESS_KEY}
- * or {@code AWS_SESSION_TOKEN} environment entry, or hands a launcher the {@code test} keys as a session, fails here
- * unless it is listed below with its reason.
+ * or {@code AWS_SESSION_TOKEN} environment entry, as a {@code NAME=value} string, a map entry or the container
+ * builder's two-argument {@code withEnv(name, value)}, or hands a launcher the {@code test} keys as a session, fails
+ * here unless it is listed below with its reason.
  */
 class LaunchedCredentialsInventoryTest {
 
     private static final Path MAIN = Path.of("src/main/java");
     private static final Pattern WRITES_CREDENTIALS = Pattern.compile(
             "\"AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)="
-                    + "|\\.put\\(\"AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)\""
+                    + "|\\.(put|withEnv)\\(\"AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)\""
                     + "|new SessionCreds\\(\"test\"");
     private static final Map<String, String> ALLOWED = Map.of(
             "io/floci/aws/services/common/container/LaunchedContainerAwsEnv.java",
@@ -68,5 +69,18 @@ class LaunchedCredentialsInventoryTest {
         }
 
         assertEquals(List.of(), stale, "drop an entry that no longer writes credentials");
+    }
+
+    @Test
+    void theInventoryRecognisesEveryFormOfWritingAKey() {
+        List<String> missed = Stream.of(
+                        "env.add(\"AWS_ACCESS_KEY_ID=test\");",
+                        "env.put(\"AWS_SECRET_ACCESS_KEY\", secret);",
+                        "builder.withEnv(\"AWS_SESSION_TOKEN\", token);",
+                        "launcher.run(new SessionCreds(\"test\", \"test\", \"test\"));")
+                .filter(source -> !WRITES_CREDENTIALS.matcher(source).find())
+                .toList();
+
+        assertEquals(List.of(), missed, "the pattern must match each way a key can be written");
     }
 }

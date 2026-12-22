@@ -92,7 +92,7 @@ class EcsContainerManagerProtectedTaskRoleTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("000000000000");
         LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(any(), any())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(any(), any(), any())).thenReturn(List.of());
         EcrRegistryManager ecrRegistryManager = mock(EcrRegistryManager.class);
         when(ecrRegistryManager.rewriteImageUri(anyString())).thenAnswer(inv -> inv.getArgument(0));
 

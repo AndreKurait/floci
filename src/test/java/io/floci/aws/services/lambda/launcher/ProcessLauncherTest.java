@@ -99,7 +99,7 @@ class ProcessLauncherTest {
         when(runtimeApiServer.close()).thenReturn(CompletableFuture.completedFuture(null));
 
         awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString()))
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString(), any()))
                 .thenReturn(List.of("AWS_REGION=" + REGION, "AWS_ENDPOINT_URL=http://127.0.0.1:4566"));
         logStreamer = mock(ContainerLogStreamer.class);
         when(logStreamer.generateLogStreamName(anyString())).thenReturn("2026/01/01/[$LATEST]stream");
@@ -135,7 +135,7 @@ class ProcessLauncherTest {
         assertThat(env).noneMatch(line -> line.startsWith("AWS_ACCESS_KEY_ID="));
         assertThat(env).noneMatch(line -> line.startsWith("HOME="));
         verify(awsEnv).sdkBaselineEnv(eq(REGION), eq(Optional.empty()), eq("http://127.0.0.1:4566"),
-                eq(Optional.empty()), eq(ACCOUNT));
+                eq(Optional.empty()), eq(ACCOUNT), eq(LaunchedContainerAwsEnv.Launch.of("Lambda")));
         verify(runtimeApiServer).markContainerStarted();
         assertThat(launcher.isAlive(handle)).isTrue();
         assertThat(handle.isHotReload()).isFalse();
@@ -200,7 +200,7 @@ class ProcessLauncherTest {
         SessionCreds session = new SessionCreds("ASIAEXAMPLE", "secret", "token");
         LambdaFunction fn = function(codeDirectory(writeOutput("env", "env") + "exec sleep 30\n", true));
         when(roleCredentials.forFunction(fn)).thenReturn(Optional.of(session));
-        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), eq(Optional.of(session)), anyString()))
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), eq(Optional.of(session)), anyString(), any()))
                 .thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIAEXAMPLE"));
         fn.setEnvironment(Map.of("AWS_ACCESS_KEY_ID", "user", "AWS_SECRET_ACCESS_KEY", "user",
                 "AWS_SESSION_TOKEN", "user"));
@@ -221,7 +221,7 @@ class ProcessLauncherTest {
         launch(function(codeDirectory("exec sleep 30\n", true)));
 
         verify(awsEnv).sdkBaselineEnv(eq(REGION), eq(Optional.empty()), eq("http://192.168.1.10:4566"),
-                eq(Optional.empty()), eq(ACCOUNT));
+                eq(Optional.empty()), eq(ACCOUNT), eq(LaunchedContainerAwsEnv.Launch.of("Lambda")));
     }
 
     @Test

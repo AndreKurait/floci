@@ -146,7 +146,7 @@ class FlinkContainerManagerTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         s3Service = mock(S3Service.class);
         awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(eq("us-west-2"), eq(Optional.empty()))).thenReturn(AWS_ENV);
+        when(awsEnv.sdkBaselineEnv(eq("us-west-2"), eq(Optional.empty()), any())).thenReturn(AWS_ENV);
         flinkRest = mock(FlinkRestClient.class);
 
         manager = new FlinkContainerManager(
@@ -661,7 +661,22 @@ class FlinkContainerManagerTest {
         assertEquals("floci-network", jmSpec.networkMode());
         assertTrue(jmSpec.extraHosts().contains("host.docker.internal:host-gateway"));
         assertTrue(jmSpec.dnsServers().contains("172.18.0.2"));
-        verify(awsEnv).sdkBaselineEnv("us-west-2", Optional.empty());
+        verify(awsEnv).sdkBaselineEnv("us-west-2", Optional.empty(),
+                LaunchedContainerAwsEnv.Launch.of("Managed Service for Apache Flink"));
+    }
+
+    @Test
+    void clusterLaunchNamesTheServiceAndTheApplicationsAccountForTheNoCredentialsFallback() {
+        FlinkApplication app = application("account");
+        app.setAccountId("111111111111");
+        when(lifecycleManager.create(any())).thenReturn("jm-id");
+        when(lifecycleManager.startCreated(any(), any())).thenReturn(new ContainerInfo(
+                "jm-id", Map.of(8081, new EndpointInfo("localhost", 49152))));
+
+        manager.startCluster(app);
+
+        verify(awsEnv).sdkBaselineEnv("us-west-2", Optional.empty(),
+                LaunchedContainerAwsEnv.Launch.of("Managed Service for Apache Flink").inAccount("111111111111"));
     }
 
     @Test
@@ -785,7 +800,8 @@ class FlinkContainerManagerTest {
         assertTrue(tmSpec.env().contains(
                 "FLINK_PROPERTIES=jobmanager.rpc.address: localhost\ntaskmanager.numberOfTaskSlots: 3"));
         assertEquals("container:jm-id", tmSpec.networkMode());
-        verify(awsEnv).sdkBaselineEnv("us-west-2", Optional.empty());
+        verify(awsEnv).sdkBaselineEnv("us-west-2", Optional.empty(),
+                LaunchedContainerAwsEnv.Launch.of("Managed Service for Apache Flink"));
         // Both JVMs trust Floci's CA, as the job's SDK clients need for Floci over HTTPS.
         assertTrue(jmSpec.javaTrustStore());
         assertTrue(tmSpec.javaTrustStore());

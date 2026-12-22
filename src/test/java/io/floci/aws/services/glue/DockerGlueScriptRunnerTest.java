@@ -162,7 +162,8 @@ class DockerGlueScriptRunnerTest {
 
         runner.run(request(Duration.ZERO), progress);
 
-        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000");
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000",
+                LaunchedContainerAwsEnv.Launch.of("Glue"));
         verify(roleCredentials).unregister("000000000000", "ASIAGLUE");
     }
 
@@ -226,7 +227,8 @@ class DockerGlueScriptRunnerTest {
 
         runner.run(runWithConnections(List.of("rs-conn")), progress);
 
-        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000");
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000",
+                LaunchedContainerAwsEnv.Launch.of("Glue"));
         verify(connectionResolver).registerSession("ASIAFALLBACK");
         verify(connectionResolver).unregisterSession("ASIAFALLBACK");
         verify(roleCredentials).unregister("000000000000", "ASIAFALLBACK");
@@ -243,7 +245,8 @@ class DockerGlueScriptRunnerTest {
         runner.run(request(Duration.ZERO), progress);
 
         verify(roleCredentials, never()).forAccount(anyString());
-        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "000000000000");
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "000000000000",
+                LaunchedContainerAwsEnv.Launch.of("Glue"));
         verifyNoInteractions(connectionResolver);
     }
 
@@ -454,7 +457,8 @@ class DockerGlueScriptRunnerTest {
         GlueScriptRunner.Outcome outcome = runner.run(request("glue-role", clock.instant(), Duration.ZERO), progress);
 
         assertEquals(0, outcome.exitCode());
-        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000");
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000",
+                LaunchedContainerAwsEnv.Launch.of("Glue"));
         verify(roleCredentials).unregister("000000000000", "ASIAGLUE");
     }
 

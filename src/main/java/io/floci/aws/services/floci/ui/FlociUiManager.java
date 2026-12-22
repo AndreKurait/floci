@@ -369,7 +369,7 @@ public class FlociUiManager implements ShutdownHook {
 
         LinkedHashMap<String, String> env = new LinkedHashMap<>();
         for (String entry : awsEnv.sdkBaselineEnv(regionResolver.getDefaultRegion(), Optional.empty(),
-                endpoint, Optional.of(PLACEHOLDER_CREDENTIALS))) {
+                endpoint, Optional.of(PLACEHOLDER_CREDENTIALS), null, LaunchedContainerAwsEnv.Launch.of("Floci UI"))) {
             int split = entry.indexOf('=');
             env.put(entry.substring(0, split), entry.substring(split + 1));
         }

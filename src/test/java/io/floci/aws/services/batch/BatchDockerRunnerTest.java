@@ -173,6 +173,8 @@ class BatchDockerRunnerTest {
         assertEquals(iamEnforced ? List.of()
                 : List.of("AWS_ACCESS_KEY_ID=test", "AWS_SECRET_ACCESS_KEY=test", "AWS_SESSION_TOKEN=test"), keys);
         assertTrue(env.getValue().contains("AWS_REGION=us-east-1"), env.getValue().toString());
+        // With no keys, the job is kept from asking for instance metadata, which Floci does not serve for it.
+        assertEquals(iamEnforced, env.getValue().contains("AWS_EC2_METADATA_DISABLED=true"), env.getValue().toString());
     }
 
     @Test

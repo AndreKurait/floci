@@ -1196,7 +1196,7 @@ They encode the issuing account so clients that decode IDs locally agree with IA
 Authentication still requires the registered credential's secret and session token;
 an account encoded in an unknown key grants no access. This changes EC2 issuance only.
 
-Guests with an instance profile receive endpoint and region settings without Floci's static `test` credentials, allowing the standard SDK credential chain to reach IMDS. Guests without an instance profile retain the existing local `test` credential environment. Custom images can still override the SDK chain with their own credentials. This does not add EKS access-entry authorization or change Floci's global IAM enforcement configuration.
+Guests with an instance profile receive endpoint and region settings without Floci's static `test` credentials, allowing the standard SDK credential chain to reach IMDS. Guests without an instance profile retain the existing local `test` credential environment, and with IAM enforcement on they get no credential environment from Floci, as on AWS, where such an instance's metadata has no role credentials (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)). Custom images can still override the SDK chain with their own credentials. This does not add EKS access-entry authorization or change Floci's global IAM enforcement configuration.
 
 ### IMDS and SSM managed instances
 

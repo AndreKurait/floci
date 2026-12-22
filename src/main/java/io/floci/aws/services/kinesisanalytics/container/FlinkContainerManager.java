@@ -166,7 +166,8 @@ public class FlinkContainerManager implements ShutdownHook {
         // container is created. (S3 read runs on the request thread → account context is available.)
         byte[] jarBytes = app.hasCode() ? readJar(app) : null;
         String region = regionOf(app);
-        List<String> awsBaselineEnv = awsEnv.sdkBaselineEnv(region, Optional.empty());
+        List<String> awsBaselineEnv = awsEnv.sdkBaselineEnv(region, Optional.empty(),
+                LaunchedContainerAwsEnv.Launch.of("Managed Service for Apache Flink").inAccount(app.getAccountId()));
         awsEnv.warnRoleNotVended("Managed Service for Apache Flink", "application " + app.getApplicationName(),
                 app.getServiceExecutionRole());
 

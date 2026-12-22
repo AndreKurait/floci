@@ -17,6 +17,9 @@ import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -131,6 +134,44 @@ class SageMakerEndpointManagerTest {
         String name = SageMakerEndpointManager.containerName(config, "000000000000", "us-east-1", "labelled");
         verify(lifecycleManager).removeIfExists(name);
         verify(specBuilder).withName(name);
+        manager.stopManagedContainers();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anEndpointContainerGetsNoPlaceholderKeysAndNoInstanceMetadataUnderIamEnforcement(boolean iamEnforced)
+            throws InterruptedException {
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop after the spec"));
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
+        SageMakerEndpointManager manager = new SageMakerEndpointManager(containerBuilder, lifecycleManager,
+                config, mock(ContainerDetector.class), mock(S3Service.class));
+        SageMakerService service = mock(SageMakerService.class);
+        EndpointResource endpoint = new EndpointResource();
+        endpoint.endpointName = "keyless";
+        endpoint.region = "us-east-1";
+        endpoint.accountId = "000000000000";
+        ModelResource model = new ModelResource();
+        model.primaryContainer.put("Image", "example/serve:1");
+        when(service.modelForEndpoint(endpoint)).thenReturn(model);
+        CountDownLatch published = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            published.countDown();
+            return true;
+        }).when(service).finalizeEndpointStart(endpoint);
+
+        manager.startEndpointAsync(endpoint, service);
+
+        assertTrue(published.await(5, TimeUnit.SECONDS));
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.captor();
+        verify(specBuilder).withEnv(env.capture());
+        assertEquals(!iamEnforced, env.getValue().contains("AWS_ACCESS_KEY_ID=test"), env.getValue().toString());
+        assertEquals(!iamEnforced, env.getValue().contains("AWS_SESSION_TOKEN=test"), env.getValue().toString());
+        assertEquals(iamEnforced, env.getValue().contains("AWS_EC2_METADATA_DISABLED=true"), env.getValue().toString());
         manager.stopManagedContainers();
     }
 

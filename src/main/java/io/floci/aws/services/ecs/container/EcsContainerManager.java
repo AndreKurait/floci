@@ -551,6 +551,11 @@ public class EcsContainerManager implements DnsClientVpcSource {
         String firelensConfig = null;
         String firelensExternalConfig = null;
         boolean vendsRoleCredentials = taskRoleEndpoint.vending() || usesInstanceRole(task, taskDef);
+        // A task on an EC2 container instance reaches Floci's instance metadata, so it is not kept from asking for it.
+        LaunchedContainerAwsEnv.Launch awsLaunch = LaunchedContainerAwsEnv.Launch.of("ECS")
+                .inAccount(AwsArnUtils.accountOrDefault(task.getTaskArn(), regionResolver.getAccountId()))
+                .withRoleVended(vendsRoleCredentials)
+                .withMetadataServed(instanceMetadataEndpoint(task, flociAccess) != null);
         // Decided before the task's namespace exists, on the resolver it is to get; checked against it once it does.
         TaskEndpointNames endpointNames = taskEndpointNames(task, taskDef, flociAccess, vendsRoleCredentials);
         try {
@@ -559,7 +564,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 metadataIdsByContainer.put(def.getName(), metadataId);
                 launchingMetadataIds.add(metadataId);
                 List<String> containerEnv = new ArrayList<>(buildEnvVars(task, taskDef, def,
-                        overridesByName.get(def.getName()), region, metadataId, vendsRoleCredentials,
+                        overridesByName.get(def.getName()), region, metadataId, awsLaunch,
                         taskRoleEndpoint.vending(), flociAccess, endpointNames.strips()));
                 String imdsEndpoint = instanceMetadataEndpoint(task, flociAccess);
                 if (imdsEndpoint != null && containerEnv.stream()
@@ -3118,8 +3123,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     private List<String> buildEnvVars(EcsTask task, TaskDefinition taskDef, ContainerDefinition def,
-                                      ContainerOverride override, String region,
-                                      String metadataId, boolean vendingTaskRoleCredentials,
+                                      ContainerOverride override, String region, String metadataId,
+                                      LaunchedContainerAwsEnv.Launch awsLaunch,
                                       boolean reachesTaskEndpoint, TaskFlociAccess flociAccess,
                                       boolean reachesAwsByName) {
         // AWS SDK baseline (endpoint + region + credentials) first so the task can reach the
@@ -3127,7 +3132,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         // environment. Later entries win on key conflict, so an explicit task-def value or
         // secret is never clobbered by the baseline.
         Map<String, String> envMap = new LinkedHashMap<>();
-        for (String kv : awsEnv.sdkBaselineEnv(region, Optional.empty())) {
+        for (String kv : awsEnv.sdkBaselineEnv(region, Optional.empty(), awsLaunch)) {
             int eq = kv.indexOf('=');
             if (eq > 0) {
                 envMap.put(kv.substring(0, eq), kv.substring(eq + 1));
@@ -3140,7 +3145,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             LOG.debugv("Skipping the AWS_EXECUTION_ENV default for container {0} because its task has no launch type",
                     def.getName());
         }
-        if (vendingTaskRoleCredentials) {
+        if (awsLaunch.roleVended()) {
             // The SDK credential chain reads the environment before the container-credentials
             // endpoint (botocore resolves env_provider ahead of container_provider), so leaving
             // the baseline keys in place would silently shadow the task role with Floci's own

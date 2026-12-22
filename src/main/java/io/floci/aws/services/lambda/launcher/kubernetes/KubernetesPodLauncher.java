@@ -189,7 +189,8 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
         if (config.services().lambda().awsConfigPath().filter(s -> !s.isBlank()).isPresent()
                 && awsConfigPathWarned.compareAndSet(false, true)) {
             LOG.warn("floci.services.lambda.aws-config-path is a bind mount and is ignored by the "
-                    + "kubernetes executor; pods receive placeholder credentials instead");
+                    + "kubernetes executor; pods receive Floci's fallback credentials instead (none with IAM "
+                    + "enforcement on)");
         }
 
         String namespace = namespace();
@@ -225,7 +226,8 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
             List<String> env = LambdaRuntimeEnv.of(fn,
                     addressResolver.resolve() + ":" + runtimeApiServer.getPort(), cwLogGroup, cwLogStream);
             env.addAll(awsEnv.sdkBaselineEnv(region, Optional.empty(), addressResolver.flociBaseUrl(),
-                    Optional.empty(), AwsArnUtils.accountOrDefault(fn.getFunctionArn(), config.defaultAccountId())));
+                    Optional.empty(), AwsArnUtils.accountOrDefault(fn.getFunctionArn(), config.defaultAccountId()),
+                    LaunchedContainerAwsEnv.Launch.of("Lambda")));
             // This launcher never has execution-role credentials.
             awsEnv.warnRoleNotVended("Lambda", "function " + fn.getFunctionName() + " on the Kubernetes executor",
                     fn.getRole());

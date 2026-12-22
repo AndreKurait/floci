@@ -1,6 +1,7 @@
 package io.floci.aws.services.common.container;
 
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv.Launch;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
@@ -32,6 +33,8 @@ import static org.mockito.Mockito.when;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class LaunchedContainerAwsEnvTest {
 
+    private static final Launch LAUNCH = Launch.of("Test service");
+
     private LaunchedContainerAwsEnv awsEnvWithEndpoint(String baseUrl) {
         ContainerReachableEndpoint endpoint = mock(ContainerReachableEndpoint.class);
         when(endpoint.baseUrl()).thenReturn(baseUrl);
@@ -42,7 +45,7 @@ class LaunchedContainerAwsEnvTest {
     void injectsRegionEndpointAndPlaceholderCredentialsWhenNoConfigDir() {
         LaunchedContainerAwsEnv awsEnv = awsEnvWithEndpoint("http://localhost:4566");
 
-        List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty());
+        List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), LAUNCH);
 
         assertTrue(env.contains("AWS_DEFAULT_REGION=us-east-1"));
         assertTrue(env.contains("AWS_REGION=us-east-1"));
@@ -69,7 +72,7 @@ class LaunchedContainerAwsEnvTest {
     void pointsSdkAtMountedConfigDirAndSkipsPlaceholderCredentials() {
         LaunchedContainerAwsEnv awsEnv = awsEnvWithEndpoint("http://localhost:4566");
 
-        List<String> env = awsEnv.sdkBaselineEnv("eu-west-1", Optional.of("/opt/aws-config"));
+        List<String> env = awsEnv.sdkBaselineEnv("eu-west-1", Optional.of("/opt/aws-config"), LAUNCH);
 
         assertTrue(env.contains("AWS_DEFAULT_REGION=eu-west-1"));
         assertTrue(env.contains("AWS_REGION=eu-west-1"));
@@ -92,7 +95,7 @@ class LaunchedContainerAwsEnvTest {
         SessionCreds credentials = new SessionCreds("ASIAEXECUTIONROLE", "role-secret", "role-token");
 
         List<String> env = awsEnv.sdkBaselineEnv(
-                "us-east-1", Optional.empty(), Optional.of(credentials));
+                "us-east-1", Optional.empty(), Optional.of(credentials), null, LAUNCH);
 
         assertTrue(env.contains("AWS_ACCESS_KEY_ID=ASIAEXECUTIONROLE"));
         assertTrue(env.contains("AWS_SECRET_ACCESS_KEY=role-secret"));
@@ -108,7 +111,7 @@ class LaunchedContainerAwsEnvTest {
         SessionCreds credentials = new SessionCreds("ASIAEXECUTIONROLE", "role-secret", "role-token");
 
         List<String> env = awsEnv.sdkBaselineEnv(
-                "us-east-1", Optional.of("/opt/aws-config"), Optional.of(credentials));
+                "us-east-1", Optional.of("/opt/aws-config"), Optional.of(credentials), null, LAUNCH);
 
         assertTrue(env.contains("AWS_SHARED_CREDENTIALS_FILE=/opt/aws-config/credentials"));
         assertTrue(env.stream().noneMatch(e -> e.startsWith("AWS_ACCESS_KEY_ID=")));
@@ -120,7 +123,7 @@ class LaunchedContainerAwsEnvTest {
     void blankConfigDirFallsBackToPlaceholderCredentials() {
         LaunchedContainerAwsEnv awsEnv = awsEnvWithEndpoint("http://localhost:4566");
 
-        List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.of("   "));
+        List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.of("   "), LAUNCH);
 
         // A blank directory is treated as "not mounted": inject placeholder credentials instead.
         assertTrue(env.stream().anyMatch(e -> e.startsWith("AWS_ACCESS_KEY_ID=")));
@@ -131,7 +134,7 @@ class LaunchedContainerAwsEnvTest {
     void derivesFlociHostnameFromEndpointHost() {
         LaunchedContainerAwsEnv awsEnv = awsEnvWithEndpoint("https://host.docker.internal:4566");
 
-        List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty());
+        List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), LAUNCH);
 
         assertEquals(1, env.stream().filter(e -> e.equals("FLOCI_HOSTNAME=host.docker.internal")).count());
         assertTrue(env.contains("AWS_ENDPOINT_URL=https://host.docker.internal:4566"));
@@ -152,7 +155,8 @@ class LaunchedContainerAwsEnvTest {
         LaunchedContainerAwsEnv awsEnv = awsEnvWithHostEnv("http://localhost:4566",
                 Map.of("AWS_ACCESS_KEY_ID", "test", "AWS_SECRET_ACCESS_KEY", "test"));
 
-        List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "041922743467");
+        List<String> env = awsEnv.sdkBaselineEnv(
+                "us-east-1", Optional.empty(), Optional.empty(), "041922743467", LAUNCH);
 
         assertTrue(env.contains("AWS_ACCESS_KEY_ID=041922743467"));
     }
@@ -169,7 +173,8 @@ class LaunchedContainerAwsEnvTest {
                 Map.of("AWS_ACCESS_KEY_ID", "test", "AWS_SECRET_ACCESS_KEY", "AKIAREALAMBIENTSECRET",
                         "AWS_SESSION_TOKEN", "real-ambient-session-token"));
 
-        List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "041922743467");
+        List<String> env = awsEnv.sdkBaselineEnv(
+                "us-east-1", Optional.empty(), Optional.empty(), "041922743467", LAUNCH);
 
         assertTrue(env.contains("AWS_ACCESS_KEY_ID=041922743467"));
         assertTrue(env.contains("AWS_SECRET_ACCESS_KEY=test"));
@@ -180,7 +185,8 @@ class LaunchedContainerAwsEnvTest {
     void injectsOwnerAccountIdAsAccessKeyWhenHostEnvNotSet() {
         LaunchedContainerAwsEnv awsEnv = awsEnvWithHostEnv("http://localhost:4566", Map.of());
 
-        List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "041922743467");
+        List<String> env = awsEnv.sdkBaselineEnv(
+                "us-east-1", Optional.empty(), Optional.empty(), "041922743467", LAUNCH);
 
         assertTrue(env.contains("AWS_ACCESS_KEY_ID=041922743467"));
     }
@@ -190,7 +196,8 @@ class LaunchedContainerAwsEnvTest {
         LaunchedContainerAwsEnv awsEnv = awsEnvWithHostEnv("http://localhost:4566",
                 Map.of("AWS_ACCESS_KEY_ID", "AKIAHOSTKEY"));
 
-        List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "not-an-account-id");
+        List<String> env = awsEnv.sdkBaselineEnv(
+                "us-east-1", Optional.empty(), Optional.empty(), "not-an-account-id", LAUNCH);
 
         assertTrue(env.contains("AWS_ACCESS_KEY_ID=AKIAHOSTKEY"));
     }
@@ -199,7 +206,7 @@ class LaunchedContainerAwsEnvTest {
     void nullOwnerAccountIdFallsBackToPlaceholder() {
         LaunchedContainerAwsEnv awsEnv = awsEnvWithHostEnv("http://localhost:4566", Map.of());
 
-        List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), null);
+        List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), null, LAUNCH);
 
         assertTrue(env.contains("AWS_ACCESS_KEY_ID=test"));
     }
@@ -212,7 +219,7 @@ class LaunchedContainerAwsEnvTest {
         SessionCreds credentials = new SessionCreds("ASIAEXECUTIONROLE", "role-secret", "role-token");
 
         List<String> env = awsEnv.sdkBaselineEnv(
-                "us-east-1", Optional.empty(), Optional.of(credentials), "041922743467");
+                "us-east-1", Optional.empty(), Optional.of(credentials), "041922743467", LAUNCH);
 
         assertTrue(env.contains("AWS_ACCESS_KEY_ID=ASIAEXECUTIONROLE"));
     }
@@ -222,23 +229,36 @@ class LaunchedContainerAwsEnvTest {
         LaunchedContainerAwsEnv awsEnv = awsEnvWithHostEnv("http://localhost:4566", Map.of());
 
         List<String> env = awsEnv.sdkBaselineEnv(
-                "us-east-1", Optional.of("/opt/aws-config"), Optional.empty(), "041922743467");
+                "us-east-1", Optional.of("/opt/aws-config"), Optional.empty(), "041922743467", LAUNCH);
 
         assertTrue(env.stream().noneMatch(e -> e.startsWith("AWS_ACCESS_KEY_ID=")));
     }
 
     @Test
-    void underIamEnforcementAWorkloadWithNoCredentialsOfItsOwnGetsNone() {
+    void underIamEnforcementAWorkloadWithNoCredentialsOfItsOwnGetsNoneAndNoInstanceMetadata() {
         LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566",
                 Map.of("AWS_ACCESS_KEY_ID", "AKIAFLOCISOWN", "AWS_SECRET_ACCESS_KEY", "own-secret"), true);
 
         List<String> withOwner = awsEnv.sdkBaselineEnv(
-                "us-east-1", Optional.empty(), Optional.empty(), "041922743467");
-        List<String> withoutOwner = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty());
+                "us-east-1", Optional.empty(), Optional.empty(), "041922743467", LAUNCH);
+        List<String> withoutOwner = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), LAUNCH);
+
+        assertEquals(List.of("AWS_DEFAULT_REGION=us-east-1", "AWS_REGION=us-east-1", "AWS_EC2_METADATA_DISABLED=true",
+                "FLOCI_HOSTNAME=localhost", "FLOCI_ENDPOINT=http://localhost:4566",
+                "AWS_ENDPOINT_URL=http://localhost:4566"), withOwner);
+        assertEquals(withOwner, withoutOwner);
+        assertEquals("AWS_EC2_METADATA_DISABLED=true", LaunchedContainerAwsEnv.NO_INSTANCE_METADATA);
+    }
+
+    @Test
+    void underIamEnforcementAContainerFlociServesInstanceMetadataToIsNotKeptFromIt() {
+        LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", Map.of(), true);
+
+        List<String> env = awsEnv.sdkBaselineEnv(
+                "us-east-1", Optional.empty(), Optional.empty(), "041922743467", LAUNCH.withMetadataServed(true));
 
         assertEquals(List.of("AWS_DEFAULT_REGION=us-east-1", "AWS_REGION=us-east-1", "FLOCI_HOSTNAME=localhost",
-                "FLOCI_ENDPOINT=http://localhost:4566", "AWS_ENDPOINT_URL=http://localhost:4566"), withOwner);
-        assertEquals(withOwner, withoutOwner);
+                "FLOCI_ENDPOINT=http://localhost:4566", "AWS_ENDPOINT_URL=http://localhost:4566"), env);
     }
 
     @Test
@@ -247,21 +267,25 @@ class LaunchedContainerAwsEnvTest {
         SessionCreds credentials = new SessionCreds("ASIAEXECUTIONROLE", "role-secret", "role-token");
 
         List<String> session = awsEnv.sdkBaselineEnv(
-                "us-east-1", Optional.empty(), Optional.of(credentials), "041922743467");
+                "us-east-1", Optional.empty(), Optional.of(credentials), "041922743467", LAUNCH);
         List<String> mounted = awsEnv.sdkBaselineEnv(
-                "us-east-1", Optional.of("/opt/aws-config"), Optional.empty(), "041922743467");
+                "us-east-1", Optional.of("/opt/aws-config"), Optional.empty(), "041922743467", LAUNCH);
 
         assertTrue(session.containsAll(List.of("AWS_ACCESS_KEY_ID=ASIAEXECUTIONROLE",
                 "AWS_SECRET_ACCESS_KEY=role-secret", "AWS_SESSION_TOKEN=role-token")), session.toString());
         assertTrue(mounted.containsAll(List.of("AWS_SHARED_CREDENTIALS_FILE=/opt/aws-config/credentials",
                 "AWS_CONFIG_FILE=/opt/aws-config/config")), mounted.toString());
+        // The SDK finds credentials in both, so it never reaches the instance-metadata step.
+        assertFalse(session.contains(LaunchedContainerAwsEnv.NO_INSTANCE_METADATA), session.toString());
+        assertFalse(mounted.contains(LaunchedContainerAwsEnv.NO_INSTANCE_METADATA), mounted.toString());
     }
 
     @Test
     void withIamEnforcementOffTheFallbackIsUnchanged() {
         LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", Map.of(), false);
 
-        List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "041922743467");
+        List<String> env = awsEnv.sdkBaselineEnv(
+                "us-east-1", Optional.empty(), Optional.empty(), "041922743467", LAUNCH);
 
         assertEquals(List.of("AWS_DEFAULT_REGION=us-east-1", "AWS_REGION=us-east-1",
                 "AWS_ACCESS_KEY_ID=041922743467", "AWS_SECRET_ACCESS_KEY=test", "AWS_SESSION_TOKEN=test",
@@ -271,9 +295,15 @@ class LaunchedContainerAwsEnvTest {
 
     @Test
     void thePlaceholderKeysALauncherWritesAreNoneUnderIamEnforcement() {
-        assertEquals(List.of(), LaunchedContainerAwsEnv.placeholderCredentials(true, "test"));
+        assertEquals(List.of("AWS_EC2_METADATA_DISABLED=true"),
+                LaunchedContainerAwsEnv.placeholderCredentials(true, "test"));
+        assertEquals(List.of("AWS_EC2_METADATA_DISABLED=true"),
+                LaunchedContainerAwsEnv.placeholderCredentials(true, false, "test"));
+        assertEquals(List.of(), LaunchedContainerAwsEnv.placeholderCredentials(true, true, "test"));
         assertEquals(List.of("AWS_ACCESS_KEY_ID=test", "AWS_SECRET_ACCESS_KEY=test", "AWS_SESSION_TOKEN=token"),
                 LaunchedContainerAwsEnv.placeholderCredentials(false, "token"));
+        assertEquals(List.of("AWS_ACCESS_KEY_ID=test", "AWS_SECRET_ACCESS_KEY=test", "AWS_SESSION_TOKEN=token"),
+                LaunchedContainerAwsEnv.placeholderCredentials(false, true, "token"));
     }
 
     @Test
@@ -281,44 +311,100 @@ class LaunchedContainerAwsEnvTest {
         LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566",
                 Map.of("AWS_ACCESS_KEY_ID", "AKIAFLOCISOWNKEY", "AWS_SECRET_ACCESS_KEY", "flocis-own-secret",
                         "AWS_SESSION_TOKEN", "flocis-own-token"), true);
-        List<String> logged = new CopyOnWriteArrayList<>();
-        Logger logger = Logger.getLogger(LaunchedContainerAwsEnv.class.getName());
-        Level level = logger.getLevel();
-        Handler capture = new Handler() {
-            @Override
-            public void publish(LogRecord record) {
-                logged.add(record.getLevel() + " " + record.getMessage() + " "
-                        + Arrays.toString(record.getParameters()));
-            }
 
-            @Override
-            public void flush() {
-            }
-
-            @Override
-            public void close() {
-            }
-        };
-        capture.setLevel(Level.ALL);
-        logger.setLevel(Level.ALL);
-        logger.addHandler(capture);
-        try {
-            awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "041922743467");
-            awsEnv.sdkBaselineEnv("us-east-1", Optional.empty());
+        List<String> logged = recordsOf(() -> {
+            awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "041922743467", LAUNCH);
+            awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), LAUNCH);
             LaunchedContainerAwsEnv.warnRoleNotVended(true, "MWAA", "environment env-1",
                     "arn:aws:iam::041922743467:role/mwaa-execution");
-        } finally {
-            logger.removeHandler(capture);
-            logger.setLevel(level);
-        }
+        }).stream().map(LaunchedContainerAwsEnvTest::text).toList();
 
-        assertTrue(logged.stream().anyMatch(line -> line.contains(LaunchedContainerAwsEnvTest.class.getSimpleName())),
-                logged.toString());
+        assertTrue(logged.stream().anyMatch(line -> line.contains("Test service")), logged.toString());
+        assertTrue(logged.stream().anyMatch(line -> line.contains("041922743467")), logged.toString());
         assertTrue(logged.stream().anyMatch(line -> line.contains("mwaa-execution")), logged.toString());
         for (String secret : List.of("AKIAFLOCISOWNKEY", "flocis-own-secret", "flocis-own-token", "AWS_ACCESS_KEY_ID",
                 "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "=test")) {
             assertTrue(logged.stream().noneMatch(line -> line.contains(secret)), secret + " in " + logged);
         }
+    }
+
+    @Test
+    void theWarningNamesTheServiceTheAccountAndTheRegionAndIsGivenOncePerSet() {
+        LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", Map.of(), true);
+        Launch ecs = Launch.of("ECS").inAccount("111111111111");
+
+        List<LogRecord> logged = recordsOf(() -> {
+            awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), null, ecs);
+            awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), null, ecs);
+            awsEnv.sdkBaselineEnv("eu-west-1", Optional.empty(), Optional.empty(), null, ecs);
+            awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), null,
+                    Launch.of("ECS").inAccount("222222222222"));
+            awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), null,
+                    Launch.of("EMR").inAccount("111111111111"));
+        });
+
+        List<String> warnings = logged.stream().filter(LaunchedContainerAwsEnvTest::isWarning)
+                .map(LaunchedContainerAwsEnvTest::text).toList();
+        assertEquals(4, warnings.size(), warnings.toString());
+        assertTrue(warnings.get(0).contains("ECS") && warnings.get(0).contains("111111111111")
+                && warnings.get(0).contains("us-east-1"), warnings.toString());
+        assertTrue(warnings.get(1).contains("eu-west-1"), warnings.toString());
+        assertTrue(warnings.get(2).contains("222222222222"), warnings.toString());
+        assertTrue(warnings.get(3).contains("EMR"), warnings.toString());
+        // The repeat of the first launch is still on record, below warning level.
+        assertEquals(5, logged.size(), logged.toString());
+        assertFalse(isWarning(logged.get(1)), logged.toString());
+    }
+
+    @Test
+    void aLaunchWhoseRoleIsVendedAnotherWayIsNotToldItGetsNoCredentials() {
+        LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", Map.of(), true);
+
+        List<LogRecord> logged = recordsOf(() -> {
+            List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), null,
+                    Launch.of("ECS").inAccount("111111111111").withRoleVended(true));
+            // The role comes from the task's credentials endpoint, though its environment holds no keys.
+            assertTrue(env.stream().noneMatch(e -> e.startsWith("AWS_ACCESS_KEY_ID=")), env.toString());
+        });
+
+        assertEquals(List.of(), logged);
+    }
+
+    @Test
+    void theWarningNamesTheOwnerAccountWhenTheLaunchNamesNoneAndTheDefaultAccountWhenNeitherDoes() {
+        LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", Map.of(), true);
+
+        List<String> warnings = recordsOf(() -> {
+            awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "041922743467", LAUNCH);
+            awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), LAUNCH);
+        }).stream().filter(LaunchedContainerAwsEnvTest::isWarning).map(LaunchedContainerAwsEnvTest::text).toList();
+
+        assertEquals(2, warnings.size(), warnings.toString());
+        assertTrue(warnings.get(0).contains("041922743467"), warnings.toString());
+        assertTrue(warnings.get(1).contains("the default account"), warnings.toString());
+    }
+
+    @Test
+    void aLaunchWithNoServiceNameIsStillWarnedAbout() {
+        LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", Map.of(), true);
+
+        List<String> warnings = recordsOf(() -> awsEnv.sdkBaselineEnv(
+                "us-east-1", Optional.empty(), Optional.empty(), null, new Launch(null, null, false, false)))
+                .stream().filter(LaunchedContainerAwsEnvTest::isWarning).map(LaunchedContainerAwsEnvTest::text)
+                .toList();
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.get(0).contains("A launcher"), warnings.toString());
+    }
+
+    @Test
+    void withIamEnforcementOffNothingIsSaidAboutCredentials() {
+        LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", Map.of(), false);
+
+        List<LogRecord> logged = recordsOf(() -> awsEnv.sdkBaselineEnv(
+                "us-east-1", Optional.empty(), Optional.empty(), "041922743467", LAUNCH));
+
+        assertEquals(List.of(), logged);
     }
 
     @Test
@@ -362,13 +448,52 @@ class LaunchedContainerAwsEnvTest {
             LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", (bits & 8) != 0 ? host : Map.of(),
                     (bits & 16) != 0);
 
-            List<String> env = awsEnv.sdkBaselineEnv("us-east-1", mount, "http://localhost:4566", session, owner);
+            List<String> env = awsEnv.sdkBaselineEnv("us-east-1", mount, "http://localhost:4566", session, owner,
+                    LAUNCH);
 
             boolean holdsHostCredentials = env.contains("AWS_CONFIG_FILE=/opt/aws-config/config")
                     || host.entrySet().stream().anyMatch(e -> env.contains(e.getKey() + "=" + e.getValue()));
             assertEquals(holdsHostCredentials, awsEnv.forwardsHostCredentials(mount, session, owner),
                     "case " + bits + ": " + env);
         }
+    }
+
+    private static boolean isWarning(LogRecord record) {
+        return record.getLevel().intValue() >= Level.WARNING.intValue();
+    }
+
+    private static String text(LogRecord record) {
+        return record.getMessage() + " " + Arrays.toString(record.getParameters());
+    }
+
+    private static List<LogRecord> recordsOf(Runnable action) {
+        List<LogRecord> logged = new CopyOnWriteArrayList<>();
+        Logger logger = Logger.getLogger(LaunchedContainerAwsEnv.class.getName());
+        Level level = logger.getLevel();
+        Handler capture = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                logged.add(record);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        capture.setLevel(Level.ALL);
+        logger.setLevel(Level.ALL);
+        logger.addHandler(capture);
+        try {
+            action.run();
+        } finally {
+            logger.removeHandler(capture);
+            logger.setLevel(level);
+        }
+        return logged;
     }
 
     private LaunchedContainerAwsEnv awsEnv(String baseUrl, Map<String, String> hostEnv, boolean iamEnforced) {

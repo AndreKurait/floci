@@ -1002,6 +1002,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return address;
     }
 
+    // What a node's container, or one beside it, tells the AWS environment about its launch: whether its metadata is
+    // served, which it is where a relay gave the node an address.
+    private static LaunchedContainerAwsEnv.Launch emrLaunch(boolean metadataServed) {
+        return LaunchedContainerAwsEnv.Launch.of("EMR").withMetadataServed(metadataServed);
+    }
+
     private void releaseNodeAddress(String containerName) {
         String address = nodeAddresses.remove(containerName);
         if (address != null && relays != null) {
@@ -1347,7 +1353,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 // Its region server reaches Floci's S3 with a session of its own of the instance profile's role.
                 String endpoint = flociEndpointOn(hdfsName(clusterId));
                 spec.withEnv(awsEnv.sdkBaselineEnv(request.region(), Optional.empty(), endpoint,
-                        newSession(name, yarn.hbase().role(), request.accountId(), endpoint), request.accountId()));
+                        newSession(name, yarn.hbase().role(), request.accountId(), endpoint), request.accountId(),
+                        emrLaunch(address != null)));
             }
         }
         if (yarn.hadoopFolder() != null) {
@@ -1832,6 +1839,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 .withDockerNetwork(Optional.of(shared ? network : name))
                 .withLogRotation()
                 .withLabels(labels(clusterId, accountId, region, HDFS_COMPONENT));
+        boolean metadataServed = false;
         if (!shared) {
             // Its core and task nodes reach it by its name on the network, which a new address does not change.
             spec.withDnsName(host);
@@ -1844,6 +1852,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             String address = nodeAddress(clusterId, name, PRIMARY_NODE);
             if (address != null) {
                 spec.withLinkLocalIp(address);
+                metadataServed = true;
             }
         }
         if (hiveMetastore != null && hiveMetastore.queryEngine() != null && !shared) {
@@ -1946,7 +1955,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 String endpoint = flociEndpointOn(name);
                 Optional<SessionCreds> credentials = newSession(name,
                         hiveMetastore != null ? hiveMetastore.role() : yarn.hbase().role(), accountId, endpoint);
-                spec.withEnv(awsEnv.sdkBaselineEnv(region, Optional.empty(), endpoint, credentials, accountId));
+                spec.withEnv(awsEnv.sdkBaselineEnv(region, Optional.empty(), endpoint, credentials, accountId,
+                        emrLaunch(metadataServed)));
                 if (hiveMetastore != null) {
                     spec.withEnv(HIVE_METASTORE_VARIABLE, String.join(" ",
                                     EmrServerlessSparkRunner.hiveMetastoreSettings(region, accountId, endpoint)))
@@ -1991,7 +2001,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             runningEngines.add(name);
             try {
                 ContainerBuilder.Builder spec = engineSpec(clusterId, run, name, network, queryEngine.memoryMb(),
-                                endpoint, credentials.orElse(null))
+                                endpoint, credentials.orElse(null), nodeAddresses.containsKey(primary))
                         .withEnv(EmrQueryEngine.CONFIG_VARIABLE, EmrQueryEngine.properties(engine.config(
                                 queryEngine.config(), !workers.isEmpty(), run.secret())))
                         .withEnv(EmrQueryEngine.NODE_VARIABLE, EmrQueryEngine.properties(queryEngine.node()));
@@ -2091,8 +2101,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         runningEngines.add(name);
         workerStarts.put(name, new WorkerStart(run.secret(), workerImage(run, node)));
         try {
+            // Its own node's instance metadata, where it runs on a node of its own, as it is all its node runs.
+            String address = queryEngine.ownNodes() != null ? nodeAddress(clusterId, name, node.id()) : null;
+            boolean metadataServed = address != null
+                    || queryEngine.ownNodes() == null && nodeAddresses.containsKey(nodeName(clusterId, node));
             ContainerBuilder.Builder spec = engineSpec(clusterId, run, name, network, queryEngine.workerMemoryMb(),
-                            endpoint, credentials.orElse(null))
+                            endpoint, credentials.orElse(null), metadataServed)
                     .withEnv(EmrQueryEngine.CONFIG_VARIABLE, EmrQueryEngine.properties(engine.workerConfig(
                             queryEngine.config(), run.host(), run.secret())))
                     .withEnv(EmrQueryEngine.NODE_VARIABLE, EmrQueryEngine.properties(engine.workerNode(
@@ -2101,7 +2115,6 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 // Its node's host name, which the coordinator reaches it by on the cluster's network, and its node's
                 // instance metadata, as it is all its node runs.
                 spec.withDnsName(node.host());
-                String address = nodeAddress(clusterId, name, node.id());
                 if (address != null) {
                     spec.withLinkLocalIp(address);
                 }
@@ -2124,8 +2137,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // with memoryMb, reaching Floci's S3 and Glue at endpoint with credentials, null where there are none, with what
     // every node of the cluster's engine has: its environment, log properties, exchange manager and password
     // authenticator. Its configuration, node properties and catalogs are its own, the caller's to add.
+    // metadataServed says the node it runs on has an address its cluster's relay answers its metadata at.
     private ContainerBuilder.Builder engineSpec(String clusterId, EngineCluster run, String name, String network,
-                                                int memoryMb, String endpoint, SessionCreds credentials) {
+                                                int memoryMb, String endpoint, SessionCreds credentials,
+                                                boolean metadataServed) {
         QueryEngine queryEngine = run.queryEngine();
         EmrQueryEngine engine = queryEngine.engine();
         ContainerBuilder.Builder spec = containerBuilder.newContainer(run.imageId())
@@ -2134,7 +2149,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 .withMemoryMb(memoryMb)
                 .withEntrypoint(List.of("/bin/bash", "-c", engine.entrypoint()))
                 .withEnv(awsEnv.sdkBaselineEnv(run.region(), Optional.empty(), endpoint,
-                        Optional.ofNullable(credentials), run.accountId()))
+                        Optional.ofNullable(credentials), run.accountId(), emrLaunch(metadataServed)))
                 // After Floci's AWS settings, which an export may change as its trino-env.sh would, and before the
                 // files Floci writes, which it may not: Docker keeps the last of a variable given twice.
                 .withEnv(queryEngine.environment().entrySet().stream()

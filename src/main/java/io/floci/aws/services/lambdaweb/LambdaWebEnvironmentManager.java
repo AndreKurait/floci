@@ -738,7 +738,8 @@ public class LambdaWebEnvironmentManager implements ContainerTeardown {
         env.add("AWS_LAMBDA_RUNTIME_API=" + metadataApi);
         env.add("AWS_ACCOUNT_ID=" + accountId);
         env.add("NODE_PATH=" + TASK_DIR);
-        env.addAll(awsEnv.sdkBaselineEnv(region, Optional.empty(), roleCredentials, accountId));
+        env.addAll(awsEnv.sdkBaselineEnv(region, Optional.empty(), roleCredentials, accountId,
+                LaunchedContainerAwsEnv.Launch.of("Lambda")));
         userEnv.forEach((name, value) -> env.add(name + "=" + value));
         return env;
     }

@@ -69,6 +69,7 @@ class EcsContainerManagerTaskRoleCredentialsTest {
     private EcsTaskRoleCredentials taskRoleCredentials;
     private EcsCredentialsProxy credentialsProxy;
     private EcsTaskLinkLocalAddresses linkLocalAddresses;
+    private LaunchedContainerAwsEnv awsEnv;
     private EcsContainerManager manager;
 
     @BeforeEach
@@ -89,8 +90,8 @@ class EcsContainerManagerTaskRoleCredentialsTest {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().ecs().taskRoleCredentials().enabled()).thenReturn(true);
 
-        LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(anyString(), any())).thenReturn(List.of(
+        awsEnv = mock(LaunchedContainerAwsEnv.class);
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), any())).thenReturn(List.of(
                 "AWS_REGION=us-east-1",
                 "AWS_ACCESS_KEY_ID=test",
                 "AWS_SECRET_ACCESS_KEY=test",
@@ -161,6 +162,24 @@ class EcsContainerManagerTaskRoleCredentialsTest {
         ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass(List.class);
         verify(builder).withEnv(env.capture());
         assertTrue(env.getValue().contains("AWS_ACCESS_KEY_ID=test"), env.getValue().toString());
+    }
+
+    // Catches: a task whose role the container credentials endpoint vends being told its containers get no AWS
+    // credentials, as the log line would then say.
+    @Test
+    void tellsTheLauncherATasksRoleIsVended() {
+        manager.startTask(task(), taskDef(ROLE_ARN, "app"), null, "us-east-1");
+
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(),
+                LaunchedContainerAwsEnv.Launch.of("ECS").inAccount("000000000000").withRoleVended(true));
+    }
+
+    @Test
+    void tellsTheLauncherATaskWithNoRoleHasNoneVended() {
+        manager.startTask(task(), taskDef(null, "app"), null, "us-east-1");
+
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(),
+                LaunchedContainerAwsEnv.Launch.of("ECS").inAccount("000000000000"));
     }
 
     @Test
@@ -445,7 +464,7 @@ class EcsContainerManagerTaskRoleCredentialsTest {
 
     private LaunchedContainerAwsEnv baselineAwsEnv() {
         LaunchedContainerAwsEnv env = mock(LaunchedContainerAwsEnv.class);
-        when(env.sdkBaselineEnv(anyString(), any())).thenReturn(List.of("AWS_ACCESS_KEY_ID=test"));
+        when(env.sdkBaselineEnv(anyString(), any(), any())).thenReturn(List.of("AWS_ACCESS_KEY_ID=test"));
         return env;
     }
 

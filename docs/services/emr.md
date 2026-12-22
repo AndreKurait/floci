@@ -1448,7 +1448,8 @@ holding the driver and its executors, or a command or a script. The cluster itse
   when IAM holds the profile with one role. Only the cluster's own containers reach its relay, and the metadata server
   trusts the caller the relay names only from the relays Floci started. A relay that cannot start fails the step that
   would read it, or ends the cluster as bootstrap actions that could not run do. Where the steps share a namespace or
-  have none, there is no relay.
+  have none, there is no relay, and with IAM enforcement on such a container is kept from asking for instance metadata
+  Floci doesn't serve.
 * **Output**: the driver's output goes to Floci's log, prefixed `emr:<stepId>`. With a `LogUri` on the
   cluster, its standard output and error also go to Floci's S3 once the step ends, gzipped, as
   `stdout.gz` and `stderr.gz` under `<LogUri>/<cluster-id>/steps/<step-id>/`, the step log folder of the

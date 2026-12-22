@@ -75,7 +75,7 @@ If configured, the script is fetched from S3 at environment-creation time and in
 
 ### AWS SDK calls from DAG code
 
-The Airflow container is pointed back at Floci itself (`AWS_ENDPOINT_URL`, placeholder credentials, region) using the same mechanism Lambda and ECS containers already use to reach the emulator — so a DAG's own `boto3.client("s3")`/`boto3.client("secretsmanager")` calls resolve against Floci instead of attempting to reach real AWS.
+The Airflow container is pointed back at Floci itself (`AWS_ENDPOINT_URL`, region, and placeholder credentials unless IAM enforcement is on) using the same mechanism Lambda and ECS containers already use to reach the emulator — so a DAG's own `boto3.client("s3")`/`boto3.client("secretsmanager")` calls resolve against Floci instead of attempting to reach real AWS.
 
 ### VPC (`NetworkConfiguration`)
 
@@ -231,6 +231,6 @@ The following are current, known gaps:
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers` and `Schedulers` are stored and returned but change nothing: one container with LocalExecutor runs every task, with no Celery workers and no autoscaling.
 - `MinWebservers`, `MaxWebservers`, `WeeklyMaintenanceWindowStart`, `KmsKey`, `EndpointManagement`, `IdentityCenterConfiguration`, `Teams` and the `*S3ObjectVersion` members are accepted but neither stored nor returned; files are always read at their latest S3 version.
 - `LoggingConfiguration` is stored and returned, but no CloudWatch Logs groups are created and no logs are delivered.
-- With IAM enforcement off, DAG code runs with Floci's baseline credentials, not the environment's `ExecutionRoleArn`.
+- The environment's `ExecutionRoleArn` is not vended. DAG code runs with Floci's baseline credentials, or, with IAM enforcement on, with no AWS credentials from Floci (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).
 - The web login always signs in as an Airflow Admin.
 - No CloudWatch metrics and no EventBridge status change events, and `AWS::MWAA::Environment` in CloudFormation does not create an environment.

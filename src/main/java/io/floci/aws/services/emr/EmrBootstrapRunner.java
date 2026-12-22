@@ -155,7 +155,8 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown {
             // The actions run on the primary node, whose files say so, as the Management Guide's own action reads them.
             writeNodeInfo(containerId, bootstrap.instanceRole());
             List<String> env = awsEnv.sdkBaselineEnv(bootstrap.region(), Optional.empty(), credentials,
-                    bootstrap.accountId());
+                    bootstrap.accountId(), LaunchedContainerAwsEnv.Launch.of("EMR")
+                            .withMetadataServed(bootstrap.metadataNetwork() != null));
             for (int number = 1; number <= bootstrap.actions().size(); number++) {
                 Outcome failed = runAction(bootstrap, number, containerId, env);
                 if (launch.stopRequested() || cancelled.getAsBoolean()) {

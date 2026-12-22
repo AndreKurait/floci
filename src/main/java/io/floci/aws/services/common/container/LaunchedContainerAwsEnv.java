@@ -30,8 +30,9 @@ import java.util.regex.Pattern;
  * empty provider chain ({@code Could not load credentials from any providers}).
  *
  * <p>With IAM enforcement on, Floci's fallback writes no credentials: a workload that brings none of its own (no
- * mounted AWS config, no session of a role) gets no AWS credentials, as on AWS, where a workload that names no role
- * has none. Credentials in a workload's own environment, set by its owner, are the owner's choice and are kept.
+ * mounted AWS config, no session of a role) gets no AWS credentials. Such a container is also kept from asking for
+ * instance metadata ({@link #NO_INSTANCE_METADATA}), unless Floci serves it. Credentials in a workload's own
+ * environment, set by its owner, are the owner's choice and are kept.
  */
 @ApplicationScoped
 public class LaunchedContainerAwsEnv {
@@ -41,13 +42,20 @@ public class LaunchedContainerAwsEnv {
     /** Host-credential passthrough is a property of the process, so it is worth saying once. */
     private static final AtomicBoolean hostCredentialsWarned = new AtomicBoolean();
 
+    /**
+     * Keeps a container's SDK from asking for instance metadata, which its credential chain does last when it finds
+     * no other credentials. Floci answers that request only for an EC2 instance and an EMR node behind its cluster's
+     * relay.
+     */
+    public static final String NO_INSTANCE_METADATA = "AWS_EC2_METADATA_DISABLED=true";
+
     /** AccountResolver reads a 12-digit access-key ID as the caller's account directly. */
     private static final Pattern ACCOUNT_ID_PATTERN = Pattern.compile("\\d{12}");
 
     private final ContainerReachableEndpoint reachableEndpoint;
     private final UnaryOperator<String> hostEnv;
     private final BooleanSupplier iamEnforced;
-    /** The launchers, with the account and Region, already told their containers get no credentials. */
+    /** The services, with the account and Region, already told their containers get no credentials. */
     private final Set<String> warnedWithoutCredentials = ConcurrentHashMap.newKeySet();
 
     @Inject
@@ -79,13 +87,53 @@ public class LaunchedContainerAwsEnv {
     }
 
     /**
+     * What a launcher says about a container it starts, for Floci's fallback credentials and its log line.
+     *
+     * @param service        the service that launches the container, as its log line names it
+     * @param account        the account the container belongs to, for the log line; null where the launcher passes
+     *                       the owning account to {@code sdkBaselineEnv}, which the log line then names, or has none
+     * @param roleVended     whether the container gets credentials of a role through another channel, as an ECS
+     *                       task does at its container credentials endpoint, so that it has credentials though its
+     *                       environment holds none
+     * @param metadataServed whether Floci answers the container's instance-metadata requests, as for an EC2
+     *                       instance and an EMR node behind its cluster's relay
+     */
+    public record Launch(String service, String account, boolean roleVended, boolean metadataServed) {
+
+        public static Launch of(String service) {
+            return new Launch(service, null, false, false);
+        }
+
+        public Launch inAccount(String accountId) {
+            return new Launch(service, accountId, roleVended, metadataServed);
+        }
+
+        public Launch withRoleVended(boolean vended) {
+            return new Launch(service, account, vended, metadataServed);
+        }
+
+        public Launch withMetadataServed(boolean served) {
+            return new Launch(service, account, roleVended, served);
+        }
+    }
+
+    /**
      * Floci's fallback credentials for a workload a launcher starts without credentials of its own: none with IAM
-     * enforcement on, as on AWS, where a workload that names no role has none; the {@code test} placeholder keys,
-     * with {@code sessionToken}, otherwise.
+     * enforcement on, and the SDK kept from asking for instance metadata; the {@code test} placeholder keys, with
+     * {@code sessionToken}, otherwise.
      */
     public static List<String> placeholderCredentials(boolean iamEnforced, String sessionToken) {
+        return placeholderCredentials(iamEnforced, false, sessionToken);
+    }
+
+    /**
+     * {@link #placeholderCredentials(boolean, String)} for a container whose instance-metadata requests Floci answers
+     * ({@code metadataServed}, as for an EC2 instance): with IAM enforcement on it gets no entry at all.
+     */
+    public static List<String> placeholderCredentials(boolean iamEnforced, boolean metadataServed,
+                                                      String sessionToken) {
         if (iamEnforced) {
-            return List.of();
+            return metadataServed ? List.of() : List.of(NO_INSTANCE_METADATA);
         }
         return List.of("AWS_ACCESS_KEY_ID=test", "AWS_SECRET_ACCESS_KEY=test", "AWS_SESSION_TOKEN=" + sessionToken);
     }
@@ -115,9 +163,10 @@ public class LaunchedContainerAwsEnv {
      * @param awsConfigMountDir  in-container directory of a mounted AWS config/credentials
      *                           directory (as in {@code ~/.aws}); when present the SDK discovers
      *                           credentials from there. Empty = inject host or placeholder credentials.
+     * @param launch            what the launcher says about the container
      */
-    public List<String> sdkBaselineEnv(String region, Optional<String> awsConfigMountDir) {
-        return sdkBaselineEnv(region, awsConfigMountDir, reachableEndpoint.baseUrl(), Optional.empty());
+    public List<String> sdkBaselineEnv(String region, Optional<String> awsConfigMountDir, Launch launch) {
+        return sdkBaselineEnv(region, awsConfigMountDir, reachableEndpoint.baseUrl(), Optional.empty(), null, launch);
     }
 
     /**
@@ -150,24 +199,10 @@ public class LaunchedContainerAwsEnv {
     }
 
     /**
-     * Variant for launchers whose workloads reach Floci at an address other than the
-     * Docker-reachable one (e.g. Kubernetes pods reaching Floci's pod IP).
-     */
-    public List<String> sdkBaselineEnv(String region, Optional<String> awsConfigMountDir, String flociEndpoint) {
-        return sdkBaselineEnv(region, awsConfigMountDir, flociEndpoint, Optional.empty());
-    }
-
-    /**
      * Builds the baseline environment with optional workload-specific session credentials.
      * Mounted AWS configuration takes precedence over both injected and fallback credentials.
-     */
-    public List<String> sdkBaselineEnv(String region, Optional<String> awsConfigMountDir,
-                                       Optional<SessionCreds> injectedCredentials) {
-        return sdkBaselineEnv(region, awsConfigMountDir, reachableEndpoint.baseUrl(), injectedCredentials);
-    }
-
-    /**
-     * Variant for a workload whose owning AWS account is known. When it falls through to
+     *
+     * <p>Variant for a workload whose owning AWS account is known. When it falls through to
      * placeholder credentials — no mounted config, no session credentials, which is every
      * Lambda that never assumes an execution role — a 12-digit {@code ownerAccountId} is
      * injected as {@code AWS_ACCESS_KEY_ID}, and it wins over Floci's own ambient
@@ -179,24 +214,20 @@ public class LaunchedContainerAwsEnv {
      * IAM service-linked roles — then collide or miss whenever the real resource lives elsewhere.
      */
     public List<String> sdkBaselineEnv(String region, Optional<String> awsConfigMountDir,
-                                       Optional<SessionCreds> injectedCredentials, String ownerAccountId) {
+                                       Optional<SessionCreds> injectedCredentials, String ownerAccountId,
+                                       Launch launch) {
         return sdkBaselineEnv(region, awsConfigMountDir, reachableEndpoint.baseUrl(),
-                injectedCredentials, ownerAccountId);
+                injectedCredentials, ownerAccountId, launch);
     }
 
     /**
-     * Full variant taking both the Floci endpoint the workload should target and optional
-     * workload-specific session credentials.
+     * Full variant taking the Floci endpoint the workload should target (for launchers whose workloads reach Floci
+     * at an address other than the Docker-reachable one, such as Kubernetes pods reaching Floci's pod IP), optional
+     * workload-specific session credentials, and the workload's owning account.
      */
     public List<String> sdkBaselineEnv(String region, Optional<String> awsConfigMountDir,
-                                       String flociEndpoint, Optional<SessionCreds> injectedCredentials) {
-        return sdkBaselineEnv(region, awsConfigMountDir, flociEndpoint, injectedCredentials, null);
-    }
-
-    /** Full variant, additionally taking the workload's owning account. */
-    public List<String> sdkBaselineEnv(String region, Optional<String> awsConfigMountDir,
                                        String flociEndpoint, Optional<SessionCreds> injectedCredentials,
-                                       String ownerAccountId) {
+                                       String ownerAccountId, Launch launch) {
         ArrayList<String> env = new ArrayList<>();
         env.add("AWS_DEFAULT_REGION=" + region);
         env.add("AWS_REGION=" + region);
@@ -212,8 +243,12 @@ public class LaunchedContainerAwsEnv {
             env.add("AWS_SECRET_ACCESS_KEY=" + credentials.secretAccessKey());
             env.add("AWS_SESSION_TOKEN=" + credentials.sessionToken());
         } else if (iamEnforced.getAsBoolean()) {
-            // No credentials of its own and none of a role: under IAM enforcement the workload gets none, as on AWS.
-            warnWithoutCredentials(region, ownerAccountId);
+            // No credentials of its own and none of a role: under IAM enforcement the workload gets none, and is kept
+            // from asking for instance metadata Floci does not serve.
+            if (!launch.metadataServed()) {
+                env.add(NO_INSTANCE_METADATA);
+            }
+            warnWithoutCredentials(region, ownerAccountId, launch);
         } else {
             // The launched container is a distinct principal from the Floci server process, so
             // its identity comes from the workload's owning account when we know it; Floci's own
@@ -250,11 +285,11 @@ public class LaunchedContainerAwsEnv {
     }
 
     /**
-     * Whether {@link #sdkBaselineEnv(String, Optional, String, Optional, String)} with these arguments hands the
-     * workload credentials of the host: a mounted AWS config directory, or Floci's own {@code AWS_ACCESS_KEY_ID},
-     * {@code AWS_SECRET_ACCESS_KEY} or {@code AWS_SESSION_TOKEN} where the workload has no session of its own, IAM
-     * enforcement is off and no owning account stands in for them. Such a workload must keep Floci's endpoint: by the
-     * real AWS names, those credentials could reach AWS.
+     * Whether {@link #sdkBaselineEnv(String, Optional, String, Optional, String, Launch)} with these arguments hands
+     * the workload credentials of the host: a mounted AWS config directory, or Floci's own
+     * {@code AWS_ACCESS_KEY_ID}, {@code AWS_SECRET_ACCESS_KEY} or {@code AWS_SESSION_TOKEN} where the workload has no
+     * session of its own, IAM enforcement is off and no owning account stands in for them. Such a workload must keep
+     * Floci's endpoint: by the real AWS names, those credentials could reach AWS.
      */
     public boolean forwardsHostCredentials(Optional<String> awsConfigMountDir,
                                            Optional<SessionCreds> injectedCredentials, String ownerAccountId) {
@@ -277,23 +312,24 @@ public class LaunchedContainerAwsEnv {
     }
 
     /**
-     * Says once per launcher, account and Region, not on every launch, that IAM enforcement leaves its containers
-     * without AWS credentials; each launch is logged at debug level.
+     * Says once per service, account and Region, not on every launch, that IAM enforcement leaves its containers
+     * without AWS credentials; each launch is logged at debug level. A container whose role is vended another way
+     * is not one of them.
      */
-    private void warnWithoutCredentials(String region, String ownerAccountId) {
-        String caller = StackWalker.getInstance().walk(frames -> frames
-                .map(StackWalker.StackFrame::getClassName)
-                .filter(name -> !name.equals(LaunchedContainerAwsEnv.class.getName()))
-                .findFirst()
-                .orElse("A launcher"));
-        String launcher = caller.substring(caller.lastIndexOf('.') + 1);
-        String account = ownerAccountId != null && ACCOUNT_ID_PATTERN.matcher(ownerAccountId).matches()
-                ? ownerAccountId : "the default account";
-        if (warnedWithoutCredentials.add(launcher + "|" + account + "|" + region)) {
+    private void warnWithoutCredentials(String region, String ownerAccountId, Launch launch) {
+        if (launch.roleVended()) {
+            return;
+        }
+        String service = launch.service() != null ? launch.service() : "A launcher";
+        String account = launch.account() != null ? launch.account() : ownerAccountId;
+        if (account == null || !ACCOUNT_ID_PATTERN.matcher(account).matches()) {
+            account = "the default account";
+        }
+        if (warnedWithoutCredentials.add(service + "|" + account + "|" + region)) {
             LOG.warnv("IAM enforcement: {0} launches containers in {1}, {2}, with no AWS credentials: they bring none"
-                    + " of their own and name no role Floci vends a session for", launcher, account, region);
+                    + " of their own and name no role Floci vends a session for", service, account, region);
         } else {
-            LOG.debugv("IAM enforcement: a container {0} launches in {1}, {2}, gets no AWS credentials", launcher,
+            LOG.debugv("IAM enforcement: a container {0} launches in {1}, {2}, gets no AWS credentials", service,
                     account, region);
         }
     }

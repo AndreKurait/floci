@@ -95,7 +95,8 @@ class EmrBootstrapRunnerTest {
         when(lifecycle.createAndStart(any()))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo(CONTAINER, Map.of()));
         when(roleCredentials.forRole(any(), any(), any())).thenReturn(Optional.empty());
-        when(awsEnv.sdkBaselineEnv(REGION, Optional.empty(), Optional.empty(), ACCOUNT)).thenReturn(ENV);
+        when(awsEnv.sdkBaselineEnv(REGION, Optional.empty(), Optional.empty(), ACCOUNT,
+                LaunchedContainerAwsEnv.Launch.of("EMR"))).thenReturn(ENV);
         // The container runs the release image, under whatever name an image-registry-base gave it.
         when(docker.inspectContainerCmd(CONTAINER).exec().getImageId()).thenReturn(RELEASE_IMAGE_ID);
         when(docker.inspectImageCmd(RELEASE_IMAGE_ID).exec().getConfig().getUser()).thenReturn("hadoop");
@@ -309,6 +310,32 @@ class EmrBootstrapRunnerTest {
         verify(lifecycle).commit(eq(CONTAINER), eq(repository), eq("j-1-1-2"), eq("hadoop"), any());
         assertTrue(uploaded.containsKey("logs/j-1/node/i-00000000000000003/bootstrap-actions/1/stdout.gz"),
                 uploaded.toString());
+    }
+
+    // Catches: a bootstrap action on its cluster's network, where the relay answers its instance-metadata
+    // requests, being kept from asking for them.
+    @Test
+    void anActionOnItsClustersMetadataNetworkIsNotKeptFromInstanceMetadata() {
+        ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "", "");
+        when(awsEnv.sdkBaselineEnv(REGION, Optional.empty(), Optional.empty(), ACCOUNT,
+                LaunchedContainerAwsEnv.Launch.of("EMR").withMetadataServed(true))).thenReturn(ENV);
+
+        runner.run(bootstrap(null, action("s3://bucket/bootstrap/install.sh"))
+                .onMetadata("emr-j-1-metadata", "169.254.169.254"), () -> false);
+
+        verify(awsEnv).sdkBaselineEnv(REGION, Optional.empty(), Optional.empty(), ACCOUNT,
+                LaunchedContainerAwsEnv.Launch.of("EMR").withMetadataServed(true));
+    }
+
+    // Catches: a bootstrap action off the metadata network, which no relay answers, being left free to ask for it.
+    @Test
+    void anActionOffAnyMetadataNetworkIsKeptFromInstanceMetadata() {
+        ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "", "");
+
+        runner.run(bootstrap(null, action("s3://bucket/bootstrap/install.sh")), () -> false);
+
+        verify(awsEnv).sdkBaselineEnv(REGION, Optional.empty(), Optional.empty(), ACCOUNT,
+                LaunchedContainerAwsEnv.Launch.of("EMR"));
     }
 
     @Test

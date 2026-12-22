@@ -79,6 +79,7 @@ class MwaaEnvironmentManagerTest {
     private EmulatorConfig.MwaaServiceConfig mwaaConfig;
     private Ec2Service ec2Service;
     private EmulatorConfig config;
+    private LaunchedContainerAwsEnv awsEnv;
 
     @BeforeEach
     void setUp() {
@@ -111,13 +112,13 @@ class MwaaEnvironmentManagerTest {
         when(lifecycleManager.getDockerClient()).thenReturn(docker);
         containerDetector = Mockito.mock(ContainerDetector.class);
 
-        LaunchedContainerAwsEnv awsEnv = Mockito.mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(eq("us-east-1"), any())).thenReturn(List.of(
+        awsEnv = Mockito.mock(LaunchedContainerAwsEnv.class);
+        when(awsEnv.sdkBaselineEnv(eq("us-east-1"), any(), any())).thenReturn(List.of(
                 "AWS_DEFAULT_REGION=us-east-1",
                 "AWS_ACCESS_KEY_ID=test",
                 "AWS_SECRET_ACCESS_KEY=test",
                 "AWS_ENDPOINT_URL=http://localhost:4566"));
-        when(awsEnv.sdkBaselineEnv(eq("eu-west-1"), any())).thenReturn(List.of(
+        when(awsEnv.sdkBaselineEnv(eq("eu-west-1"), any(), any())).thenReturn(List.of(
                 "AWS_DEFAULT_REGION=eu-west-1",
                 "AWS_ACCESS_KEY_ID=test",
                 "AWS_SECRET_ACCESS_KEY=test",
@@ -544,6 +545,24 @@ class MwaaEnvironmentManagerTest {
         ArgumentCaptor<ContainerSpec> captor = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycleManager).create(captor.capture());
         assertTrue(captor.getValue().env().contains("AWS_DEFAULT_REGION=eu-west-1"));
+    }
+
+    @Test
+    void airflowContainerIsLaunchedAsMwaaInTheEnvironmentsAccountForTheSharedCredentialRule() {
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(lifecycleManager.create(any())).thenReturn("airflow-container-id");
+        when(lifecycleManager.startCreated(eq("airflow-container-id"), any())).thenReturn(
+                new ContainerInfo("airflow-container-id", Map.of(8080, new EndpointInfo("172.18.0.5", 8080))));
+
+        Environment environment = new Environment();
+        environment.setName("my-env");
+        environment.setAccountId("111111111111");
+        environment.setArn("arn:aws:airflow:eu-west-1:111111111111:environment/my-env");
+
+        manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null);
+
+        verify(awsEnv).sdkBaselineEnv(eq("eu-west-1"), any(),
+                eq(LaunchedContainerAwsEnv.Launch.of("MWAA").inAccount("111111111111")));
     }
 
     @Test

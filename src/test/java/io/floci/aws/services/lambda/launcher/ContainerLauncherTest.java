@@ -2268,6 +2268,69 @@ class ContainerLauncherTest {
                 "AWS_SECRET_ACCESS_KEY should be injected when awsConfigPath is absent");
         assertTrue(env.stream().anyMatch(e -> e.startsWith("AWS_SESSION_TOKEN=")),
                 "AWS_SESSION_TOKEN should be injected when awsConfigPath is absent");
+        assertFalse(env.contains("AWS_EC2_METADATA_DISABLED=true"),
+                "with IAM enforcement off the SDK is not kept from instance metadata");
+    }
+
+    @Test
+    void launchFunction_underIamEnforcementGetsNoPlaceholderKeysAndNoInstanceMetadata() throws Exception {
+        Path codePath = Files.createDirectory(tempDir.resolve("creds-enforced"));
+        enforceIam();
+        launcher = newLauncher(new LaunchedContainerAwsEnv(
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566), config));
+
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("creds-enforced-fn");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(codePath.toString());
+
+        launcher.launch(fn);
+
+        List<String> env = captureRealContainerSpec().env();
+        assertTrue(env.stream().noneMatch(e -> e.startsWith("AWS_ACCESS_KEY_ID=")));
+        assertTrue(env.stream().noneMatch(e -> e.startsWith("AWS_SECRET_ACCESS_KEY=")));
+        assertTrue(env.stream().noneMatch(e -> e.startsWith("AWS_SESSION_TOKEN=")));
+        assertTrue(env.contains("AWS_EC2_METADATA_DISABLED=true"));
+    }
+
+    @Test
+    void launchFunction_underIamEnforcementARoleSessionIsKeptAndNotCutOffFromItsOwnCredentials() throws Exception {
+        Path codePath = Files.createDirectory(tempDir.resolve("creds-enforced-role"));
+        enforceIam();
+        launcher = newLauncher(new LaunchedContainerAwsEnv(
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566), config));
+
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("creds-enforced-role-fn");
+        fn.setAccountId("000000000000");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(codePath.toString());
+        when(executionRoleCredentials.forFunction(fn)).thenReturn(Optional.of(
+                new SessionCreds("ASIAROLEKEY", "role-secret", "role-token")));
+
+        launcher.launch(fn);
+
+        List<String> env = captureRealContainerSpec().env();
+        assertTrue(env.contains("AWS_ACCESS_KEY_ID=ASIAROLEKEY"));
+        assertFalse(env.contains("AWS_EC2_METADATA_DISABLED=true"));
+    }
+
+    private void enforceIam() {
+        EmulatorConfig.IamServiceConfig iam = mock(EmulatorConfig.IamServiceConfig.class);
+        // Lenient: a launch that holds a role session never reads the switch, which is what that test shows.
+        lenient().when(iam.enforcementEnabled()).thenReturn(true);
+        lenient().when(config.services().iam()).thenReturn(iam);
+    }
+
+    private ContainerLauncher newLauncher(LaunchedContainerAwsEnv awsEnv) {
+        ContainerBuilder builder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer,
+                null, new ContainerEngineDetector(dockerClient));
+        return new ContainerLauncher(builder, lifecycleManager, streamingDockerClient, dockerHttp, logStreamer,
+                imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
+                ecrRegistryManager, layerService, awsEnv, executionRoleCredentials, ec2Service, efsService,
+                mock(DockerExitEvents.class));
     }
 
     @ParameterizedTest

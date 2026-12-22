@@ -12,6 +12,9 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Map;
@@ -140,6 +143,42 @@ class SageMakerTrainingRunnerTest {
                 mock(SageMakerGpuResolver.class), mock(SageMakerImagePullService.class)), job);
 
         verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aTrainingContainerGetsNoPlaceholderKeysAndNoInstanceMetadataUnderIamEnforcement(boolean iamEnforced)
+            throws InterruptedException {
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
+        SageMakerTrainingRunner runner = new SageMakerTrainingRunner(containerBuilder,
+                mock(ContainerLifecycleManager.class), mock(ContainerLogStreamer.class), config,
+                mock(ContainerDetector.class), mock(S3Service.class), JacksonConfig.jsonMapper(),
+                mock(SageMakerGpuResolver.class));
+        SageMakerService service = mock(SageMakerService.class);
+        CountDownLatch reported = new CountDownLatch(1);
+        TrainingJobResource job = new TrainingJobResource();
+        job.trainingJobName = "keyless";
+        job.region = "us-east-1";
+        job.accountId = "000000000000";
+        job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
+        doAnswer(invocation -> {
+            reported.countDown();
+            return true;
+        }).when(service).updateTrainingJob(job);
+
+        runner.runAsync(job, service);
+
+        assertTrue(reported.await(5, TimeUnit.SECONDS));
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.captor();
+        verify(specBuilder).withEnv(env.capture());
+        assertEquals(!iamEnforced, env.getValue().contains("AWS_ACCESS_KEY_ID=test"), env.getValue().toString());
+        assertEquals(!iamEnforced, env.getValue().contains("AWS_SESSION_TOKEN=test"), env.getValue().toString());
+        assertEquals(iamEnforced, env.getValue().contains("AWS_EC2_METADATA_DISABLED=true"), env.getValue().toString());
+        runner.stopManagedContainers();
     }
 
     private static TrainingJobResource pullingJob() {

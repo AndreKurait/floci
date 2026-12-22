@@ -79,7 +79,7 @@ class EcsContainerManagerImagePullTest {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().ecs().imagePullBehavior()).thenReturn(ImagePullPolicy.ALWAYS);
         LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(any(), any())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(any(), any(), any())).thenReturn(List.of());
         EcrRegistryManager ecrRegistryManager = mock(EcrRegistryManager.class);
         when(ecrRegistryManager.rewriteImageUri(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -225,7 +225,7 @@ class EcsContainerManagerImagePullTest {
 
     private EcsContainerManager authorizedManager(EcsImagePullService imagePulls) {
         LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(any(), any())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(any(), any(), any())).thenReturn(List.of());
         EcrRegistryManager registry = mock(EcrRegistryManager.class);
         when(registry.rewriteImageUri(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
         return new EcsContainerManager(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),

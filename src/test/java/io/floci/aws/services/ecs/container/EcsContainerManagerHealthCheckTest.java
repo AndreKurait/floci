@@ -59,7 +59,7 @@ class EcsContainerManagerHealthCheckTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         RegionResolver regionResolver = mock(RegionResolver.class);
         LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(any(), any())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(any(), any(), any())).thenReturn(List.of());
         SsmService ssmService = mock(SsmService.class);
         SecretsManagerService secretsManagerService = mock(SecretsManagerService.class);
         EcrRegistryManager ecrRegistryManager = mock(EcrRegistryManager.class);

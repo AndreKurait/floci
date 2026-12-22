@@ -105,7 +105,7 @@ class EcsContainerManagerDockerFlagsTest {
         when(config.services().ecs().additionalDockerNetworks()).thenReturn(Optional.empty());
 
         awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(anyString(), any())).thenReturn(List.of(
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), any())).thenReturn(List.of(
                 "AWS_DEFAULT_REGION=eu-west-1",
                 "AWS_REGION=eu-west-1",
                 "AWS_ACCESS_KEY_ID=test",

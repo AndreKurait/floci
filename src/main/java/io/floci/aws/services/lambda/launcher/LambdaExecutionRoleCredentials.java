@@ -55,7 +55,7 @@ public class LambdaExecutionRoleCredentials {
      * Account that owns a function's execution-role session. Falls back to the function ARN because
      * a published version carries no {@code accountId}: {@code publishVersion} builds the snapshot
      * field by field and leaves it null, so keying off the field alone would hand every
-     * version-qualified invoke the placeholder credentials and silently skip IAM enforcement while
+     * version-qualified invoke the fallback credentials and silently skip IAM enforcement while
      * {@code $LATEST} enforced it. Callers must resolve the account through here so the session is
      * unregistered under the account it was registered with.
      */

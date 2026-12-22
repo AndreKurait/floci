@@ -723,7 +723,7 @@ class FlociUiManagerTest {
         when(regionResolver.getDefaultRegion()).thenReturn("us-east-1");
 
         LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any()))
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), any(), any()))
                 .thenReturn(List.of("AWS_ACCESS_KEY_ID=test"));
         FlociUiManager manager = new FlociUiManager(
                 mock(ContainerBuilder.class), lifecycleManager, logStreamer, containerDetector,
@@ -734,7 +734,8 @@ class FlociUiManagerTest {
 
         assertTrue(env.contains("AWS_ACCESS_KEY_ID=test"), env.toString());
         verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), "http://floci:4566",
-                Optional.of(new SessionCreds("test", "test", "test")));
+                Optional.of(new SessionCreds("test", "test", "test")), null,
+                LaunchedContainerAwsEnv.Launch.of("Floci UI"));
     }
 
     @Test

@@ -58,6 +58,8 @@ class LambdaWebEnvironmentManagerTest {
     private final LambdaExecutionRoleCredentials credentials = mock(LambdaExecutionRoleCredentials.class);
     private final LambdaWebMetadataServer metadata = mock(LambdaWebMetadataServer.class);
     private final ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+    private final ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+    private final LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
 
     @BeforeEach
     void trustTheRole() {
@@ -168,12 +170,26 @@ class LambdaWebEnvironmentManagerTest {
         }
     }
 
+    @Test
+    void aWebFunctionContainerIsLaunchedAsALambdaWithItsRoleSessionForTheSharedCredentialRule() {
+        SessionCreds session = new SessionCreds("ASIAEXAMPLE", "secret", "token");
+        when(credentials.forRole(any(), any(), any())).thenReturn(Optional.of(session));
+        when(metadata.register(any())).thenReturn("metadata-token");
+        when(containerBuilder.newContainer(any())).thenReturn(mock(ContainerBuilder.Builder.class, RETURNS_SELF));
+        when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop after the environment"));
+
+        assertThrows(IllegalStateException.class, this::acquire);
+
+        verify(awsEnv).sdkBaselineEnv(eq("us-east-1"), eq(Optional.empty()), eq(Optional.of(session)),
+                eq("000000000000"), eq(LaunchedContainerAwsEnv.Launch.of("Lambda")));
+    }
+
     private void acquire() {
         LambdaWebEnvironmentManager manager = new LambdaWebEnvironmentManager(
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), containerBuilder,
-                mock(ContainerLifecycleManager.class), mock(DockerClient.class), mock(ImageResolver.class),
+                lifecycleManager, mock(DockerClient.class), mock(ImageResolver.class),
                 mock(EcrRegistryManager.class), mock(LambdaWebCode.class), mock(ZipExtractor.class),
-                mock(LaunchedContainerAwsEnv.class), credentials, executionRole, metadata,
+                awsEnv, credentials, executionRole, metadata,
                 mock(LambdaWebLogs.class), mock(LambdaWebMetrics.class));
         try {
             acquire(manager);

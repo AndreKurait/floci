@@ -663,12 +663,16 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             // the cluster's network, which its container joins too, and its executors get its AWS environment.
             boolean onYarn = onYarn(job);
             String endpoint = onYarn ? job.storage().flociEndpoint() : awsEnv.flociEndpoint();
+            // Its cluster's relay answers its instance metadata where it gave the driver an address on its network.
+            LaunchedContainerAwsEnv.Launch awsLaunch = LaunchedContainerAwsEnv.Launch.of("EMR Serverless")
+                    .withMetadataServed(job.storage() != null && job.storage().metadataAddress() != null);
             List<String> executorEnvironment = onYarn
-                    ? awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), endpoint, credentials, job.accountId())
+                    ? awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), endpoint, credentials, job.accountId(),
+                            awsLaunch)
                     : List.of();
             List<Archive> archives = archives(job);
             List<String> awsEnvironment = awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), credentials,
-                    job.accountId());
+                    job.accountId(), awsLaunch);
             // Pulled, when it is not the driver's, before the driver starts rather than while it waits for executors.
             String executorImage = job.executors() != null ? executorImage(job, progress) : null;
             String secret = job.executors() != null ? newSecret() : null;
@@ -744,7 +748,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                         SessionCreds instance = job.storage().instanceSession();
                         container.withEnv(FLINK_SITE_VARIABLE, flinkSite(job, endpoint, instance == null
                                 ? executorEnvironment : awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), endpoint,
-                                        Optional.of(instance), job.accountId())));
+                                        Optional.of(instance), job.accountId(), awsLaunch)));
                     }
                 }
                 if (job.storage() != null && job.storage().replication() > 0) {

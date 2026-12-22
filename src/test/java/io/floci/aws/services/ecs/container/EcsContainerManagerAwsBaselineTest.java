@@ -30,6 +30,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -83,7 +84,7 @@ class EcsContainerManagerAwsBaselineTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
 
         awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(anyString(), any())).thenReturn(List.of(
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), any())).thenReturn(List.of(
                 "AWS_DEFAULT_REGION=us-east-1",
                 "AWS_REGION=us-east-1",
                 "AWS_ACCESS_KEY_ID=test",
@@ -113,8 +114,10 @@ class EcsContainerManagerAwsBaselineTest {
 
         manager.startTask(task, taskDef, null, "us-east-1");
 
-        // The baseline is resolved for the task's region.
-        verify(awsEnv).sdkBaselineEnv(eq("us-east-1"), any());
+        // The baseline is resolved for the task's region, for ECS, with the account in the task's ARN and no role
+        // vended, as the task names none.
+        verify(awsEnv).sdkBaselineEnv(eq("us-east-1"), eq(Optional.empty()),
+                eq(LaunchedContainerAwsEnv.Launch.of("ECS").inAccount("000000000000")));
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<String>> envCaptor = ArgumentCaptor.forClass(List.class);
@@ -133,6 +136,20 @@ class EcsContainerManagerAwsBaselineTest {
                 "overridden baseline value should not remain");
         // Task-def-only entries are preserved.
         assertTrue(env.contains("APP_ONLY=1"));
+    }
+
+    @Test
+    void namesTheAccountOfTheTasksArnForTheNoCredentialsFallback() {
+        TaskDefinition taskDef = new TaskDefinition();
+        taskDef.setFamily("test-family");
+        taskDef.setContainerDefinitions(List.of(containerDef("app", "app:latest", List.of())));
+        EcsTask task = new EcsTask();
+        task.setTaskArn("arn:aws:ecs:us-east-1:111111111111:task/test-cluster/abc123");
+
+        manager.startTask(task, taskDef, null, "us-east-1");
+
+        verify(awsEnv).sdkBaselineEnv(eq("us-east-1"), eq(Optional.empty()),
+                eq(LaunchedContainerAwsEnv.Launch.of("ECS").inAccount("111111111111")));
     }
 
     @ParameterizedTest

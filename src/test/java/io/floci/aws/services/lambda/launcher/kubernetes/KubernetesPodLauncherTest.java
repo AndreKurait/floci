@@ -163,8 +163,6 @@ class KubernetesPodLauncherTest {
         lenient().when(addressResolver.downloadBaseUrl()).thenReturn("http://10.0.0.5:4566");
 
         awsEnv = mock(LaunchedContainerAwsEnv.class);
-        lenient().when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString()))
-                .thenReturn(List.of("AWS_REGION=us-east-1"));
 
         layerService = mock(LambdaLayerService.class);
         logStreamer = mock(KubernetesPodLogStreamer.class);
@@ -438,7 +436,8 @@ class KubernetesPodLauncherTest {
         launcher.launch(fn);
 
         verify(awsEnv).sdkBaselineEnv(eq("us-east-1"), eq(Optional.empty()),
-                eq("http://10.0.0.5:4566"), eq(Optional.empty()), eq("222222222222"));
+                eq("http://10.0.0.5:4566"), eq(Optional.empty()), eq("222222222222"),
+                eq(LaunchedContainerAwsEnv.Launch.of("Lambda")));
     }
 
     @Test
@@ -448,7 +447,7 @@ class KubernetesPodLauncherTest {
         // only AWS_ACCESS_KEY_ID (no matching secret or session token), that partial value must
         // not override just the baseline's access key and leave its secret/token in place.
         markPodPhaseBetweenPolls("floci-lambda-my-fn-", "Running");
-        lenient().when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString()))
+        lenient().when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString(), any()))
                 .thenReturn(List.of(
                         "AWS_ACCESS_KEY_ID=000000000000",
                         "AWS_SECRET_ACCESS_KEY=test",

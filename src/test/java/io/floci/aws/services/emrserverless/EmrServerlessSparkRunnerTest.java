@@ -1213,7 +1213,8 @@ class EmrServerlessSparkRunnerTest {
         SparkJobRunner.Job job = stepJob(Map.of())
                 .onStorage(STORAGE.withYarn("ip-10-0-0-1.ec2.internal", "http://floci-on-cluster:4566"));
         when(awsEnv.sdkBaselineEnv("eu-west-1", Optional.empty(), "http://floci-on-cluster:4566", Optional.empty(),
-                "123456789012")).thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIASTEP"));
+                "123456789012", LaunchedContainerAwsEnv.Launch.of("EMR Serverless")))
+                .thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIASTEP"));
 
         runner(builder).run(job, progress);
 
@@ -1229,6 +1230,21 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aStepOnAClusterWhoseRelayAnswersItsInstanceMetadataIsLaunchedAsOneWhoseMetadataFlociServes() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SparkJobRunner.Storage relayed = new SparkJobRunner.Storage("floci-aws-emr-j-2AXXXXXXGAPLF-home",
+                "floci-aws-emr-j-2AXXXXXXGAPLF-mnt", "ip-10-0-0-1.ec2.internal", "172.18.0.5",
+                "floci-aws-emr-j-2AXXXXXXGAPLF-hdfs", null, null, null, 0, "169.254.200.9", null, null);
+
+        runner(builder).run(stepJob(Map.of()).onStorage(relayed), progress);
+
+        verify(awsEnv).sdkBaselineEnv(eq("eu-west-1"), eq(Optional.empty()), any(), eq("123456789012"),
+                eq(LaunchedContainerAwsEnv.Launch.of("EMR Serverless").withMetadataServed(true)));
+    }
+
+    @Test
     void aCommandsOwnSparkSubmitOnItsClustersYarnGetsItsSettingsInItsSparkDefaults() {
         ContainerBuilder builder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
@@ -1236,7 +1252,7 @@ class EmrServerlessSparkRunnerTest {
         SparkJobRunner.Job job = commandJob(List.of("bash", "-c", "spark-submit s3://bucket/app.py"), Map.of())
                 .onStorage(STORAGE.withYarn("ip-10-0-0-1.ec2.internal", "http://floci-on-cluster:4566"));
         when(awsEnv.sdkBaselineEnv(eq("eu-west-1"), eq(Optional.empty()), eq("http://floci-on-cluster:4566"), any(),
-                anyString())).thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIASTEP"));
+                anyString(), any())).thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIASTEP"));
 
         runner(builder).run(job, progress);
 
@@ -1370,9 +1386,10 @@ class EmrServerlessSparkRunnerTest {
         when(builder.newContainer(anyString())).thenReturn(spec);
         SessionCreds instance = new SessionCreds("ASIAINSTANCE", "secret", "token");
         when(awsEnv.sdkBaselineEnv("eu-west-1", Optional.empty(), "http://floci:4566", Optional.of(instance),
-                "123456789012")).thenReturn(INSTANCE_ENVIRONMENT);
+                "123456789012", LaunchedContainerAwsEnv.Launch.of("EMR Serverless")))
+                .thenReturn(INSTANCE_ENVIRONMENT);
         when(awsEnv.sdkBaselineEnv(eq("eu-west-1"), eq(Optional.empty()), eq("http://floci:4566"),
-                argThat(credentials -> credentials.isEmpty()), any())).thenReturn(AWS_ENVIRONMENT);
+                argThat(credentials -> credentials.isEmpty()), any(), any())).thenReturn(AWS_ENVIRONMENT);
 
         runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(),
                 ON_YARN.withInstanceSession(instance), FLINK), progress);
@@ -1409,7 +1426,7 @@ class EmrServerlessSparkRunnerTest {
         ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
         when(builder.newContainer(anyString())).thenReturn(spec);
         when(awsEnv.sdkBaselineEnv(eq("eu-west-1"), eq(Optional.empty()), eq("http://floci:4566"),
-                argThat(credentials -> credentials.isEmpty()), any())).thenReturn(AWS_ENVIRONMENT);
+                argThat(credentials -> credentials.isEmpty()), any(), any())).thenReturn(AWS_ENVIRONMENT);
 
         runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(), ON_YARN, FLINK), progress);
 
@@ -1593,7 +1610,8 @@ class EmrServerlessSparkRunnerTest {
         ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
         when(builder.newContainer(anyString())).thenReturn(spec);
         when(awsEnv.sdkBaselineEnv("eu-west-1", Optional.empty(), "http://floci:4566", Optional.empty(),
-                "123456789012")).thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIASTEP"));
+                "123456789012", LaunchedContainerAwsEnv.Launch.of("EMR Serverless")))
+                .thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIASTEP"));
 
         runner(builder).run(commandJob(List.of("bash", "-c", "hadoop version"), Map.of(), ON_YARN), progress);
 
@@ -1607,7 +1625,8 @@ class EmrServerlessSparkRunnerTest {
         ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
         when(builder.newContainer(anyString())).thenReturn(spec);
         when(awsEnv.sdkBaselineEnv("eu-west-1", Optional.empty(), "http://floci:4566", Optional.empty(),
-                "123456789012")).thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIASTEP"));
+                "123456789012", LaunchedContainerAwsEnv.Launch.of("EMR Serverless")))
+                .thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIASTEP"));
 
         runner(builder).run(hiveStep(List.of("-e", "select 1")).onStorage(ON_YARN), progress);
 

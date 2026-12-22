@@ -1775,7 +1775,7 @@ When unset (default), Floci injects execution-role credentials for a known role.
     `AWS_PROFILE` or an `aws sso login` alone does not do this: those populate config and cache
     files, not the environment. Floci logs a `WARN` carrying the forwarded access-key prefix the
     first time it happens. Give the function a role Floci knows, or set `aws-config-path`, to keep
-    host credentials out of the container.
+    host credentials out of the container. With IAM enforcement on, Floci forwards none of them.
 
 ### Locally built images
 

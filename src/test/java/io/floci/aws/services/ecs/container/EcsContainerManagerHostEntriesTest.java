@@ -154,7 +154,7 @@ class EcsContainerManagerHostEntriesTest {
     void containerizedFlociEndpointIsLeftAsItIs() {
         when(awsEnv.flociEndpoint()).thenReturn("http://localhost.floci.io:4566");
         when(awsEnv.flociEndpoint(anyBoolean())).thenReturn("http://localhost.floci.io:4566");
-        when(awsEnv.sdkBaselineEnv(anyString(), any())).thenReturn(baseline("http://localhost.floci.io:4566"));
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), any())).thenReturn(baseline("http://localhost.floci.io:4566"));
 
         manager.startTask(task(), taskDefinition(container("app")), null, "eu-west-1");
 
@@ -259,7 +259,7 @@ class EcsContainerManagerHostEntriesTest {
     private void nativeFloci() {
         when(awsEnv.flociEndpoint()).thenReturn(NATIVE_ENDPOINT);
         when(awsEnv.flociEndpoint(anyBoolean())).thenReturn(NATIVE_ENDPOINT);
-        when(awsEnv.sdkBaselineEnv(anyString(), any())).thenReturn(baseline(NATIVE_ENDPOINT));
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), any())).thenReturn(baseline(NATIVE_ENDPOINT));
     }
 
     private static List<String> baseline(String endpoint) {

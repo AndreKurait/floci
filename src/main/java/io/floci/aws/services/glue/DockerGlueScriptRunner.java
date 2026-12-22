@@ -178,7 +178,8 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
             }
             ContainerSpec spec = containerBuilder.newContainer(resolvedImage)
                     .withName(ContainerStorageHelper.dockerName(config, SERVICE + "-" + run.runId()))
-                    .withEnv(awsEnv.sdkBaselineEnv(run.region(), Optional.empty(), credentials, run.accountId()))
+                    .withEnv(awsEnv.sdkBaselineEnv(run.region(), Optional.empty(), credentials, run.accountId(),
+                            LaunchedContainerAwsEnv.Launch.of("Glue")))
                     .withEntrypoint(List.of(SPARK_SUBMIT))
                     .withCmd(commandLine(scriptPath, awsEnv.flociEndpoint(), run.region(), run.accountId(),
                             run.arguments()))

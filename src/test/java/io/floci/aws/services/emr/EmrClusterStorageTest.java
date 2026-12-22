@@ -134,6 +134,8 @@ class EmrClusterStorageTest {
 
     private static final String IMAGE = "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest";
     private static final String HOST = "ip-10-0-0-1.ec2.internal";
+    // What the storage says about a container of its own whose instance-metadata requests no relay answers.
+    private static final LaunchedContainerAwsEnv.Launch EMR_LAUNCH = LaunchedContainerAwsEnv.Launch.of("EMR");
     private static final String READY = "test -f /tmp/floci-hdfs-ready";
     // Where a node's daemons listen, as its script reads it once written.
     private static final String BIND = "$(cat /tmp/floci-hdfs-bind)";
@@ -1650,9 +1652,9 @@ class EmrClusterStorageTest {
         Optional<SessionCreds> core = Optional.of(new SessionCreds("ASIACORE", "secret", "token"));
         when(roleCredentials.forRole(role, "123456789012", hdfsName)).thenReturn(primary);
         when(roleCredentials.forRole(role, "123456789012", coreName)).thenReturn(core);
-        when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), endpoint, primary, "123456789012"))
+        when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), endpoint, primary, "123456789012", EMR_LAUNCH))
                 .thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIAPRIMARY"));
-        when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), endpoint, core, "123456789012"))
+        when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), endpoint, core, "123456789012", EMR_LAUNCH))
                 .thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIACORE"));
 
         storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
@@ -1674,6 +1676,41 @@ class EmrClusterStorageTest {
         storage.stopManagedContainers();
         verify(roleCredentials).unregister("123456789012", "ASIAPRIMARY");
         verify(roleCredentials).unregister("123456789012", "ASIACORE");
+    }
+
+    // Catches: a node whose relay answers its instance metadata being kept from asking for it, or one no relay
+    // answers being left free to.
+    @Test
+    void hbaseOnS3sDaemonsAreKeptFromInstanceMetadataOnlyWhereNoRelayAnswersIt() {
+        nodesStart(coreName, taskName);
+        String endpoint = "http://host.docker.internal:4566";
+        when(awsEnv.flociEndpoint(false)).thenReturn(endpoint);
+        String role = "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole";
+        ClusterStorage.Hbase hbase = new ClusterStorage.Hbase(Map.of("hbase.rootdir", "s3://tables/hbase/"), Map.of(),
+                Map.of(), Map.of(), true, role);
+        Optional<SessionCreds> primary = Optional.of(new SessionCreds("ASIAPRIMARY", "secret", "token"));
+        Optional<SessionCreds> core = Optional.of(new SessionCreds("ASIACORE", "secret", "token"));
+        when(roleCredentials.forRole(role, "123456789012", hdfsName)).thenReturn(primary);
+        when(roleCredentials.forRole(role, "123456789012", coreName)).thenReturn(core);
+        when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), endpoint, primary, "123456789012",
+                EMR_LAUNCH.withMetadataServed(true))).thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIAPRIMARY"));
+        when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), endpoint, core, "123456789012", EMR_LAUNCH))
+                .thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIACORE"));
+        // The relay knows the primary node's instance only, so it gives the core node no address.
+        EmrMetadataRelays relays = mock(EmrMetadataRelays.class);
+        Instance primaryInstance = nodeInstance("i-00000000000000001");
+        when(relays.give("j-1", primaryInstance)).thenReturn("169.254.0.1");
+        when(relays.serves("j-1")).thenReturn(true);
+        EmrClusterStorage storage = withRelays(relays);
+        storage.identify("j-1", node -> "0-1".equals(node) ? primaryInstance : null);
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> TWO_NODES.withHbase(hbase), NOT_STOPPED);
+
+        verify(spec).withLinkLocalIp("169.254.0.1");
+        verify(spec, never()).withLinkLocalIp("169.254.0.2");
+        verify(spec).withEnv(List.of("AWS_ACCESS_KEY_ID=ASIAPRIMARY"));
+        verify(spec).withEnv(List.of("AWS_ACCESS_KEY_ID=ASIACORE"));
     }
 
     @Test
@@ -2718,7 +2755,7 @@ class EmrClusterStorageTest {
         // Floci on the host, reached at the host's address.
         when(awsEnv.flociEndpoint(false)).thenReturn("http://host.docker.internal:4566");
         when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), "http://host.docker.internal:4566", session,
-                "123456789012")).thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIAMETASTORE"));
+                "123456789012", EMR_LAUNCH)).thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIAMETASTORE"));
 
         SparkJobRunner.Storage started = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
                 "floci-network",
@@ -2898,7 +2935,7 @@ class EmrClusterStorageTest {
         when(roleCredentials.forRole("arn:aws:iam::123456789012:role/r", "123456789012", coreWorker))
                 .thenReturn(coreSession);
         when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), "http://host.docker.internal:4566", coreSession,
-                "123456789012")).thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIACOREWORKER"));
+                "123456789012", EMR_LAUNCH)).thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIACOREWORKER"));
 
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", trinoWithWorkers(4),
                 () -> TWO_NODES, NOT_STOPPED);
@@ -2936,6 +2973,52 @@ class EmrClusterStorageTest {
         assertTrue(removed.lastIndexOf(coreWorker) < removed.lastIndexOf(coreName), removed.toString());
         assertTrue(removed.lastIndexOf(taskWorker) < removed.lastIndexOf(taskName), removed.toString());
         verify(roleCredentials).unregister("123456789012", "ASIACOREWORKER");
+    }
+
+    // Catches: a query engine's container on a node whose relay answers its instance metadata being kept from asking
+    // for it, or one on a node no relay answers being left free to.
+    @Test
+    void trinosContainersAreKeptFromInstanceMetadataOnlyOnNodesNoRelayAnswers() {
+        WorkerStubs stubs = trinoAndWorkersStart(coreName, taskName);
+        ContainerBuilder.Builder trinoSpec = stubs.trino().spec();
+        String endpoint = "http://host.docker.internal:4566";
+        String role = "arn:aws:iam::123456789012:role/r";
+        Optional<SessionCreds> metastore = Optional.of(new SessionCreds("ASIAMETASTORE", "s", "t"));
+        Optional<SessionCreds> coordinator = Optional.of(new SessionCreds("ASIATRINO", "s", "t"));
+        Optional<SessionCreds> coreSession = Optional.of(new SessionCreds("ASIACOREWORKER", "s", "t"));
+        Optional<SessionCreds> taskSession = Optional.of(new SessionCreds("ASIATASKWORKER", "s", "t"));
+        when(roleCredentials.forRole(role, "123456789012", coreWorker)).thenReturn(coreSession);
+        when(roleCredentials.forRole(role, "123456789012", taskWorker)).thenReturn(taskSession);
+        LaunchedContainerAwsEnv.Launch served = EMR_LAUNCH.withMetadataServed(true);
+        when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), endpoint, metastore, "123456789012", served))
+                .thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIAMETASTORE"));
+        when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), endpoint, coordinator, "123456789012", served))
+                .thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIATRINO"));
+        when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), endpoint, coreSession, "123456789012", served))
+                .thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIACOREWORKER"));
+        when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), endpoint, taskSession, "123456789012",
+                EMR_LAUNCH)).thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIATASKWORKER"));
+        // The relay gives the primary and the core node an address, and the task node none.
+        EmrMetadataRelays relays = mock(EmrMetadataRelays.class);
+        Map<String, Instance> instances = Map.of("0-1", nodeInstance("i-00000000000000001"),
+                "1-1", nodeInstance("i-00000000000000002"));
+        when(relays.give("j-1", instances.get("0-1"))).thenReturn("169.254.0.1");
+        when(relays.give("j-1", instances.get("1-1"))).thenReturn("169.254.0.2");
+        when(relays.serves("j-1")).thenReturn(true);
+        EmrClusterStorage relayed = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
+                currentContainer, config, s3, Duration.ofSeconds(120),
+                () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)), Runnable::run, Duration.ZERO, relays);
+        relayed.identify("j-1", instances::get);
+
+        relayed.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", trinoWithWorkers(4),
+                () -> TWO_NODES, NOT_STOPPED);
+
+        // The metastore on the primary node, Trino's coordinator beside it and the worker on the core node are served;
+        // the worker on the task node is not.
+        verify(spec).withEnv(List.of("AWS_ACCESS_KEY_ID=ASIAMETASTORE"));
+        verify(trinoSpec).withEnv(List.of("AWS_ACCESS_KEY_ID=ASIATRINO"));
+        verify(trinoSpec).withEnv(List.of("AWS_ACCESS_KEY_ID=ASIACOREWORKER"));
+        verify(trinoSpec).withEnv(List.of("AWS_ACCESS_KEY_ID=ASIATASKWORKER"));
     }
 
     @Test
@@ -3505,7 +3588,7 @@ class EmrClusterStorageTest {
                 .thenReturn(Optional.of(new SessionCreds("ASIAONE", "s", "t")), Optional.of(new SessionCreds("ASIATWO",
                         "s", "t")));
         when(awsEnv.flociEndpoint(false)).thenReturn("http://host.docker.internal:4566");
-        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString(), any())).thenReturn(List.of());
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-8", Map.of()))
                 .thenThrow(new IllegalStateException("Could not start the container"));
@@ -3529,7 +3612,7 @@ class EmrClusterStorageTest {
                 .thenReturn(Optional.of(new SessionCreds("ASIAONE", "s", "t")),
                         Optional.of(new SessionCreds("ASIATWO", "s", "t")));
         when(awsEnv.flociEndpoint(false)).thenReturn("http://host.docker.internal:4566");
-        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString(), any())).thenReturn(List.of());
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-8", Map.of()),
                 new ContainerLifecycleManager.ContainerInfo("c-9", Map.of()));
@@ -3554,7 +3637,7 @@ class EmrClusterStorageTest {
         when(roleCredentials.forRole("arn:aws:iam::123456789012:role/r", "123456789012", hdfsName))
                 .thenReturn(Optional.of(new SessionCreds("ASIAONE", "s", "t")));
         when(awsEnv.flociEndpoint(false)).thenReturn("http://host.docker.internal:4566");
-        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString(), any())).thenReturn(List.of());
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-8", Map.of()));
         when(lifecycle.probeContainer("c-8")).thenReturn(ContainerLiveness.RUNNING);
@@ -3643,7 +3726,7 @@ class EmrClusterStorageTest {
     void withFlociInAContainerItsContainerJoinsTheClustersNetworkForTheMetastoreToReachItsS3() {
         when(currentContainer.resolveContainerId()).thenReturn(Optional.of("floci-container"));
         when(awsEnv.flociEndpoint(false)).thenReturn("http://172.20.0.2:4566");
-        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString(), any())).thenReturn(List.of());
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()));
         when(lifecycle.probeContainer("c-6")).thenReturn(ContainerLiveness.RUNNING);
@@ -3658,7 +3741,7 @@ class EmrClusterStorageTest {
         start.verify(lifecycle).ensureNetwork(eq(hdfsName), any());
         start.verify(lifecycle).ensureConnected("floci-container", hdfsName, "floci");
         start.verify(lifecycle).createAndStart(any());
-        verify(awsEnv).sdkBaselineEnv(anyString(), any(), eq("http://floci:4566"), any(), anyString());
+        verify(awsEnv).sdkBaselineEnv(anyString(), any(), eq("http://floci:4566"), any(), anyString(), any());
         verify(spec).withEnv(eq("FLOCI_HIVE_METASTORE"), argThat(settings -> settings.startsWith(
                 "--hiveconf fs.s3a.endpoint=http://floci:4566 ")));
 
@@ -3677,7 +3760,7 @@ class EmrClusterStorageTest {
         doThrow(new DockerException("No such container: floci-container", 404))
                 .when(lifecycle).ensureConnected("floci-container", hdfsName, "floci");
         when(awsEnv.flociEndpoint(false)).thenReturn("http://192.168.1.5:4566");
-        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString(), any())).thenReturn(List.of());
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()));
         when(lifecycle.probeContainer("c-6")).thenReturn(ContainerLiveness.RUNNING);
@@ -3697,7 +3780,7 @@ class EmrClusterStorageTest {
     void aMetastoreThisFlociStartedIsUsedAsItIsHavingFlocisContainerJoinItsNetworkAgain() {
         when(currentContainer.resolveContainerId()).thenReturn(Optional.of("floci-container"));
         when(awsEnv.flociEndpoint(false)).thenReturn("http://172.20.0.2:4566");
-        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString(), any())).thenReturn(List.of());
         // Started by this process, then found running by the cluster's next step.
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING, ContainerLiveness.RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()));
@@ -3730,7 +3813,7 @@ class EmrClusterStorageTest {
         when(roleCredentials.forRole("arn:aws:iam::123456789012:role/r", "123456789012", hdfsName)).thenReturn(session);
         when(awsEnv.flociEndpoint(false)).thenReturn("http://host.docker.internal:4566");
         when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), "http://host.docker.internal:4566", session,
-                "123456789012")).thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIANEW"));
+                "123456789012", EMR_LAUNCH)).thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIANEW"));
 
         storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", METASTORE, null, NOT_STOPPED);
 
@@ -3748,7 +3831,7 @@ class EmrClusterStorageTest {
         doThrow(new DockerException("The daemon is busy", 500)).doNothing()
                 .when(lifecycle).ensureConnected("floci-container", hdfsName, "floci");
         when(awsEnv.flociEndpoint(false)).thenReturn("http://172.20.0.2:4566");
-        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString(), any())).thenReturn(List.of());
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING, ContainerLiveness.RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()),
                 new ContainerLifecycleManager.ContainerInfo("c-7", Map.of()));
@@ -3775,7 +3858,7 @@ class EmrClusterStorageTest {
     void aMetastoreThatFailsToStartHasFlocisContainerLeaveItsNetwork() {
         when(currentContainer.resolveContainerId()).thenReturn(Optional.of("floci-container"));
         when(awsEnv.flociEndpoint(false)).thenReturn("http://172.20.0.2:4566");
-        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString(), any())).thenReturn(List.of());
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenThrow(new IllegalStateException("Could not start the container"));
 
@@ -3814,7 +3897,7 @@ class EmrClusterStorageTest {
     @Test
     void aMetastoreGetsTheClustersCoreSiteAndHiveSiteAfterItsOwnSettings() {
         when(awsEnv.flociEndpoint(false)).thenReturn("http://host.docker.internal:4566");
-        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString(), any())).thenReturn(List.of());
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()));
         when(lifecycle.probeContainer("c-6")).thenReturn(ContainerLiveness.RUNNING);
@@ -4622,9 +4705,9 @@ class EmrClusterStorageTest {
         when(roleCredentials.forRole("arn:aws:iam::123456789012:role/r", "123456789012", trinoName))
                 .thenReturn(trinoSession);
         when(awsEnv.flociEndpoint(false)).thenReturn("http://host.docker.internal:4566");
-        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), anyString(), any(), anyString(), any())).thenReturn(List.of());
         when(awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), "http://host.docker.internal:4566", trinoSession,
-                "123456789012")).thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIATRINO"));
+                "123456789012", EMR_LAUNCH)).thenReturn(List.of("AWS_ACCESS_KEY_ID=ASIATRINO"));
         List<String> removed = new ArrayList<>();
         doAnswer(removing -> removed.add(removing.getArgument(0))).when(lifecycle).removeIfExistsStrict(anyString());
         return new TrinoStubs(trinoSpec, asked, removed);

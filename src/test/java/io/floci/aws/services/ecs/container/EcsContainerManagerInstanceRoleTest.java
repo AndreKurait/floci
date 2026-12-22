@@ -119,7 +119,7 @@ class EcsContainerManagerInstanceRoleTest {
         when(config.services().ecs().taskRoleCredentials().enabled()).thenReturn(false);
 
         LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(anyString(), any())).thenReturn(List.of(
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), any())).thenReturn(List.of(
                 "AWS_DEFAULT_REGION=eu-west-1", "AWS_REGION=eu-west-1",
                 "AWS_ACCESS_KEY_ID=test", "AWS_SECRET_ACCESS_KEY=test", "AWS_SESSION_TOKEN=test",
                 "AWS_ENDPOINT_URL=http://floci:4566"));

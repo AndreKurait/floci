@@ -606,7 +606,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         }
         Optional<String> awsConfigMount = awsConfigPath.isPresent() ? Optional.of("/opt/aws-config") : Optional.empty();
         env.addAll(awsEnv.sdkBaselineEnv(lambdaRegion, awsConfigMount,
-                awsEnv.flociEndpointWithTls(useEmbeddedDns), roleCredentials, lambdaAccountId));
+                awsEnv.flociEndpointWithTls(useEmbeddedDns), roleCredentials, lambdaAccountId,
+                LaunchedContainerAwsEnv.Launch.of("Lambda")));
         // The function reaches AWS by its regional names when Floci answers them and is its resolver: the one its
         // protected namespace names, or the embedded DNS on its network. Never with the host's credentials in it.
         LambdaVpcNetworkManager.Attachment namespace = vpcNetwork;

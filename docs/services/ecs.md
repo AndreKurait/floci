@@ -1269,8 +1269,9 @@ writes `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` into every container in the task
 `/v2/credentials/{id}` path per task, and the AWS SDKs pick it up with no code change. A
 `taskRoleArn` in RunTask's `overrides` takes the place of the definition's.
 
-With IAM enforcement on, a task gets AWS credentials from Floci only this way: a task without a
-task role, or with one while these credentials are off, gets none (see
+With IAM enforcement on, a task gets AWS credentials from Floci only this way, or from the instance
+profile of the EC2 container instance it runs on: a task without a task role and without such a
+profile, or with a task role while these credentials are off, gets none (see
 [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).
 
 The published path stays the same when credentials renew, including when a task first reads it
@@ -1331,6 +1332,8 @@ In two cases a task that asks for a role gets none. It starts without the relati
 whatever baseline credentials Floci would have injected anyway. Usually that is the emulator's
 default account, but if Floci itself was started with AWS credentials in its environment those are
 forwarded into the task instead, and Floci logs a warning once per process when it does that.
+With IAM enforcement on there are no baseline credentials, so such a task gets none; while task-role
+credentials are off, Floci logs a warning about it once per account and Region.
 
 Either way the task is not running as the role it asked for, so a policy test against it says
 nothing about that role: the call is evaluated against a different identity and may succeed or fail

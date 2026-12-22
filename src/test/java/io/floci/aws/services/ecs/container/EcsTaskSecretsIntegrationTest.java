@@ -111,7 +111,7 @@ class EcsTaskSecretsIntegrationTest {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(any(), any())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(any(), any(), any())).thenReturn(List.of());
         EcrRegistryManager registry = mock(EcrRegistryManager.class);
         when(registry.rewriteImageUri(anyString())).thenAnswer(call -> call.getArgument(0));
         manager = new EcsContainerManager(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),

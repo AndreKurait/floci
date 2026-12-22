@@ -5381,7 +5381,9 @@ public class Ec2ContainerManager {
                 "AWS_DEFAULT_REGION=" + region,
                 "AWS_REGION=" + region));
         if (!hasInstanceProfile) {
-            environment.addAll(LaunchedContainerAwsEnv.placeholderCredentials(iamEnforced, "test-session-token"));
+            // Floci answers its instance metadata, so it is not kept from asking for it.
+            environment.addAll(LaunchedContainerAwsEnv.placeholderCredentials(iamEnforced, true,
+                    "test-session-token"));
         }
         return environment;
     }

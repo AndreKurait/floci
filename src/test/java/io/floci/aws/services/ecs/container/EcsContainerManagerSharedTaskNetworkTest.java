@@ -120,7 +120,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("000000000000");
         awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(any(), any())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(any(), any(), any())).thenReturn(List.of());
         EcrRegistryManager ecrRegistryManager = mock(EcrRegistryManager.class);
         when(ecrRegistryManager.rewriteImageUri(anyString())).thenAnswer(inv -> inv.getArgument(0));
 
@@ -177,7 +177,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
     private void reachesAwsByNameThroughFlocisResolver() {
         when(config.dns().spoofAwsEndpoints()).thenReturn(true);
         when(containerBuilder.embeddedDnsServerIpReachableOn(any())).thenReturn(Optional.of("172.29.0.2"));
-        when(awsEnv.sdkBaselineEnv(any(), any())).thenReturn(List.of("AWS_REGION=us-east-1", "AWS_ACCESS_KEY_ID=test",
+        when(awsEnv.sdkBaselineEnv(any(), any(), any())).thenReturn(List.of("AWS_REGION=us-east-1", "AWS_ACCESS_KEY_ID=test",
                 "FLOCI_HOSTNAME=floci", "FLOCI_ENDPOINT=http://floci:4566", "AWS_ENDPOINT_URL=http://floci:4566"));
     }
 
@@ -672,7 +672,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("000000000000");
         LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(any(), any())).thenReturn(List.of());
+        when(awsEnv.sdkBaselineEnv(any(), any(), any())).thenReturn(List.of());
         EcrRegistryManager ecrRegistryManager = mock(EcrRegistryManager.class);
         when(ecrRegistryManager.rewriteImageUri(anyString())).thenAnswer(inv -> inv.getArgument(0));
         return new EcsContainerManager(

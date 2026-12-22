@@ -324,7 +324,8 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
         // Lambda's defaults, which the Lambda images set and a host process would otherwise take from the host.
         env.add("TZ=:UTC");
         env.add("LANG=en_US.UTF-8");
-        env.addAll(awsEnv.sdkBaselineEnv(region, Optional.empty(), flociEndpoint, roleCredentials, accountId));
+        env.addAll(awsEnv.sdkBaselineEnv(region, Optional.empty(), flociEndpoint, roleCredentials, accountId,
+                LaunchedContainerAwsEnv.Launch.of("Lambda")));
         LambdaRuntimeEnv.addFunctionEnvironment(env, fn, roleCredentials.isPresent());
         return env;
     }
