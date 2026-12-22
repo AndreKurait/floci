@@ -3923,8 +3923,55 @@
     "s3": {
       "GetObject": "s3:ListBucket",
       "GetObjectAttributes": "s3:ListBucket",
-      "HeadObject": "s3:ListBucket"
+      "HeadObject": "s3:ListBucket",
+      "SelectObjectContent": "s3:ListBucket"
     }
+  },
+  "copySource": {
+    "s3": {
+      "CopyObject": {
+        "without": "s3:GetObject",
+        "with": "s3:GetObjectVersion"
+      },
+      "UploadPartCopy": {
+        "without": "s3:GetObject",
+        "with": "s3:GetObjectVersion"
+      }
+    }
+  },
+  "ownerAccount": {
+    "s3": {
+      "DeleteBucketPolicy": {
+        "action": "s3:DeleteBucketPolicy",
+        "outside": {
+          "status": 405,
+          "code": "MethodNotAllowed"
+        },
+        "rootPastPolicy": true
+      },
+      "GetBucketPolicy": {
+        "action": "s3:GetBucketPolicy",
+        "outside": {
+          "status": 405,
+          "code": "MethodNotAllowed"
+        },
+        "rootPastPolicy": true
+      },
+      "PutBucketPolicy": {
+        "action": "s3:PutBucketPolicy",
+        "outside": {
+          "status": 405,
+          "code": "MethodNotAllowed"
+        },
+        "rootPastPolicy": true
+      }
+    }
+  },
+  "anonymousRefused": {
+    "s3": [
+      "CreateBucket",
+      "SelectObjectContent"
+    ]
   },
   "settingHeaders": {
     "s3": {
