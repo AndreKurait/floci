@@ -5,6 +5,7 @@ import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.TaskDefinition;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -40,7 +41,7 @@ class EcsContainerManagerStatsDockerIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(),
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
                 "Docker daemon must be available for ECS stats integration tests");
     }
 
@@ -123,14 +124,5 @@ class EcsContainerManagerStatsDockerIntegrationTest {
         // stopTimeout grace period on teardown, once per container in the task.
         definition.setCommand(List.of("sh", "-c", "trap 'exit 0' TERM; sleep 60 & wait"));
         return definition;
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
     }
 }

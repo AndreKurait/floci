@@ -17,6 +17,7 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.services.ec2.model.VolumeModification;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.IndependentServiceSettingsProfile;
 import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.InjectMock;
@@ -114,7 +115,7 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
 
     @BeforeEach
     void checkPrerequisites() {
-        Assumptions.assumeTrue(isDockerAvailable(),
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
                 "Docker daemon must be available for EC2 volume block device tests");
     }
 
@@ -177,18 +178,6 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
             }
         }
         containersToClean.clear();
-    }
-
-    private boolean isDockerAvailable() {
-        if (dockerClient == null) {
-            return false;
-        }
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     private Instance createRunningTestInstance(String suffix) {

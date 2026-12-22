@@ -21,6 +21,7 @@ import io.floci.aws.services.ecs.model.ContainerDependency;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.VolumeFrom;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -78,7 +79,7 @@ class EcsContainerManagerVolumesFromDockerNightlyIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(),
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
                 "Docker daemon must be available for ECS volumesFrom integration tests");
     }
 
@@ -391,15 +392,6 @@ class EcsContainerManagerVolumesFromDockerNightlyIntegrationTest {
                     .awaitCompletion(10, TimeUnit.SECONDS);
         }
         return output.toString();
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     private static ContainerDefinition definition(String name, String image) {

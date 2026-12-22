@@ -8,6 +8,7 @@ import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ssmmessages.AgentMessage;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -60,7 +61,7 @@ class EcsExecChannelDockerIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(),
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
                 "Docker daemon must be available for the ECS Exec channel test");
     }
 
@@ -189,15 +190,6 @@ class EcsExecChannelDockerIntegrationTest {
                                             "ExecuteCommandAgent".equals(agent.name())
                                                     && "RUNNING".equals(agent.lastStatus())))
                     ? RUNNING : ABSENT;
-        }
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (RuntimeException e) {
-            return false;
         }
     }
 }

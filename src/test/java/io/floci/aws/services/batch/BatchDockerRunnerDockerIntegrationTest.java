@@ -5,6 +5,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchRunResult;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.floci.core.docker.ContainerDetector;
 import io.quarkus.test.junit.QuarkusTest;
@@ -36,7 +37,7 @@ class BatchDockerRunnerDockerIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(), "Docker daemon must be available for Batch Docker runner tests");
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient), "Docker daemon must be available for Batch Docker runner tests");
     }
 
     @Test
@@ -63,14 +64,5 @@ class BatchDockerRunnerDockerIntegrationTest {
         BatchRunResult result = runner.run(job, 1, null);
 
         assertEquals(0, result.exitCode(), result.reason());
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
     }
 }

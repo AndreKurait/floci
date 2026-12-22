@@ -7,6 +7,7 @@ import com.github.dockerjava.api.model.Event;
 import com.github.dockerjava.api.model.EventType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
@@ -56,7 +57,7 @@ class SageMakerDockerNightlyIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(), "Docker daemon must be available for SageMaker Docker tests");
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient), "Docker daemon must be available for SageMaker Docker tests");
     }
 
     @Test
@@ -288,10 +289,6 @@ class SageMakerDockerNightlyIntegrationTest {
     private Response post(String target, String body) {
         return given().header("Authorization", AUTH).header("X-Amz-Target", target)
                 .contentType("application/x-amz-json-1.1").body(body).when().post("/");
-    }
-
-    private boolean isDockerAvailable() {
-        try { dockerClient.pingCmd().exec(); return true; } catch (Exception e) { return false; }
     }
 
     private String json(String value) {

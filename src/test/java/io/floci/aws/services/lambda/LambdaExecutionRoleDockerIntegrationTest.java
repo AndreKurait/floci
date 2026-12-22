@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testutil.AwsRequestSigner;
@@ -36,7 +37,7 @@ class LambdaExecutionRoleDockerIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(),
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
                 "Docker daemon must be available for Lambda execution-role integration tests");
     }
 
@@ -145,14 +146,5 @@ class LambdaExecutionRoleDockerIntegrationTest {
                 };
                 """;
         return LambdaCodeFixtures.nodeJsZipBase64(handler);
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
     }
 }

@@ -15,6 +15,7 @@ import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.TaskDefinition;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.ScopedServiceSettingsProfile;
 import io.floci.aws.testing.TestImages;
 import io.floci.aws.testutil.FreePorts;
@@ -74,7 +75,7 @@ class EcsImagePullDockerIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(), "Docker daemon must be available for the ECS image pull test");
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient), "Docker daemon must be available for the ECS image pull test");
     }
 
     @AfterEach
@@ -239,14 +240,5 @@ class EcsImagePullDockerIntegrationTest {
                 .awaitCompletion(2, TimeUnit.MINUTES);
         assertTrue(finished, "the push to " + repository + " must finish");
         assertNull(pushError.get(), "the push to " + repository + " must succeed");
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (RuntimeException e) {
-            return false;
-        }
     }
 }

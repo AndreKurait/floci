@@ -3,6 +3,7 @@ package io.floci.aws.services.lambdaweb;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -100,7 +101,7 @@ class LambdaWebIamAuthIntegrationTest {
     @Test
     @Timeout(180)
     void anIdentityPolicyOrTheFunctionPolicyAllowsTheSigner() {
-        Assumptions.assumeTrue(isDockerAvailable(), "Docker must be available for the Lambda Web data plane");
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient), "Docker must be available for the Lambda Web data plane");
         invoke(user(userName(), functionArn + "/endpoint/prod")).statusCode(200);
 
         String userName = userName();
@@ -141,14 +142,5 @@ class LambdaWebIamAuthIntegrationTest {
                 .credentials(credentials.accessKeyId(), credentials.secretAccessKey(), null)
                 .sign("GET", domain, "/");
         return given().header("Host", domain).headers(signed.headers()).when().get("/").then();
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (RuntimeException e) {
-            return false;
-        }
     }
 }

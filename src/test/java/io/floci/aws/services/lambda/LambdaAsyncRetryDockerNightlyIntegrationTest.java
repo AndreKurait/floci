@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.SqsTestQueue;
 import io.quarkus.test.junit.QuarkusTest;
@@ -42,7 +43,7 @@ class LambdaAsyncRetryDockerNightlyIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(),
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
                 "Docker daemon must be available for Lambda asynchronous retry integration tests");
     }
 
@@ -167,16 +168,6 @@ class LambdaAsyncRetryDockerNightlyIntegrationTest {
 
     private static String failingZipBase64() {
         return LambdaCodeFixtures.nodeJsZipBase64("exports.handler = async () => { throw new Error('boom'); };\n");
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception expected) {
-            // Docker is unreachable, so requireDocker() skips the test rather than failing it.
-            return false;
-        }
     }
 
     private record Fixture(String functionName, SqsTestQueue latestQueue, SqsTestQueue aliasQueue) {

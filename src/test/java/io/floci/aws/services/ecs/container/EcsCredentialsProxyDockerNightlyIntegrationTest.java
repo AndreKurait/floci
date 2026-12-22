@@ -11,6 +11,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.core.docker.ContainerDetector;
@@ -81,7 +82,7 @@ class EcsCredentialsProxyDockerNightlyIntegrationTest {
 
     @BeforeEach
     void requireDockerOnTheHost() {
-        Assumptions.assumeTrue(isDockerAvailable(), "Docker daemon must be available");
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient), "Docker daemon must be available");
         Assumptions.assumeFalse(containerDetector.isRunningInContainer(),
                 "the plain container dials host.docker.internal, which only names a host-side Floci");
     }
@@ -250,14 +251,5 @@ class EcsCredentialsProxyDockerNightlyIntegrationTest {
             out.append("(could not read logs: ").append(e.getMessage()).append(')');
         }
         return out.toString();
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
     }
 }

@@ -16,6 +16,7 @@ import io.floci.aws.services.efs.model.CreateFileSystemRequest;
 import io.floci.aws.services.efs.model.CreationInfo;
 import io.floci.aws.services.efs.model.PosixUser;
 import io.floci.aws.services.efs.model.RootDirectory;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -59,7 +60,7 @@ class EcsContainerManagerEfsIsolationDockerIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(),
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
                 "Docker daemon must be available for ECS EFS isolation integration tests");
     }
 
@@ -208,15 +209,6 @@ class EcsContainerManagerEfsIsolationDockerIntegrationTest {
         } finally {
             containerManager.stopTask(handle);
             containerManager.cleanupStoppedTask(handle);
-        }
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception e) {
-            return false;
         }
     }
 }

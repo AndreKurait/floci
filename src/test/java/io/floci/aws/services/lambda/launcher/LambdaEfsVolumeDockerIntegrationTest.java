@@ -12,6 +12,7 @@ import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.efs.model.CreationInfo;
 import io.floci.aws.services.efs.model.PosixUser;
 import io.floci.aws.services.efs.model.RootDirectory;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.ScopedServiceSettingsProfile;
 import io.floci.aws.testing.TestImages;
 import io.floci.core.docker.ContainerDetector;
@@ -44,7 +45,7 @@ class LambdaEfsVolumeDockerIntegrationTest {
 
     @Test
     void ownerOnlyMountIsEmptyAndModeChangesSurviveManagerRestart() {
-        Assumptions.assumeTrue(dockerAvailable(), "Docker is required for the Lambda EFS mount test");
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient), "Docker is required for the Lambda EFS mount test");
         String volume = "lambda-efs-test-" + UUID.randomUUID();
         String stateVolume = ContainerStorageHelper.dockerName(config, "efs-access-point-state");
         EmulatorConfig.EfsSharingConfig efsConfig = mock(EmulatorConfig.EfsSharingConfig.class);
@@ -112,14 +113,5 @@ class LambdaEfsVolumeDockerIntegrationTest {
         point.setRootDirectory(root);
         point.setPosixUser(user);
         return point;
-    }
-
-    private boolean dockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception ignored) {
-            return false;
-        }
     }
 }
