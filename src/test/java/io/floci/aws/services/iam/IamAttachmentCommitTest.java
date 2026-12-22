@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
+import static io.floci.aws.testing.IamTestPolicies.IDENTITY_POLICY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -57,8 +58,8 @@ class IamAttachmentCommitTest {
         iam.addUserToGroup("team", "bob");
         iam.createRole("worker", "/", EMPTY_POLICY_DOCUMENT, null, 3600, Map.of());
         accessKeyId = iam.createAccessKey("alice").getAccessKeyId();
-        first = iam.createPolicy("first", "/", null, EMPTY_POLICY_DOCUMENT, Map.of()).getArn();
-        second = iam.createPolicy("second", "/", null, EMPTY_POLICY_DOCUMENT, Map.of()).getArn();
+        first = iam.createPolicy("first", "/", null, IDENTITY_POLICY, Map.of()).getArn();
+        second = iam.createPolicy("second", "/", null, IDENTITY_POLICY, Map.of()).getArn();
     }
 
     private void attach(Kind kind, String policyArn) {

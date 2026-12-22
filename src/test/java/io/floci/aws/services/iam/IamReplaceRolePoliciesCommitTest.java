@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
+import static io.floci.aws.testing.IamTestPolicies.IDENTITY_POLICY;
 import static io.floci.aws.testing.IamTestPolicies.policyDocument;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -47,9 +48,9 @@ class IamReplaceRolePoliciesCommitTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", ACCOUNT), false);
         roleId = iam.createRole("worker", "/", EMPTY_POLICY_DOCUMENT, null, 3600, Map.of()).getRoleId();
-        first = iam.createPolicy("first", "/", null, EMPTY_POLICY_DOCUMENT, Map.of()).getArn();
-        second = iam.createPolicy("second", "/", null, EMPTY_POLICY_DOCUMENT, Map.of()).getArn();
-        boundary = iam.createPolicy("boundary", "/", null, EMPTY_POLICY_DOCUMENT, Map.of()).getArn();
+        first = iam.createPolicy("first", "/", null, IDENTITY_POLICY, Map.of()).getArn();
+        second = iam.createPolicy("second", "/", null, IDENTITY_POLICY, Map.of()).getArn();
+        boundary = iam.createPolicy("boundary", "/", null, IDENTITY_POLICY, Map.of()).getArn();
         iam.replaceRolePolicies("worker", roleId, List.of(first), Map.of("old", OLD_INLINE), boundary, 3600);
     }
 

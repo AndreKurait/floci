@@ -148,6 +148,7 @@ class CodeDeployTestTrafficIntegrationTest {
                 taskSet.setStatus("ACTIVE");
                 return taskSet;
             });
+            when(ecs.taskSetRunsItsTasks("cluster", "service", "green-task-set", REGION)).thenReturn(true);
             for (String name : List.of("blue", "green")) {
                 TargetGroup group = new TargetGroup();
                 group.setTargetGroupArn("blue".equals(name) ? BLUE : GREEN);

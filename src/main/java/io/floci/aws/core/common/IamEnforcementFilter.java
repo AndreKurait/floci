@@ -2221,12 +2221,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
-     * {@code context} with the keys of a call {@code service} makes for its caller with a forward access session:
-     * {@code aws:ViaAWSService} true ({@link IamConditionContextResolver#putForwardedCallValues}), and
-     * {@code aws:CalledVia}, {@code aws:CalledViaFirst} and {@code aws:CalledViaLast} naming the service. The keys of
-     * the connection the request came on are the request's own, as the service's requests come from its own address.
-     */
-    /**
      * {@code context} with the keys the Systems Manager service authorization reference gives
      * {@code ssm:RegisterManagedInstance}: {@code ssm:NodeAccountId}, the registering node's account, and
      * {@code ssm:NodeOrgId}, that account's organization when it has one.
@@ -2239,6 +2233,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return registering;
     }
 
+    /**
+     * {@code context} with the keys of a call {@code service} makes for its caller with a forward access session:
+     * {@code aws:ViaAWSService} true ({@link IamConditionContextResolver#putForwardedCallValues}), and
+     * {@code aws:CalledVia}, {@code aws:CalledViaFirst} and {@code aws:CalledViaLast} naming the service. The keys of
+     * the connection the request came on are the request's own, as the service's requests come from its own address.
+     */
     public static Map<String, List<String>> withForwardedCall(Map<String, List<String>> context, String service) {
         Map<String, List<String>> forwarded = context == null ? new HashMap<>() : new HashMap<>(context);
         IamConditionContextResolver.putForwardedCallValues(forwarded);
@@ -3025,20 +3025,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * words the denial of the first request the statement makes that is refused ("User: <caller> is not authorized
      * to perform: <action> on resource: <resource> because no identity-based policy allows the <action> action"). The
      * requests are the IAM table's ({@link RequestResources#statementRequests}), on the resources {@code names}
-     * names in the request's partition, Region and account. Each is checked as a forwarded request is, with
-     * {@code aws:ViaAWSService} true and the keys that say who is calling, the resource's own policy deciding beside
-     * the caller's where its service holds one. Athena runs a DDL statement against the Glue Data Catalog this way and
-     * reports a refusal as the query's failure rather than the request's, so the refusal is returned for the service
-     * to report. Empty when every request is allowed, IAM enforcement is off, or the request carries no key IAM
-     * checks.
+     * names in the request's partition, Region and account. Each is checked as a request {@code service} makes for the
+     * principal ({@link #withForwardedCall}), with the keys that say who is calling, the resource's own policy deciding
+     * beside the caller's where its service holds one. Athena runs a DDL statement against the Glue Data Catalog this
+     * way and reports a refusal as the query's failure rather than the request's, so the refusal is returned for the
+     * service to report. Empty when every request is allowed, IAM enforcement is off, or the request carries no key
+     * IAM checks.
      */
-    public Optional<String> statementRefusal(String operation, String statement, Map<String, String> names,
-                                             boolean partitioned) {
+    public Optional<String> statementRefusal(String service, String operation, String statement,
+                                             Map<String, String> names, boolean partitioned) {
         if (!enforces()) {
             return Optional.empty();
         }
         return serviceRequestRefusal(RequestResources.statementRequests(operation, statement, names, partitioned,
-                requestPartition(), requestRegion(), requestContext.getAccountId()), null);
+                requestPartition(), requestRegion(), requestContext.getAccountId()), service);
     }
 
     /**
@@ -3054,7 +3054,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
     }
 
-    /** {@code service} is the one {@code aws:CalledVia} names as making the requests, null for none named. */
+    /** {@code service} is the one {@code aws:CalledVia} names as making the requests. */
     private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests, String service) {
         String akid = requestContext.getAccessKeyId();
         if (!enforces() || akid == null || LEGACY_ACCESS_KEY_ID.equals(akid)) {
@@ -3069,10 +3069,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         for (RequestResources.StatementRequest request : requests) {
             Map<String, List<String>> callContext = new HashMap<>();
             caller.arns().ifPresent(arns -> arns.putPrincipalKeys(callContext));
-            IamConditionContextResolver.putForwardedCallValues(callContext);
             Map<String, List<String>> context = conditionContextResolver.withResourceContext(
-                    service == null ? callContext : withForwardedCall(callContext, service),
-                    request.action(), request.resource());
+                    withForwardedCall(callContext, service), request.action(), request.resource());
             Decided decided = decideAs(caller, accountId, region, request.action(), request.resource(), context,
                     null, null, requestConnection());
             if (decided.decision() != Decision.DENY) {

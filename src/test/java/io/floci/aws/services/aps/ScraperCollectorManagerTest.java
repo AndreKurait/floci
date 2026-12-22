@@ -1806,7 +1806,7 @@ class ScraperCollectorManagerTest {
     }
 
     private static Scraper openSearchScraper() {
-        Scraper scraper = scraper("s-1");
+        Scraper scraper = cloudWatchScraper("s-1");
         scraper.setExporters("[{\"openSearchConfiguration\":{\"domainArn\":\"" + DOMAIN_ARN + "\"}}]");
         return scraper;
     }

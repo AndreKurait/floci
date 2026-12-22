@@ -111,6 +111,32 @@ class Ec2CreateVolumeSnapshotIamIntegrationTest {
     }
 
     /**
+     * A dry run asking for an unencrypted volume of an encrypted snapshot is answered though the create is refused, so
+     * it is checked as any other: a caller denied the volume is refused it.
+     */
+    @Test
+    void aDryRunOfAnUnencryptedVolumeFromAnEncryptedSnapshotIsCheckedOnTheVolume() throws Exception {
+        try (SignedIamUsers.User owner = SignedIamUsers.createUser(endpoint, "volsnap-", "volsnap",
+                allow("\"ec2:*\"", "*"));
+                Ec2Client ownerEc2 = client(owner)) {
+            String source = ownerEc2.createVolume(r -> r.availabilityZone(ZONE).size(1).encrypted(true)).volumeId();
+            String snapshotId = ownerEc2.createSnapshot(r -> r.volumeId(source)).snapshotId();
+            ownerEc2.deleteVolume(r -> r.volumeId(source));
+            assertEquals("DryRunOperation", assertThrows(Ec2Exception.class, () -> ownerEc2.createVolume(r -> r
+                    .availabilityZone(ZONE).snapshotId(snapshotId).encrypted(false).dryRun(true)))
+                    .awsErrorDetails().errorCode());
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "volsnap-", "volsnap",
+                    allowAllBut("ec2:CreateVolume", "arn:aws:ec2:*:*:volume/*"));
+                    Ec2Client ec2 = client(user)) {
+                Ec2Exception denied = assertThrows(Ec2Exception.class, () -> ec2.createVolume(r -> r
+                        .availabilityZone(ZONE).snapshotId(snapshotId).encrypted(false).dryRun(true)));
+                assertEquals(403, denied.statusCode());
+                assertEquals("UnauthorizedOperation", denied.awsErrorDetails().errorCode());
+            }
+        }
+    }
+
+    /**
      * A volume type is checked as the type the volume is, not as the request spells it: a Deny on io1 volumes refuses an
      * {@code IO1} create, which would make one.
      */

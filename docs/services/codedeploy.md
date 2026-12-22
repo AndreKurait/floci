@@ -233,14 +233,14 @@ The following 17 configurations are always available (matching real AWS):
 For `computePlatform: ECS`, `CreateDeployment` performs a full blue/green traffic shift against a real ECS service and ELB v2 listener:
 
 1. Parses the AppSpec (JSON, `revisionType: AppSpecContent`) to extract the target task definition, container name, and port
-2. Creates a **green task set** on the ECS service (via `CreateTaskSet`) pointing to the new task definition
+2. Creates a **green task set** on the ECS service (via `CreateTaskSet`) pointing to the new task definition, registered in the green target group. For a service that uses the `CODE_DEPLOY` deployment controller it also starts the task set's tasks, and the deployment fails if they do not all run. The service's own scheduler leaves them alone until the task set is primary
 3. Runs lifecycle hook Lambdas in order: `BeforeInstall` → (install) → `AfterInstall` → (test traffic) → `AfterAllowTestTraffic` → `BeforeAllowTraffic` → (production traffic shift) → `AfterAllowTraffic`. When `testTrafficRoute` is configured, its listeners forward to the green target group before `AfterAllowTestTraffic`. A failed test route or hook prevents the production traffic shift.
 4. **Traffic shift** — atomically updates the ELB v2 listener's default forward rule:
    - `ECSAllAtOnce`: immediately shifts 100% of traffic to the green target group
    - `ECSCanary*`: shifts the canary percentage first, waits a short interval (capped at 5 s in emulator), then shifts to 100%
    - `ECSLinear*`: shifts traffic in equal increments (capped at 2 s per step in emulator)
    - A stop request is observed during either wait and leaves the later shifts unexecuted
-5. Promotes the green task set to **PRIMARY** on the ECS service and deletes the original blue task set
+5. Promotes the green task set to **PRIMARY** on the ECS service, which then takes the green task set's task definition and target group, and deletes the original blue task set. The service's scheduler stops the blue tasks once the green ones run. A green task set that is not promoted is deleted, and its tasks stop, after any listener that already shifted is moved back. The two target groups of the pair swap roles with every deployment: the replacement uses the one the service is not serving from
 6. Marks the deployment `Succeeded`; if any lifecycle hook reports `Failed`, the deployment is marked `Failed`
 
 **Compute platform resolution**: `computePlatform` is set on the Application at creation time. The deployment group inherits it — you do not pass `computePlatform` to `CreateDeploymentGroup`.
@@ -275,9 +275,11 @@ For `computePlatform: ECS`, `CreateDeployment` performs a full blue/green traffi
 All hook fields are optional. A deployment without a test listener or test hook retains its existing production traffic flow.
 
 When the deployment group supplies `testTrafficRoute.listenerArns`, Floci shifts those
-listeners to the green target group before invoking `AfterAllowTestTraffic`. A failed
+listeners to the replacement target group before invoking `AfterAllowTestTraffic`. A failed
 test-listener update or validation hook fails the deployment before production traffic
-shifts. Stopping during the validation hook leaves production traffic unchanged.
+shifts. Stopping during the validation hook leaves production traffic unchanged. A
+deployment that is not promoted moves its test listeners back, as it does its production
+listeners.
 
 ### ECS Deployment Group Configuration
 

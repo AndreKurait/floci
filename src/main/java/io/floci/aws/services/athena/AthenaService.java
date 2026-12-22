@@ -1153,8 +1153,8 @@ public class AthenaService {
     }
 
     private void requireGluePermissions(String statement, Map<String, String> names, boolean partitioned) {
-        String refusal = iamEnforcementFilter.statementRefusal(START_QUERY_EXECUTION, statement, names, partitioned)
-                .orElse(null);
+        String refusal = iamEnforcementFilter.statementRefusal(CALLED_VIA, START_QUERY_EXECUTION, statement, names,
+                partitioned).orElse(null);
         if (refusal != null) {
             throw insufficientPermissions(refusal);
         }

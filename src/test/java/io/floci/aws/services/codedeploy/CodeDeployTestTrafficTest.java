@@ -5,6 +5,8 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.codedeploy.model.Deployment;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecs.EcsService;
+import io.floci.aws.services.ecs.model.EcsLoadBalancer;
+import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.TaskSet;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.TargetGroup;
@@ -15,6 +17,7 @@ import io.floci.aws.services.ssm.SsmCommandService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -34,10 +37,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -53,6 +58,7 @@ class CodeDeployTestTrafficTest {
     private final AtomicReference<Thread> worker = new AtomicReference<>();
     private final CountDownLatch workerStarted = new CountDownLatch(1);
     private CodeDeployService service;
+    private EcsService ecs;
     private ElbV2Service elb;
     private String failedHook;
     private String stoppedHook;
@@ -60,7 +66,7 @@ class CodeDeployTestTrafficTest {
 
     @BeforeEach
     void setUp() {
-        EcsService ecs = mock(EcsService.class);
+        ecs = mock(EcsService.class);
         elb = mock(ElbV2Service.class);
         LambdaService lambda = mock(LambdaService.class);
         service = new CodeDeployService(lambda, ecs, elb, mock(SsmCommandService.class),
@@ -81,6 +87,7 @@ class CodeDeployTestTrafficTest {
             events.add("Install");
             return taskSet;
         });
+        when(ecs.taskSetRunsItsTasks("cluster", "service", "green-task-set", REGION)).thenReturn(true);
         for (String name : List.of("blue", "green")) {
             TargetGroup group = new TargetGroup();
             group.setTargetGroupArn(name);
@@ -180,6 +187,45 @@ class CodeDeployTestTrafficTest {
         stoppedHook = "AfterAllowTestTraffic";
         assertEquals("Stopped", deploy(true).getStatus());
         verify(elb, never()).shiftListenerForward(REGION, "prod", "blue", "green", 100);
+    }
+
+    /** The pair's groups swap roles with every deployment, so the test listener moves to the one not in production. */
+    @Test
+    void testListenerMovesToTheGroupTheServiceIsNotServingFrom() throws Exception {
+        EcsLoadBalancer serving = new EcsLoadBalancer();
+        serving.setTargetGroupArn("green");
+        serving.setContainerName("app");
+        serving.setContainerPort(80);
+        EcsServiceModel served = new EcsServiceModel();
+        served.setLoadBalancers(List.of(serving));
+        when(ecs.describeServices("cluster", List.of("service"), REGION)).thenReturn(List.of(served));
+
+        assertEquals("Succeeded", deploy(true).getStatus());
+
+        InOrder order = inOrder(elb);
+        order.verify(elb).shiftListenerForward(REGION, "test", "green", "blue", 100);
+        order.verify(elb).shiftListenerForward(REGION, "prod", "green", "blue", 100);
+        verify(elb, never()).shiftListenerForward(REGION, "test", "blue", "green", 100);
+    }
+
+    /** The replacement tasks of a deployment that is not promoted stop, so nothing may be left forwarding to them. */
+    @Test
+    void aDeploymentThatIsNotPromotedMovesItsTestListenerBackBeforeItsTasksStop() throws Exception {
+        failedHook = "AfterAllowTestTraffic";
+
+        assertEquals("Failed", deploy(true).getStatus());
+
+        InOrder order = inOrder(elb, ecs);
+        order.verify(elb).shiftListenerForward(REGION, "test", "blue", "green", 100);
+        order.verify(elb).shiftListenerForward(REGION, "test", "green", "blue", 100);
+        order.verify(ecs).deleteTaskSet("cluster", "service", "green-task-set", true, REGION);
+        verify(elb, never()).shiftListenerForward(eq(REGION), eq("prod"), anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    void aPromotedDeploymentLeavesItsTestListenerOnTheReplacement() throws Exception {
+        assertEquals("Succeeded", deploy(true).getStatus());
+        verify(elb, never()).shiftListenerForward(eq(REGION), anyString(), eq("green"), eq("blue"), anyInt());
     }
 
     private Deployment deploy(boolean testTraffic) throws Exception {

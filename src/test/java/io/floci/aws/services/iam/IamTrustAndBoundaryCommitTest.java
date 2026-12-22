@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
+import static io.floci.aws.testing.IamTestPolicies.IDENTITY_POLICY;
 import static io.floci.aws.testing.IamTestPolicies.TRUST_POLICY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -54,8 +54,8 @@ class IamTrustAndBoundaryCommitTest {
         iam.createUser("alice", "/");
         iam.createRole("worker", "/", TRUST_POLICY, null, 3600, Map.of());
         userKeyId = iam.createAccessKey("alice").getAccessKeyId();
-        boundary = iam.createPolicy("boundary", "/", null, EMPTY_POLICY_DOCUMENT, Map.of()).getArn();
-        otherBoundary = iam.createPolicy("other", "/", null, EMPTY_POLICY_DOCUMENT, Map.of()).getArn();
+        boundary = iam.createPolicy("boundary", "/", null, IDENTITY_POLICY, Map.of()).getArn();
+        otherBoundary = iam.createPolicy("other", "/", null, IDENTITY_POLICY, Map.of()).getArn();
         originalTrust = iam.getRole("worker").getAssumeRolePolicyDocument();
         iam.putUserPermissionsBoundary("alice", boundary);
         iam.putRolePermissionsBoundary("worker", boundary);

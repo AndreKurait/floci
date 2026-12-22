@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -65,6 +66,7 @@ class CodeDeployEcsTrafficShiftTest {
         green.setTaskSetArn("task-set/green");
         green.setStatus("ACTIVE");
         when(ecsService.createTaskSet(any(CreateTaskSetRequest.class), eq(REGION))).thenReturn(green);
+        when(ecsService.taskSetRunsItsTasks("main", "web", "task-set/green", REGION)).thenReturn(true);
         elbV2Service = mock(ElbV2Service.class);
         when(elbV2Service.getTargetGroupByName(REGION, "blue")).thenReturn(targetGroup(BLUE));
         when(elbV2Service.getTargetGroupByName(REGION, "green")).thenReturn(targetGroup(GREEN));
@@ -100,7 +102,7 @@ class CodeDeployEcsTrafficShiftTest {
     }
 
     @Test
-    void ecsCanary_stopDuringTheWait_isNoticedAtTheNextStopPollAndShiftsNoMoreTraffic() {
+    void ecsCanary_stopDuringTheWait_isNoticedAtTheNextStopPollAndMovesTheTrafficBack() {
         String deploymentId = deploy("CodeDeployDefault.ECSCanary10Percent5Minutes");
         time.awaitSleepers(1);
         time.advance(Duration.ofSeconds(1));
@@ -113,7 +115,10 @@ class CodeDeployEcsTrafficShiftTest {
         Deployment deployment = awaitTerminal(deploymentId);
         assertEquals("Stopped", deployment.getStatus());
         assertEquals(1.2, deployment.getCompleteTime() - deployment.getStartTime(), 1e-6);
-        verify(elbV2Service, times(1)).shiftListenerForward(anyString(), anyString(), anyString(), anyString(),
+        // The one shift made before the stop, moved back in full once the deployment has stopped.
+        verify(elbV2Service, timeout(5000)).shiftListenerForward(REGION, LISTENER, GREEN, BLUE, 100);
+        verify(elbV2Service).shiftListenerForward(REGION, LISTENER, BLUE, GREEN, 10);
+        verify(elbV2Service, times(2)).shiftListenerForward(anyString(), anyString(), anyString(), anyString(),
                 anyInt());
     }
 
@@ -140,7 +145,7 @@ class CodeDeployEcsTrafficShiftTest {
     }
 
     @Test
-    void ecsLinear_stopDuringAStepWait_isNoticedAtTheNextStopPollAndShiftsNoMoreTraffic() {
+    void ecsLinear_stopDuringAStepWait_isNoticedAtTheNextStopPollAndMovesTheTrafficBack() {
         String deploymentId = deploy("CodeDeployDefault.ECSLinear10PercentEvery1Minutes");
         time.awaitSleepers(1);
         time.advance(Duration.ofSeconds(1));
@@ -153,7 +158,10 @@ class CodeDeployEcsTrafficShiftTest {
         Deployment deployment = awaitTerminal(deploymentId);
         assertEquals("Stopped", deployment.getStatus());
         assertEquals(1.2, deployment.getCompleteTime() - deployment.getStartTime(), 1e-6);
-        verify(elbV2Service, times(1)).shiftListenerForward(anyString(), anyString(), anyString(), anyString(),
+        // The one shift made before the stop, moved back in full once the deployment has stopped.
+        verify(elbV2Service, timeout(5000)).shiftListenerForward(REGION, LISTENER, GREEN, BLUE, 100);
+        verify(elbV2Service).shiftListenerForward(REGION, LISTENER, BLUE, GREEN, 10);
+        verify(elbV2Service, times(2)).shiftListenerForward(anyString(), anyString(), anyString(), anyString(),
                 anyInt());
     }
 

@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
+import static io.floci.aws.testing.IamTestPolicies.IDENTITY_POLICY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -120,7 +121,7 @@ class IamAttachmentRollbackTest {
     @CsvSource({"User", "Role"})
     void ordinaryPolicyCompensationPreservesCountsAndRejectsReplacementPolicy(String kind) {
         create(kind);
-        String arn = iam.createPolicy("customer", "/", null, EMPTY_POLICY_DOCUMENT, new HashMap<>()).getArn();
+        String arn = iam.createPolicy("customer", "/", null, IDENTITY_POLICY, new HashMap<>()).getArn();
         attach(kind, arn);
         assertEquals(1, iam.getPolicy(arn).getAttachmentCount());
         Runnable restore = detach(kind, arn);
@@ -130,7 +131,7 @@ class IamAttachmentRollbackTest {
         assertEquals(1, iam.getPolicy(arn).getAttachmentCount());
         Runnable secondRestore = detach(kind, arn);
         iam.deletePolicy(arn);
-        iam.createPolicy("customer", "/", null, EMPTY_POLICY_DOCUMENT, new HashMap<>());
+        iam.createPolicy("customer", "/", null, IDENTITY_POLICY, new HashMap<>());
         assertEquals("ConcurrentModification", assertThrows(AwsException.class, secondRestore::run).getErrorCode());
         assertEquals(List.of(), attachments(kind));
         assertEquals(0, iam.getPolicy(arn).getAttachmentCount());
@@ -147,7 +148,7 @@ class IamAttachmentRollbackTest {
         restore.run();
         assertEquals(List.of(arn), attachments(kind));
         Runnable nextRestore = detach(kind, arn);
-        assertEquals(arn, iam.createPolicy("legacy", "/", null, EMPTY_POLICY_DOCUMENT, new HashMap<>()).getArn());
+        assertEquals(arn, iam.createPolicy("legacy", "/", null, IDENTITY_POLICY, new HashMap<>()).getArn());
         assertEquals("ConcurrentModification", assertThrows(AwsException.class, nextRestore::run).getErrorCode());
         assertEquals(List.of(), attachments(kind));
     }

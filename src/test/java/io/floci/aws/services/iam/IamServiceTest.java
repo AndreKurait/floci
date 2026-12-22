@@ -4021,7 +4021,7 @@ class IamServiceTest {
     void awsManagedPolicyCreateVersionRejected() {
         iamService.seedAwsManagedPolicies();
         String arn = "arn:aws:iam::aws:policy/AdministratorAccess";
-        assertThrows(AwsException.class, () -> iamService.createPolicyVersion(arn, EMPTY_POLICY_DOCUMENT, false));
+        assertThrows(AwsException.class, () -> iamService.createPolicyVersion(arn, IDENTITY_POLICY, false));
     }
 
     @Test

@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
+import static io.floci.aws.testing.IamTestPolicies.IDENTITY_POLICY;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -74,7 +75,7 @@ class IamIdentityWriterMonitorTest {
         iam.createGroup(GROUP, "/");
         iam.createGroup("team2", "/");
         iam.createRole(ROLE, "/", EMPTY_POLICY_DOCUMENT, null, 3600, Map.of());
-        policyArn = iam.createPolicy("managed", "/", null, EMPTY_POLICY_DOCUMENT, Map.of()).getArn();
+        policyArn = iam.createPolicy("managed", "/", null, IDENTITY_POLICY, Map.of()).getArn();
         iam.tagUser(USER, Map.of("env", "prod"));
         iam.tagRole(ROLE, Map.of("env", "prod"));
         iam.tagPolicy(policyArn, Map.of("env", "prod"));
@@ -96,7 +97,7 @@ class IamIdentityWriterMonitorTest {
                 switch (store) {
                     case "users" -> iam.attachUserPolicy(USER, policyArn);
                     case "roles" -> iam.attachRolePolicy(ROLE, policyArn);
-                    default -> iam.createPolicyVersion(policyArn, EMPTY_POLICY_DOCUMENT, true);
+                    default -> iam.createPolicyVersion(policyArn, IDENTITY_POLICY, true);
                 }
             });
             assertTrue(entered.await(10, TimeUnit.SECONDS), "the policy write never reached the store");

@@ -212,7 +212,7 @@ class AthenaGluePermissionsIntegrationTest {
 
     /** Athena writes the result with the caller's identity, so its write carries {@code aws:CalledVia} as Athena's. */
     @Test
-    void aDenyOnWhatAthenaIsCalledForHoldsForTheResultOfDdl() {
+    void aDenyOnWhatAthenaIsCalledForHoldsForDdlAndItsResult() {
         String database = "perm_db_" + suffix();
         String bucket = bucket("athena-perm-via");
         String allowed = ATHENA + ",{\"Effect\":\"Allow\",\"Action\":[\"glue:*\",\"s3:*\"],\"Resource\":\"*\"}";
@@ -228,6 +228,16 @@ class AthenaGluePermissionsIntegrationTest {
                 + "/ddl/" + denied.getString("QueryExecution.QueryExecutionId")
                 + ".txt with an explicit deny in an identity-based policy ",
                 denied.getString("QueryExecution.Status.StateChangeReason"));
+        glue("GetDatabase", "{\"Name\":\"" + database + "\"}").statusCode(400);
+
+        user.policy(allowed + ",{\"Effect\":\"Deny\",\"Action\":\"glue:CreateDatabase\",\"Resource\":\"*\","
+                + "\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:CalledVia\":\"athena.amazonaws.com\"}}}");
+        JsonPath deniedByGlue = user.run("CREATE DATABASE " + database, null, "s3://" + bucket + "/ddl/");
+        assertEquals("FAILED", deniedByGlue.getString("QueryExecution.Status.State"));
+        assertEquals("Insufficient permissions to execute the query. User: arn:aws:iam::000000000000:user/"
+                + user.name() + " is not authorized to perform: glue:CreateDatabase on resource: " + GLUE
+                + "catalog with an explicit deny in an identity-based policy ",
+                deniedByGlue.getString("QueryExecution.Status.StateChangeReason"));
         glue("GetDatabase", "{\"Name\":\"" + database + "\"}").statusCode(400);
 
         user.policy(allowed);

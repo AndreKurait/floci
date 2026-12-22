@@ -24,6 +24,7 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ecs.EcsResourceType;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.CreateTaskSetRequest;
+import io.floci.aws.services.ecs.model.EcsLoadBalancer;
 import io.floci.aws.services.ecs.model.TaskSet;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.TargetGroup;
@@ -2144,12 +2145,23 @@ public class CodeDeployService {
         String deploymentId = deployment.getDeploymentId();
         TaskSet greenTaskSet = null;
         TaskSet blueTaskSet = null;
+        boolean promoted = false;
+        boolean trafficShifted = false;
+        boolean testTrafficShifted = false;
+        String productionTgArn = blueTgArn;
+        String replacementTgArn = greenTgArn;
         try {
             deployment.setStatus("InProgress");
             deployment.setStartTime(EpochSeconds.fromInstant(clock.instant()));
             updateEcsTargetStatus(ecsTargetMap, "InProgress");
 
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+
+            EcsLoadBalancer serving = servingLoadBalancer(clusterName, serviceName, blueTgArn, greenTgArn, region);
+            if (serving != null && serving.getTargetGroupArn().equals(greenTgArn)) {
+                productionTgArn = greenTgArn;
+                replacementTgArn = blueTgArn;
+            }
 
             // Find existing primary (blue) task set
             List<TaskSet> existing = ecsService.describeTaskSets(clusterName, serviceName, null, region);
@@ -2183,8 +2195,20 @@ public class CodeDeployService {
                 // its startedBy, which is how a client tells a CodeDeploy set from an external one.
                 createTaskSet.setExternalId(deploymentId);
                 createTaskSet.setStartedBy("CODE_DEPLOY");
+                String containerName = appSpec.containerName != null || serving == null
+                        ? appSpec.containerName : serving.getContainerName();
+                Integer containerPort = appSpec.containerName != null || serving == null
+                        ? Integer.valueOf(appSpec.containerPort) : serving.getContainerPort();
+                if (replacementTgArn != null && containerName != null) {
+                    EcsLoadBalancer greenTarget = new EcsLoadBalancer();
+                    greenTarget.setTargetGroupArn(replacementTgArn);
+                    greenTarget.setContainerName(containerName);
+                    greenTarget.setContainerPort(containerPort);
+                    createTaskSet.setLoadBalancers(List.of(greenTarget));
+                }
                 greenTaskSet = ecsService.createTaskSet(createTaskSet, region);
-                appendTaskSetInfo(ecsTargetMap, greenTaskSet, greenTgArn, 0.0);
+                ecsService.startTaskSetTasks(clusterName, serviceName, greenTaskSet.getTaskSetArn(), region);
+                appendTaskSetInfo(ecsTargetMap, greenTaskSet, replacementTgArn, 0.0);
                 finishLifecycleEvent(installEvent, "Succeeded");
             } catch (Exception e) {
                 finishLifecycleEvent(installEvent, "Failed");
@@ -2210,12 +2234,13 @@ public class CodeDeployService {
             if (!testListenerArns.isEmpty()) {
                 Map<String, Object> testEvent = addLifecycleEvent(ecsTargetMap, "TestTraffic");
                 try {
-                    if (blueTgArn == null || greenTgArn == null) {
+                    if (productionTgArn == null || replacementTgArn == null) {
                         throw new AwsException("InvalidDeploymentConfigException",
                                 "Test traffic requires both deployment target groups", 400);
                     }
+                    testTrafficShifted = true;
                     for (String listenerArn : testListenerArns) {
-                        elbV2Service.shiftListenerForward(region, listenerArn, blueTgArn, greenTgArn, 100);
+                        elbV2Service.shiftListenerForward(region, listenerArn, productionTgArn, replacementTgArn, 100);
                     }
                     finishLifecycleEvent(testEvent, "Succeeded");
                 } catch (Exception e) {
@@ -2252,10 +2277,18 @@ public class CodeDeployService {
 
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
 
+            if (greenTaskSet != null && !ecsService.taskSetRunsItsTasks(clusterName, serviceName,
+                    greenTaskSet.getTaskSetArn(), region)) {
+                finishEcsFailed(deployment, ecsTargetMap, "DeploymentFailed",
+                        "Replacement task set " + greenTaskSet.getId() + " no longer runs all of its tasks");
+                return;
+            }
+
             // AllowTraffic: shift ELB traffic blue → green
-            if (!listenerArns.isEmpty() && blueTgArn != null && greenTgArn != null) {
+            if (!listenerArns.isEmpty() && productionTgArn != null && replacementTgArn != null) {
+                trafficShifted = true;
                 executeEcsAllowTraffic(region, deployment, configName, ecsTargetMap,
-                        listenerArns, blueTgArn, greenTgArn, stopFlag);
+                        listenerArns, productionTgArn, replacementTgArn, stopFlag);
             } else {
                 Map<String, Object> allowEvent = addLifecycleEvent(ecsTargetMap, "AllowTraffic");
                 finishLifecycleEvent(allowEvent, "Succeeded");
@@ -2278,6 +2311,7 @@ public class CodeDeployService {
             if (greenTaskSet != null) {
                 ecsService.updateServicePrimaryTaskSet(clusterName, serviceName,
                         greenTaskSet.getTaskSetArn(), region);
+                promoted = true;
             }
 
             // Terminate blue task set
@@ -2304,8 +2338,54 @@ public class CodeDeployService {
             LOG.warnv("ECS deployment {0} failed: {1}", deploymentId, e.getMessage());
             finishEcsFailed(deployment, ecsTargetMap, "DeploymentFailed", e.getMessage());
         } finally {
+            if (trafficShifted && !promoted) {
+                restoreTraffic(region, listenerArns, replacementTgArn, productionTgArn);
+            }
+            if (testTrafficShifted && !promoted) {
+                restoreTraffic(region, testListenerArns, replacementTgArn, productionTgArn);
+            }
+            if (greenTaskSet != null && !promoted) {
+                discardTaskSet(clusterName, serviceName, greenTaskSet, region);
+            }
             stopFlags.remove(deploymentId);
         }
+    }
+
+    private void discardTaskSet(String clusterName, String serviceName, TaskSet taskSet, String region) {
+        try {
+            ecsService.deleteTaskSet(clusterName, serviceName, taskSet.getTaskSetArn(), true, region);
+        } catch (Exception e) {
+            LOG.warnv(e, "Could not delete the replacement task set {0}, its tasks keep running", taskSet.getId());
+        }
+    }
+
+    /** Moves each listener back to the production target group, before the replacement tasks are stopped. */
+    private void restoreTraffic(String region, List<String> listenerArns, String replacementTgArn,
+                                String productionTgArn) {
+        for (String listenerArn : listenerArns) {
+            try {
+                elbV2Service.shiftListenerForward(region, listenerArn, replacementTgArn, productionTgArn, 100);
+            } catch (Exception e) {
+                LOG.warnv(e, "Could not move listener {0} back to target group {1}", listenerArn, productionTgArn);
+            }
+        }
+    }
+
+    /**
+     * The service's load balancer entry for one of the deployment group's target group pair, which names the
+     * group in production: the two swap roles with every deployment, so the pair's order says only which one
+     * served before the first.
+     */
+    private EcsLoadBalancer servingLoadBalancer(String clusterName, String serviceName, String firstTgArn,
+                                                String secondTgArn, String region) {
+        return ecsService.describeServices(clusterName, List.of(serviceName), region).stream()
+                .filter(service -> service.getLoadBalancers() != null)
+                .flatMap(service -> service.getLoadBalancers().stream())
+                .filter(loadBalancer -> loadBalancer.getTargetGroupArn() != null
+                        && (loadBalancer.getTargetGroupArn().equals(firstTgArn)
+                        || loadBalancer.getTargetGroupArn().equals(secondTgArn)))
+                .findFirst()
+                .orElse(null);
     }
 
     private void executeEcsAllowTraffic(String region, Deployment deployment, String configName,
