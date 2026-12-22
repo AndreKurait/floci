@@ -198,28 +198,24 @@ class S3KmsEncryptionCallerTest {
     }
 
     /**
-     * A read a service forwards for its caller (Athena reading an object with the caller's forward access session) asks
-     * AWS KMS with the service that sent it in the three {@code aws:CalledVia} keys, and one sent by no service with none.
+     * S3 asks AWS KMS for a key on its caller's behalf, so the request names S3 in the three {@code aws:CalledVia} keys;
+     * a read a service forwards for its caller (Athena reading an object with the caller's forward access session)
+     * names that service before S3, in the order the request passed on, with the service in the chain's first and S3 in
+     * its last.
      */
     @ParameterizedTest
     @CsvSource({"true", "false"})
-    void aReadAServiceForwardsNamesThatServiceInTheCalledViaKeysAndOtherReadsDoNot(boolean forwarded) {
-        String service = "athena.amazonaws.com";
+    void aReadAsksKmsWithS3AfterTheServiceThatForwardedItInTheCalledViaKeys(boolean forwarded) {
+        String athena = "athena.amazonaws.com";
+        String s3 = "s3.amazonaws.com";
         RequestContext request = new RequestContext();
         request.setAccountId("111111111111");
         request.setAccessKeyId("111111111111");
-        request.setForwardedVia(forwarded ? service : null);
+        request.setForwardedVia(forwarded ? athena : null);
         KmsService kms = mock(KmsService.class);
         IamEnforcementFilter authorization = mock(IamEnforcementFilter.class);
         String arn = "arn:aws:kms:us-east-1:111111111111:key/test";
         S3KmsEnvelope envelope = new S3KmsEnvelope(1, arn, new byte[] {1}, Map.of(), new byte[8]);
-        doAnswer(call -> {
-            Map<String, List<String>> context = call.getArgument(2);
-            for (String key : List.of("aws:CalledVia", "aws:CalledViaFirst", "aws:CalledViaLast")) {
-                assertEquals(forwarded ? List.of(service) : null, context.get(key));
-            }
-            return null;
-        }).when(authorization).authorizeDelegatedResource(eq("kms:Decrypt"), eq(arn), any());
         when(kms.decryptAndResolveKey(any(), any(), eq("us-east-1"), eq(arn)))
             .thenReturn(new KmsService.DecryptResult(new byte[32], arn, "SYMMETRIC_DEFAULT"));
         S3KmsEncryption encryption = new S3KmsEncryption(kms, authorization, request,
@@ -227,7 +223,37 @@ class S3KmsEncryptionCallerTest {
         try (S3KmsEncryption.Material material = encryption.decrypt(envelope)) {
             assertEquals(32, material.plaintextKey().length);
         }
-        verify(authorization).authorizeDelegatedResource(eq("kms:Decrypt"), eq(arn), any());
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.forClass(Map.class);
+        verify(authorization).authorizeDelegatedResource(eq("kms:Decrypt"), eq(arn), context.capture());
+        assertEquals(forwarded ? List.of(athena, s3) : List.of(s3), context.getValue().get("aws:CalledVia"));
+        assertEquals(List.of(forwarded ? athena : s3), context.getValue().get("aws:CalledViaFirst"));
+        assertEquals(List.of(s3), context.getValue().get("aws:CalledViaLast"));
+    }
+
+    /** A write asks AWS KMS for a data key with S3 in the {@code aws:CalledVia} keys, as a read does. */
+    @Test
+    void aWriteAsksKmsForTheDataKeyWithS3InTheCalledViaKeys() {
+        String s3 = "s3.amazonaws.com";
+        RequestContext request = new RequestContext();
+        request.setAccountId("111111111111");
+        request.setAccessKeyId("111111111111");
+        KmsService kms = mock(KmsService.class);
+        IamEnforcementFilter authorization = mock(IamEnforcementFilter.class);
+        KmsKey key = new KmsKey();
+        key.setArn(ROLE_KEY);
+        when(kms.describeKey(ROLE_KEY, "us-east-1")).thenReturn(key);
+        when(kms.generateDataKey(eq(ROLE_KEY), eq("AES_256"), any(), any(), eq("us-east-1")))
+            .thenReturn(Map.of("CiphertextBlob", new byte[] {1}, "Plaintext", new byte[32]));
+        S3KmsEncryption encryption = new S3KmsEncryption(kms, authorization, request,
+            new RegionResolver("us-east-1", "111111111111"), mock(IamService.class));
+        try (S3KmsEncryption.Material material = encryption.generate("bucket", "object", ROLE_KEY, "us-east-1")) {
+            assertEquals(ROLE_KEY, material.envelope().keyArn());
+        }
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.forClass(Map.class);
+        verify(authorization).authorizeDelegatedResource(eq("kms:GenerateDataKey"), eq(ROLE_KEY), context.capture());
+        for (String name : List.of("aws:CalledVia", "aws:CalledViaFirst", "aws:CalledViaLast")) {
+            assertEquals(List.of(s3), context.getValue().get(name));
+        }
     }
 
     private static S3KmsEncryption encryptionOf(KmsService kms, IamEnforcementFilter authorization,

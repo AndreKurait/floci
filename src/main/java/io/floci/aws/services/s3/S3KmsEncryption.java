@@ -7,6 +7,7 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -248,11 +249,10 @@ public class S3KmsEncryption {
         context.put("kms:ViaService", List.of("s3." + region + "." + AwsRegions.dnsSuffixFor(region)));
         context.put("kms:CallerAccount", List.of(account));
         context.put("aws:ViaAWSService", List.of("true"));
-        String forwardedVia = request.getForwardedVia();
-        if (forwardedVia != null) {
-            // S3 asks for the key on a request a service sent with its caller's forward access session.
-            IamConditionContextResolver.putCalledVia(context, forwardedVia);
-        }
+        // S3 asks for the key for its caller: after the service that sent the request with its caller's forward access
+        // session, when one did.
+        IamConditionContextResolver.putCalledVia(context,
+                IamConditionContextResolver.calledViaChain(request.getForwardedVia(), ServicePrincipals.of("s3")));
         context.put("kms:EncryptionContextKeys", List.copyOf(encryptionContext.keySet()));
         for (Map.Entry<String, String> entry : encryptionContext.entrySet()) {
             context.put("kms:EncryptionContext:" + entry.getKey(), List.of(entry.getValue()));

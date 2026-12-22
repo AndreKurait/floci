@@ -2796,13 +2796,15 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * The condition keys a forwarded request on {@code target} carries ({@link #authorizeForwarded}), a name in it
-     * naming a resource of the account of the credential {@code authorizationHeader} signs with.
+     * naming a resource of the account of the credential {@code authorizationHeader} signs with. The request itself
+     * came with a service's forward access session when {@link RequestContext#getForwardedVia} names it, and that
+     * service is first in the {@code aws:CalledVia} chain.
      */
     private Map<String, List<String>> forwardedContext(String authorizationHeader, IamAuthorizedActions.Forwarded use,
                                                        String target, String region, JsonNode request) {
         return conditionContextResolver.forwardedConditions(use, target, region, requestPartition(),
                 resolveCredentialAccountId(accountResolver.extractAccessKeyId(authorizationHeader),
-                        authorizationHeader), request);
+                        authorizationHeader), request, requestContext.getForwardedVia());
     }
 
     private void authorizeAdditionalResource(

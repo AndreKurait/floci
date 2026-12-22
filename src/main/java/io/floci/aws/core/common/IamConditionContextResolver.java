@@ -2626,11 +2626,23 @@ public class IamConditionContextResolver {
     public Map<String, List<String>> forwardedConditions(IamAuthorizedActions.Forwarded use, String target,
                                                          String region, String partition, String callerAccount,
                                                          JsonNode request) {
+        return forwardedConditions(use, target, region, partition, callerAccount, request, null);
+    }
+
+    /**
+     * As {@link #forwardedConditions(IamAuthorizedActions.Forwarded, String, String, String, String, JsonNode)}, for a
+     * request that the service {@code forwardedBy}, a principal, forwarded for the caller (null for one no service
+     * forwarded): the chain {@code aws:CalledVia} lists names it before the service that makes the request
+     * ({@link #calledViaChain}).
+     */
+    public Map<String, List<String>> forwardedConditions(IamAuthorizedActions.Forwarded use, String target,
+                                                         String region, String partition, String callerAccount,
+                                                         JsonNode request, String forwardedBy) {
         Map<String, List<String>> context = carriedConditions(use, request, region, callerAccount);
         IamAuthorizedActions.forwardedKeys(use.action()).forEach(key -> context.put(key, List.of("true")));
         putForwardedCallValues(context);
         if (use.calledVia() != null) {
-            putCalledVia(context, use.calledVia());
+            putCalledVia(context, calledViaChain(forwardedBy, use.calledVia()));
         }
         if (use.viaService() != null) {
             AwsPartition endpoints = AwsPartitions.find(partition)
@@ -2680,10 +2692,36 @@ public class IamConditionContextResolver {
      * sessions").
      */
     public static void putCalledVia(Map<String, List<String>> conditions, String service) {
-        List<String> principal = List.of(service);
-        IamGlobalConditionKeys.put(conditions, ValueSource.CALLED_VIA, principal);
-        IamGlobalConditionKeys.put(conditions, ValueSource.CALLED_VIA_FIRST, principal);
-        IamGlobalConditionKeys.put(conditions, ValueSource.CALLED_VIA_LAST, principal);
+        putCalledVia(conditions, List.of(service));
+    }
+
+    /**
+     * Adds the keys naming {@code chain}, the services that made the request for the caller in the order each passed
+     * it on: "The {@code aws:CalledVia} key contains an ordered list of each service in the chain that made requests
+     * on the principal's behalf", and {@code aws:CalledViaFirst} and {@code aws:CalledViaLast} name its first and last
+     * (IAM user guide, "AWS global condition context keys"). A request CloudFormation sent to DynamoDB, which asked AWS
+     * KMS, holds {@code cloudformation.amazonaws.com} and {@code dynamodb.amazonaws.com}, in that order. Build the
+     * chain with {@link #calledViaChain}.
+     *
+     * @throws IllegalArgumentException when {@code chain} names no service: a request no service made has none of the keys
+     */
+    public static void putCalledVia(Map<String, List<String>> conditions, List<String> chain) {
+        if (chain.isEmpty()) {
+            throw new IllegalArgumentException("A chain of services that made a request names at least one");
+        }
+        IamGlobalConditionKeys.put(conditions, ValueSource.CALLED_VIA, List.copyOf(chain));
+        IamGlobalConditionKeys.put(conditions, ValueSource.CALLED_VIA_FIRST, List.of(chain.get(0)));
+        IamGlobalConditionKeys.put(conditions, ValueSource.CALLED_VIA_LAST, List.of(chain.get(chain.size() - 1)));
+    }
+
+    /**
+     * The chain of services a request {@code service} makes for the caller comes through: {@code service} alone, or,
+     * for a request that {@code forwardedBy} forwarded for the caller first (a read Athena sends S3 with the caller's
+     * forward access session, for which S3 asks AWS KMS), {@code forwardedBy} and then {@code service}. A null
+     * {@code forwardedBy} is a request no service forwarded.
+     */
+    public static List<String> calledViaChain(String forwardedBy, String service) {
+        return forwardedBy == null ? List.of(service) : List.of(forwardedBy, service);
     }
 
     /**

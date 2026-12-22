@@ -12,6 +12,7 @@ import io.floci.aws.services.cloudwatch.metrics.PromQlController;
 import io.floci.aws.services.glue.iceberg.GlueIcebergController;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamActionRegistry.ModelOperation;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.DecisionRecord;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Outcome;
@@ -4661,6 +4662,38 @@ class IamEnforcementFilterTest {
         filterWithResourcePolicy(null, "000000000000", false).filter(refused);
 
         verify(refused).abortWith(any());
+    }
+
+    /**
+     * A request S3 makes of AWS KMS for a read a service forwarded is judged with that service first in the
+     * {@code aws:CalledVia} chain, so that a Deny on it, or on {@code aws:CalledViaFirst}, refuses the key too; one
+     * no service forwarded has S3 alone.
+     */
+    @ParameterizedTest
+    @CsvSource(value = {"athena.amazonaws.com", "null"}, nullValues = "null")
+    void aForwardedRequestIsJudgedWithTheServiceThatForwardedTheRequestFirstInTheCalledViaChain(String forwardedBy) {
+        String account = "111122223333";
+        String key = "arn:aws:kms:us-east-1:111122223333:key/test";
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIACALLER/20261125/us-east-1/s3/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId(account);
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        requestContext.setForwardedVia(forwardedBy);
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIACALLER");
+        when(accountResolver.resolve(auth)).thenReturn(account);
+        when(iamService.isKnownAccessKey("AKIACALLER")).thenReturn(true);
+        when(iamService.resolveCallerContext(eq("AKIACALLER"), any()))
+                .thenReturn(CallerContext.of(List.of(FULL_AWS_ACCESS)));
+        when(conditionContextResolver.forwardedConditions(any(), eq(key), eq("us-east-1"), any(), any(), any(),
+                eq(forwardedBy))).thenReturn(new HashMap<>());
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        IamAuthorizedActions.Forwarded use = IamAuthorizedActions.forwarded("s3:GetObject").get(0);
+
+        filterWithResourcePolicy(null, account, false).forwardedRefusal(auth, use, key, "us-east-1", null);
+
+        verify(conditionContextResolver).forwardedConditions(eq(use), eq(key), eq("us-east-1"), any(), any(), any(),
+                eq(forwardedBy));
     }
 
     @Test

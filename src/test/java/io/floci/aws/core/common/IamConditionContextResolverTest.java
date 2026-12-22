@@ -1819,6 +1819,69 @@ class IamConditionContextResolverTest {
         });
     }
 
+    /**
+     * The IAM user guide has {@code aws:CalledVia} hold "an ordered list of each service in the chain that made
+     * requests on the principal's behalf", with the first service in {@code aws:CalledViaFirst} and the last in
+     * {@code aws:CalledViaLast}: a request CloudFormation sent to DynamoDB, which asked AWS KMS, holds both, in that
+     * order.
+     */
+    @Test
+    void theCalledViaKeysHoldTheChainInOrderWithItsFirstAndLast() {
+        Map<String, List<String>> conditions = new HashMap<>();
+
+        IamConditionContextResolver.putCalledVia(conditions,
+                List.of("cloudformation.amazonaws.com", "dynamodb.amazonaws.com"));
+
+        assertEquals(List.of("cloudformation.amazonaws.com", "dynamodb.amazonaws.com"), conditions.get("aws:CalledVia"));
+        assertEquals(List.of("cloudformation.amazonaws.com"), conditions.get("aws:CalledViaFirst"));
+        assertEquals(List.of("dynamodb.amazonaws.com"), conditions.get("aws:CalledViaLast"));
+    }
+
+    @Test
+    void aChainOfOneServiceNamesItInAllThreeCalledViaKeysAndAnEmptyChainIsRefused() {
+        Map<String, List<String>> conditions = new HashMap<>();
+
+        IamConditionContextResolver.putCalledVia(conditions, "s3.amazonaws.com");
+
+        for (String key : List.of("aws:CalledVia", "aws:CalledViaFirst", "aws:CalledViaLast")) {
+            assertEquals(List.of("s3.amazonaws.com"), conditions.get(key));
+        }
+        Map<String, List<String>> none = new HashMap<>();
+        assertThrows(IllegalArgumentException.class, () -> IamConditionContextResolver.putCalledVia(none, List.of()));
+        assertTrue(none.isEmpty());
+    }
+
+    @Test
+    void theChainOfARequestPutsTheServiceThatForwardedItBeforeTheServiceThatMakesIt() {
+        assertEquals(List.of("s3.amazonaws.com"), IamConditionContextResolver.calledViaChain(null, "s3.amazonaws.com"));
+        assertEquals(List.of("athena.amazonaws.com", "s3.amazonaws.com"),
+                IamConditionContextResolver.calledViaChain("athena.amazonaws.com", "s3.amazonaws.com"));
+    }
+
+    /**
+     * What S3 asks AWS KMS for on a read a service forwarded with its caller's session is decided with that service
+     * first in the chain and S3 last, and with S3 alone on one no service forwarded.
+     */
+    @Test
+    void theRequestsS3MakesForARequestAServiceForwardedNameThatServiceBeforeS3InTheCalledViaKeys() {
+        IamConditionContextResolver reading = resolverReading();
+        String key = "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("s3:GetObject");
+        assertFalse(uses.isEmpty());
+
+        for (IamAuthorizedActions.Forwarded use : uses) {
+            Map<String, List<String>> forwarded = reading.forwardedConditions(use, key, "us-west-2", "aws",
+                    "111122223333", null, "athena.amazonaws.com");
+            assertEquals(List.of("athena.amazonaws.com", "s3.amazonaws.com"), forwarded.get("aws:CalledVia"));
+            assertEquals(List.of("athena.amazonaws.com"), forwarded.get("aws:CalledViaFirst"));
+            assertEquals(List.of("s3.amazonaws.com"), forwarded.get("aws:CalledViaLast"));
+            Map<String, List<String>> direct = reading.forwardedConditions(use, key, "us-west-2", "aws",
+                    "111122223333", null, null);
+            assertEquals(List.of("s3.amazonaws.com"), direct.get("aws:CalledVia"));
+            assertEquals(List.of("s3.amazonaws.com"), direct.get("aws:CalledViaFirst"));
+        }
+    }
+
     /** Whoever makes the request, a service itself among them, and with what its body does say beside them. */
     @Test
     void aGrantsMembersAwsGivesNoValueOfLeaveTheKeysReadFromThemUnknown() {
