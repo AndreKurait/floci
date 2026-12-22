@@ -492,7 +492,7 @@ in the request region; omitting the list selects the caller's registry.
 
 ### Registry authentication and IAM enforcement
 
-For authenticated operation, set both `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` and `FLOCI_AUTH_VALIDATE_SIGNATURES=true` (configuration keys `floci.services.iam.enforcement-enabled` and `floci.auth.validate-signatures`). Token issuance refuses an unverified caller even when global signature verification is disabled.
+For authenticated operation, set both `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` and `FLOCI_AUTH_VALIDATE_SIGNATURES=true` (configuration keys `floci.services.iam.enforcement-enabled` and `floci.auth.validate-signatures`). Token issuance refuses an unverified caller even when global signature verification is disabled. The legacy `test` key and an account's 12-digit key, which act as the account root for every other API, log in as that account's root (the request's account for `test`).
 
 With IAM enforcement enabled, every Distribution request requires a native ECR password obtained by a verified IAM caller through `GetAuthorizationToken`. Passwords are opaque, stored only as digests, expire within twelve hours and no later than the verified issuing session, and retain their issuing principal and Region. A password works only in its issuing Region. Stored credentials from versions that did not record a Region require a new login. Repository operations evaluate current identity policies, session policies, permissions boundaries, organization policies, and repository grants. Requesting another `registryId` does not grant access to that account. Client passwords are never forwarded to the backing registry.
 

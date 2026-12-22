@@ -2,8 +2,10 @@ package io.floci.aws.services.ecr.registry;
 
 import com.github.dockerjava.api.model.AuthConfig;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RequestContext;
@@ -47,6 +49,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+
+import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 
 /** Native ECR passwords identify their issuing caller; registryIds never grant permissions. */
 @ApplicationScoped
@@ -289,6 +293,9 @@ public class EcrRegistryAuthorization {
     public IssuedToken issue(String region) {
         boolean disabled = !config.services().iam().enforcementEnabled();
         String key = request.getAccessKeyId();
+        if (!disabled && isRootKey(key)) {
+            return issueForAccountRoot(key, region);
+        }
         IamService.CallerArns caller = key == null ? null : iam.resolveCallerArns(key).orElse(null);
         if (!disabled && (caller == null || !request.isSignatureVerifiedFor(key)
                 || iam.isInactiveAccessKey(key) || iam.resolveCallerContext(key) == null)) {
@@ -320,6 +327,30 @@ public class EcrRegistryAuthorization {
                 expiry, disabled, region));
         return new IssuedToken(Base64.getEncoder().encodeToString(
                 ("AWS:" + password).getBytes(StandardCharsets.UTF_8)), expiry);
+    }
+
+    /**
+     * The legacy key and an account's 12-digit key act as the account root for every other API, so a password one of
+     * them signed for is the root's: of the account the key names, or the request's for the legacy key.
+     */
+    private IssuedToken issueForAccountRoot(String key, String region) {
+        String account = AccountResolver.isAccountId(key) ? key
+                : request.getAccountId() != null ? request.getAccountId() : config.defaultAccountId();
+        String rootArn = AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", account,
+                IamResourceType.ROOT.prefix()).toString();
+        Instant expiry = clock.instant().plusSeconds(12 * 60 * 60);
+        byte[] bytes = new byte[32];
+        random.nextBytes(bytes);
+        String password = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        pruneExpired();
+        tokens.putForAccount(account, hash(password),
+                new TokenRecord(key, account, rootArn, account, expiry, false, region));
+        return new IssuedToken(Base64.getEncoder().encodeToString(
+                ("AWS:" + password).getBytes(StandardCharsets.UTF_8)), expiry);
+    }
+
+    private static boolean isRootKey(String key) {
+        return LEGACY_ACCESS_KEY_ID.equals(key) || AccountResolver.isAccountId(key);
     }
 
     /** Bounded sweep; expired records are never accepted even before their sweep turn. */
@@ -378,6 +409,12 @@ public class EcrRegistryAuthorization {
                 throw unauthorized();
             }
             return new Identity(token, null, null);
+        }
+        if (isRootKey(token.accessKeyId())) {
+            IamService.CallerArns root = IamService.CallerArns.accountRoot(token.principalArn(), token.accountId())
+                    .withOrganization(iam.organizationContextOf(token.accountId()).orElse(null));
+            return new Identity(token, root,
+                    CallerContext.accountRoot().withScpLevels(iam.effectiveScpLevels(token.accountId())));
         }
         String previous = request.getAccountId();
         try {
