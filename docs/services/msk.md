@@ -212,8 +212,22 @@ true" (MSK API reference), so a cluster that does not ask for unauthenticated ac
   it is on. Floci calls the admin API with `docker exec`, so an image set in
   `FLOCI_SERVICES_MSK_DEFAULT_IMAGE` needs `sh` and `curl`, as Redpanda's own has.
 - **Not yet.** A cluster with both SCRAM and unauthenticated access on serves clients without credentials
-  only. One that turns on IAM or mutual TLS without SCRAM still takes clients without credentials.
-  `UpdateSecurity` is not implemented, so authentication is set when the cluster is created.
+  only. `UpdateSecurity` is not implemented, so authentication is set when the cluster is created.
+
+!!! warning "Clusters with IAM or mutual TLS alone, and serverless clusters, check nobody"
+    Floci cannot check IAM signatures or client certificates on a Kafka connection. A cluster that turns on
+    IAM or mutual TLS without SCRAM, and a serverless cluster, which on AWS always
+    [requires IAM access control](https://docs.aws.amazon.com/msk/latest/developerguide/serverless.html),
+    accept every client that reaches a listener, without credentials. AWS refuses those clients. In Floci
+    only the network keeps them out: the broker's address is in the cluster's VPC, and a
+    [host listener](#how-it-works), where the broker has one, answers whoever reaches its port. Do not take
+    a client that works here as proof that its IAM policy or certificate is right.
+
+Pipes and streaming views need no secret for a SCRAM cluster here, unlike on AWS. There a pipe signs in
+with the secret in its source parameters, and without one EventBridge
+[picks another method](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-msk.html) the
+cluster has, so it cannot read a cluster that has SCRAM alone. Nor can a streaming view: "Amazon Redshift
+[does not support SASL/SCRAM](https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started-MSK.html)".
 
 !!! note "Changed: SCRAM clusters ask for credentials"
     Clusters with SCRAM on and unauthenticated access off used to take clients without credentials.
