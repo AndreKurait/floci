@@ -134,7 +134,7 @@ class LambdaCfnProvisionerEnvironmentKeyTest {
 
     private static ObjectNode props() {
         return JacksonConfig.jsonMapper().createObjectNode()
-                .put("FunctionName", "my-fn").put("KMSKeyArn", KEY_ARN).put("Description", "changed");
+                .put("FunctionName", "my-fn").put("KmsKeyArn", KEY_ARN).put("Description", "changed");
     }
 
     private static LambdaFunction lambdaFunction() {
