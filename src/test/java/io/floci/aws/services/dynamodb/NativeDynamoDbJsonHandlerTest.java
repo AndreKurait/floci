@@ -4721,6 +4721,74 @@ class NativeDynamoDbJsonHandlerTest {
     }
 
     @Test
+    void executeStatementReadsAStatementOf8192CodePointsAndRefusesOneMore() throws Exception {
+        createUsersTable("eu-west-1");
+        ObjectNode atTheLimit = mapper.createObjectNode();
+        atTheLimit.put("Statement", statementOfCodePoints(8192));
+        ObjectNode overTheLimit = mapper.createObjectNode();
+        overTheLimit.put("Statement", statementOfCodePoints(8193));
+
+        assertEquals(200, handler.handle("ExecuteStatement", atTheLimit, "eu-west-1").getStatus());
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("ExecuteStatement", overTheLimit, "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(longStatementRefusal(statementOfCodePoints(8193), "statement"), ex.getMessage());
+    }
+
+    @Test
+    void batchExecuteStatementReadsAStatementOf8192CodePointsAndRefusesOneMore() throws Exception {
+        createUsersTable("eu-west-1");
+        ObjectNode atTheLimit = mapper.createObjectNode();
+        atTheLimit.set("Statements", mapper.createArrayNode().add(
+                mapper.createObjectNode().put("Statement", statementOfCodePoints(8192))));
+        ObjectNode overTheLimit = mapper.createObjectNode();
+        overTheLimit.set("Statements", mapper.createArrayNode().add(
+                mapper.createObjectNode().put("Statement", statementOfCodePoints(8193))));
+
+        assertEquals(200, handler.handle("BatchExecuteStatement", atTheLimit, "eu-west-1").getStatus());
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("BatchExecuteStatement", overTheLimit, "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(longStatementRefusal(statementOfCodePoints(8193), "statements.1.member.statement"),
+                ex.getMessage());
+    }
+
+    @Test
+    void executeTransactionReadsAStatementOf8192CodePointsAndRefusesOneMore() throws Exception {
+        createUsersTable("eu-west-1");
+        ObjectNode atTheLimit = mapper.createObjectNode();
+        atTheLimit.set("TransactStatements", mapper.createArrayNode().add(
+                mapper.createObjectNode().put("Statement", insertOfCodePoints(8192))));
+        ObjectNode overTheLimit = mapper.createObjectNode();
+        overTheLimit.set("TransactStatements", mapper.createArrayNode().add(
+                mapper.createObjectNode().put("Statement", insertOfCodePoints(8193))));
+
+        assertEquals(200, handler.handle("ExecuteTransaction", atTheLimit, "eu-west-1").getStatus());
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("ExecuteTransaction", overTheLimit, "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(longStatementRefusal(insertOfCodePoints(8193), "transactStatements.1.member.statement"),
+                ex.getMessage());
+    }
+
+    // A read of the Users table's key, its string literal padded out to this many code points.
+    private static String statementOfCodePoints(int codePoints) {
+        String head = "SELECT * FROM \"Users\" WHERE userId='";
+        return head + "a".repeat(codePoints - head.length() - 1) + "'";
+    }
+
+    // A write of one Users item, its second attribute padded out to this many code points.
+    private static String insertOfCodePoints(int codePoints) {
+        String head = "INSERT INTO \"Users\" VALUE {'userId': 'u1', 'pad': '";
+        return head + "a".repeat(codePoints - head.length() - 2) + "'}";
+    }
+
+    private static String longStatementRefusal(String statement, String path) {
+        return "1 validation error detected: Value '" + statement + "' at '" + path
+                + "' failed to satisfy constraint: Member must have length less than or equal to 8192";
+    }
+
+    @Test
     void executeTransactionEvaluatesAConditionOnAParameterWithALeafAtLevel33() throws Exception {
         createUsersTable("eu-west-1");
         service.putItem("Users", item("userId", "u1"), "eu-west-1");

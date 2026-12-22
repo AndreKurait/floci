@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
@@ -11,6 +12,7 @@ import java.math.MathContext;
 import java.math.RoundingMode;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -23,9 +25,24 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 public class DynamoDbPartiQLParser {
+
+    /**
+     * The longest statement, in code points, that ExecuteStatement, BatchExecuteStatement and ExecuteTransaction
+     * accept (https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_ExecuteStatement.html,
+     * API_BatchStatementRequest.html and API_ParameterizedStatement.html: length 1 to 8192).
+     */
+    static final int MAX_STATEMENT_LENGTH = 8192;
+
+    /** Whether the statement is past {@link #MAX_STATEMENT_LENGTH} code points. */
+    static boolean exceedsMaxLength(String statement) {
+        // A UTF-16 length within the limit is within it in code points too, so only a longer one is counted.
+        return statement != null && statement.length() > MAX_STATEMENT_LENGTH
+                && statement.codePointCount(0, statement.length()) > MAX_STATEMENT_LENGTH;
+    }
 
     enum TType {
         SELECT, FROM, WHERE, INSERT, INTO, VALUE,
@@ -148,10 +165,11 @@ public class DynamoDbPartiQLParser {
      * (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-functions.exists.html). A statement whose
      * FROM clause execution refuses is read from its keyword tokens, with no index (an update may lead with
      * {@code FROM}). Empty for a statement the tokenizer refuses or of any other verb, or one naming no table, which
-     * the handler refuses after the credential and policy checks.
+     * the handler refuses after the credential and policy checks, and for one past {@link #MAX_STATEMENT_LENGTH}
+     * code points, which is not read at all.
      */
     public static Optional<StatementTarget> target(String statement) {
-        if (statement == null || statement.isBlank()) {
+        if (statement == null || statement.isBlank() || exceedsMaxLength(statement)) {
             return Optional.empty();
         }
         AtomicReference<Stmt> reached = new AtomicReference<>();
@@ -194,9 +212,10 @@ public class DynamoDbPartiQLParser {
     /**
      * Extracts the target table name from a PartiQL statement using the parser tokenizer,
      * ensuring quoted attribute names containing SQL keywords are not mistakenly treated as table names.
+     * A statement past {@link #MAX_STATEMENT_LENGTH} code points names no table: it is not read.
      */
     public static String extractTable(String statement) {
-        if (statement == null || statement.isBlank()) {
+        if (statement == null || statement.isBlank() || exceedsMaxLength(statement)) {
             return null;
         }
         try {
@@ -564,6 +583,8 @@ public class DynamoDbPartiQLParser {
     // How many calls, collections and nested statements enclose the term being read.
     private int termDepth;
     private final List<NestedStatement> nestedStatements = new ArrayList<>();
+    // Built when the first error names a position.
+    private LineIndex lineIndex;
 
     // shallow: inside one call or collection only.
     private record NestedStatement(Token keyword, boolean shallow) {}
@@ -584,6 +605,11 @@ public class DynamoDbPartiQLParser {
 
     // targetCheck runs once the FROM clause checks pass, before any term check.
     static Stmt parse(String statement, List<JsonNode> parameters, boolean transaction, Consumer<Stmt> targetCheck) {
+        // Before anything reads the statement: tokenizing and parsing it take time that grows with its length.
+        if (exceedsMaxLength(statement)) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.lengthOutOfRange(
+                    "statement", statement, 1, MAX_STATEMENT_LENGTH));
+        }
         try {
             return parseStatement(statement, parameters, transaction, targetCheck);
         } catch (StackOverflowError expected) {
@@ -2110,9 +2136,30 @@ public class DynamoDbPartiQLParser {
     }
 
     private String position(int start, int length) {
-        int lineStart = statement.lastIndexOf('\n', start - 1) + 1;
-        long line = statement.substring(0, start).chars().filter(c -> c == '\n').count() + 1;
-        return line + ":" + (start - lineStart + 1) + ":" + length;
+        if (lineIndex == null) {
+            lineIndex = new LineIndex(statement);
+        }
+        return lineIndex.position(start, length);
+    }
+
+    /**
+     * The line breaks of a statement, found in one pass over it, so that naming a position takes a binary search
+     * instead of a scan from the start of the statement for every one named.
+     */
+    static final class LineIndex {
+        private final int[] lineBreaks;
+
+        LineIndex(CharSequence text) {
+            lineBreaks = IntStream.range(0, text.length()).filter(i -> text.charAt(i) == '\n').toArray();
+        }
+
+        /** {@code line:column:length} for a term at {@code start}, counting from 1. */
+        String position(int start, int length) {
+            int found = Arrays.binarySearch(lineBreaks, start);
+            int breaksBefore = found >= 0 ? found : -found - 1;
+            int lineStart = breaksBefore == 0 ? 0 : lineBreaks[breaksBefore - 1] + 1;
+            return (breaksBefore + 1) + ":" + (start - lineStart + 1) + ":" + length;
+        }
     }
 
     private static Operand listAppend(List<Argument> arguments) {

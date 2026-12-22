@@ -19,6 +19,7 @@ import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -27,12 +28,17 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DynamoDbPartiQLParserTest {
 
     private static final String SELECT = "SELECT pk FROM \"t\" WHERE val ";
+    private static final int MAX_LENGTH = DynamoDbPartiQLParser.MAX_STATEMENT_LENGTH;
+    private static final String LONG_HEAD = "SELECT pk FROM \"t\" WHERE val = '";
+    // Smaller than the JVM grants, which raises the request to its own minimum.
+    private static final long SHALLOW_STACK_BYTES = 64 * 1024;
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
@@ -511,12 +517,27 @@ class DynamoDbPartiQLParserTest {
         assertEquals("Statement wasn't well formed, can't be processed: " + message, e.getMessage());
     }
 
+    // A statement is at most 8192 code points, so what is nested too deep is a statement of that length on a stack
+    // this small: the stack, not the nesting limit, is what a statement of the longest length can run out of.
     @ParameterizedTest
     @ValueSource(strings = {"f(", "(", "NOT "})
-    void answersAStatementNestedTooDeepWithAnInternalFailure(String nesting) {
-        AwsException e = assertThrows(AwsException.class, () -> DynamoDbPartiQLParser.parse(
-                "SELECT * FROM \"t\" WHERE " + nesting.repeat(1_000_000), List.of()));
+    void answersAStatementNestedTooDeepWithAnInternalFailure(String nesting) throws InterruptedException {
+        String head = "SELECT * FROM \"t\" WHERE ";
+        String statement = head + nesting.repeat(
+                (DynamoDbPartiQLParser.MAX_STATEMENT_LENGTH - head.length()) / nesting.length());
+        AtomicReference<Throwable> thrown = new AtomicReference<>();
+        Thread thread = new Thread(null, () -> {
+            try {
+                DynamoDbPartiQLParser.parse(statement, List.of());
+            } catch (Throwable t) {
+                thrown.set(t);
+            }
+        }, "partiql-shallow-stack", SHALLOW_STACK_BYTES);
 
+        thread.start();
+        thread.join();
+
+        AwsException e = assertInstanceOf(AwsException.class, thrown.get());
         assertEquals("InternalFailure", e.getErrorCode());
         assertEquals(500, e.getHttpStatus());
     }
@@ -1118,7 +1139,7 @@ class DynamoDbPartiQLParserTest {
     @Test
     void namesWhatFollowsALongRunOfSigns() {
         AwsException e = assertThrows(AwsException.class,
-                () -> DynamoDbPartiQLParser.parse(SELECT + "= " + "+ ".repeat(300_000), List.of()));
+                () -> DynamoDbPartiQLParser.parse(SELECT + "= " + "+ ".repeat(4_000), List.of()));
 
         assertEquals("Statement wasn't well formed, can't be processed: Unexpected term", e.getMessage());
     }
@@ -1277,8 +1298,8 @@ class DynamoDbPartiQLParserTest {
         assertEquals("Number overflow. Attempting to store a number with magnitude larger than supported range under root",
                 refusal("UPDATE \"t\" SET a = " + deep + " WHERE pk = 1e126"));
         assertEquals("Nesting Levels have exceeded supported limits under root" + "[0]".repeat(32),
-                refusal("SELECT * FROM \"t\" WHERE a = " + "[".repeat(100_000) + "1" + "]".repeat(100_000)));
-        assertTrue(refusal("SELECT * FROM \"t\" WHERE a = " + "<<".repeat(100_000) + "1" + ">>".repeat(100_000))
+                refusal("SELECT * FROM \"t\" WHERE a = " + "[".repeat(4_000) + "1" + "]".repeat(4_000)));
+        assertTrue(refusal("SELECT * FROM \"t\" WHERE a = " + "<<".repeat(2_000) + "1" + ">>".repeat(2_000))
                 .startsWith("Unsupported data type in Bag."));
     }
 
@@ -2304,6 +2325,160 @@ class DynamoDbPartiQLParserTest {
 
         assertEquals("ValidationException", e.getErrorCode());
         assertNotEquals("The IN operator is provided with too many operands; number of operands: 101", e.getMessage());
+    }
+
+    // A string literal padded with ASCII letters out to exactly this many code points.
+    private static String statementOf(int codePoints) {
+        return LONG_HEAD + "a".repeat(codePoints - LONG_HEAD.length() - 1) + "'";
+    }
+
+    private static String lengthRefusal(String statement) {
+        return "1 validation error detected: Value '" + statement + "' at 'statement' failed to satisfy constraint: "
+                + "Member must have length less than or equal to 8192";
+    }
+
+    @Test
+    void parsesAStatementOfExactlyTheMaximumLength() {
+        String statement = statementOf(MAX_LENGTH);
+
+        assertEquals(MAX_LENGTH, statement.length());
+        assertEquals("t", assertInstanceOf(Stmt.Select.class,
+                DynamoDbPartiQLParser.parse(statement, List.of())).table());
+        assertEquals("t", DynamoDbPartiQLParser.extractTable(statement));
+        assertEquals("t", DynamoDbPartiQLParser.target(statement).orElseThrow().table());
+    }
+
+    @Test
+    void refusesAStatementOneCodePointOverTheMaximumLength() {
+        String statement = statementOf(MAX_LENGTH + 1);
+
+        AwsException e = assertThrows(AwsException.class, () -> DynamoDbPartiQLParser.parse(statement, List.of()));
+
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(lengthRefusal(statement), e.getMessage());
+        assertNull(DynamoDbPartiQLParser.extractTable(statement));
+        assertEquals(Optional.empty(), DynamoDbPartiQLParser.target(statement));
+    }
+
+    @Test
+    void countsCodePointsNotCharsTowardTheMaximumLength() {
+        String supplementary = "\uD83D\uDE00";
+        String padding = "a".repeat(MAX_LENGTH - LONG_HEAD.length() - 1 - 100);
+        String atTheLimit = LONG_HEAD + padding + supplementary.repeat(100) + "'";
+        String overTheLimit = LONG_HEAD + padding + "a" + supplementary.repeat(100) + "'";
+
+        assertEquals(MAX_LENGTH + 100, atTheLimit.length());
+        assertEquals(MAX_LENGTH, atTheLimit.codePointCount(0, atTheLimit.length()));
+        assertDoesNotThrow(() -> DynamoDbPartiQLParser.parse(atTheLimit, List.of()));
+        assertEquals("t", DynamoDbPartiQLParser.extractTable(atTheLimit));
+        assertEquals(lengthRefusal(overTheLimit), refusal(overTheLimit));
+        assertNull(DynamoDbPartiQLParser.extractTable(overTheLimit));
+    }
+
+    @Test
+    void refusesAnOverlongStatementBeforeTokenizingIt() {
+        String unreadable = "@".repeat(MAX_LENGTH + 1);
+
+        assertEquals(lengthRefusal(unreadable), refusal(unreadable));
+        assertNotEquals(lengthRefusal(unreadable.substring(1)), refusal(unreadable.substring(1)));
+    }
+
+    @Test
+    void refusesAnOverlongStatementBeforeReadingItsParameters() {
+        String statement = "SELECT pk FROM \"t\" WHERE val = ?" + " ".repeat(MAX_LENGTH);
+        List<JsonNode> badParameter = List.of(json("{\"Q\":\"x\"}"));
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> DynamoDbPartiQLParser.parse(statement, badParameter));
+
+        assertEquals(lengthRefusal(statement), e.getMessage());
+        AwsException withinTheLimit = assertThrows(AwsException.class,
+                () -> DynamoDbPartiQLParser.parse("SELECT pk FROM \"t\" WHERE val = ?", badParameter));
+        assertNotEquals(lengthRefusal(statement), withinTheLimit.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"f(", "(", "NOT ", "[", "<<"})
+    void refusesAStatementNestedFarPastTheMaximumLengthByItsLength(String nesting) {
+        String statement = "SELECT * FROM \"t\" WHERE a = " + nesting.repeat(1_000_000);
+
+        AwsException e = assertThrows(AwsException.class, () -> DynamoDbPartiQLParser.parse(statement, List.of()));
+
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals(lengthRefusal(statement), e.getMessage());
+    }
+
+    @Test
+    void namesTheLineOfAnErrorFarDownALongStatement() {
+        String statement = "SELECT pk FROM \"t\" WHERE x = 1 AND" + "\n".repeat(3_000)
+                + "  \"val\".a IS INT OR val IS DECIMAL";
+
+        AwsException e = assertThrows(AwsException.class, () -> firstCond(statement));
+
+        assertEquals("Unsupported data type for IS operator: IntegerType. Supported data types are "
+                + "[MISSING, NULL, BOOLEAN, BLOB, STRING, NUMERIC, STRUCT, TUPLE, LIST] at 3001:3:5", e.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "abc", "\n", "\nab", "ab\n", "a\n\nb", "\n\nab\n\ncd\n\n\nefg\n"})
+    void namesTheSamePositionAsCountingTheLineBreaksBeforeIt(String text) {
+        DynamoDbPartiQLParser.LineIndex index = new DynamoDbPartiQLParser.LineIndex(text);
+
+        for (int start = 0; start <= text.length(); start++) {
+            int lineStart = text.lastIndexOf('\n', start - 1) + 1;
+            long line = text.substring(0, start).chars().filter(c -> c == '\n').count() + 1;
+            assertEquals(line + ":" + (start - lineStart + 1) + ":7", index.position(start, 7), "offset " + start);
+        }
+    }
+
+    @Test
+    void readsEachCharOfTheStatementOnceHoweverManyPositionsItNames() {
+        String text = "select a\n  from t\n\n where x = 1\n".repeat(250);
+        CountingText counting = new CountingText(text);
+
+        DynamoDbPartiQLParser.LineIndex index = new DynamoDbPartiQLParser.LineIndex(counting);
+
+        assertEquals(text.length(), counting.reads());
+        for (int named = 0; named < 5_000; named++) {
+            index.position(named % text.length(), 3);
+        }
+        assertEquals(text.length(), counting.reads());
+    }
+
+    /** Counts the chars read from it, and refuses to be sliced. */
+    private static final class CountingText implements CharSequence {
+        private final String text;
+        private int reads;
+
+        CountingText(String text) {
+            this.text = text;
+        }
+
+        int reads() {
+            return reads;
+        }
+
+        @Override
+        public int length() {
+            return text.length();
+        }
+
+        @Override
+        public char charAt(int index) {
+            reads++;
+            return text.charAt(index);
+        }
+
+        @Override
+        public CharSequence subSequence(int start, int end) {
+            throw new UnsupportedOperationException("a position is named without slicing the statement");
+        }
+
+        @Override
+        public String toString() {
+            return text;
+        }
     }
 
     private static String inValues(int count) {
