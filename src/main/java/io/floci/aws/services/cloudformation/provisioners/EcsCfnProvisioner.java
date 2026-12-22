@@ -12,22 +12,12 @@ import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.CapacityProviderStrategyItem;
 import io.floci.aws.services.ecs.model.ClusterSetting;
-import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.CreateServiceRequest;
 import io.floci.aws.services.ecs.model.EcsCluster;
 import io.floci.aws.services.ecs.model.EcsLoadBalancer;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
-import io.floci.aws.services.ecs.model.FirelensConfiguration;
-import io.floci.aws.services.ecs.model.HealthCheck;
-import io.floci.aws.services.ecs.model.KeyValuePair;
 import io.floci.aws.services.ecs.model.LaunchType;
-import io.floci.aws.services.ecs.model.LogConfiguration;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
-import io.floci.aws.services.ecs.model.NetworkMode;
-import io.floci.aws.services.ecs.model.PortMapping;
-import io.floci.aws.services.ecs.model.RegisterTaskDefinitionRequest;
-import io.floci.aws.services.ecs.model.RuntimePlatform;
-import io.floci.aws.services.ecs.model.Secret;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -37,7 +27,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -64,12 +53,13 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     private static final String SERVICE = "AWS::ECS::Service";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<List<ClusterSetting>> SETTINGS = new TypeReference<>() { };
-    private static final ApiShapeConverter.Rules API_SHAPE = new ApiShapeConverter.Rules(
+    static final ApiShapeConverter.Rules API_SHAPE = new ApiShapeConverter.Rules(
             Map.of("EFSVolumeConfiguration", "efsVolumeConfiguration",
                     "FSxWindowsFileServerVolumeConfiguration", "fsxWindowsFileServerVolumeConfiguration",
                     "S3FilesVolumeConfiguration", "s3filesVolumeConfiguration",
-                    "FilesystemId", "fileSystemId", "IAM", "iam"),
-            Set.of("DriverOpts", "Labels"), Set.of("TransitEncryptionPort"), false);
+                    "FilesystemId", "fileSystemId", "IAM", "iam",
+                    "ProxyConfigurationProperties", "properties"),
+            Set.of("DockerLabels", "DriverOpts", "Labels", "Options"), Set.of(), false);
 
     private final EcsService ecsService;
     private final EcsJsonHandler ecsJsonHandler;
@@ -265,7 +255,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
      * under the same family, as CloudFormation does on AWS; the physical id is the new revision's
      * ARN, and the displaced revision is deregistered once the stack update commits. CloudFormation
      * hands the properties to the ECS handler without template validation, and they are read as it
-     * reads them, failing the resource where its model validation does.
+     * reads them, failing the resource where its model validation does. What is left goes through
+     * RegisterTaskDefinition's own parser in the API's shape, so a member a template declares is kept,
+     * checked and applied as one the API is given.
      */
     private void provisionTaskDefinition(StackResource r, JsonNode template, ProvisionContext ctx) {
         JsonNode props = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(TASK_DEFINITION, template);
@@ -273,21 +265,16 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         if (family == null || family.isBlank()) {
             family = ctx.generatePhysicalName(r.getLogicalId(), 255, false);
         }
-        RegisterTaskDefinitionRequest request = new RegisterTaskDefinitionRequest();
-        request.setFamily(family);
-        request.setContainerDefinitions(parseContainerDefinitions(props.get("ContainerDefinitions"), ctx));
-        JsonNode volumes = props.path("Volumes");
-        request.setVolumes(ecsJsonHandler.parseVolumes(normalizeCfnEcsArray(volumes)));
-        EcsJsonHandler.validateMountSources(request.getContainerDefinitions(), request.getVolumes());
-        request.setNetworkMode(parseEnum(NetworkMode.class, ctx.resolveOptional(props, "NetworkMode")));
-        request.setCpu(ctx.resolveOptional(props, "Cpu"));
-        request.setMemory(ctx.resolveOptional(props, "Memory"));
-        request.setTaskRoleArn(ctx.resolveOptional(props, "TaskRoleArn"));
-        request.setExecutionRoleArn(ctx.resolveOptional(props, "ExecutionRoleArn"));
-        request.setRequiresCompatibilities(ctx.resolveStringList(props, "RequiresCompatibilities"));
-        request.setRuntimePlatform(parseRuntimePlatform(props.path("RuntimePlatform")));
-
-        TaskDefinition td = ecsService.registerTaskDefinition(request, ctx.region());
+        ObjectNode request = (ObjectNode) ApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
+        request.put("family", family);
+        for (JsonNode container : request.path("containerDefinitions")) {
+            // CloudFormation's handler always sends these two lists, empty when the template has none (measured).
+            if (container.path("linuxParameters") instanceof ObjectNode linuxParameters) {
+                linuxParameters.withArrayProperty("devices");
+                linuxParameters.withArrayProperty("tmpfs");
+            }
+        }
+        TaskDefinition td = ecsService.registerTaskDefinition(ecsJsonHandler.parseTaskDefinition(request), ctx.region());
 
         r.setPhysicalId(td.getTaskDefinitionArn());
         r.getAttributes().put("TaskDefinitionArn", td.getTaskDefinitionArn());
@@ -573,235 +560,6 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 () -> ecsService.deleteService(cluster, name, true, region), "ServiceNotFoundException");
     }
 
-    private List<ContainerDefinition> parseContainerDefinitions(JsonNode node, ProvisionContext ctx) {
-        List<ContainerDefinition> result = new ArrayList<>();
-        if (node == null || node.isNull()) {
-            return result;
-        }
-        JsonNode resolved = ctx.engine().resolveNode(node);
-        if (resolved == null || !resolved.isArray()) {
-            return result;
-        }
-        for (JsonNode item : resolved) {
-            ContainerDefinition def = new ContainerDefinition();
-            def.setName(JsonNodes.asText(item.path("Name"), null));
-            def.setImage(JsonNodes.asText(item.path("Image"), null));
-            def.setEssential(JsonNodes.asBoolean(item.path("Essential"), true));
-            if (item.hasNonNull("Cpu")) {
-                def.setCpu(JsonNodes.asInt(item.path("Cpu"), 0));
-            }
-            if (item.hasNonNull("Memory")) {
-                def.setMemory(JsonNodes.asInt(item.path("Memory"), 0));
-            }
-            if (item.hasNonNull("MemoryReservation")) {
-                def.setMemoryReservation(JsonNodes.asInt(item.path("MemoryReservation"), 0));
-            }
-            def.setPortMappings(parsePortMappings(item.path("PortMappings")));
-            def.setMountPoints(ecsJsonHandler.parseMountPoints(normalizeCfnEcsArray(item.path("MountPoints"))));
-            def.setEnvironment(parseEnvironment(item.path("Environment")));
-            def.setSecrets(parseSecrets(item.path("Secrets")));
-            def.setLogConfiguration(parseLogConfiguration(item.path("LogConfiguration")));
-            def.setFirelensConfiguration(parseFirelensConfiguration(item.path("FirelensConfiguration")));
-            Map<String, Object> unparsed = new LinkedHashMap<>();
-            Map<String, Object> linuxParameters = parseLinuxParameters(item.path("LinuxParameters"));
-            if (linuxParameters != null) {
-                unparsed.put("linuxParameters", linuxParameters);
-            }
-            List<Map<String, Object>> extraHosts = parseExtraHosts(item.path("ExtraHosts"));
-            if (extraHosts != null) {
-                unparsed.put("extraHosts", extraHosts);
-            }
-            if (!unparsed.isEmpty()) {
-                def.setUnparsed(unparsed);
-            }
-            if (item.path("Command").isArray()) {
-                def.setCommand(toStringList(item.path("Command")));
-            }
-            if (item.path("EntryPoint").isArray()) {
-                def.setEntryPoint(toStringList(item.path("EntryPoint")));
-            }
-            if (item.hasNonNull("User")) {
-                def.setUser(JsonNodes.asText(item.path("User")));
-            }
-            def.setHealthCheck(parseHealthCheck(item.path("HealthCheck")));
-            result.add(def);
-        }
-        return result;
-    }
-
-    private static HealthCheck parseHealthCheck(JsonNode node) {
-        if (!node.isObject()) {
-            return null;
-        }
-        return new HealthCheck(toStringList(node.path("Command")), optionalInt(node, "Interval"),
-                optionalInt(node, "Timeout"), optionalInt(node, "Retries"), optionalInt(node, "StartPeriod"));
-    }
-
-    private static ArrayNode normalizeCfnEcsArray(JsonNode node) {
-        ArrayNode result = MAPPER.createArrayNode();
-        if (node != null && node.isArray()) {
-            node.forEach(item -> {
-                if (item.isObject()) {
-                    result.add(ApiShapeConverter.convert(item, API_SHAPE));
-                }
-            });
-        }
-        return result;
-    }
-
-    private static Integer optionalInt(JsonNode node, String member) {
-        return node.hasNonNull(member) ? JsonNodes.asInt(node.path(member), 0) : null;
-    }
-
-    private static RuntimePlatform parseRuntimePlatform(JsonNode node) {
-        String cpuArchitecture = JsonNodes.asText(node.path("CpuArchitecture"), null);
-        String operatingSystemFamily = JsonNodes.asText(node.path("OperatingSystemFamily"), null);
-        if (cpuArchitecture == null && operatingSystemFamily == null) {
-            return null;
-        }
-        return new RuntimePlatform(cpuArchitecture, operatingSystemFamily);
-    }
-
-    private static LogConfiguration parseLogConfiguration(JsonNode node) {
-        if (node == null || !node.isObject() || !node.hasNonNull("LogDriver")) {
-            return null;
-        }
-        return new LogConfiguration(JsonNodes.asText(node.path("LogDriver")),
-                parseOptions(node.path("Options")),
-                node.has("SecretOptions") ? parseSecrets(node.path("SecretOptions")) : null);
-    }
-
-    /**
-     * A container's {@code LinuxParameters}, read as the ECS handler reads them, in the shape
-     * RegisterTaskDefinition takes them, and kept where that path keeps them: among the
-     * definition's unparsed members, under {@code linuxParameters}. So DescribeTaskDefinition shows
-     * them and the Fargate rules on them apply, as for a definition registered through the API.
-     * The devices and tmpfs lists are always sent, empty when the template has none, as
-     * CloudFormation's handler sends them (measured).
-     */
-    /** ExtraHosts in the API's HostEntry shape; RegisterTaskDefinition validates each entry. */
-    private static List<Map<String, Object>> parseExtraHosts(JsonNode node) {
-        if (node == null || !node.isArray()) {
-            return null;
-        }
-        List<Map<String, Object>> entries = new ArrayList<>();
-        for (JsonNode entry : node) {
-            Map<String, Object> host = new LinkedHashMap<>();
-            if (entry.hasNonNull("Hostname")) {
-                host.put("hostname", entry.path("Hostname").asText());
-            }
-            if (entry.hasNonNull("IpAddress")) {
-                host.put("ipAddress", entry.path("IpAddress").asText());
-            }
-            entries.add(host);
-        }
-        return entries;
-    }
-
-    private static Map<String, Object> parseLinuxParameters(JsonNode node) {
-        if (!node.isObject()) {
-            return null;
-        }
-        Map<String, Object> result = new LinkedHashMap<>();
-        JsonNode capabilities = node.path("Capabilities");
-        if (capabilities.isObject()) {
-            Map<String, Object> kernelCapabilities = new LinkedHashMap<>();
-            putStringList(kernelCapabilities, "add", capabilities.path("Add"));
-            putStringList(kernelCapabilities, "drop", capabilities.path("Drop"));
-            result.put("capabilities", kernelCapabilities);
-        }
-        List<Map<String, Object>> devices = new ArrayList<>();
-        for (JsonNode item : node.path("Devices")) {
-            Map<String, Object> device = new LinkedHashMap<>();
-            putValue(device, "hostPath", item.path("HostPath"));
-            putValue(device, "containerPath", item.path("ContainerPath"));
-            putStringList(device, "permissions", item.path("Permissions"));
-            devices.add(device);
-        }
-        result.put("devices", devices);
-        putValue(result, "initProcessEnabled", node.path("InitProcessEnabled"));
-        putValue(result, "maxSwap", node.path("MaxSwap"));
-        putValue(result, "sharedMemorySize", node.path("SharedMemorySize"));
-        putValue(result, "swappiness", node.path("Swappiness"));
-        List<Map<String, Object>> mounts = new ArrayList<>();
-        for (JsonNode item : node.path("Tmpfs")) {
-            Map<String, Object> mount = new LinkedHashMap<>();
-            putValue(mount, "containerPath", item.path("ContainerPath"));
-            putStringList(mount, "mountOptions", item.path("MountOptions"));
-            putValue(mount, "size", item.path("Size"));
-            mounts.add(mount);
-        }
-        result.put("tmpfs", mounts);
-        return result;
-    }
-
-    /** A member the template sets, as the text, integer or boolean the handler converted it to. */
-    private static void putValue(Map<String, Object> target, String key, JsonNode value) {
-        if (value.isString()) {
-            target.put(key, value.stringValue(null));
-        } else if (value.isInt()) {
-            target.put(key, JsonNodes.intValue(value));
-        } else if (value.isBoolean()) {
-            target.put(key, value.booleanValue());
-        }
-    }
-
-    private static void putStringList(Map<String, Object> target, String key, JsonNode value) {
-        if (value.isArray()) {
-            target.put(key, toStringList(value));
-        }
-    }
-
-    private static FirelensConfiguration parseFirelensConfiguration(JsonNode node) {
-        if (node == null || !node.isObject() || !node.hasNonNull("Type")) {
-            return null;
-        }
-        return new FirelensConfiguration(JsonNodes.asText(node.path("Type")), parseOptions(node.path("Options")));
-    }
-
-    private static LinkedHashMap<String, String> parseOptions(JsonNode node) {
-        if (node == null || !node.isObject()) {
-            return null;
-        }
-        LinkedHashMap<String, String> options = new LinkedHashMap<>();
-        node.properties().iterator().forEachRemaining(entry -> options.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
-        return options;
-    }
-
-    private static List<PortMapping> parsePortMappings(JsonNode node) {
-        List<PortMapping> result = new ArrayList<>();
-        if (node == null || !node.isArray()) {
-            return result;
-        }
-        for (JsonNode item : node) {
-            result.add(new PortMapping(JsonNodes.asInt(item.path("ContainerPort"), 0), JsonNodes.asInt(item.path("HostPort"), 0),
-                    JsonNodes.asText(item.path("Protocol"), "tcp")));
-        }
-        return result;
-    }
-
-    private static List<KeyValuePair> parseEnvironment(JsonNode node) {
-        List<KeyValuePair> result = new ArrayList<>();
-        if (node == null || !node.isArray()) {
-            return result;
-        }
-        for (JsonNode item : node) {
-            result.add(new KeyValuePair(JsonNodes.asText(item.path("Name")), JsonNodes.asText(item.path("Value"))));
-        }
-        return result;
-    }
-
-    private static List<Secret> parseSecrets(JsonNode node) {
-        List<Secret> result = new ArrayList<>();
-        if (node == null || !node.isArray()) {
-            return result;
-        }
-        for (JsonNode item : node) {
-            result.add(new Secret(JsonNodes.asText(item.path("Name")), JsonNodes.asText(item.path("ValueFrom"))));
-        }
-        return result;
-    }
-
     private static List<EcsLoadBalancer> parseLoadBalancers(JsonNode node, ProvisionContext ctx) {
         List<EcsLoadBalancer> result = new ArrayList<>();
         if (node == null || node.isNull()) {
@@ -1015,13 +773,5 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError",
                     "Value of property HealthCheckGracePeriodSeconds must be an integer.", 400);
         }
-    }
-
-    private static List<String> toStringList(JsonNode node) {
-        List<String> result = new ArrayList<>();
-        if (node != null && node.isArray()) {
-            node.forEach(v -> result.add(JsonNodes.asText(v)));
-        }
-        return result;
     }
 }

@@ -14,12 +14,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
@@ -201,6 +204,160 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
             .body("services[0].capacityProviderStrategy[0].base", equalTo(0))
             .body("services[0].serviceRegistries[0].registryArn", containsString(":servicediscovery:us-east-1:"))
             .body("services[0].serviceRegistries[0].port", nullValue());
+    }
+
+    /** Registered by a stack or through the API, one definition reads back the same. */
+    @Test
+    void createStack_taskDefinition_readsBackAsTheSameOneRegisteredThroughTheApi() {
+        String name = stackName();
+        submitTemplate("CreateStack", name, """
+            {"Resources": {"TaskDef": {"Type": "AWS::ECS::TaskDefinition", "Properties": {
+              "Family": "%s-stack",
+              "NetworkMode": "bridge",
+              "PidMode": "task",
+              "IpcMode": "task",
+              "EnableFaultInjection": "true",
+              "PlacementConstraints": [{"Type": "memberOf", "Expression": "attribute:ecs.os-type == linux"}],
+              "ProxyConfiguration": {"Type": "APPMESH", "ContainerName": "proxy",
+                "ProxyConfigurationProperties": [{"Name": "ProxyIngressPort", "Value": "15000"}]},
+              "Tags": [{"Key": "team", "Value": "search"}],
+              "Volumes": [{"Name": "data"}],
+              "ContainerDefinitions": [
+                {"Name": "init", "Image": "app:v1", "Memory": 64, "Essential": false},
+                {"Name": "proxy", "Image": "app:v1", "Memory": 64, "Essential": false,
+                  "HealthCheck": {"Command": ["CMD-SHELL", "true"]}},
+                {
+                  "Name": "app",
+                  "Image": "app:v1",
+                  "Cpu": 128,
+                  "Memory": 256,
+                  "MemoryReservation": 128,
+                  "PortMappings": [{"ContainerPort": 80, "Name": "http", "AppProtocol": "http2"}],
+                  "Environment": [{"Name": "MODE", "Value": "prod"}],
+                  "EnvironmentFiles": [{"Type": "s3", "Value": "arn:aws:s3:::settings/app.env"}],
+                  "Secrets": [{"Name": "DB", "ValueFrom": "arn:aws:ssm:us-east-1:000000000000:parameter/db"}],
+                  "MountPoints": [{"SourceVolume": "data", "ContainerPath": "/data", "ReadOnly": true}],
+                  "VolumesFrom": [{"SourceContainer": "init", "ReadOnly": true}],
+                  "DependsOn": [{"ContainerName": "init", "Condition": "SUCCESS"},
+                                {"ContainerName": "proxy", "Condition": "HEALTHY"}],
+                  "StartTimeout": 120,
+                  "StopTimeout": "90",
+                  "RestartPolicy": {"Enabled": "true", "IgnoredExitCodes": [0, "143"], "RestartAttemptPeriod": 60},
+                  "EntryPoint": ["/entry"],
+                  "Command": ["serve"],
+                  "User": "1000",
+                  "WorkingDirectory": "/srv",
+                  "Hostname": "app",
+                  "Privileged": false,
+                  "ReadonlyRootFilesystem": true,
+                  "Interactive": true,
+                  "PseudoTerminal": true,
+                  "DnsServers": ["10.0.0.2"],
+                  "DnsSearchDomains": ["internal"],
+                  "DockerSecurityOptions": ["no-new-privileges"],
+                  "DockerLabels": {"Team.Name": "search"},
+                  "RepositoryCredentials": {"CredentialsParameter": "arn:aws:secretsmanager:us-east-1:000000000000:secret:r"},
+                  "Ulimits": [{"Name": "nofile", "SoftLimit": 1024, "HardLimit": 4096}],
+                  "SystemControls": [{"Namespace": "net.core.somaxconn", "Value": "1024"}],
+                  "ResourceRequirements": [{"Type": "GPU", "Value": "1"}],
+                  "VersionConsistency": "disabled",
+                  "LogConfiguration": {"LogDriver": "json-file", "Options": {"Max-Size": "10m"}}
+                }
+              ]
+            }}}}
+            """.formatted(name));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(name).status());
+        ecs("RegisterTaskDefinition", """
+            {
+              "family": "%s-api",
+              "networkMode": "bridge",
+              "pidMode": "task",
+              "ipcMode": "task",
+              "enableFaultInjection": true,
+              "placementConstraints": [{"type": "memberOf", "expression": "attribute:ecs.os-type == linux"}],
+              "proxyConfiguration": {"type": "APPMESH", "containerName": "proxy",
+                "properties": [{"name": "ProxyIngressPort", "value": "15000"}]},
+              "tags": [{"key": "team", "value": "search"}],
+              "volumes": [{"name": "data"}],
+              "containerDefinitions": [
+                {"name": "init", "image": "app:v1", "memory": 64, "essential": false},
+                {"name": "proxy", "image": "app:v1", "memory": 64, "essential": false,
+                  "healthCheck": {"command": ["CMD-SHELL", "true"]}},
+                {
+                  "name": "app",
+                  "image": "app:v1",
+                  "cpu": 128,
+                  "memory": 256,
+                  "memoryReservation": 128,
+                  "portMappings": [{"containerPort": 80, "name": "http", "appProtocol": "http2"}],
+                  "environment": [{"name": "MODE", "value": "prod"}],
+                  "environmentFiles": [{"type": "s3", "value": "arn:aws:s3:::settings/app.env"}],
+                  "secrets": [{"name": "DB", "valueFrom": "arn:aws:ssm:us-east-1:000000000000:parameter/db"}],
+                  "mountPoints": [{"sourceVolume": "data", "containerPath": "/data", "readOnly": true}],
+                  "volumesFrom": [{"sourceContainer": "init", "readOnly": true}],
+                  "dependsOn": [{"containerName": "init", "condition": "SUCCESS"},
+                                {"containerName": "proxy", "condition": "HEALTHY"}],
+                  "startTimeout": 120,
+                  "stopTimeout": 90,
+                  "restartPolicy": {"enabled": true, "ignoredExitCodes": [0, 143], "restartAttemptPeriod": 60},
+                  "entryPoint": ["/entry"],
+                  "command": ["serve"],
+                  "user": "1000",
+                  "workingDirectory": "/srv",
+                  "hostname": "app",
+                  "privileged": false,
+                  "readonlyRootFilesystem": true,
+                  "interactive": true,
+                  "pseudoTerminal": true,
+                  "dnsServers": ["10.0.0.2"],
+                  "dnsSearchDomains": ["internal"],
+                  "dockerSecurityOptions": ["no-new-privileges"],
+                  "dockerLabels": {"Team.Name": "search"},
+                  "repositoryCredentials": {"credentialsParameter": "arn:aws:secretsmanager:us-east-1:000000000000:secret:r"},
+                  "ulimits": [{"name": "nofile", "softLimit": 1024, "hardLimit": 4096}],
+                  "systemControls": [{"namespace": "net.core.somaxconn", "value": "1024"}],
+                  "resourceRequirements": [{"type": "GPU", "value": "1"}],
+                  "versionConsistency": "disabled",
+                  "logConfiguration": {"logDriver": "json-file", "options": {"Max-Size": "10m"}}
+                }
+              ]
+            }
+            """.formatted(name));
+
+        assertEquals(describeDefinition(name + "-api"), describeDefinition(name + "-stack"));
+        describeTaskDefinition(name + "-stack")
+            .body("taskDefinition.containerDefinitions[2].dependsOn[1].condition", equalTo("HEALTHY"))
+            .body("taskDefinition.containerDefinitions[2].stopTimeout", equalTo(90))
+            .body("taskDefinition.containerDefinitions[2].restartPolicy.ignoredExitCodes", equalTo(List.of(0, 143)))
+            .body("tags[0].value", equalTo("search"));
+    }
+
+    @Test
+    void createStack_containerThatDependsOnAnUnknownOne_failsAsRegisterTaskDefinitionDoes() {
+        String name = stackName();
+        submitTemplate("CreateStack", name, """
+            {"Resources": {"TaskDef": {"Type": "AWS::ECS::TaskDefinition", "Properties": {
+              "ContainerDefinitions": [{"Name": "app", "Image": "app:v1", "Memory": 64,
+                "DependsOn": [{"ContainerName": "missing", "Condition": "START"}]}]
+            }}}}
+            """);
+
+        assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(name).status());
+        assertThat(CfnStackWaits.failedResourceReason(name), containsString("missing"));
+    }
+
+    /** What DescribeTaskDefinition reports for {@code family}, without what names the revision and says when it was registered. */
+    private static Map<String, Object> describeDefinition(String family) {
+        Map<String, Object> answer = describeTaskDefinition(family).extract().path("$");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> definition = new HashMap<>((Map<String, Object>) answer.get("taskDefinition"));
+        definition.keySet().removeAll(Set.of("family", "taskDefinitionArn", "registeredAt"));
+        definition.put("tags", answer.get("tags"));
+        return definition;
+    }
+
+    private static ValidatableResponse describeTaskDefinition(String family) {
+        return ecs("DescribeTaskDefinition", "{\"taskDefinition\": \"" + family + "\", \"include\": [\"TAGS\"]}");
     }
 
     @Test

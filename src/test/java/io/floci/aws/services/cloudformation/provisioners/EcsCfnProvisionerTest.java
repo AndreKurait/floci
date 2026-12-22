@@ -1,8 +1,10 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecs.EcsJsonHandler;
@@ -650,18 +652,66 @@ class EcsCfnProvisionerTest {
         return registered().getContainerDefinitions().get(0);
     }
 
+    /**
+     * The registry schema and the API name most members alike. One that differs, or a free-form map, has to be in
+     * {@code API_SHAPE}, or what a template declares there is lost. The ARN is read-only.
+     */
     @Test
-    void taskDefinitionWithoutFamilyGeneratesOneAndIgnoresAnUnknownNetworkMode() {
+    void everyMemberOfTheTaskDefinitionSchemaIsSentUnderTheNameTheApiGivesIt() {
+        RequestShapeModel schema = CfnPropertyTypes.model();
+        RequestShapeModel api = RequestShapeModel.load("aws/ecs-request-shapes.json", "ECS request shapes");
+        List<String> lost = new ArrayList<>();
+        collectLost(schema, schema.operations().get("AWS::ECS::TaskDefinition"),
+                api, api.operations().get("RegisterTaskDefinition"), "", lost);
+
+        assertEquals(List.of("/TaskDefinitionArn"), lost);
+    }
+
+    private static void collectLost(RequestShapeModel schema, String declared, RequestShapeModel api, String taken,
+                                    String path, List<String> lost) {
+        RequestShapeModel.Shape shape = schema.shapes().get(declared);
+        switch (shape.type()) {
+            case "list" -> collectLost(schema, shape.element(), api, api.shapes().get(taken).element(), path, lost);
+            case "map" -> {
+                if (!EcsCfnProvisioner.API_SHAPE.opaqueFields().contains(path.substring(path.lastIndexOf('/') + 1))) {
+                    lost.add(path);
+                }
+            }
+            case "structure" -> shape.members().forEach((name, member) -> {
+                String apiName = EcsCfnProvisioner.API_SHAPE.names().getOrDefault(name, ApiShapeConverter.lowerFirst(name));
+                String apiMember = api.shapes().get(taken).members().get(apiName);
+                if (apiMember == null) {
+                    lost.add(path + "/" + name);
+                } else {
+                    collectLost(schema, member, api, apiMember, path + "/" + name, lost);
+                }
+            });
+            default -> { }
+        }
+    }
+
+    @Test
+    void taskDefinitionWithoutFamilyGeneratesOne() {
         TaskDefinition td = new TaskDefinition();
         td.setTaskDefinitionArn(TASK_DEF_ARN);
         when(ecs.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), eq(REGION))).thenReturn(td);
 
         StackResource r = resource("AWS::ECS::TaskDefinition", "TaskDef");
-        provisioner.provision(r, mapper.createObjectNode().put("NetworkMode", "not-a-mode"), ctx());
+        provisioner.provision(r, mapper.createObjectNode(), ctx());
 
-        RegisterTaskDefinitionRequest request = registered();
-        assertTrue(request.getFamily().startsWith("my-stack-TaskDef-"), request.getFamily());
-        assertNull(request.getNetworkMode());
+        String family = registered().getFamily();
+        assertTrue(family.startsWith("my-stack-TaskDef-"), family);
+    }
+
+    @Test
+    void taskDefinitionWithAnUnknownNetworkModeIsRefusedBeforeRegistering() {
+        ObjectNode props = mapper.createObjectNode().put("Family", "web").put("NetworkMode", "not-a-mode");
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::ECS::TaskDefinition", "TaskDef"), props, ctx()));
+
+        assertTrue(failure.getMessage().contains("not-a-mode"), failure.getMessage());
+        verifyNoInteractions(ecs);
     }
 
     @Test

@@ -1196,8 +1196,11 @@ resource schema declares (measured). Floci reads them the same way, before anyth
   records a warning event for a value that it does not convert itself and the handler does
   (`" 128"`, `"0128"`, `" true"`); Floci does not.
 
-`Volumes` and container `MountPoints` reach the registered ECS task definition and appear in
-`DescribeTaskDefinition`. EFS, host and ephemeral volumes use the existing ECS volume models;
+What is left after that is registered as `RegisterTaskDefinition` registers it: every property and
+every container member a template declares is checked, applied and reported by
+`DescribeTaskDefinition` as if the definition had been registered through the API (see
+[ECS](ecs.md#task-definitions)), and what the API refuses fails the resource with the API's message.
+EFS, host and ephemeral volumes use the existing ECS volume models;
 host source paths use the same allowlist check as `RegisterTaskDefinition`. Docker, FSx Windows
 File Server and S3 Files volume settings survive the describe round trip but have no local mount
 backend. EFS uses a local named volume rather than a real NFS data plane.
