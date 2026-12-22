@@ -32,6 +32,7 @@ import io.floci.aws.services.ec2.model.InstanceConnectEndpoint;
 import io.floci.aws.services.ec2.model.InstanceCreditSpecification;
 import io.floci.aws.services.ec2.model.InstanceCreditSpecificationListResult;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
+import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.InternetGatewayAttachment;
 import io.floci.aws.services.ec2.model.IpPermission;
@@ -98,6 +99,7 @@ import io.floci.aws.services.ec2.model.VpcEndpointSubnetConfiguration;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.aws.services.ec2.model.VpcPeeringConnection;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -257,7 +259,22 @@ public class Ec2QueryHandler {
                 regionResolver, null, null, null, null);
     }
 
-    public Response handle(String action, MultivaluedMap<String, String> params, String region) {
+    /** For this package's tests, whose requests nobody signs: IAM enforcement refuses them the KMS key of a volume. */
+    Response handle(String action, MultivaluedMap<String, String> params, String region) {
+        return handle(action, params, region, null);
+    }
+
+    /**
+     * Serves the request {@code authorization} signs, as {@code IamEnforcementFilter.requestAuthorization} reads it: the
+     * encrypted volumes it makes, attaches and copies use their KMS keys as its signer.
+     */
+    public Response handle(String action, MultivaluedMap<String, String> params, String region, String authorization) {
+        try (EbsKeyUser.Scope signer = EbsKeyUser.of(Caller.signer(authorization)).enter()) {
+            return dispatch(action, params, region);
+        }
+    }
+
+    private Response dispatch(String action, MultivaluedMap<String, String> params, String region) {
         LOG.debugv("EC2 action: {0}", action);
         try {
             return switch (action) {
@@ -1168,7 +1185,11 @@ public class Ec2QueryHandler {
         Map<String, List<VolumeAttachment>> volumeAttachments = service.instanceVolumeAttachments(res.getInstances());
         Ec2Service.ElasticAddresses elasticAddresses = service.elasticAddresses(region);
         for (Instance inst : res.getInstances()) {
-            xml.start("item").raw(instanceXml(inst, capacityAssociations, volumeAttachments, elasticAddresses)).end("item");
+            // An instance refused a volume's key has ended already, which AWS shows only after answering.
+            InstanceState state = res.getRefusedInstanceIds().contains(inst.getInstanceId())
+                    ? InstanceState.pending() : inst.getState();
+            xml.start("item").raw(instanceXml(inst, state, capacityAssociations, volumeAttachments, elasticAddresses))
+                    .end("item");
         }
         xml.end("instancesSet")
                 .end("RunInstancesResponse");
@@ -1866,7 +1887,8 @@ public class Ec2QueryHandler {
                     .start("groupSet").end("groupSet")
                     .start("instancesSet");
             for (Instance inst : res.getInstances()) {
-                xml.start("item").raw(instanceXml(inst, capacityAssociations, volumeAttachments, elasticAddresses))
+                xml.start("item").raw(instanceXml(inst, inst.getState(), capacityAssociations, volumeAttachments,
+                        elasticAddresses))
                         .end("item");
             }
             xml.end("instancesSet").end("item");
@@ -5262,8 +5284,8 @@ public class Ec2QueryHandler {
         List<Tag> snapshotTags = parseTagsForResource(p, Ec2ResourceType.SNAPSHOT.typeName(), Set.of(Ec2ResourceType.SNAPSHOT.typeName()));
         boolean encrypted = Boolean.TRUE.equals(parseOptionalBoolean(p.getFirst("Encrypted"), "Encrypted"));
         Snapshot copy = service.copySnapshot(region, p.getFirst("SourceRegion"),
-                p.getFirst("SourceSnapshotId"), p.getFirst("Description"), encrypted, snapshotTags,
-                dryRun(p));
+                p.getFirst("SourceSnapshotId"), p.getFirst("Description"), encrypted, p.getFirst("KmsKeyId"),
+                snapshotTags, dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("CopySnapshotResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -6856,15 +6878,15 @@ public class Ec2QueryHandler {
         xml.end("operator");
     }
 
-    private String instanceXml(Instance inst, Map<String, String> capacityAssociations,
+    private String instanceXml(Instance inst, InstanceState state, Map<String, String> capacityAssociations,
                                Map<String, List<VolumeAttachment>> volumeAttachments,
                                Ec2Service.ElasticAddresses elasticAddresses) {
         XmlBuilder xml = new XmlBuilder()
                 .elem("instanceId", inst.getInstanceId())
                 .elem("imageId", inst.getImageId())
                 .start("instanceState")
-                .elem("code", inst.getState() != null ? String.valueOf(inst.getState().getCode()) : "16")
-                .elem("name", inst.getState() != null ? inst.getState().getName() : "running")
+                .elem("code", state != null ? String.valueOf(state.getCode()) : "16")
+                .elem("name", state != null ? state.getName() : "running")
                 .end("instanceState")
                 .elem("privateDnsName", inst.getPrivateDnsName())
                 .elem("dnsName", inst.getPublicDnsName())
@@ -8116,6 +8138,8 @@ public class Ec2QueryHandler {
                 .elem("status", status)
                 .elem("progress", progress)
                 .elem("encrypted", String.valueOf(snapshot.isEncrypted()))
+                .elem("kmsKeyId", snapshot.getKmsKeyId())
+                .elem("statusMessage", snapshot.getStatusMessage())
                 .elem("description", snapshot.getDescription());
         if (snapshot.getVolumeId() != null) {
             xml.elem("volumeId", snapshot.getVolumeId());

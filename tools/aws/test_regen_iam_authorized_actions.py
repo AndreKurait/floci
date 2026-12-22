@@ -5310,8 +5310,8 @@ def dynamodb_documents(**changed: dict) -> list[dict]:
 
 
 DYNAMODB_KMS_REQUESTS = {"kms": {
-    "CreateGrant": {name: None for name in ("KeyId", "GranteePrincipal", "RetiringPrincipal", "Operations",
-                                            "Constraints")},
+    "CreateGrant": {name: None for name in ("KeyId", "GranteePrincipal", "GranteeServicePrincipal", "RetiringPrincipal",
+                                            "RetiringServicePrincipal", "Operations", "Constraints")},
     "ReEncrypt": {"SourceEncryptionContext": None, "DestinationEncryptionContext": None},
     **{name: {"KeyId": None, "EncryptionContext": None} for name in ("Decrypt", "Encrypt", "GenerateDataKey",
                                                                      "GenerateDataKeyWithoutPlaintext")}}}
@@ -5374,3 +5374,75 @@ def test_a_dynamodb_grant_or_operation_the_sources_disagree_on_is_refused() -> N
     without = {"kms": {**DYNAMODB_KMS_REQUESTS["kms"], "Decrypt": {"KeyId": None}}}
     with pytest.raises(ValueError, match="gives AWS KMS Decrypt no member EncryptionContext"):
         r.dynamodb_forwarded(dynamodb_documents(), source, DYNAMODB_MODEL, without)
+
+
+EC2_AND_KMS = [{"Name": "ec2"}, *dynamodb_documents()[1:]]
+
+
+def volume_keys(source: dict, via: dict | None = None, requests: dict | None = None) -> dict:
+    return r.volume_keys(EC2_AND_KMS, source, r.load_via_services() if via is None else via,
+                         DYNAMODB_KMS_REQUESTS if requests is None else requests)
+
+
+def test_a_volumes_key_needs_what_the_guides_say_of_each_of_its_uses() -> None:
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "ec2", "calledVia": "ec2.amazonaws.com"}
+    data = {**use, "context": {"member": "EncryptionContext", "pairs": {"aws:ebs:id": "given"}}}
+    generate = {"action": "kms:GenerateDataKeyWithoutPlaintext", **data}
+    decrypt = {"action": "kms:Decrypt", **data}
+    assert volume_keys(r.load_ebs_kms_permissions()) == {"ec2": {
+        "Encrypt": [generate],
+        "EncryptUnencryptedSnapshot": [
+            {"action": "kms:CreateGrant", **use,
+             "request": {**dict.fromkeys(("GranteePrincipal", "GranteeServicePrincipal", "RetiringPrincipal",
+                                         "RetiringServicePrincipal", "Constraints")),
+                         "Operations": ["GenerateDataKeyWithoutPlaintext", "Decrypt"]}},
+            generate, decrypt],
+        "DecryptSnapshot": [decrypt],
+        # The launch's Decrypt is the instance's own request, so attaching needs none of the caller.
+        "Attach": [{"action": "kms:CreateGrant", **use,
+                    "context": {"member": "Constraints.EncryptionContextSubset", "pairs": {"aws:ebs:id": "given"}},
+                    "request": {"GranteePrincipal": "arn:<Partition>:sts::<Account>:assumed-role/"
+                                                    "aws:ec2-infrastructure/<InstanceId>",
+                                "Operations": ["Decrypt"]}}]}}
+    assert r.volume_keys(EC2_AND_KMS[1:], r.load_ebs_kms_permissions(), {}, DYNAMODB_KMS_REQUESTS) == {}
+
+
+@pytest.mark.parametrize("field, changed, message", [
+    ("required", {"actions": ["kms:CreateGrant", "kms:Decrypt"]}, "leave out"),
+    ("volume", {"action": "kms:GenerateDataKey"}, "not the kms:GenerateDataKey of every volume"),
+    ("encryptedSnapshot", {"create": ["kms:Decrypt"]}, "from an encrypted snapshot need"),
+    ("encryptedSnapshot", {"attach": ["kms:Decrypt"]}, "not one grant beside"),
+    ("unencryptedSnapshot", {"attach": ["kms:CreateGrant", "kms:Encrypt"]}, "not one grant beside"),
+    ("unencryptedSnapshot", {"create": ["kms:Encrypt"]}, "leave out"),
+    ("launch", {"grant": {"action": "kms:CreateGrant", "constraint": "encryptionContextSubset",
+                          "constraintKeys": ["aws:other"]}}, "constrained to"),
+    ("failure", {"launchNeeds": "Nothing."}, "no longer needs an encrypted snapshot's key for decryption"),
+])
+def test_ebs_kms_permissions_the_sources_disagree_on_are_refused(field: str, changed: dict, message: str) -> None:
+    source = r.load_ebs_kms_permissions()
+    with pytest.raises(ValueError, match=message):
+        volume_keys({**source, field: {**source[field], **changed}})
+
+
+def test_a_volume_key_without_its_endpoint_or_its_requests_members_is_refused() -> None:
+    source = r.load_ebs_kms_permissions()
+    for via in ({}, {r.EBS_VIA_SERVICE: "ebs.AWS_region.amazonaws.com"}):
+        with pytest.raises(ValueError, match="not Amazon EC2's endpoint for EBS"):
+            volume_keys(source, via)
+    for action, member in (("Decrypt", "EncryptionContext"), ("CreateGrant", "GranteePrincipal"),
+                           ("CreateGrant", "Constraints"), ("CreateGrant", "Operations")):
+        kms = DYNAMODB_KMS_REQUESTS["kms"]
+        without = {"kms": {**kms, action: {name: None for name in kms[action] if name != member}}}
+        with pytest.raises(ValueError, match=f"gives AWS KMS {action} no member .*{member}"):
+            volume_keys(source, requests=without)
+
+
+def test_a_volume_key_section_is_held_to_what_a_forwarded_request_is() -> None:
+    keys = volume_keys(r.load_ebs_kms_permissions())
+
+    def told() -> list[str]:
+        return [each for each in r._section_problems({"volumeKeys": keys}, {}) if each.startswith("volumeKeys")]
+
+    assert not told()
+    keys["ec2"]["Encrypt"][0]["action"] = "ec2:CreateVolume"
+    assert len(told()) == 1 and told()[0].startswith("volumeKeys ec2:Encrypt")

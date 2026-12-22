@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.ec2.EbsKeyUsers;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
@@ -19,6 +20,7 @@ import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ComputeConfig;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.testing.MutableClock;
@@ -2152,6 +2154,26 @@ class EksAutoModeComputeTest {
         verify(ec2).runInstances(eq(REGION), anyString(), eq("c7a.large"), eq(1), eq(1), isNull(), anyList(),
                 eq("subnet-b"), anyString(), anyList(), anyString(), anyString(), isNull(), isNull(), eq(0), isNull(),
                 isNull(), isNull(), anyString(), eq(false), isNull(), isNull(), anyList(), eq(false), isNull(), isNull());
+    }
+
+    /** "The ClusterServiceRole must have the necessary IAM permissions to use the KMS key for encryption operations". */
+    @Test
+    void anInstancesVolumesUseTheirKeysAsTheClustersRole() {
+        Cluster cluster = cluster("prod");
+        cluster.setRoleArn("arn:aws:iam::000000000000:role/ClusterServiceRole");
+        List<Optional<Caller>> users = new ArrayList<>();
+        Instance launched = new Instance();
+        launched.setInstanceId("i-1");
+        Reservation reservation = new Reservation();
+        reservation.setInstances(List.of(launched));
+        when(runInstancesWithAnyArguments(ec2, null)).thenAnswer(inv -> {
+            users.add(EbsKeyUsers.current(iam));
+            return reservation;
+        });
+
+        compute.reconcile(cluster, REGION);
+
+        assertEquals(List.of(Optional.of(Caller.role(cluster.getRoleArn()))), users);
     }
 
     /**

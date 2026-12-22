@@ -1119,6 +1119,45 @@ class IamAuthorizedActionsTest {
                 """.formatted(action, part));
     }
 
+    /**
+     * The grant of an attached volume is given to "the assumed-role session specific to that instance", whose ID no
+     * ARN of the request holds, and constrained to the volume's ID.
+     */
+    @Test
+    void anAttachedVolumesGrantIsGivenToItsInstanceInTheGeneratedData() {
+        IamAuthorizedActions.Forwarded grant = IamAuthorizedActions.volumeKey("ec2:Attach").getFirst();
+        String volume = "arn:aws-us-gov:ec2:us-gov-west-1:111122223333:volume/vol-1";
+
+        assertEquals("kms:CreateGrant", grant.action());
+        assertEquals(Set.of("aws:ebs:id", "<InstanceId>"), grant.given());
+        ObjectNode expected = JsonNodeFactory.instance.objectNode();
+        expected.putObject("Constraints").putObject("EncryptionContextSubset").put("aws:ebs:id", "vol-1");
+        expected.put("GranteePrincipal",
+                "arn:aws-us-gov:sts::111122223333:assumed-role/aws:ec2-infrastructure/i-1");
+        expected.putArray("Operations").add("Decrypt");
+        assertEquals(expected, grant.request(volume, Map.of("aws:ebs:id", "vol-1", "<InstanceId>", "i-1")));
+        assertThrows(IllegalStateException.class, () -> grant.request(volume, Map.of("aws:ebs:id", "vol-1")));
+    }
+
+    @Test
+    void aVolumesKeyIsUsedByWhatItsSnapshotNeedsInTheGeneratedData() {
+        assertEquals(List.of("kms:GenerateDataKeyWithoutPlaintext"), volumeKeyActions("ec2:Encrypt"));
+        assertEquals(List.of("kms:CreateGrant", "kms:GenerateDataKeyWithoutPlaintext", "kms:Decrypt"),
+                volumeKeyActions("ec2:EncryptUnencryptedSnapshot"));
+        assertEquals(List.of("kms:Decrypt"), volumeKeyActions("ec2:DecryptSnapshot"));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.volumeKey("ec2:Other"));
+    }
+
+    private static List<String> volumeKeyActions(String use) {
+        List<IamAuthorizedActions.Forwarded> requests = IamAuthorizedActions.volumeKey(use);
+        for (IamAuthorizedActions.Forwarded request : requests) {
+            assertEquals("key", request.type());
+            assertEquals("kms:ViaService", request.viaService());
+            assertEquals("ec2", request.endpoint());
+        }
+        return requests.stream().map(IamAuthorizedActions.Forwarded::action).toList();
+    }
+
     /** kms:GrantIsForAWSResource is of the calls an AWS service makes for the user, on the grant operations alone. */
     @Test
     void theGrantOperationsAServiceCallsForItsCallerCarryTheirKeyInTheGeneratedData() {
