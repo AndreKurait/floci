@@ -53,12 +53,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(38, len(calls))
+        self.assertEqual(39, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(38, len(calls))
+        self.assertEqual(39, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -433,6 +433,22 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(["scheduler-templated-targets-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_smithy_tagging_operations_check_covers_its_fetcher(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("tools/aws/sources/smithy-tagging-operations.json", "tools/aws/fetch_smithy_tagging_operations.py",
+                     "tools/aws/test_fetch_smithy_tagging_operations.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["smithy-tagging-operations-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_smithy_tagging_operations_check_covers_the_fetcher_its_fetcher_reads_the_models_with(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/fetch_smithy_required_actions.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("smithy-tagging-operations-verify", calls)
 
     def test_the_service_authorization_tagging_check_covers_its_fetcher_and_the_table_read_from_it(self):
         root = Path(__file__).resolve().parents[2]
