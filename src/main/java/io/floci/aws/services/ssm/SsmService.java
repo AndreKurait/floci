@@ -633,6 +633,35 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         return parameter;
     }
 
+    /** A secret a parameter read answers with, as the GetSecretValue Parameter Store makes for it names it. */
+    record SecretRead(String secretId, String versionId, String versionStage) {
+    }
+
+    /**
+     * The secret {@link #getParameter(String, String)} answers {@code nameOrArn} with; empty for a parameter, and for
+     * a malformed reference, which AWS rejects before it calls Secrets Manager.
+     */
+    Optional<SecretRead> secretRead(String nameOrArn, String region) {
+        String name = parameterName(nameOrArn, region);
+        if (name == null || !name.startsWith(SECRET_REFERENCE_PREFIX)) {
+            return Optional.empty();
+        }
+        SecretReferenceName reference = SecretReferenceName.of(name);
+        if (reference.malformed()) {
+            return Optional.empty();
+        }
+        String selector = reference.selector();
+        boolean byId;
+        try {
+            byId = selector != null
+                    && secretsManager.describeSecret(reference.secretId(), region).getVersions().containsKey(selector);
+        } catch (AwsException missing) {
+            // Whether the reader may learn that there is no such secret is for the check of this read to decide.
+            byId = false;
+        }
+        return Optional.of(new SecretRead(reference.secretId(), byId ? selector : null, byId ? null : selector));
+    }
+
     /** The secret id and the version id or staging label after the first colon, if any. */
     private record SecretReferenceName(String secretId, String selector) {
         static SecretReferenceName of(String name) {

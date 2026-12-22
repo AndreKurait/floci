@@ -1170,6 +1170,19 @@ resource type in the Service Authorization Reference (`ListClusters`, `ListServi
 `DeregisterTaskDefinition`, the account settings) is checked on `*`. The roles a request passes are checked as
 `iam:PassRole` and the tags it sets as `ecs:TagResource`.
 
+### Container secrets
+
+With IAM enforcement on, the `secrets` of a container and the `secretOptions` of its `awsfirelens` log configuration
+are read as the [task execution role](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html):
+the `executionRoleArn` a `RunTask` override gives, else the task definition's. The role must trust
+`ecs-tasks.amazonaws.com` and be allowed `secretsmanager:GetSecretValue` on the secret, or `ssm:GetParameters` on the
+parameter, by its own policies and by the resource policy of the secret or parameter. A parameter that references a
+Secrets Manager secret needs both. A secret under a customer managed key also needs `kms:Decrypt` on the key. A secret of
+another account is named by its ARN and needs a policy there that allows the role, as its key does. A task whose role is
+missing, or may not read one of its secrets, stops before its containers start, with a `ResourceInitializationError` in
+`stoppedReason`. With enforcement off, no role is checked. Whether the role may use the KMS key of a `SecureString`
+parameter is not checked.
+
 ## Configuration
 
 Every `awsvpc` task receives an ENI in its subnet. With `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true`, a Docker-backed task's containers additionally share one protected network namespace built around that ENI, and packets are filtered against its security groups. Without enforcement, `FLOCI_SERVICES_ECS_SHARED_TASK_NETWORK=true` gives them one namespace with no filtering; see [Same-task localhost for awsvpc tasks](#same-task-localhost-for-awsvpc-tasks). A task without explicit security groups uses its subnet VPC's default group. Containers in the same task can communicate over localhost. Bridge and host task networking do not attach task-level `awsvpc` security groups. Mock mode reports control-plane state, including the ENI, and does not enforce packet filtering.

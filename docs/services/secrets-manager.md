@@ -125,6 +125,7 @@ tags and resource policy, and for `kms:Decrypt` on its key:
 - The [RDS Data API](rds-data.md) and the [Redshift Data API](redshift-data.md), for the signer of a request, the role
   of a Step Functions task or AppSync data source, and the role an EventBridge rule, a pipe or a schedule delivers as.
 - DMS endpoints and Redshift federated queries, for the role they read the secret with.
+- [ECS container secrets](ecs.md#container-secrets), for the task execution role.
 
 RDS Data, Step Functions, AppSync, EventBridge, Pipes and Scheduler also check the caller's own policies on the ARN as
 the request gives it. For them a policy allowing the full ARN alone refuses a partial one, and a role of AppSync,
@@ -132,12 +133,12 @@ EventBridge, Pipes or Scheduler needs a policy of its own that allows the ARN: a
 resource policy is not enough yet.
 
 **Not covered.** These still read a secret without checking the role or caller for `secretsmanager:GetSecretValue` or
-for the secret's key, and still get a value whose key is disabled or deleted: ECS container secrets, the
-`secrets-manager` variables of a CodeBuild buildspec, CloudFormation dynamic references and secret resources, Firehose
-deliveries to Redshift, Glue JDBC crawlers, MSK SCRAM secrets, and EventBridge event source connection secrets. ECS,
-CodeBuild and CloudFormation can also reach a secret this way through a Parameter Store reference. RDS, Redshift and
-Redshift Serverless store a managed password under the key a request names without checking the caller for that key,
-which AWS [requires](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html).
+for the secret's key, and still get a value whose key is disabled or deleted: the `secrets-manager` variables of a
+CodeBuild buildspec, CloudFormation dynamic references and secret resources, Firehose deliveries to Redshift, Glue JDBC
+crawlers, MSK SCRAM secrets, and EventBridge event source connection secrets. CodeBuild and CloudFormation can also
+reach a secret this way through a Parameter Store reference. RDS, Redshift and Redshift Serverless store a managed
+password under the key a request names without checking the caller for that key, which AWS
+[requires](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html).
 
 A refusal is answered as `AccessDeniedException`, in the response's `Errors` for a secret of a `BatchGetSecretValue`.
 The message AWS gives was not measured; Floci gives KMS's, naming the action and the key. A replica the caller may not
