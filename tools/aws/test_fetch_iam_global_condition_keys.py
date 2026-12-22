@@ -49,6 +49,12 @@ OTHER_VALUE_SENTENCES = (
     ("aws:SourceArn", "Use this key to compare the Amazon Resource Name (ARN) of the resource making a "
                       "service-to-service request with the ARN that you specify in the policy, but only when the "
                       "request is made by an AWS service principal."),
+    ("aws:CalledVia", "When the request is made using forward access sessions (FAS), this key is set with the value "
+                      "of the service principal."),
+    ("aws:CalledViaFirst", "Use this key to compare the services in the policy with the first service that made a "
+                           "request on behalf of the IAM principal (user or role)."),
+    ("aws:CalledViaLast", "Use this key to compare the services in the policy with the last service that made a "
+                          "request on behalf of the IAM principal (user or role)."),
     ("aws:TokenIssueTime", "Use this key to compare the date and time that temporary security credentials were issued "
                            "with the date and time that you specify in the policy."),
     ("aws:MultiFactorAuthAge", "Use this key to compare the number of seconds since the requesting principal was "
@@ -269,6 +275,12 @@ def test_what_each_other_key_takes_its_value_from_is_copied_from_its_own_sentenc
     assert keys["aws:CurrentTime"]["requestTime"].startswith("Use this key to compare the date and time of the "
                                                              "request with")
     assert "requestTime" not in keys["aws:EpochTime"]
+    assert keys["aws:CalledVia"]["calledVia"].endswith("this key is set with the value of the service principal.")
+    assert keys["aws:CalledViaFirst"]["calledViaFirst"].endswith("the first service that made a request on behalf of "
+                                                                 "the IAM principal (user or role).")
+    assert keys["aws:CalledViaLast"]["calledViaLast"].endswith("the last service that made a request on behalf of "
+                                                               "the IAM principal (user or role).")
+    assert "calledViaFirst" not in keys["aws:CalledViaLast"]
 
 
 def test_the_value_sources_are_listed_with_the_words_each_is_read_by():

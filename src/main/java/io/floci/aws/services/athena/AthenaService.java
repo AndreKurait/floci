@@ -315,6 +315,15 @@ public class AthenaService {
             return id;
         }
 
+        if (configuredLocation != null && iamEnforcementFilter.enforces()) {
+            try {
+                requireS3Path(configuredLocation);
+            } catch (AwsException e) {
+                markFailed(id, execution, e);
+                return id;
+            }
+        }
+
         if (config.services().athena().mock()) {
             markSucceeded(id, execution);
             LOG.infov("Query {0} accepted (mock mode)", id);
@@ -1153,29 +1162,46 @@ public class AthenaService {
     }
 
     private void requireGluePermissions(String statement, Map<String, String> names, boolean partitioned) {
-        String refusal = iamEnforcementFilter.statementRefusal(CALLED_VIA, START_QUERY_EXECUTION, statement, names,
-                partitioned).orElse(null);
+        String refusal = iamEnforcementFilter.statementRefusal(ATHENA_PRINCIPAL, START_QUERY_EXECUTION, statement,
+                names, partitioned).orElse(null);
         if (refusal != null) {
             throw insufficientPermissions(refusal);
         }
     }
 
     /**
-     * Fails a DDL statement under IAM enforcement, before it changes anything, when the caller may not write its result
-     * to the location configured for it, or that location's bucket does not exist: as for a query, Floci creates none
-     * for the caller. With none configured Floci chose where the result goes, so it needs no permission.
+     * Fails a statement whose configured result location is not an S3 path: Athena refuses it, and it names no bucket
+     * for the caller's permission to be decided on. The bucket is read from the location as configured: the result's
+     * own object is appended to it, so a location with no bucket, such as {@code s3://}, would otherwise name the file
+     * as one.
+     */
+    private void requireS3Path(String configuredLocation) {
+        String bucket = extractBucket(configuredLocation);
+        if (bucket == null || bucket.isEmpty()) {
+            throw new AwsException("InvalidRequestException",
+                    "The query results location must be an S3 path such as s3://path/to/query/bucket/", 400);
+        }
+    }
+
+    /**
+     * Fails a DDL statement under IAM enforcement, before it changes anything, when the location configured for its
+     * result is not an S3 path, when the caller may not write its result there, or when that location's bucket does not
+     * exist: as for a query, Floci does not create one for the caller. The permission is decided before the bucket is
+     * looked up, so a missing bucket is reported only to a caller who may write to it. With none configured Floci
+     * chose where the result goes, so it needs none of this.
      */
     private void requireResultWrite(String configuredLocation, String location) {
         if (configuredLocation == null || !iamEnforcementFilter.enforces()) {
             return;
         }
-        String refusal = iamEnforcementFilter.serviceRequestRefusal(CALLED_VIA, "s3:PutObject",
-                regionResolver.buildGlobalArn("s3", "", extractBucket(location) + "/" + extractKey(location)))
-                .orElse(null);
+        requireS3Path(configuredLocation);
+        String bucket = extractBucket(location);
+        String refusal = iamEnforcementFilter.serviceRequestRefusal(ATHENA_PRINCIPAL, "s3:PutObject",
+                regionResolver.buildGlobalArn("s3", "", bucket + "/" + extractKey(location))).orElse(null);
         if (refusal != null) {
             throw insufficientPermissions(refusal);
         }
-        if (!s3Service.bucketExists(extractBucket(location))) {
+        if (!s3Service.bucketExists(bucket)) {
             throw new AwsException("NoSuchBucket", "The specified bucket does not exist", 404);
         }
     }
@@ -1718,7 +1744,7 @@ public class AthenaService {
             // The caller writes the result, as the engine's results are written, into a bucket that has to exist.
             iamEnforcementFilter.authorizeDelegatedResource("s3:PutObject", S3ResourceArns.object(
                     AwsRegions.partitionFor(regionResolver.getRegion()), extractBucket(outputLocation),
-                    extractKey(outputLocation)), IamEnforcementFilter.withForwardedCall(Map.of(), CALLED_VIA));
+                    extractKey(outputLocation)), IamEnforcementFilter.withForwardedCall(Map.of(), ATHENA_PRINCIPAL));
         } else {
             ensureOutputBucket(outputLocation);
         }
@@ -1732,7 +1758,7 @@ public class AthenaService {
     }
 
     /** The service a query's S3 reads and writes come through, as AWS names it in {@code aws:CalledVia}. */
-    static final String CALLED_VIA = ServicePrincipals.of("athena");
+    static final String ATHENA_PRINCIPAL = ServicePrincipals.of("athena");
     /** The longest a query's forward access session lives, Athena's default DML query timeout. */
     static final Duration FORWARD_ACCESS_LIFETIME = Duration.ofMinutes(30);
 
@@ -1781,7 +1807,7 @@ public class AthenaService {
         }
         List<String> readPaths = FlociDuckClient.s3Paths(sql, setupDdl);
         IamService.ForwardAccessCredentials session = iamEnforcementFilter.forwardAccessSession(accountId, callerKey,
-                CALLED_VIA, readPaths, writePaths, FORWARD_ACCESS_LIFETIME);
+                ATHENA_PRINCIPAL, readPaths, writePaths, FORWARD_ACCESS_LIFETIME);
         return new QueryCredentials(session.accessKeyId(), session.secretAccessKey(), session.sessionToken(),
                 accountId, iamEnforcementFilter);
     }
@@ -1804,7 +1830,7 @@ public class AthenaService {
             @Override
             public List<Map<String, Object>> query(String sql, String setup, String location) {
                 IamService.ForwardAccessCredentials session = iamEnforcementFilter.forwardAccessSession(accountId,
-                        callerKey, CALLED_VIA, FlociDuckClient.s3Paths(sql, setup, location), List.of(),
+                        callerKey, ATHENA_PRINCIPAL, FlociDuckClient.s3Paths(sql, setup, location), List.of(),
                         FORWARD_ACCESS_LIFETIME);
                 try {
                     return duckClient.query(sql, setup, session.accessKeyId(), session.secretAccessKey(),
@@ -1816,13 +1842,13 @@ public class AthenaService {
 
             @Override
             public boolean mayList(String bucket, String prefix) {
-                return iamEnforcementFilter.allowsForwarded(callerKey, CALLED_VIA, "s3:ListBucket",
+                return iamEnforcementFilter.allowsForwarded(callerKey, ATHENA_PRINCIPAL, "s3:ListBucket",
                         S3ResourceArns.bucket(partition, bucket), S3ConditionKeys.listing(prefix));
             }
 
             @Override
             public boolean mayDelete(String bucket, String key) {
-                return iamEnforcementFilter.allowsForwarded(callerKey, CALLED_VIA, "s3:DeleteObject",
+                return iamEnforcementFilter.allowsForwarded(callerKey, ATHENA_PRINCIPAL, "s3:DeleteObject",
                         S3ResourceArns.object(partition, bucket, key));
             }
         };
