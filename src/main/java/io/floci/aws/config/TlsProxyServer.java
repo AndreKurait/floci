@@ -113,6 +113,8 @@ public class TlsProxyServer {
     private final PublicApiProxySources publicSources;
     private final LoadBalancerProxySources loadBalancerSources;
     private String fallbackHost;
+    /** The fallback's address when it is another host's, so a connection from it is known to be the fallback's own. */
+    private String fallbackSource;
     private Set<String> fallbackNames = Set.of();
     private final List<NetServer> proxyServers = new ArrayList<>();
     private volatile URI localApiUri;
@@ -202,13 +204,20 @@ public class TlsProxyServer {
         }
     }
 
-    /** Where a claimed connection goes: {@code host} and {@code port}, the loopback address by default. */
-    public record ServerNameTarget(String host, int port, String routeId) {
+    /**
+     * Where a claimed connection goes: {@code host} and {@code port}, the loopback address by default. With
+     * {@code proxyProtocol} the target reads the client's address from a PROXY preface before the TLS bytes.
+     */
+    public record ServerNameTarget(String host, int port, String routeId, boolean proxyProtocol) {
         /** A name the route claims for a client it doesn't serve: the proxy closes the connection. */
         public static final ServerNameTarget REFUSED = new ServerNameTarget(null, 0, null);
 
         public ServerNameTarget(int port, String routeId) {
             this(LOOPBACK, port, routeId);
+        }
+
+        public ServerNameTarget(String host, int port, String routeId) {
+            this(host, port, routeId, false);
         }
     }
 
@@ -565,6 +574,7 @@ public class TlsProxyServer {
                 throw new IllegalArgumentException("TLS fallback cannot point to a local proxy or private API listener");
             }
             fallbackHost = selected;
+            fallbackSource = local ? null : selected;
         } catch (UnknownHostException | SocketException failure) {
             throw new IllegalArgumentException("Cannot validate the TLS fallback address", failure);
         }
@@ -841,6 +851,13 @@ public class TlsProxyServer {
         } else if (publicAlbTransport(addresses)) {
             socket.close();
         } else if (fallbackHost != null && port == config.tls().httpsPort() && port != config.port()) {
+            if (addresses.source().hostAddress().equals(fallbackSource)) {
+                // The fallback sends names here that it expects a listener to serve. One that none serves would go
+                // back to it, and come here again, until the two run out of connections.
+                warnRefused(socket, port, "the TLS fallback sent a server name that no listener here serves", null);
+                socket.close();
+                return;
+            }
             connectBackend(socket, buffer, fallbackHost, config.tls().awsHttpsFallbackPort(),
                     config.tls().awsHttpsFallbackProxyProtocol(), addresses);
         } else {
@@ -883,7 +900,7 @@ public class TlsProxyServer {
             frontSocket.close();
             return;
         }
-        connection.connect(buffer, backendHost, port, false,
+        connection.connect(buffer, backendHost, port, target.proxyProtocol(),
                 new PublicApiProxySources.Addresses(frontSocket.remoteAddress(), frontSocket.localAddress()), target);
     }
 
