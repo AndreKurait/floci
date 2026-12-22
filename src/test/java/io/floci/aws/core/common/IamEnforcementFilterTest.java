@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.auth.BedrockApiKeys;
+import io.floci.aws.services.amazonmq.AmazonMqConfigurationController;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteController;
 import io.floci.aws.services.bedrock.BedrockController;
@@ -24,6 +25,7 @@ import io.floci.aws.services.iam.RequestPrincipal;
 import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ScpProvider;
+import io.floci.aws.services.iam.ServiceCallKey;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iot.IotController;
 import io.floci.aws.services.lambda.LambdaController;
@@ -35,6 +37,8 @@ import io.floci.aws.services.s3tables.S3TablesController;
 import io.floci.aws.services.scheduler.SchedulerController;
 import io.floci.aws.services.ssooidc.SsoOidcController;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.core.http.HttpServerRequest;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
@@ -48,22 +52,28 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -78,6 +88,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.atMost;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -117,6 +128,7 @@ class IamEnforcementFilterTest {
         iamConfig = mock(EmulatorConfig.IamServiceConfig.class);
         accountResolver = mock(AccountResolver.class);
         iamService = mock(IamService.class);
+        when(iamService.effectiveScpLevels(anyString())).thenReturn(null);
         evaluator = mock(IamPolicyEvaluator.class);
         // The filter reads the decision record, which explains whatever the decision stubs of each test decide.
         lenient().when(evaluator.explain(any(), any(), any(), any(), any(), any())).thenAnswer(call -> recordOf(
@@ -162,16 +174,12 @@ class IamEnforcementFilterTest {
     }
 
     private IamEnforcementFilter newFilter(CurrentVertxRequest currentVertxRequest, CloudTrailService cloudTrail) {
-        @SuppressWarnings("unchecked")
-        Instance<ScpProvider> scpProvider =
-                mock(Instance.class);
-        when(scpProvider.isResolvable()).thenReturn(false);
         return new IamEnforcementFilter(
                 config, accountResolver, iamService, evaluator, actionRegistry, arnBuilder,
                 requestContext, conditionContextResolver,
                 cloudTrail,
                 currentVertxRequest,
-                catalog, scpProvider, sessionAccountLookup);
+                catalog, sessionAccountLookup);
     }
 
     private IamEnforcementFilter newFilter(ResourceInfo resourceInfo) {
@@ -179,15 +187,73 @@ class IamEnforcementFilterTest {
     }
 
     private IamEnforcementFilter newFilter(ResourceInfo resourceInfo, Clock clock) {
-        @SuppressWarnings("unchecked")
-        Instance<ScpProvider> scpProvider = mock(Instance.class);
-        when(scpProvider.isResolvable()).thenReturn(false);
         return new IamEnforcementFilter(
                 config, accountResolver, iamService, evaluator, actionRegistry,
                 new AwsQueryServiceResolver(catalog), arnBuilder, requestContext,
                 conditionContextResolver, mock(CloudTrailService.class),
                 mock(CurrentVertxRequest.class),
-                catalog, scpProvider, sessionAccountLookup, null, null, clock, resourceInfo);
+                catalog, sessionAccountLookup, null, null, clock, resourceInfo);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    void mqExactTagAdmissionIsDeferredOnlyForItsPublisherAndNeverSkipsPrimaryAuthorization(
+            boolean publisher, boolean allowPrimary) throws Exception {
+        String action = "mq:CreateConfiguration";
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAUSER/20261208/us-east-1/mq/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        UriInfo uri = mock(UriInfo.class);
+        when(request.getUriInfo()).thenReturn(uri);
+        when(uri.getRequestUri()).thenReturn(URI.create("http://localhost/v1/configurations"));
+        when(uri.getBaseUri()).thenReturn(URI.create("http://localhost/"));
+        when(uri.getPathParameters()).thenReturn(new MultivaluedHashMap<>());
+        when(request.hasEntity()).thenReturn(true);
+        when(uri.getPath()).thenReturn("v1/configurations");
+        when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        when(request.getMethod()).thenReturn("POST");
+        when(request.getMediaType()).thenReturn(MediaType.APPLICATION_JSON_TYPE);
+        when(request.getHeaderString("Authorization")).thenReturn(auth);
+        when(request.getEntityStream()).thenAnswer(ignored -> new ByteArrayInputStream(
+                "{\"name\":\"owned\",\"engineType\":\"RABBITMQ\",\"tags\":{\"team\":\"blue\"}}"
+                        .getBytes(StandardCharsets.UTF_8)));
+        when(request.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
+        when(catalog.byResourceClass(AmazonMqConfigurationController.class)).thenReturn(Optional.of(
+                descriptor("mq", ServiceProtocol.JSON, Set.of("mq"), AmazonMqConfigurationController.class)));
+        when(actionRegistry.resolveRoute("mq", request)).thenReturn(action);
+        when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq(action), any(), any()))
+                .thenReturn(allowPrimary ? IamPolicyEvaluator.Decision.ALLOW : IamPolicyEvaluator.Decision.DENY);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("mq:CreateTags"), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+        ResourceInfo info = resourceInfo(AmazonMqConfigurationController.class);
+        when(info.getResourceMethod()).thenReturn(publisher
+                ? AmazonMqConfigurationController.class.getMethod("createConfiguration", JsonNode.class,
+                        String.class, UriInfo.class)
+                : AmazonMqConfigurationController.class.getMethod("describeConfiguration", String.class));
+
+        newFilter(info).filter(request);
+
+        verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(),
+                eq(action), any(), any());
+        if (!allowPrimary) {
+            verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(),
+                    eq("mq:CreateTags"), any(), any());
+        } else if (!publisher) {
+            verify(evaluator, atLeastOnce()).evaluateResolvedResourcePolicy(any(), any(), any(),
+                    eq("mq:CreateTags"), any(), any());
+        }
+        if (publisher && allowPrimary) {
+            verify(request, never()).abortWith(any());
+            verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(),
+                    eq("mq:CreateTags"), any(), any());
+        } else {
+            verify(request).abortWith(any(Response.class));
+        }
     }
 
     @ParameterizedTest
@@ -252,6 +318,116 @@ class IamEnforcementFilterTest {
         filter.filter(containerRequest);
 
         verify(arnBuilder).buildResources(eq("lambda"), any(), eq(containerRequest), eq("us-east-1"), eq("222233334444"), eq("aws"));
+    }
+
+    /**
+     * A transactional get is authorized as dynamodb:GetItem, the action the Service Reference gives it, and is still
+     * checked item by item: the per-item check is chosen by the operation, not by the action, so each Get is checked
+     * on its own table with its own item's keys, and the request's own keys, which hold no item's, decide nothing.
+     */
+    @Test
+    void aTransactionalGetIsCheckedItemByItemWithEachItemsOwnKeys() throws Exception {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAUSER/20261219/us-east-1/dynamodb/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        String first = "arn:aws:dynamodb:us-east-1:000000000000:table/aaa";
+        String second = "arn:aws:dynamodb:us-east-1:000000000000:table/bbb";
+        JsonNode items = new ObjectMapper().readTree("""
+                [{"Get":{"TableName":"aaa","Key":{"PK":{"S":"allowed"}}}},
+                 {"Get":{"TableName":"bbb","Key":{"PK":{"S":"other"}}}}]""");
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
+        when(request.getHeaderString("Authorization")).thenReturn(auth);
+        when(request.getHeaderString("X-Amz-Target")).thenReturn("DynamoDB_20120810.TransactGetItems");
+        stubClaim(request, WireProtocol.AWS_JSON_1_0, dynamoDbDescriptor());
+        when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
+        when(actionRegistry.resolve("dynamodb", request)).thenReturn("dynamodb:GetItem");
+        when(arnBuilder.buildResources(eq("dynamodb"), any(), eq(request), any(), any(), any()))
+                .thenReturn(List.of(first, second));
+        when(arnBuilder.targets("dynamodb", "dynamodb:TransactGetItems", request, "us-east-1", "000000000000", "aws"))
+                .thenReturn(List.of(
+                        new RequestResources.Target("dynamodb:GetItem", List.of(first), items.path(0).path("Get")),
+                        new RequestResources.Target("dynamodb:GetItem", List.of(second), items.path(1).path("Get"))));
+        when(conditionContextResolver.resolvePart("dynamodb", "dynamodb:GetItem", "dynamodb:TransactGetItems", request,
+                items.path(0).path("Get"), "us-east-1")).thenReturn(Map.of("dynamodb:LeadingKeys", List.of("allowed")));
+        when(conditionContextResolver.resolvePart("dynamodb", "dynamodb:GetItem", "dynamodb:TransactGetItems", request,
+                items.path(1).path("Get"), "us-east-1")).thenReturn(Map.of("dynamodb:LeadingKeys", List.of("other")));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("dynamodb:GetItem"), any(), any()))
+                .thenAnswer(call -> List.of("allowed").equals(
+                        call.<Map<String, List<String>>>getArgument(5).get("dynamodb:LeadingKeys"))
+                        ? IamPolicyEvaluator.Decision.ALLOW : IamPolicyEvaluator.Decision.DENY);
+
+        newFilter().filter(request);
+
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("dynamodb:GetItem"), eq(first),
+                argThat(context -> List.of("allowed").equals(context.get("dynamodb:LeadingKeys"))));
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("dynamodb:GetItem"), eq(second),
+                argThat(context -> List.of("other").equals(context.get("dynamodb:LeadingKeys"))));
+        ArgumentCaptor<Response> denied = ArgumentCaptor.captor();
+        verify(request).abortWith(denied.capture());
+        assertEquals(400, denied.getValue().getStatus());
+    }
+
+    /**
+     * A browser POST upload is checked as the action the IAM table gives it, s3:PutObject on the object, with the
+     * facts of the form's own signature: a refusal of that action refuses the upload.
+     */
+    @Test
+    void aBrowserPostIsCheckedAsTheActionTheTableGivesItWithTheFormsSigningFacts() {
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAPOSTER/20261219/us-east-1/s3/aws4_request";
+        String object = "arn:aws:s3:::bucket/key";
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAPOSTER");
+        when(accountResolver.resolve(auth)).thenReturn("000000000000");
+        when(iamService.resolveCallerContext(eq("AKIAPOSTER"), any())).thenReturn(CallerContext.of(List.of()));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3:PutObject"), eq(object), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+        IamEnforcementFilter filter = newFilter();
+
+        assertThrows(AwsException.class, () -> filter.authorizePostObject(auth, object, "us-east-1",
+                Map.of("s3:signatureversion", List.of("AWS4-HMAC-SHA256"))));
+
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("s3:PutObject"), eq(object),
+                argThat(context -> List.of("AWS4-HMAC-SHA256").equals(context.get("s3:signatureversion"))));
+    }
+
+    @Test
+    void crossServiceResourceTagsReachEachTargetsPolicyEvaluation() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        String action = "ssm:SendCommand";
+        String auth = "AWS4-HMAC-SHA256 Credential=ASIATAGS/20261123/us-east-1/ssm/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        String document = "arn:aws:ssm:us-east-1:222233334444:document/RunTask";
+        String instance = "arn:aws:ec2:us-east-1:222233334444:instance/i-target";
+        requestContext.setAccountId("222233334444");
+        requestContext.setRegion("us-east-1");
+        when(request.getHeaderString("Authorization")).thenReturn(auth);
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("ASIATAGS");
+        when(actionRegistry.resolve("ssm", request)).thenReturn(action);
+        when(iamService.resolveCallerContext(eq("ASIATAGS"), any()))
+                .thenReturn(CallerContext.of(List.of()));
+        when(arnBuilder.buildResources(eq("ssm"), eq(action), eq(request), any(), any(), any()))
+                .thenReturn(List.of(document, instance));
+        when(conditionContextResolver.resourceTags(action, document))
+                .thenReturn(Map.of("aws:ResourceTag/Team", List.of("document")));
+        when(conditionContextResolver.resourceTags(action, instance))
+                .thenReturn(Map.of("ssm:resourceTag/Team", List.of("target")));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq(action), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter().filter(request);
+
+        verify(request, never()).abortWith(any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq(action), eq(document),
+                argThat(context -> List.of("document").equals(context.get("aws:ResourceTag/Team"))
+                        && !context.containsKey("ssm:resourceTag/Team")));
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq(action), eq(instance),
+                argThat(context -> List.of("target").equals(context.get("ssm:resourceTag/Team"))
+                        && !context.containsKey("aws:ResourceTag/Team")));
     }
 
     @Test
@@ -404,6 +580,61 @@ class IamEnforcementFilterTest {
                 + "authorized to perform: dynamodb:PutItem on resource: "), entityString(denied.getValue()));
         assertTrue(entityString(denied.getValue())
                 .contains("because no identity-based policy allows the dynamodb:PutItem action"));
+        // No ARN is built for this request, so the denial names the wildcard resource.
+        assertTrue(entityString(denied.getValue()).contains("on resource: * because"), entityString(denied.getValue()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "CreateParameterGroup, parametergroup, 403",
+            "DeleteParameterGroup, parametergroup, 403",
+            "DescribeParameterGroups, parametergroup, 403",
+            "DescribeParameters, parametergroup, 403",
+            "UpdateParameterGroup, parametergroup, 403",
+            "ResetParameterGroup, parametergroup, 403",
+            "ListTags, parametergroup, 403",
+            "TagResource, parametergroup, 403",
+            "UntagResource, parametergroup, 403",
+            "DescribeClusters, cluster, 400",
+            "DescribeUsers, user, 400",
+            "DescribeACLs, acl, 400",
+            "ListTags, cluster, 400",
+            "TagResource, user, 400",
+            "UntagResource, acl, 400"
+    })
+    void memoryDbDenialRetainsParameterGroupResponseScope(String operation, String type, int status) throws Exception {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAUSER/20260629/us-east-1/memorydb/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
+        when(request.getHeaderString("Authorization")).thenReturn(auth);
+        when(request.getMediaType()).thenReturn(MediaType.APPLICATION_JSON_TYPE);
+        ServiceDescriptor descriptor = new ServiceDescriptor("memorydb", "memorydb", true, true, null, null,
+                5000L, null, ServiceProtocol.JSON, Set.of(ServiceProtocol.JSON), Set.of("AmazonMemoryDB."),
+                Set.of("memorydb"), Set.of(), Set.of(), Set.of());
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put(IamConditionContextResolver.BUFFERED_JSON_BODY, JacksonConfig.jsonMapper().readTree(
+                "{\"ResourceArn\":\"arn:aws:memorydb:us-east-1:000000000000:" + type + "/example\"}"));
+        when(request.getProperty(anyString())).thenAnswer(invocation -> properties.get(invocation.getArgument(0)));
+        // Keep the protocol claim alongside the buffered request when the filter records response scope.
+        properties.put(AwsProtocolClaimFilter.CLAIM_PROPERTY,
+                new ProtocolClaim(WireProtocol.AWS_JSON_1_1, descriptor, null, null));
+        doAnswer(invocation -> {
+            properties.put(invocation.getArgument(0), invocation.getArgument(1));
+            return null;
+        }).when(request).setProperty(anyString(), any());
+        when(actionRegistry.resolve("memorydb", request)).thenReturn("memorydb:" + operation);
+        when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("memorydb:" + operation), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        newFilter().filter(request);
+
+        ArgumentCaptor<Response> denied = ArgumentCaptor.captor();
+        verify(request).abortWith(denied.capture());
+        assertEquals(status, denied.getValue().getStatus());
+        assertTrue(entityString(denied.getValue()).contains("memorydb:" + operation));
     }
 
     @Test
@@ -467,9 +698,46 @@ class IamEnforcementFilterTest {
         verify(actionRegistry, never()).resolve(any(), any());
     }
 
+    @ParameterizedTest
+    @CsvSource({"false,false,403", "true,false,0", "true,true,403"})
+    void managementOwnershipAuthenticatesCredentialsEvenWithoutAnActionMapping(
+            boolean known, boolean expired, int expectedStatus) {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=ASIAOWNER/20260924/us-east-1/apigateway/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        when(request.getHeaderString("Authorization")).thenReturn(auth);
+        when(request.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("ASIAOWNER");
+        when(catalog.byResourceClass(ApiGatewayController.class))
+                .thenReturn(Optional.of(descriptor("apigateway", ServiceProtocol.REST_JSON,
+                        Set.of("apigateway"), ApiGatewayController.class).withRequiredRestAuthentication()));
+        when(iamService.isKnownAccessKey("ASIAOWNER")).thenReturn(known);
+        when(iamService.isExpiredSession(eq("ASIAOWNER"), any())).thenReturn(expired);
+
+        newFilter(resourceInfo(ApiGatewayController.class)).filter(request);
+
+        if (expectedStatus == 0) {
+            verify(request, never()).abortWith(any());
+        } else {
+            ArgumentCaptor<Response> response = ArgumentCaptor.captor();
+            verify(request).abortWith(response.capture());
+            assertEquals(expectedStatus, response.getValue().getStatus());
+            assertTrue(entityString(response.getValue()).contains(
+                    expired ? "ExpiredTokenException" : "UnrecognizedClientException"));
+        }
+        verifyNoInteractions(evaluator);
+    }
+
     @Test
     void restRouteAuthorizesTheServiceThatMatchedTheRequest() {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(containerRequest.getUriInfo()).thenReturn(uriInfo);
+        when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost/restapis"));
+        when(uriInfo.getBaseUri()).thenReturn(URI.create("http://localhost/"));
+        when(containerRequest.getMethod()).thenReturn("POST");
         String auth = "AWS4-HMAC-SHA256 Credential=AKIAUSER/20260924/us-east-1/iam/aws4_request, "
                 + "SignedHeaders=host, Signature=abc";
         requestContext.setAccountId("000000000000");
@@ -544,7 +812,8 @@ class IamEnforcementFilterTest {
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
         when(catalog.servicesOf(PromQlController.class)).thenReturn(List.of(descriptor("cloudwatch",
                 ServiceProtocol.QUERY, Set.of("cloudwatch"), PromQlController.class)));
-        when(actionRegistry.resolveMatchedRoute(eq("cloudwatch"), any())).thenReturn("cloudwatch:GetMetricData");
+        when(actionRegistry.resolveMatchedRoute(eq("cloudwatch"), any(), eq(containerRequest)))
+                .thenReturn("cloudwatch:GetMetricData");
         when(actionRegistry.matchedRouteOperation(eq("cloudwatch"), any())).thenReturn("cloudwatch:QueryMetrics");
         when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
         return containerRequest;
@@ -764,6 +1033,97 @@ class IamEnforcementFilterTest {
         verify(containerRequest, never()).abortWith(any());
         verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:RenderPrompt"),
                 any(), any());
+    }
+
+    private static final String GUARDRAIL_ID = "gr0123456789";
+    private static final String GUARDRAIL = "arn:aws:bedrock:us-east-1:000000000000:guardrail/" + GUARDRAIL_ID;
+    private static final String FOREIGN_GUARDRAIL = "arn:aws:bedrock:us-east-1:111111111111:guardrail/" + GUARDRAIL_ID;
+
+    /**
+     * The Amazon Bedrock user guide's statement "to allow for model inference and to invoke guardrails" grants
+     * {@code bedrock:ApplyGuardrail} on the guardrail beside the inference actions: an inference request naming a
+     * guardrail, by its ID or its ARN, in a Converse's {@code guardrailConfig} or an InvokeModel's
+     * {@code X-Amzn-Bedrock-GuardrailIdentifier}, whose caller is refused {@code bedrock:ApplyGuardrail} on that
+     * guardrail is refused, as that action. An ID names the caller's guardrail of that ID in the request's Region.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "converse, bedrock:InvokeModel, bedrock:Converse, " + GUARDRAIL_ID + ", " + GUARDRAIL,
+            "converse, bedrock:InvokeModel, bedrock:Converse, " + GUARDRAIL + ", " + GUARDRAIL,
+            "converse-stream, bedrock:InvokeModelWithResponseStream, bedrock:ConverseStream, " + GUARDRAIL_ID + ", "
+                    + GUARDRAIL,
+            "converse-stream, bedrock:InvokeModelWithResponseStream, bedrock:ConverseStream, " + GUARDRAIL + ", "
+                    + GUARDRAIL,
+            "invoke, bedrock:InvokeModel, bedrock:InvokeModel, " + GUARDRAIL_ID + ", " + GUARDRAIL,
+            "invoke, bedrock:InvokeModel, bedrock:InvokeModel, " + GUARDRAIL + ", " + GUARDRAIL,
+            "invoke-with-response-stream, bedrock:InvokeModelWithResponseStream, "
+                    + "bedrock:InvokeModelWithResponseStream, " + GUARDRAIL_ID + ", " + GUARDRAIL,
+            "invoke-with-response-stream, bedrock:InvokeModelWithResponseStream, "
+                    + "bedrock:InvokeModelWithResponseStream, " + GUARDRAIL + ", " + GUARDRAIL,
+            "converse, bedrock:InvokeModel, bedrock:Converse, " + FOREIGN_GUARDRAIL + ", " + FOREIGN_GUARDRAIL,
+            "invoke, bedrock:InvokeModel, bedrock:InvokeModel, " + FOREIGN_GUARDRAIL + ", " + FOREIGN_GUARDRAIL,
+    })
+    void anInferenceNamingAGuardrailIsRefusedWhenItsCallerMayNotApplyIt(String suffix, String action,
+                                                                        String operation, String named,
+                                                                        String checked) throws Exception {
+        ContainerRequestContext containerRequest = guardedInference(suffix, action, operation, named);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:ApplyGuardrail"),
+                eq(checked), any())).thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> refusal = ArgumentCaptor.forClass(Response.class);
+        verify(containerRequest).abortWith(refusal.capture());
+        assertEquals(403, refusal.getValue().getStatus());
+        assertTrue(String.valueOf(refusal.getValue().getEntity()).contains("bedrock:ApplyGuardrail"),
+                String.valueOf(refusal.getValue().getEntity()));
+    }
+
+    /** The same inference naming no guardrail applies none, and needs no bedrock:ApplyGuardrail. */
+    @ParameterizedTest
+    @CsvSource({
+            "converse, bedrock:InvokeModel, bedrock:Converse",
+            "converse-stream, bedrock:InvokeModelWithResponseStream, bedrock:ConverseStream",
+            "invoke, bedrock:InvokeModel, bedrock:InvokeModel",
+            "invoke-with-response-stream, bedrock:InvokeModelWithResponseStream, bedrock:InvokeModelWithResponseStream",
+    })
+    void anInferenceNamingNoGuardrailIsNotCheckedForApplyingOne(String suffix, String action, String operation)
+            throws Exception {
+        ContainerRequestContext containerRequest = guardedInference(suffix, action, operation, null);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:ApplyGuardrail"), any(),
+                any())).thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:ApplyGuardrail"),
+                any(), any());
+    }
+
+    /**
+     * A Bedrock Runtime inference request to a foundation model, its route checked as {@code action} for
+     * {@code operation}, naming {@code guardrail} where the operation names one, or none where it is null: a Converse's
+     * in its body's {@code guardrailConfig}, an InvokeModel's in its {@code X-Amzn-Bedrock-GuardrailIdentifier}.
+     */
+    private ContainerRequestContext guardedInference(String suffix, String action, String operation,
+                                                     String guardrail) throws Exception {
+        ContainerRequestContext containerRequest = bedrockRuntimeRequest("/model/amazon.nova-pro-v1:0/" + suffix,
+                action, operation);
+        boolean converse = suffix.startsWith("converse");
+        String config = !converse || guardrail == null ? ""
+                : ",\"guardrailConfig\":{\"guardrailIdentifier\":\"" + guardrail + "\",\"guardrailVersion\":\"1\"}";
+        when(containerRequest.getProperty(IamConditionContextResolver.BUFFERED_JSON_BODY))
+                .thenReturn(new ObjectMapper().readTree(converse ? "{\"messages\":[]" + config + "}"
+                        : "{\"inputText\":\"hi\"}"));
+        if (!converse && guardrail != null) {
+            when(containerRequest.getHeaderString("X-Amzn-Bedrock-GuardrailIdentifier")).thenReturn(guardrail);
+            when(containerRequest.getHeaderString("X-Amzn-Bedrock-GuardrailVersion")).thenReturn("1");
+        }
+        return containerRequest;
     }
 
     private static final String PROJECT = "arn:aws:bedrock:us-east-1:000000000000:project/proj-1";
@@ -1683,6 +2043,22 @@ class IamEnforcementFilterTest {
     }
 
     @Test
+    void aBearerTokenOnAnOperationThatTakesOneIsLeftAlone() {
+        ContainerRequestContext containerRequest = apiKeyRequest("Bearer bedrock-api-key-c2lnbmVk");
+        when(containerRequest.getProperty(BedrockApiKeys.PROPERTY)).thenReturn(new BedrockApiKeys.ApiKey(
+                "AKIAUSER", null, "AKIAUSER/20261211/us-east-1/bedrock/aws4_request", "000000000000", true));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:InvokeModel"), any(), any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:CallWithBearerToken"),
+                eq("*"), any());
+    }
+
+    @Test
     void aBearerTokenThatIsNoUsableApiKeyIsRefusedAsAnUnrecognizedClient() {
         // The account filter reads a usable Bedrock API key as its credential; this one it did not read as any.
         ContainerRequestContext containerRequest = apiKeyRequest("Bearer bedrock-api-key-not-a-key");
@@ -1719,8 +2095,7 @@ class IamEnforcementFilterTest {
         assertEquals(403, refusal.getValue().getStatus());
         assertTrue(String.valueOf(refusal.getValue().getEntity()).contains("bedrock:CallWithBearerToken"),
                 String.valueOf(refusal.getValue().getEntity()));
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.forClass(Map.class);
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
         verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:CallWithBearerToken"),
                 eq("*"), context.capture());
         assertEquals(List.of("SHORT_TERM"), context.getValue().get("bedrock:BearerTokenType"));
@@ -1738,8 +2113,7 @@ class IamEnforcementFilterTest {
         newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
 
         verify(containerRequest, never()).abortWith(any());
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.forClass(Map.class);
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
         verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:CallWithBearerToken"),
                 eq("*"), context.capture());
         assertEquals(List.of("LONG_TERM"), context.getValue().get("bedrock:BearerTokenType"));
@@ -2236,6 +2610,7 @@ class IamEnforcementFilterTest {
     @Test
     void filterPassesEc2ResourceTagConditionContextAndHonoursTheDeny() {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String resource = "arn:aws:ec2:us-east-1:222233334444:instance/i-11111111111111111";
         Map<String, List<String>> conditions = Map.of("aws:ResourceTag/Team", List.of("engineering"));
 
         String auth = "AWS4-HMAC-SHA256 Credential=AKIATAGGED/20260907/us-east-1/ec2/aws4_request, "
@@ -2252,15 +2627,18 @@ class IamEnforcementFilterTest {
                           {"Effect":"Allow","Action":"ec2:TerminateInstances","Resource":"*",
                            "Condition":{"StringEquals":{"aws:ResourceTag/Team":"payments"}}}
                         ]}""")));
+        when(arnBuilder.buildResources("ec2", "ec2:TerminateInstances", containerRequest,
+                "us-east-1", "222233334444", "aws")).thenReturn(List.of(resource));
         when(conditionContextResolver.resolve("ec2", "ec2:TerminateInstances", containerRequest))
                 .thenReturn(conditions);
+        when(conditionContextResolver.ec2TerminationContext(resource, conditions)).thenReturn(conditions);
         when(evaluator.evaluateResolvedResourcePolicy(
                 any(),
                 eq(ResourcePolicyDecision.NEUTRAL),
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
-                eq("*"),
-                sameContext(globalContext(conditions, "*", "222233334444"))))
+                eq(resource),
+                sameContext(globalContext(conditions, resource, "222233334444"))))
                 .thenReturn(IamPolicyEvaluator.Decision.DENY);
 
         newFilter().filter(containerRequest);
@@ -2270,8 +2648,9 @@ class IamEnforcementFilterTest {
                 eq(ResourcePolicyDecision.NEUTRAL),
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
-                eq("*"),
-                sameContext(globalContext(conditions, "*", "222233334444")));
+                eq(resource),
+                sameContext(globalContext(conditions, resource, "222233334444")));
+        verify(conditionContextResolver).ec2TerminationContext(resource, conditions);
         verify(containerRequest).abortWith(any(Response.class));
     }
 
@@ -2308,27 +2687,100 @@ class IamEnforcementFilterTest {
         verify(containerRequest, never()).abortWith(any());
     }
 
+    /**
+     * A resource a launch makes is checked on the keys that launch's own will hold: the resolver is given what the
+     * launch makes, and is never asked what the request itself makes of the type.
+     */
+    @Test
+    void aResourceALaunchMakesIsCheckedOnTheKeysTheLaunchsOwnWillHold() {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAFLEET/20261219/us-east-1/ec2/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        String volumes = "arn:aws:ec2:us-east-1:000000000000:volume/*";
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAFLEET");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(actionRegistry.resolve("ec2", containerRequest)).thenReturn("ec2:CreateFleet");
+        when(iamService.resolveCallerContext(eq("AKIAFLEET"), any())).thenReturn(CallerContext.of(List.of()));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        RequestResources.Inheritance template = new RequestResources.Inheritance(
+                "arn:aws:ec2:us-east-1:000000000000:launch-template/lt-0abc", Set.of(), Set.of());
+        Object made = new Object();
+        when(arnBuilder.launches(any(), any(), any(), any(), any(), any())).thenReturn(List.of(
+                new RequestResources.Launch("ec2:RunInstances", template, List.of(volumes),
+                        Map.of("volume", List.of(made)))));
+
+        newFilter().filter(containerRequest);
+
+        ArgumentCaptor<Function<String, List<Object>>> given = ArgumentCaptor.captor();
+        verify(conditionContextResolver, atLeastOnce()).withMade(eq("ec2"), any(), eq(volumes), any(), any(),
+                given.capture(), any());
+        given.getAllValues().forEach(launchs -> assertEquals(List.of(made), launchs.apply("volume")));
+        verify(conditionContextResolver, never()).withMadeResources(any(), any(), eq(volumes), any(), any(), any(),
+                any());
+        verify(containerRequest, never()).abortWith(any());
+    }
+
+    /**
+     * A fleet's launch is checked as a request of its own action is, so the resources it makes and uses take the keys
+     * the reference lists for {@code ec2:RunInstances}, not for {@code ec2:CreateFleet}: a RunInstances volume lists
+     * no {@code ec2:KmsKeyId}, a CreateFleet one does. The resolver is asked for the launch's resources on the
+     * launch's action alone.
+     */
+    @Test
+    void aFleetsLaunchedResourcesAreGivenTheKeysOfTheLaunchsAction() {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAFLEET/20261219/us-east-1/ec2/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        String volumes = "arn:aws:ec2:us-east-1:000000000000:volume/*";
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAFLEET");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(actionRegistry.resolve("ec2", containerRequest)).thenReturn("ec2:CreateFleet");
+        when(iamService.resolveCallerContext(eq("AKIAFLEET"), any())).thenReturn(CallerContext.of(List.of()));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        RequestResources.Inheritance template = new RequestResources.Inheritance(
+                "arn:aws:ec2:us-east-1:000000000000:launch-template/lt-0abc", Set.of(), Set.of());
+        when(arnBuilder.launches(any(), any(), any(), any(), any(), any())).thenReturn(List.of(
+                new RequestResources.Launch("ec2:RunInstances", template, List.of(volumes),
+                        Map.of("volume", List.of(new Object())))));
+
+        newFilter().filter(containerRequest);
+
+        verify(conditionContextResolver, atLeastOnce()).withMade(eq("ec2"), eq("ec2:RunInstances"), eq(volumes),
+                any(), any(), any(), any());
+        verify(conditionContextResolver, never()).withMade(eq("ec2"), eq("ec2:CreateFleet"), eq(volumes), any(),
+                any(), any(), any());
+        verify(conditionContextResolver, never()).withEc2ResourceContext(eq("ec2"), eq("ec2:CreateFleet"),
+                eq(volumes), any(), any(), any(), any());
+        verify(containerRequest, never()).abortWith(any());
+    }
+
     @Test
     void filterDeniesWhenALaterTargetOfAMultiResourceRequestFailsThePolicy() {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
         Map<String, List<String>> first = Map.of("aws:ResourceTag/Team", List.of("payments"));
         Map<String, List<String>> second = Map.of("aws:ResourceTag/Team", List.of("engineering"));
-        stubTaggedTerminate(containerRequest, first, List.of(second));
+        List<String> resources = stubTaggedTerminate(containerRequest, first, second);
         when(evaluator.evaluateResolvedResourcePolicy(
                 any(),
                 eq(ResourcePolicyDecision.NEUTRAL),
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
-                eq("*"),
-                sameContext(globalContext(first, "*", "222233334444"))))
+                eq(resources.getFirst()),
+                sameContext(globalContext(first, resources.getFirst(), "222233334444"))))
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
         when(evaluator.evaluateResolvedResourcePolicy(
                 any(),
                 eq(ResourcePolicyDecision.NEUTRAL),
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
-                eq("*"),
-                sameContext(globalContext(second, "*", "222233334444"))))
+                eq(resources.getLast()),
+                sameContext(globalContext(second, resources.getLast(), "222233334444"))))
                 .thenReturn(IamPolicyEvaluator.Decision.DENY);
 
         newFilter().filter(containerRequest);
@@ -2338,8 +2790,10 @@ class IamEnforcementFilterTest {
                 eq(ResourcePolicyDecision.NEUTRAL),
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
-                eq("*"),
-                sameContext(globalContext(second, "*", "222233334444")));
+                eq(resources.getLast()),
+                sameContext(globalContext(second, resources.getLast(), "222233334444")));
+        verify(conditionContextResolver).ec2TerminationContext(resources.getFirst(), first);
+        verify(conditionContextResolver).ec2TerminationContext(resources.getLast(), first);
         verify(containerRequest).abortWith(any(Response.class));
     }
 
@@ -2348,26 +2802,28 @@ class IamEnforcementFilterTest {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
         Map<String, List<String>> first = Map.of("aws:ResourceTag/Team", List.of("payments"));
         Map<String, List<String>> second = Map.of("aws:ResourceTag/Team", List.of("payments"));
-        stubTaggedTerminate(containerRequest, first, List.of(second));
+        List<String> resources = stubTaggedTerminate(containerRequest, first, second);
         when(evaluator.evaluateResolvedResourcePolicy(
                 any(),
                 eq(ResourcePolicyDecision.NEUTRAL),
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
-                eq("*"),
+                anyString(),
                 any()))
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
 
         newFilter().filter(containerRequest);
 
-        verify(evaluator, times(2))
-                .evaluateResolvedResourcePolicy(
-                        any(),
-                        eq(ResourcePolicyDecision.NEUTRAL),
-                        eq(ResourceAccountRelationship.SAME_ACCOUNT),
-                        eq("ec2:TerminateInstances"),
-                        eq("*"),
-                        any());
+        verify(evaluator).evaluateResolvedResourcePolicy(
+                any(), eq(ResourcePolicyDecision.NEUTRAL), eq(ResourceAccountRelationship.SAME_ACCOUNT),
+                eq("ec2:TerminateInstances"), eq(resources.getFirst()),
+                sameContext(globalContext(first, resources.getFirst(), "222233334444")));
+        verify(evaluator).evaluateResolvedResourcePolicy(
+                any(), eq(ResourcePolicyDecision.NEUTRAL), eq(ResourceAccountRelationship.SAME_ACCOUNT),
+                eq("ec2:TerminateInstances"), eq(resources.getLast()),
+                sameContext(globalContext(second, resources.getLast(), "222233334444")));
+        verify(conditionContextResolver).ec2TerminationContext(resources.getFirst(), first);
+        verify(conditionContextResolver).ec2TerminationContext(resources.getLast(), first);
         verify(containerRequest, never()).abortWith(any());
     }
 
@@ -2396,9 +2852,9 @@ class IamEnforcementFilterTest {
         return rest;
     }
 
-    private void stubTaggedTerminate(ContainerRequestContext containerRequest,
+    private List<String> stubTaggedTerminate(ContainerRequestContext containerRequest,
                                      Map<String, List<String>> first,
-                                     List<Map<String, List<String>>> remaining) {
+                                     Map<String, List<String>> second) {
         String auth = "AWS4-HMAC-SHA256 Credential=AKIATAGGED/20260907/us-east-1/ec2/aws4_request, "
                 + "SignedHeaders=host, Signature=abc";
         requestContext.setAccountId("222233334444");
@@ -2414,8 +2870,61 @@ class IamEnforcementFilterTest {
                         ]}""")));
         when(conditionContextResolver.resolve("ec2", "ec2:TerminateInstances", containerRequest))
                 .thenReturn(first);
-        when(conditionContextResolver.resolveRemainingTargets("ec2", "ec2:TerminateInstances", containerRequest))
-                .thenReturn(remaining);
+        List<String> resources = List.of(
+                "arn:aws:ec2:us-east-1:222233334444:instance/i-11111111111111111",
+                "arn:aws:ec2:us-east-1:222233334444:instance/i-22222222222222222");
+        when(arnBuilder.buildResources("ec2", "ec2:TerminateInstances", containerRequest,
+                "us-east-1", "222233334444", "aws")).thenReturn(resources);
+        when(conditionContextResolver.ec2TerminationContext(resources.getFirst(), first)).thenReturn(first);
+        when(conditionContextResolver.ec2TerminationContext(resources.getLast(), first)).thenReturn(second);
+        return resources;
+    }
+
+    @Test
+    void filterChecksEachSendCommandTargetWithItsOwnContextAndNeverTheEc2TerminationContext() {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIACOMMAND/20260907/us-east-1/ssm/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("222233334444");
+        requestContext.setRegion("us-east-1");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIACOMMAND");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(actionRegistry.resolve("ssm", containerRequest)).thenReturn("ssm:SendCommand");
+        when(iamService.resolveCallerContext(eq("AKIACOMMAND"), any()))
+                .thenReturn(CallerContext.of(List.of("""
+                        {"Version":"2012-10-17","Statement":[
+                          {"Effect":"Allow","Action":"ssm:SendCommand","Resource":"*"}
+                        ]}""")));
+        Map<String, List<String>> request = Map.of("aws:RequestedRegion", List.of("us-east-1"));
+        Map<String, List<String>> document = Map.of("aws:ResourceTag/Team", List.of("payments"));
+        Map<String, List<String>> instance = Map.of("ssm:resourceTag/Team", List.of("engineering"));
+        List<String> resources = List.of(
+                "arn:aws:ssm:us-east-1:222233334444:document/Runbook",
+                "arn:aws:ec2:us-east-1:222233334444:instance/i-11111111111111111");
+        when(conditionContextResolver.resolve("ssm", "ssm:SendCommand", containerRequest)).thenReturn(request);
+        when(arnBuilder.buildResources("ssm", "ssm:SendCommand", containerRequest,
+                "us-east-1", "222233334444", "aws")).thenReturn(resources);
+        when(conditionContextResolver.ssmCommandResourceContext(resources.getFirst(), request,
+                "us-east-1", "222233334444")).thenReturn(document);
+        when(conditionContextResolver.ssmCommandResourceContext(resources.getLast(), request,
+                "us-east-1", "222233334444")).thenReturn(instance);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), eq(ResourcePolicyDecision.NEUTRAL),
+                eq(ResourceAccountRelationship.SAME_ACCOUNT), eq("ssm:SendCommand"), eq(resources.getFirst()),
+                sameContext(globalContext(document, resources.getFirst(), "222233334444"))))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), eq(ResourcePolicyDecision.NEUTRAL),
+                eq(ResourceAccountRelationship.SAME_ACCOUNT), eq("ssm:SendCommand"), eq(resources.getLast()),
+                sameContext(globalContext(instance, resources.getLast(), "222233334444"))))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        newFilter().filter(containerRequest);
+
+        verify(conditionContextResolver).ssmCommandResourceContext(resources.getFirst(), request,
+                "us-east-1", "222233334444");
+        verify(conditionContextResolver).ssmCommandResourceContext(resources.getLast(), request,
+                "us-east-1", "222233334444");
+        verify(conditionContextResolver, never()).ec2TerminationContext(any(), any());
+        verify(containerRequest).abortWith(any(Response.class));
     }
 
     @Test
@@ -2507,15 +3016,12 @@ class IamEnforcementFilterTest {
     }
 
     private IamEnforcementFilter newFilterWithRealEvaluator(Instance<S3Service> s3ServiceProvider) {
-        @SuppressWarnings("unchecked")
-        Instance<ScpProvider> scpProvider = mock(Instance.class);
-        when(scpProvider.isResolvable()).thenReturn(false);
         return new IamEnforcementFilter(
                 config, accountResolver, iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
                 actionRegistry, arnBuilder, requestContext, conditionContextResolver,
                 mock(CloudTrailService.class),
                 mock(CurrentVertxRequest.class),
-                catalog, scpProvider, sessionAccountLookup, null, s3ServiceProvider);
+                catalog, sessionAccountLookup, null, s3ServiceProvider);
     }
 
     private void stubSignedS3Request(ContainerRequestContext containerRequest, String action, String resource,
@@ -2693,20 +3199,17 @@ class IamEnforcementFilterTest {
             + "\"Action\":\"organizations:LeaveOrganization\",\"Resource\":\"*\"}]}";
 
     /**
-     * Filter whose SCP provider is resolvable (returns {@code scp}) and whose policy evaluator is
+     * Filter whose IAM service resolves organization policies through {@code scp} and whose policy evaluator is
      * real, so the SCP deny-ceiling is exercised in-process rather than mocked away.
      */
     private IamEnforcementFilter newFilterWithScp(ScpProvider scp) {
-        @SuppressWarnings("unchecked")
-        Instance<ScpProvider> scpProvider = mock(Instance.class);
-        when(scpProvider.isResolvable()).thenReturn(true);
-        when(scpProvider.get()).thenReturn(scp);
+        when(iamService.effectiveScpLevels(anyString())).thenAnswer(inv -> scp.effectiveScpLevels(inv.getArgument(0)));
         return new IamEnforcementFilter(
                 config, accountResolver, iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
                 actionRegistry, arnBuilder, requestContext, conditionContextResolver,
                 mock(CloudTrailService.class),
                 mock(CurrentVertxRequest.class),
-                catalog, scpProvider, sessionAccountLookup);
+                catalog, sessionAccountLookup);
     }
 
     @Test
@@ -3263,6 +3766,26 @@ class IamEnforcementFilterTest {
         assertTrue(sqs.contains("<Code>AccessDenied</Code>"), sqs);
     }
 
+    /**
+     * EC2 refuses with {@code UnauthorizedOperation}, a 403, in its own {@code <Response><Errors><Error>} envelope with a
+     * {@code <RequestID>} (the EC2 API Reference's error codes and error response format), the one its query protocol
+     * parses; the {@code <ErrorResponse>} of other Query services is not decoded by EC2 clients.
+     */
+    @Test
+    void ec2RefusesWithUnauthorizedOperationInItsOwnEnvelope() {
+        Response r = IamEnforcementFilter.accessDeniedResponse(
+                "ec2:AssignIpv6Addresses", "ec2", MediaType.APPLICATION_FORM_URLENCODED_TYPE);
+
+        assertEquals(403, r.getStatus());
+        assertEquals(MediaType.APPLICATION_XML_TYPE, r.getMediaType());
+        String body = entityString(r);
+        assertTrue(body.contains("<Response><Errors><Error><Code>UnauthorizedOperation</Code><Message>"), body);
+        assertTrue(body.contains("You are not authorized to perform this operation. "
+                + "User is not authorized to perform: ec2:AssignIpv6Addresses</Message></Error></Errors><RequestID>"), body);
+        assertTrue(!body.contains("<ErrorResponse>"), body);
+        assertTrue(!body.contains("AccessDenied"), body);
+    }
+
     @Test
     void s3GetsS3FlavoredXmlError() {
         // S3 — credential-scope is "s3"; S3 errors are <Error>... at the root, no <ErrorResponse> wrapper.
@@ -3280,6 +3803,19 @@ class IamEnforcementFilterTest {
         assertTrue(!body.contains("<ErrorResponse>"), body);
     }
 
+    @Test
+    void privateCaIssueDenialsUseObservedBadRequestStatus() {
+        Response response = IamEnforcementFilter.accessDeniedResponse(
+                "acm-pca:IssueCertificate", "acm-pca",
+                MediaType.valueOf("application/x-amz-json-1.1"), null, WireProtocol.AWS_JSON_1_1);
+
+        assertEquals(400, response.getStatus());
+        assertEquals(MediaType.APPLICATION_JSON_TYPE, response.getMediaType());
+        String body = entityString(response);
+        assertTrue(body.contains("\"__type\":\"AccessDeniedException\""), body);
+        assertTrue(body.contains("User is not authorized to perform: acm-pca:IssueCertificate"), body);
+    }
+
     @ParameterizedTest
     @CsvSource({
             "AWS_JSON_1_0, application/x-amz-json-1.0, dynamodb, PutItem",
@@ -3295,6 +3831,35 @@ class IamEnforcementFilterTest {
         String body = entityString(r);
         assertTrue(body.contains("\"__type\":\"AccessDeniedException\""), body);
         assertTrue(body.contains("User is not authorized to perform: " + action), body);
+    }
+
+    @Test
+    void kmsJsonAccessDeniedUsesBadRequestStatus() {
+        // KMS answers AccessDeniedException with HTTP 400, as the KMS API reference lists it.
+        for (String action : List.of("kms:Sign", "kms:GetPublicKey", "kms:Decrypt")) {
+            Response response = IamEnforcementFilter.accessDeniedResponse(
+                    action, "kms", MediaType.valueOf("application/x-amz-json-1.1"),
+                    null, WireProtocol.AWS_JSON_1_1);
+
+            assertEquals(400, response.getStatus());
+            assertEquals(MediaType.APPLICATION_JSON_TYPE, response.getMediaType());
+            String body = entityString(response);
+            assertTrue(body.contains("\"__type\":\"AccessDeniedException\""), body);
+            assertTrue(body.contains("User is not authorized to perform: " + action), body);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"AWS_JSON_1_0, 400", "AWS_JSON_1_1, 400", "REST, 403"})
+    void ssmDenialUsesTheStatusForTheRequestProtocol(WireProtocol protocol, int status) {
+        Response response = IamEnforcementFilter.accessDeniedResponse(
+                "ssm:GetParameter", "ssm", MediaType.APPLICATION_JSON_TYPE, null, protocol);
+
+        assertEquals(status, response.getStatus());
+        assertEquals(MediaType.APPLICATION_JSON_TYPE, response.getMediaType());
+        String body = entityString(response);
+        assertTrue(body.contains("\"__type\":\"AccessDeniedException\""), body);
+        assertTrue(body.contains("User is not authorized to perform: ssm:GetParameter"), body);
     }
 
     @Test
@@ -3586,6 +4151,24 @@ class IamEnforcementFilterTest {
         assertFalse(context.getValue().containsKey("aws:PrincipalArn"));
         assertFalse(context.getValue().containsKey("aws:PrincipalAccount"));
         assertFalse(context.getValue().containsKey("aws:SecureTransport"));
+        assertFalse(context.getValue().containsKey("aws:PrincipalIsAWSService"));
+    }
+
+    @Test
+    void anAnonymousCallerCannotAcquireAServicePrincipalFlagFromRequestConditions() {
+        IamEnforcementFilter filter = filterWithPolicy(METHOD_POLICY, "111122223333");
+        when(evaluator.evaluateResourcePolicyFor(any(), any(), anyString(), anyString(), any()))
+                .thenReturn(ResourcePolicyDecision.NEUTRAL);
+
+        assertEquals(ResourcePolicyDecision.NEUTRAL, filter.anonymousCallerDecision(
+                "execute-api:Invoke", METHOD_ARN,
+                Map.of("aws:principalisawsservice", List.of("true"),
+                        "AWS:PrincipalIsAWSService", List.of("false"))));
+
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
+        verify(evaluator).evaluateResourcePolicyFor(any(), any(), any(), any(), context.capture());
+        assertTrue(context.getValue().keySet().stream()
+                .noneMatch(key -> "aws:PrincipalIsAWSService".equalsIgnoreCase(key)));
     }
 
     @Test
@@ -3688,42 +4271,542 @@ class IamEnforcementFilterTest {
 
     /** Builds a filter whose only resource-policy provider supplies the given policy and owner for every ARN. */
     private IamEnforcementFilter filterWithPolicy(String document, String ownerAccountId) {
-        ResourcePolicyProvider provider = (scope, arn) ->
-                List.of(new ResourcePolicyProvider.ResourcePolicy(document, ownerAccountId));
-        @SuppressWarnings("unchecked")
-        Instance<ResourcePolicyProvider> providers = mock(Instance.class);
-        when(providers.isUnsatisfied()).thenReturn(false);
-        when(providers.iterator()).thenAnswer(invocation -> List.of(provider).iterator());
-        @SuppressWarnings("unchecked")
-        Instance<ScpProvider> scpProvider = mock(Instance.class);
-        when(scpProvider.isResolvable()).thenReturn(false);
-        return new IamEnforcementFilter(
-                config, accountResolver, iamService, evaluator, actionRegistry, arnBuilder,
-                requestContext, conditionContextResolver,
-                mock(CloudTrailService.class),
-                mock(CurrentVertxRequest.class),
-                catalog, scpProvider, sessionAccountLookup, providers);
+        return filterWithResourcePolicy(document, ownerAccountId, false);
     }
 
     /** Builds a filter whose only resource-policy provider reports the given bucket owner. */
     private IamEnforcementFilter filterWithBucketOwner(String ownerAccountId) {
+        return filterWithResourcePolicy(null, ownerAccountId, false);
+    }
+
+    private IamEnforcementFilter filterWithResourcePolicy(String document, String ownerAccountId, boolean grantRequired) {
         ResourcePolicyProvider provider = (scope, arn) ->
-                List.of(new ResourcePolicyProvider.ResourcePolicy(null, ownerAccountId));
+                List.of(new ResourcePolicyProvider.ResourcePolicy(document, ownerAccountId, grantRequired));
         @SuppressWarnings("unchecked")
         Instance<ResourcePolicyProvider> providers =
                 mock(Instance.class);
         when(providers.isUnsatisfied()).thenReturn(false);
         when(providers.iterator()).thenAnswer(invocation -> List.of(provider).iterator());
-        @SuppressWarnings("unchecked")
-        Instance<ScpProvider> scpProvider =
-                mock(Instance.class);
-        when(scpProvider.isResolvable()).thenReturn(false);
+
         return new IamEnforcementFilter(
                 config, accountResolver, iamService, evaluator, actionRegistry, arnBuilder,
                 requestContext, conditionContextResolver,
                 mock(CloudTrailService.class),
                 mock(CurrentVertxRequest.class),
-                catalog, scpProvider, sessionAccountLookup, providers);
+                catalog, sessionAccountLookup, providers);
+    }
+
+    @Test
+    void schedulerResourcesAreBuiltInTheRequestsPartition() {
+        // A Region no partition publishes takes the deployment's partition, which Scheduler mints its ARNs in.
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIAUSER/20260924/xx-local-1/scheduler/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("xx-local-1");
+        requestContext.setPartition("aws-cn");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
+                .thenReturn(ProtocolClaim.rest());
+        when(catalog.byResourceClass(SchedulerController.class))
+                .thenReturn(Optional.of(descriptor("scheduler", ServiceProtocol.JSON,
+                        Set.of("scheduler"), SchedulerController.class)));
+        when(actionRegistry.resolveRoute("scheduler", containerRequest)).thenReturn("scheduler:GetSchedule");
+        when(arnBuilder.buildResources(any(), any(), any(), any(), any())).thenReturn(List.of("*"));
+        when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
+
+        newFilter(resourceInfo(SchedulerController.class)).filter(containerRequest);
+
+        verify(arnBuilder).buildResources("scheduler", "scheduler:GetSchedule", containerRequest,
+                "xx-local-1", "000000000000", "aws-cn");
+    }
+
+    @Test
+    void scopedPresignedRequestWithoutRoutingContextIsDenied() {
+        assertScopedPresignedRequestWithoutHttpRequestIsDenied(null);
+    }
+
+    @Test
+    void scopedPresignedRequestWithoutHttpRequestIsDenied() {
+        assertScopedPresignedRequestWithoutHttpRequestIsDenied(mock(RoutingContext.class));
+    }
+
+    @Test
+    void scopedPresignedRequestUsesWirePathForAbsoluteFormProxyTarget() {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        arnBuilder = new ResourceArnBuilder(JacksonConfig.jsonMapper());
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(containerRequest.getUriInfo()).thenReturn(uriInfo);
+        when(containerRequest.getMethod()).thenReturn("GET");
+        when(uriInfo.getRequestUri()).thenReturn(URI.create(
+                "https://proxy.example/bucket//key?X-Amz-Algorithm=AWS4-HMAC-SHA256"));
+        when(uriInfo.getBaseUri()).thenReturn(URI.create("https://proxy.example/"));
+        when(uriInfo.getPath()).thenReturn("bucket//key");
+        when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        when(uriInfo.getPathParameters()).thenReturn(new MultivaluedHashMap<>());
+        CurrentVertxRequest currentVertxRequest = mock(CurrentVertxRequest.class);
+        RoutingContext routingContext = mock(RoutingContext.class);
+        HttpServerRequest httpRequest = mock(HttpServerRequest.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=ASIASCOPE/20260927/us-east-1/s3/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("ASIASCOPE");
+        when(actionRegistry.resolve("s3", containerRequest)).thenReturn("s3:GetObject");
+        when(iamService.resolveCallerContext(eq("ASIASCOPE"), any()))
+                .thenReturn(CallerContext.of(List.of("{\"Version\":\"2012-10-17\",\"Statement\":[]}")));
+        when(iamService.presignedScope("ASIASCOPE"))
+                .thenReturn(Optional.of(new IamService.PresignedScope(
+                        "s3:GetObject", "arn:aws:s3:::bucket//key")));
+        when(currentVertxRequest.getCurrent()).thenReturn(routingContext);
+        when(routingContext.request()).thenReturn(httpRequest);
+        when(httpRequest.uri()).thenReturn("https://proxy.example/bucket//key?X-Amz-Algorithm=AWS4-HMAC-SHA256");
+        when(httpRequest.path()).thenReturn("/bucket//key");
+        when(conditionContextResolver.resolveRemainingTargets("s3", "s3:GetObject", containerRequest))
+                .thenReturn(List.of());
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        newFilter(currentVertxRequest).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(),
+                eq("s3:GetObject"), eq("arn:aws:s3:::bucket//key"), any());
+    }
+
+    private void assertScopedPresignedRequestWithoutHttpRequestIsDenied(RoutingContext routingContext) {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        CurrentVertxRequest currentVertxRequest = mock(CurrentVertxRequest.class);
+        String auth = "AWS4-HMAC-SHA256 Credential=ASIASCOPE/20260927/us-east-1/s3/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("ASIASCOPE");
+        when(actionRegistry.resolve("s3", containerRequest)).thenReturn("s3:GetObject");
+        when(iamService.resolveCallerContext(eq("ASIASCOPE"), any()))
+                .thenReturn(CallerContext.of(List.of("{\"Version\":\"2012-10-17\",\"Statement\":[]}")));
+        when(iamService.presignedScope("ASIASCOPE"))
+                .thenReturn(Optional.of(new IamService.PresignedScope(
+                        "s3:GetObject", "arn:aws:s3:::bucket/key")));
+        if (routingContext != null) {
+            when(currentVertxRequest.getCurrent()).thenReturn(routingContext);
+        }
+
+        newFilter(currentVertxRequest).filter(containerRequest);
+
+        ArgumentCaptor<Response> response = ArgumentCaptor.forClass(Response.class);
+        verify(containerRequest).abortWith(response.capture());
+        assertEquals(403, response.getValue().getStatus());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+    void foreignKmsGrantAdmissionNeverBypassesExplicitDenies(boolean identityDeny, boolean resourceDeny) {
+        String account = "111122223333";
+        String owner = "444455556666";
+        String resource = "arn:aws:kms:us-east-1:" + owner + ":key/test";
+        String action = "kms:Decrypt";
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIACALLER/20261125/us-east-1/kms/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId(account);
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getHeaderString("Authorization")).thenReturn(auth);
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIACALLER");
+        when(actionRegistry.resolve("kms", request)).thenReturn(action);
+        when(iamService.resolveCallerContext(eq("AKIACALLER"), any())).thenReturn(
+                CallerContext.of(identityDeny ? List.of(denyEveryAction()) : List.of()));
+        when(arnBuilder.buildResources("kms", action, request, "us-east-1", account, "aws"))
+                .thenReturn(List.of(resource));
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        IamEnforcementFilter filter = filterWithResourcePolicy(resourceDeny ? denyEveryAction() : null, owner, true);
+
+        filter.filter(request);
+
+        if (identityDeny || resourceDeny) {
+            verify(request).abortWith(any(Response.class));
+        } else {
+            // The handler still has to admit the operation through a grant on the foreign key.
+            verify(request, never()).abortWith(any());
+        }
+    }
+
+    /**
+     * A service's delegated call (S3 asking KMS for a data key as the caller) is made only for a caller IAM knows: an
+     * access key it does not know is refused before any resource policy is read, and the request's account is put back.
+     */
+    @Test
+    void delegatedUnknownCallerIsRejectedBeforeResourcePolicyLookup() {
+        requestContext.setAccessKeyId("AKIAUNKNOWN");
+        requestContext.setAccountId("111122223333");
+        AwsException failure = assertThrows(AwsException.class, () -> newFilter().authorizeDelegatedResource(
+                "kms:GenerateDataKey", "arn:aws:kms:us-east-1:111122223333:key/example", Map.of()));
+        assertEquals("UnrecognizedClientException", failure.getErrorCode());
+        assertEquals("111122223333", requestContext.getAccountId());
+        verify(evaluator, never()).evaluateResourcePolicyFor(any(), any(), any(), any(), any());
+    }
+
+    /**
+     * The account root, by its account-id key or the default {@code test} key, acting through a delegated call still
+     * needs the key's policy to allow it where no service control policy applies: a key whose policy allows nothing
+     * refuses it.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"111122223333", "test"})
+    void delegatedRootStillRequiresAKeyGrantWithoutScps(String accessKey) {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        requestContext.setAccessKeyId(accessKey);
+        requestContext.setAccountId("111122223333");
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        IamEnforcementFilter filter = filterWithResourcePolicy(null, "111122223333", true);
+        AwsException failure = assertThrows(AwsException.class, () -> filter.authorizeDelegatedResource(
+                "kms:GenerateDataKey", "arn:aws:kms:us-east-1:111122223333:key/example", Map.of()));
+        assertEquals("AccessDenied", failure.getErrorCode());
+    }
+
+    /** The delegated root is held to the conditions of the key policy statement that allows it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"111122223333", "test"})
+    void delegatedRootUsesKeyGrantConditionsWithoutScps(String accessKey) {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        requestContext.setAccessKeyId(accessKey);
+        requestContext.setAccountId("111122223333");
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"},
+                  "Action":"kms:GenerateDataKey","Resource":"*",
+                  "Condition":{"StringEquals":{"kms:ViaService":"s3.us-east-1.amazonaws.com"}}}]}
+                """;
+        IamEnforcementFilter filter = filterWithResourcePolicy(policy, "111122223333", true);
+        String resource = "arn:aws:kms:us-east-1:111122223333:key/example";
+        assertThrows(AwsException.class,
+                () -> filter.authorizeDelegatedResource("kms:GenerateDataKey", resource, Map.of()));
+        assertDoesNotThrow(() -> filter.authorizeDelegatedResource("kms:GenerateDataKey", resource,
+                Map.of("kms:ViaService", List.of("s3.us-east-1.amazonaws.com"))));
+    }
+
+    /** An identity policy allowing everything does not stand in for the key policy a delegated KMS call needs. */
+    @Test
+    void delegatedIdentityAllowDoesNotReplaceTheRequiredKeyGrant() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        requestContext.setAccessKeyId("AKIAISSUED");
+        requestContext.setAccountId("111122223333");
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        when(iamService.resolveCallerContext(eq("AKIAISSUED"), any()))
+                .thenReturn(CallerContext.of(List.of(FULL_AWS_ACCESS)));
+        IamEnforcementFilter filter = filterWithResourcePolicy(null, "111122223333", true);
+        assertThrows(AwsException.class, () -> filter.authorizeDelegatedResource(
+                "kms:GenerateDataKey", "arn:aws:kms:us-east-1:111122223333:key/example", Map.of()));
+    }
+
+    /** A service control policy denying the action refuses the account root's delegated call too. */
+    @Test
+    void delegatedRootRemainsBoundedByScps() {
+        requestContext.setAccessKeyId("111122223333");
+        requestContext.setAccountId("111122223333");
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        ScpProvider scp = mock(ScpProvider.class);
+        when(scp.effectiveScpLevels("111122223333")).thenReturn(List.of(List.of(
+                FULL_AWS_ACCESS, """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Deny","Action":"kms:GenerateDataKey","Resource":"*"}]}
+                """)));
+        IamEnforcementFilter filter = newFilterWithScp(scp);
+        assertThrows(AwsException.class, () -> filter.authorizeDelegatedResource(
+                "kms:GenerateDataKey", "arn:aws:kms:us-east-1:111122223333:key/example", Map.of()));
+    }
+
+    @Test
+    void delegatedAccountRootStillChecksTheResourcePolicy() {
+        String account = "111122223333";
+        requestContext.setAccountId(account);
+        requestContext.setAccessKeyId(account);
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        IamEnforcementFilter filter = filterWithResourcePolicy(denyEveryAction(), account, true);
+
+        AwsException denied = assertThrows(AwsException.class, () -> filter.authorizeDelegatedResource(
+                "kms:GenerateDataKey", "arn:aws:kms:us-east-1:" + account + ":key/test", Map.of()));
+
+        assertEquals("AccessDenied", denied.getErrorCode());
+        assertEquals(account, requestContext.getAccountId());
+        assertEquals(account, requestContext.getAccessKeyId());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void secondaryAuthorizationUsesTheSuppliedPolicySnapshot(boolean snapshotDenies) {
+        String account = "111122223333";
+        String auth = "AWS4-HMAC-SHA256 Credential=AKIACALLER/20261125/us-east-1/logs/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("999900001111");
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIACALLER");
+        when(accountResolver.resolve(auth)).thenReturn(account);
+        when(iamService.resolveCallerContext(eq("AKIACALLER"), any()))
+                .thenReturn(CallerContext.of(List.of(FULL_AWS_ACCESS)));
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        String allow = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":\"*\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
+        IamEnforcementFilter filter = filterWithResourcePolicy(snapshotDenies ? allow : denyEveryAction(), account, false);
+        List<String> snapshot = List.of(snapshotDenies ? denyEveryAction() : allow);
+        if (snapshotDenies) {
+            assertThrows(AwsException.class, () -> filter.authorizeAdditionalResourceWithPolicies(
+                    auth, "s3:PutObject", "arn:aws:s3:::exports/part", account, snapshot));
+        } else {
+            filter.authorizeAdditionalResourceWithPolicies(auth, "s3:PutObject", "arn:aws:s3:::exports/part",
+                    account, snapshot);
+        }
+        assertEquals("999900001111", requestContext.getAccountId());
+    }
+
+    // ─── Forward access sessions ──────────────────────────────────────────────
+
+    private static final IamService.ForwardAccess FORWARD_ACCESS = new IamService.ForwardAccess("AKIACALLER",
+            "athena.amazonaws.com", List.of("data/events/"), List.of("results/q.csv"));
+
+    /** A request signed with a forward access session for {@code action} on {@code resources}. */
+    private ContainerRequestContext forwardedRequest(String scope, String action, List<String> resources,
+                                                     String callerPolicy) {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        when(request.getUriInfo()).thenReturn(uriInfo);
+        when(request.getMethod()).thenReturn("GET");
+        String auth = "AWS4-HMAC-SHA256 Credential=ASIAFORWARD/20261219/us-east-1/" + scope + "/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        when(request.getHeaderString("Authorization")).thenReturn(auth);
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("ASIAFORWARD");
+        when(actionRegistry.resolve(scope, request)).thenReturn(action);
+        when(iamService.forwardAccess("ASIAFORWARD")).thenReturn(Optional.of(FORWARD_ACCESS));
+        when(iamService.isKnownAccessKey("ASIAFORWARD")).thenReturn(true);
+        when(iamService.resolveCallerContext(eq("ASIAFORWARD"), any()))
+                .thenReturn(CallerContext.of(List.of(callerPolicy)));
+        when(arnBuilder.buildResources(eq(scope), any(), eq(request), any(), any(), any())).thenReturn(resources);
+        when(conditionContextResolver.resolveRemainingTargets(scope, action, request)).thenReturn(List.of());
+        return request;
+    }
+
+    @Test
+    void aForwardAccessSessionReachesNoServiceButS3() {
+        ContainerRequestContext request = forwardedRequest("sts", "sts:GetCallerIdentity", List.of("*"),
+                FULL_AWS_ACCESS);
+
+        newFilter().filter(request);
+
+        ArgumentCaptor<Response> denied = ArgumentCaptor.captor();
+        verify(request).abortWith(denied.capture());
+        assertEquals(403, denied.getValue().getStatus());
+        assertNull(requestContext.getForwardedVia());
+    }
+
+    @Test
+    void aForwardAccessSessionReachesOnlyItsPathsWhateverTheCallerMayDo() {
+        ContainerRequestContext request = forwardedRequest("s3", "s3:GetObject",
+                List.of("arn:aws:s3:::data/private/secret.csv"), FULL_AWS_ACCESS);
+
+        newFilter().filter(request);
+
+        ArgumentCaptor<Response> denied = ArgumentCaptor.captor();
+        verify(request).abortWith(denied.capture());
+        assertEquals(403, denied.getValue().getStatus());
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aForwardAccessSessionWritesOnlyWhereItsQueryWrites() {
+        ContainerRequestContext request = forwardedRequest("s3", "s3:PutObject",
+                List.of("arn:aws:s3:::data/events/p9.csv"), FULL_AWS_ACCESS);
+
+        newFilter().filter(request);
+
+        verify(request).abortWith(any());
+    }
+
+    /**
+     * Inside its reach the request is the caller's, and carries the keys of a call Athena makes for it: a Deny keyed
+     * on {@code aws:CalledVia} refuses it, and one on {@code aws:ViaAWSService} false does not.
+     */
+    @Test
+    void insideItsReachTheRequestIsTheCallersAsAthenaCallsForIt() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        String readsData = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::data/*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"*\",\"Resource\":\"*\","
+                + "\"Condition\":{\"Bool\":{\"aws:ViaAWSService\":\"false\"}}}]}";
+        ContainerRequestContext allowed = forwardedRequest("s3", "s3:GetObject",
+                List.of("arn:aws:s3:::data/events/p1.csv"), readsData);
+
+        filterWithResourcePolicy(null, "000000000000", false).filter(allowed);
+
+        verify(allowed, never()).abortWith(any());
+        assertEquals("athena.amazonaws.com", requestContext.getForwardedVia());
+
+        String deniesAthena = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::data/*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"*\",\"Resource\":\"*\",\"Condition\":"
+                + "{\"ForAnyValue:StringEquals\":{\"aws:CalledVia\":\"athena.amazonaws.com\"}}}]}";
+        ContainerRequestContext refused = forwardedRequest("s3", "s3:GetObject",
+                List.of("arn:aws:s3:::data/events/p1.csv"), deniesAthena);
+
+        filterWithResourcePolicy(null, "000000000000", false).filter(refused);
+
+        verify(refused).abortWith(any());
+    }
+
+    @Test
+    void insideItsReachTheCallersOwnPoliciesStillDecide() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        String athenaOnly = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"athena:*\",\"Resource\":\"*\"}]}";
+        ContainerRequestContext request = forwardedRequest("s3", "s3:GetObject",
+                List.of("arn:aws:s3:::data/events/p1.csv"), athenaOnly);
+
+        filterWithResourcePolicy(null, "000000000000", false).filter(request);
+
+        verify(request).abortWith(any());
+    }
+
+    // ─── Service-call keys ────────────────────────────────────────────────────
+
+    private static final String WORKSPACE_A = "arn:aws:aps:us-east-1:000000000000:workspace/ws-a";
+    private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:alerts";
+    private static final ServiceCallKey KEY_A = new ServiceCallKey("AKIAPUBLISHA00000001",
+            "secret-a", "aps", "sns", Set.of("sns:Publish"), WORKSPACE_A, "000000000000");
+    private static final ServiceCallKey KEY_B = new ServiceCallKey("AKIAPUBLISHB00000001",
+            "secret-b", "aps", "sns", Set.of("sns:Publish"), "arn:aws:aps:us-east-1:000000000000:workspace/ws-b",
+            "000000000000");
+    /** The topic policy the AMP user guide gives, granting the service for workspace A alone. */
+    private static final String GRANTS_WORKSPACE_A = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Principal\":{\"Service\":\"aps.amazonaws.com\"},\"Action\":[\"sns:Publish\",\"sns:GetTopicAttributes\"],"
+            + "\"Resource\":\"" + TOPIC + "\",\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"" + WORKSPACE_A + "\"},"
+            + "\"StringEquals\":{\"AWS:SourceAccount\":\"000000000000\"}}}]}";
+
+    /** A form POST signed with {@code key} for {@code action} on {@code resources}, publishing to the topic. */
+    private ContainerRequestContext serviceCallRequest(ServiceCallKey key, String scope, String action,
+                                                       List<String> resources) {
+        return serviceCallRequest(key, scope, action, resources, MediaType.APPLICATION_FORM_URLENCODED_TYPE,
+                "Action=Publish&TopicArn=" + TOPIC + "&Message=alert");
+    }
+
+    /** A POST of {@code body} as {@code mediaType} signed with {@code key} for {@code action} on {@code resources}. */
+    private ContainerRequestContext serviceCallRequest(ServiceCallKey key, String scope, String action,
+                                                       List<String> resources, MediaType mediaType, String body) {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        when(request.getUriInfo()).thenReturn(uriInfo);
+        when(request.getMethod()).thenReturn("POST");
+        when(request.getMediaType()).thenReturn(mediaType);
+        when(request.getEntityStream()).thenReturn(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+        // Properties kept as a request keeps them, so the body read once is read again from where it was buffered.
+        Map<String, Object> properties = new HashMap<>();
+        doAnswer(call -> properties.put(call.getArgument(0), call.getArgument(1))).when(request)
+                .setProperty(anyString(), any());
+        when(request.getProperty(anyString())).thenAnswer(call -> properties.get(call.<String>getArgument(0)));
+        // Off the Query root, so the stubbed registry resolves the action rather than the form's Action.
+        when(uriInfo.getPath()).thenReturn("/sns");
+        String auth = "AWS4-HMAC-SHA256 Credential=" + key.accessKeyId() + "/20261220/us-east-1/" + scope
+                + "/aws4_request, SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        when(request.getHeaderString("Authorization")).thenReturn(auth);
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn(key.accessKeyId());
+        when(actionRegistry.resolve(scope, request)).thenReturn(action);
+        when(iamService.serviceCallKey(key.accessKeyId())).thenReturn(Optional.of(key));
+        when(arnBuilder.buildResources(eq(scope), any(), eq(request), any(), any(), any())).thenReturn(resources);
+        when(conditionContextResolver.resolveRemainingTargets(scope, action, request)).thenReturn(List.of());
+        return request;
+    }
+
+    /**
+     * A service-call key publishes where the topic's access policy allows its service for its source, as AMP's
+     * Alertmanager does: decided on that policy alone, never as an IAM identity.
+     */
+    @Test
+    void aServiceCallKeyPublishesWhereTheTopicPolicyAllowsItsServiceForItsSource() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        ContainerRequestContext request = serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC));
+
+        filterWithResourcePolicy(GRANTS_WORKSPACE_A, "000000000000", false).filter(request);
+
+        verify(request, never()).abortWith(any());
+        verify(iamService, never()).resolveCallerContext(anyString(), any());
+        verify(iamService, never()).resolveCallerContext(anyString());
+    }
+
+    /** Another workspace's key is refused under that grant: each key stands for its own source alone. */
+    @Test
+    void anotherSourcesKeyCannotPublishUnderAGrantForThisOne() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        ContainerRequestContext request = serviceCallRequest(KEY_B, "sns", "sns:Publish", List.of(TOPIC));
+
+        filterWithResourcePolicy(GRANTS_WORKSPACE_A, "000000000000", false).filter(request);
+
+        ArgumentCaptor<Response> denied = ArgumentCaptor.captor();
+        verify(request).abortWith(denied.capture());
+        assertEquals(403, denied.getValue().getStatus());
+    }
+
+    /** A topic whose policy grants its own account alone, as one created through the API has, refuses the service. */
+    @Test
+    void aTopicPolicyThatGrantsNoServiceRefusesTheKey() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        String accountOnly = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:root\"},\"Action\":\"sns:Publish\","
+                + "\"Resource\":\"" + TOPIC + "\"}]}";
+        ContainerRequestContext request = serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC));
+
+        filterWithResourcePolicy(accountOnly, "000000000000", false).filter(request);
+
+        verify(request).abortWith(any());
+    }
+
+    /** A service-call key does nothing but its action, signed for its service, on a topic, whatever a policy says. */
+    @Test
+    void aServiceCallKeyDoesNothingButItsActionOnATopic() {
+        evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        String everything = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":\"*\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
+        List<ContainerRequestContext> requests = List.of(
+                serviceCallRequest(KEY_A, "sns", "sns:Subscribe", List.of(TOPIC)),
+                serviceCallRequest(KEY_A, "sns", "sns:GetTopicAttributes", List.of(TOPIC)),
+                serviceCallRequest(KEY_A, "s3", "s3:GetObject", List.of("arn:aws:s3:::bucket/key")),
+                serviceCallRequest(KEY_A, "sns", "sns:Publish",
+                        List.of("arn:aws:sns:us-east-1:000000000000:endpoint/GCM/app/1")),
+                serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of("*")),
+                serviceCallRequest(KEY_A, "sns", null, List.of(TOPIC)),
+                // A phone number or a platform endpoint has no access policy to decide the publish.
+                serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC),
+                        MediaType.APPLICATION_FORM_URLENCODED_TYPE,
+                        "Action=Publish&TopicArn=" + TOPIC + "&PhoneNumber=%2B15555550100&Message=alert"),
+                serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC),
+                        MediaType.APPLICATION_FORM_URLENCODED_TYPE, "Action=Publish&TopicArn=" + TOPIC
+                                + "&TargetArn=arn%3Aaws%3Asns%3Aus-east-1%3A000000000000%3Aendpoint%2FGCM%2Fapp%2F1"),
+                // Only the query protocol, whose members are read here.
+                serviceCallRequest(KEY_A, "sns", "sns:Publish", List.of(TOPIC),
+                        MediaType.valueOf("application/x-amz-json-1.0"),
+                        "{\"TopicArn\":\"" + TOPIC + "\",\"PhoneNumber\":\"+15555550100\"}"));
+
+        for (ContainerRequestContext request : requests) {
+            filterWithResourcePolicy(everything, "000000000000", false).filter(request);
+
+            verify(request).abortWith(any());
+        }
+        verify(iamService, never()).resolveCallerContext(anyString(), any());
+    }
+
+    private static String denyEveryAction() {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
+                + "\"Principal\":\"*\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
     }
 
     /** The record of a stubbed decision: a refusal is the identity policies' missing allow, as most are. */

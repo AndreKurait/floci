@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -32,6 +33,7 @@ import java.util.zip.GZIPOutputStream;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -83,7 +85,7 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void creatingAFunctionNeedsPassRoleOnItsExecutionRoleForLambda() {
-        String role = role("fn-exec");
+        String role = lambdaRole("fn-exec");
         User user = user("passrole-create-fn");
         String name = "passrole-fn-" + suffix();
         String body = """
@@ -225,7 +227,7 @@ class IamPassRoleEnforcementIntegrationTest {
         String prefixed = pathed.substring(pathed.indexOf(":role") + ":role".length());
         String unmanaged = "{\"computeEnvironmentName\":\"passrole-batch-pathed-" + suffix() + "\",\"type\":"
                 + "\"UNMANAGED\",\"serviceRole\":\"" + prefixed + "\"}";
-        user.policy(create + "," + passRole(service, "batch.amazonaws.com"));
+        user.policy(create + "," + passRole(pathed.replace("/team/", "/"), "batch.amazonaws.com"));
         denied(user.rest("batch").body(unmanaged).post("/v1/createcomputeenvironment").then());
         user.policy(create + "," + passRole(pathed, "batch.amazonaws.com"));
         String created = user.rest("batch").body(unmanaged).post("/v1/createcomputeenvironment").then().statusCode(200)
@@ -425,8 +427,8 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void updatingAFunctionNeedsPassRoleOnlyWhenItSetsTheRole() {
-        String first = role("fn-first");
-        String second = role("fn-second");
+        String first = lambdaRole("fn-first");
+        String second = lambdaRole("fn-second");
         String name = "passrole-update-" + suffix();
         admin("lambda").contentType("application/json")
                 .body("""
@@ -629,6 +631,30 @@ class IamPassRoleEnforcementIntegrationTest {
         user.policy(allow("ecs:RegisterTaskDefinition", "*") + "," + passRole(taskRole, ECS_TASKS));
         user.ecs("RegisterTaskDefinition").body(named).post("/").then().statusCode(200);
         deregisterLater(family + ":2");
+    }
+
+    /**
+     * "You can only use the PassRole permission to pass an IAM role to a service that shares the same AWS account":
+     * a role of another account is refused whatever the caller's policy grants, and the same grant passes the
+     * caller's own. It is refused because no resource-based policy can allow iam:PassRole on another account's role:
+     * the check is cross-account, the role's own account owning it (IamEnforcementFilter.firstDenial's account
+     * relationship), so IamPolicyEvaluator.explain needs a resource-based policy allowing the call as well, and none
+     * is supplied for iam:PassRole on a role.
+     */
+    @Test
+    void aRoleOfAnotherAccountCannotBePassedWhateverThePolicyGrants() {
+        String foreign = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), "444455556666", "/",
+                "ecs-foreign-" + suffix(), "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                        + "\"Action\":\"s3:*\",\"Resource\":\"*\"}]}");
+        String own = role("ecs-own");
+        User user = user("passrole-foreign");
+        String family = "passrole-foreign-" + suffix();
+        user.policy(allow("ecs:RegisterTaskDefinition", "*") + "," + allow("iam:PassRole", "*"));
+
+        deniedJson(user.ecs("RegisterTaskDefinition").body(taskDefinition(family, foreign, null)).post("/").then());
+
+        user.ecs("RegisterTaskDefinition").body(taskDefinition(family, own, null)).post("/").then().statusCode(200);
+        deregisterLater(family + ":1");
     }
 
     @Test
@@ -1216,7 +1242,11 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void aStackNeedsPassRoleOnAServiceRoleTheRequestNames() {
-        String role = role("cloudformation");
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
+                "cloudformation-" + suffix(), """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+                          "Principal":{"Service":"cloudformation.amazonaws.com"}}]}""", """
+                        {"Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}""");
         User user = user("passrole-stack");
         String stack = "passrole-stack-" + suffix();
         String stacks = allow("cloudformation:CreateStack", "*") + "," + allow("cloudformation:DeleteStack", "*");
@@ -1308,6 +1338,47 @@ class IamPassRoleEnforcementIntegrationTest {
                 .formParam("InstanceId", instanceId).post("/").then().statusCode(200);
         cleanup.register(() -> admin("autoscaling").formParam("Action", "DeleteLaunchConfiguration")
                 .formParam("LaunchConfigurationName", name).post("/"));
+    }
+
+    @Test
+    void omittedLaunchTemplateVersionChecksTheDefaultProfileBeforeCreatingAGroup() {
+        String role = role("asg-default");
+        String templateId = launchTemplate(instanceProfile(roleName(role)), null);
+        User user = user("passrole-asg-default");
+        user.policy(allow("autoscaling:CreateAutoScalingGroup", "*"));
+        String name = "passrole-default-" + suffix();
+        cleanup.register(() -> admin("autoscaling").formParam("Action", "DeleteAutoScalingGroup")
+                .formParam("AutoScalingGroupName", name).formParam("ForceDelete", "true").post("/"));
+
+        denied(group(user, "CreateAutoScalingGroup", name)
+                .formParam("LaunchTemplate.LaunchTemplateId", templateId).post("/").then());
+        String mixed = "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.";
+        denied(group(user, "CreateAutoScalingGroup", name)
+                .formParam(mixed + "LaunchTemplateId", templateId).post("/").then());
+        admin("autoscaling").formParam("Action", "DescribeAutoScalingGroups")
+                .formParam("AutoScalingGroupNames.member.1", name).post("/").then().statusCode(200)
+                .body("DescribeAutoScalingGroupsResponse.DescribeAutoScalingGroupsResult.AutoScalingGroups.member.size()",
+                        equalTo(0));
+
+        user.policy(allow("autoscaling:CreateAutoScalingGroup", "*") + "," + passRole(role, "ec2.amazonaws.com"));
+        group(user, "CreateAutoScalingGroup", name).formParam("LaunchTemplate.LaunchTemplateId", templateId)
+                .post("/").then().statusCode(200);
+    }
+
+    @Test
+    void omittedLaunchTemplateVersionDoesNotCheckAnUnselectedLatestProfile() {
+        String role = role("asg-latest-only");
+        String templateId = launchTemplate(null, instanceProfile(roleName(role)));
+        User user = user("passrole-asg-plain-default");
+        user.policy(allow("autoscaling:CreateAutoScalingGroup", "*"));
+        String name = "passrole-plain-default-" + suffix();
+        cleanup.register(() -> admin("autoscaling").formParam("Action", "DeleteAutoScalingGroup")
+                .formParam("AutoScalingGroupName", name).formParam("ForceDelete", "true").post("/"));
+
+        denied(group(user, "CreateAutoScalingGroup", name).formParam("LaunchTemplate.LaunchTemplateId", templateId)
+                .formParam("LaunchTemplate.Version", "$Latest").post("/").then());
+        group(user, "CreateAutoScalingGroup", name).formParam("LaunchTemplate.LaunchTemplateId", templateId)
+                .post("/").then().statusCode(200);
     }
 
     @Test
@@ -1414,7 +1485,19 @@ class IamPassRoleEnforcementIntegrationTest {
     @Test
     void aScalableTargetNeedsPassRoleOnTheRoleItNamesForApplicationAutoScaling() {
         String role = role("scalable-target");
-        String table = "table/passrole-" + suffix();
+        String tableName = "passrole-" + suffix();
+        String table = "table/" + tableName;
+        cleanup.register(() -> given().header("Authorization", auth(ADMIN, "dynamodb"))
+                .header("X-Amz-Target", "DynamoDB_20120810.DeleteTable")
+                .contentType("application/x-amz-json-1.0")
+                .body("{\"TableName\":\"" + tableName + "\"}").post("/"));
+        given().header("Authorization", auth(ADMIN, "dynamodb"))
+                .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
+                .contentType("application/x-amz-json-1.0").body("""
+                        {"TableName":"%s","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                         "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}],
+                         "ProvisionedThroughput":{"ReadCapacityUnits":3,"WriteCapacityUnits":3}}
+                        """.formatted(tableName)).post("/").then().statusCode(200);
         String target = "AnyScaleFrontendService.RegisterScalableTarget";
         String body = """
                 {"ServiceNamespace":"dynamodb","ResourceId":"%s","ScalableDimension":"dynamodb:table:ReadCapacityUnits",
@@ -2289,6 +2372,14 @@ class IamPassRoleEnforcementIntegrationTest {
 
     private String role(String path, String name) {
         return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, path, name + "-" + suffix(),
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
+                        + "\"Resource\":\"*\"}]}");
+    }
+
+    /** A role Lambda can assume, as a function's execution role has to be. */
+    private String lambdaRole(String name) {
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-" + suffix(),
+                IamTestPolicies.LAMBDA_TRUST_POLICY,
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
                         + "\"Resource\":\"*\"}]}");
     }
