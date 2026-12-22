@@ -930,8 +930,11 @@ A refused permission is named as the task's other errors from its service are: t
 prefix and the exception the service's SDK raises. For SNS that is `AuthorizationErrorException`, the
 refusal `Publish` declares and the one a direct `Publish` under enforcement answers with, and for the
 others `AccessDeniedException`. `States.Permissions`, and these names for a refusal, are Floci's
-reading: they have not been verified against AWS. Only global condition keys are available to the
-policies.
+reading: they have not been verified against AWS. The policies see the global condition keys and the
+keys the target resource gives a direct request, such as its tags as `aws:ResourceTag/<key>`, so a
+Deny on a tag of a queue, a topic or a function refuses the task as it refuses the role's own request,
+and an Allow conditioned on a tag allows it when the tag matches. A resource whose keys cannot be read
+is refused.
 
 Resource policies take part as they do for a direct request under enforcement, for queues, topics and
 event buses:
@@ -1023,7 +1026,10 @@ refused, since no table policy can grant it here.
 `<prefix>.AccessDeniedException` is Floci's reading for these too and has not been verified against
 AWS. A DynamoDB task's policies see the keys a direct request gives: `dynamodb:LeadingKeys` by the
 table's partition key, `dynamodb:Attributes`, `dynamodb:Select` and `dynamodb:ReturnValues`, and
-`dynamodb:EnclosingOperation` for a transaction's items. The other tasks here see only global condition keys.
+`dynamodb:EnclosingOperation` for a transaction's items. Every task here also sees the keys its resource
+gives a direct request, as the messaging tasks do: a table's tags as `aws:ResourceTag/<key>`, and a bucket's
+as `aws:ResourceTag/<key>` and `s3:BucketTag/<key>` while attribute-based access control is enabled on the
+bucket, as for a direct request. A resource whose keys cannot be read is refused.
 Global tables are not treated apart. With enforcement off nothing here is evaluated.
 
 ## Job tasks under IAM enforcement

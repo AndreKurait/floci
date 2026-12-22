@@ -264,9 +264,15 @@ public class LambdaTaskAuthorizer {
         return refusal(roleArn, action, resourceArn, AwsArnUtils.regionOrDefault(resourceArn, null), Map.of());
     }
 
+    /**
+     * Decides the call with the condition keys the same request made directly has: the ones the task gives it and
+     * those its resource gives it, such as its tags as {@code aws:ResourceTag} or the service's own form of them
+     * ({@link RoleResourceAccessAuthorizer#failClosedResourceRefusal}). A call whose resource's keys cannot be read is
+     * refused.
+     */
     private Optional<String> refusal(String roleArn, String action, String resourceArn, String requestedRegion,
                                      Map<String, List<String>> conditionKeys) {
-        return access.refusal(roleArn, action, resourceArn, requestedRegion, conditionKeys);
+        return access.failClosedResourceRefusal(roleArn, action, resourceArn, requestedRegion, conditionKeys);
     }
 
     /**
