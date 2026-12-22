@@ -2063,8 +2063,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         boolean accountRootKey = akid.equals(accountId);
         // A key that can no longer be used is checked, and refused by the check, as additionalResourceRefusal does;
         // resolving its caller would delete an expired session.
-        if (!accountRootKey && (iamService.isInactiveAccessKey(akid) || iamService.isApiKeyId(akid))
-                || iamService.isExpiredSession(akid, now)) {
+        if (unusableKey(akid, accountRootKey, now)) {
             return true;
         }
         String previousAccountId = requestContext.getAccountId();
@@ -2074,6 +2073,24 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         } finally {
             requestContext.setAccountId(previousAccountId);
         }
+    }
+
+    /**
+     * Whether a key IAM holds can no longer be used at {@code now}: refused by its signature
+     * ({@link #revokedSignatureKey}), or an expired session. {@link #checksCaller} and
+     * {@link #additionalResourceRefusal} both ask it, so they treat such a key alike.
+     */
+    private boolean unusableKey(String akid, boolean accountRootKey, Instant now) {
+        return revokedSignatureKey(akid, accountRootKey) || iamService.isExpiredSession(akid, now);
+    }
+
+    /**
+     * Whether a key other than an account's root key is refused from a signature: an inactive access key, or a
+     * long-term API key's credential id, which stands for its user only behind the key's own secret, presented as a
+     * bearer token.
+     */
+    private boolean revokedSignatureKey(String akid, boolean accountRootKey) {
+        return !accountRootKey && (iamService.isInactiveAccessKey(akid) || iamService.isApiKeyId(akid));
     }
 
     /**
@@ -2320,16 +2337,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // read as a key that exists nowhere. For a second resource of a request filter() has
             // authorized, the key has already passed these checks.
             boolean accountRootKey = akid.equals(accountId);
-            // A long-term API key's credential id is refused from a signature as filter() refuses it: it stands for
-            // its user only behind the key's own secret, presented as a bearer token.
-            if (!accountRootKey && (iamService.isInactiveAccessKey(akid) || iamService.isApiKeyId(akid))) {
-                throw unrecognizedClientException(credentialScope);
-            }
             // One moment for both lookups, as in filter(): a session expiring between them would
             // otherwise be deleted and then allowed below as a credential with no context.
             Instant now = clock.instant();
-            if (iamService.isExpiredSession(akid, now)) {
-                throw expiredTokenException(credentialScope);
+            // A long-term API key's credential id is refused from a signature as filter() refuses it, before an
+            // expired session is.
+            if (unusableKey(akid, accountRootKey, now)) {
+                throw revokedSignatureKey(akid, accountRootKey)
+                        ? unrecognizedClientException(credentialScope) : expiredTokenException(credentialScope);
             }
 
             // No unknown-key rejection here, unlike filter(). For a second resource of a request
