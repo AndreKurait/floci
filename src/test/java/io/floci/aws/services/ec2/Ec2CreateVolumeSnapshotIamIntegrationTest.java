@@ -11,7 +11,6 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.DisableEbsEncryptionByDefaultRequest;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
-import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.Volume;
 
 import java.net.URI;
@@ -136,8 +135,8 @@ class Ec2CreateVolumeSnapshotIamIntegrationTest {
     }
 
     private static List<String> volumesFrom(Ec2Client ec2, String snapshotId) {
-        return ec2.describeVolumes(r -> r.filters(Filter.builder().name("snapshot-id").values(snapshotId).build()))
-                .volumes().stream().map(Volume::volumeId).toList();
+        return ec2.describeVolumes().volumes().stream().filter(volume -> snapshotId.equals(volume.snapshotId()))
+                .map(Volume::volumeId).toList();
     }
 
     private Ec2Client client(SignedIamUsers.User user) {
