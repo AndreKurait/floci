@@ -109,6 +109,8 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
     private final CodeBuildRoleCredentials roleCredentials;
     /** Authorizes private ECR image pulls; null only where a test builds the runner without enforcement. */
     private final CodeBuildImagePullService imagePulls;
+    /** Reads a buildspec's secrets as the service role; null only in a test of a runner without enforcement. */
+    private final CodeBuildSecretVariables secretVariables;
 
     private final ConcurrentHashMap<String, String> runningContainers = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, AtomicBoolean> stopFlags = new ConcurrentHashMap<>();
@@ -129,7 +131,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                     CodeBuildRoleCredentials roleCredentials) {
         this(dockerClient, streamingDockerClient, containerBuilder, lifecycleManager, logStreamer, s3Service,
                 ssmService, secretsManagerService, config, containerDetector, regionResolver, containerEndpoint,
-                ec2Service, roleCredentials, null);
+                ec2Service, roleCredentials, null, null);
     }
 
     @Inject
@@ -147,7 +149,8 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                            ContainerReachableEndpoint containerEndpoint,
                            Ec2Service ec2Service,
                            CodeBuildRoleCredentials roleCredentials,
-                           CodeBuildImagePullService imagePulls) {
+                           CodeBuildImagePullService imagePulls,
+                           CodeBuildSecretVariables secretVariables) {
         this.dockerClient = dockerClient;
         this.streamingDockerClient = streamingDockerClient;
         this.containerBuilder = containerBuilder;
@@ -164,6 +167,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         this.runContainers = new RunLabelledContainers(lifecycleManager, config, "codebuild", RUN_LABEL, LOG);
         this.roleCredentials = roleCredentials;
         this.imagePulls = imagePulls;
+        this.secretVariables = secretVariables;
     }
 
     /**
@@ -272,6 +276,15 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 return;
             }
 
+            Map<String, String> secrets;
+            try {
+                secrets = secretsReadAsServiceRole(region, build, project, buildspec);
+            } catch (AwsException e) {
+                completePhaseWithError(build, "DOWNLOAD_SOURCE", "FAILED", "CLIENT_ERROR", e.getMessage());
+                finishFailed(build);
+                return;
+            }
+
             completePhase(build, "DOWNLOAD_SOURCE", "SUCCEEDED");
 
             if (stopFlag.get()) { finishStopped(build); return; }
@@ -296,7 +309,8 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             logsMap.put("cloudWatchLogsArn", AwsArnUtils.Arn.of("logs", region, accountId, CloudWatchLogsResourceType.LOG_GROUP.prefix() + logGroup + ":" + CloudWatchLogsResourceType.LOG_STREAM.resource(logStream)).toString());
             build.setLogs(logsMap);
 
-            List<String> envList = buildEnvList(region, build, project, buildspec, logStream, credentials.env());
+            List<String> envList = buildEnvList(region, build, project, buildspec, logStream, credentials.env(),
+                    secrets);
 
             // Keep the container alive so each phase can be run with docker exec.
             // No bind mount needed — source and artifacts are transferred with docker cp.
@@ -620,7 +634,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
 
     private List<String> buildEnvList(String region, Build build, Project project,
                                       ParsedBuildspec buildspec, String logStream,
-                                      Map<String, String> credentials) {
+                                      Map<String, String> credentials, Map<String, String> secrets) {
         Map<String, String> env = new LinkedHashMap<>();
 
         env.put("CODEBUILD_BUILD_ID", build.getId());
@@ -640,22 +654,10 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
 
         env.putAll(buildspec.envVariables());
 
-        for (Map.Entry<String, String> e : buildspec.parameterStoreVars().entrySet()) {
-            try {
-                Parameter p = ssmService.getParameter(e.getValue(), region);
-                env.put(e.getKey(), p.getValue());
-            } catch (Exception ex) {
-                LOG.debugv("Could not resolve SSM parameter {0}: {1}", e.getValue(), ex.getMessage());
-            }
-        }
-
-        for (Map.Entry<String, String> e : buildspec.secretsManagerVars().entrySet()) {
-            try {
-                SecretVersion sv = secretsManagerService.getSecretValue(e.getValue(), null, null, region);
-                env.put(e.getKey(), sv.getSecretString() != null ? sv.getSecretString() : "");
-            } catch (Exception ex) {
-                LOG.debugv("Could not resolve secret {0}: {1}", e.getValue(), ex.getMessage());
-            }
+        if (secrets != null) {
+            env.putAll(secrets);
+        } else {
+            putUncheckedSecrets(region, buildspec, env);
         }
 
         if (project.getEnvironment() != null && project.getEnvironment().getEnvironmentVariables() != null) {
@@ -677,6 +679,43 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         List<String> result = new ArrayList<>();
         env.forEach((k, v) -> result.add(k + "=" + (v != null ? v : "")));
         return result;
+    }
+
+    /**
+     * The variables {@code buildspec} takes from Parameter Store and Secrets Manager, read as the service role the
+     * build was started with; null with IAM enforcement off, which checks no role.
+     *
+     * @throws AwsException when the role may not read one, or one cannot be read
+     */
+    private Map<String, String> secretsReadAsServiceRole(String region, Build build, Project project,
+                                                         ParsedBuildspec buildspec) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return null;
+        }
+        if (buildspec.parameterStoreVars().isEmpty() && buildspec.secretsManagerVars().isEmpty()) {
+            return Map.of();
+        }
+        return secretVariables.read(buildspec, project, serviceRoleOf(build, project), region);
+    }
+
+    private void putUncheckedSecrets(String region, ParsedBuildspec buildspec, Map<String, String> env) {
+        for (Map.Entry<String, String> e : buildspec.parameterStoreVars().entrySet()) {
+            try {
+                Parameter p = ssmService.getParameter(e.getValue(), region);
+                env.put(e.getKey(), p.getValue());
+            } catch (Exception ex) {
+                LOG.debugv("Could not resolve SSM parameter {0}: {1}", e.getValue(), ex.getMessage());
+            }
+        }
+
+        for (Map.Entry<String, String> e : buildspec.secretsManagerVars().entrySet()) {
+            try {
+                SecretVersion sv = secretsManagerService.getSecretValue(e.getValue(), null, null, region);
+                env.put(e.getKey(), sv.getSecretString() != null ? sv.getSecretString() : "");
+            } catch (Exception ex) {
+                LOG.debugv("Could not resolve secret {0}: {1}", e.getValue(), ex.getMessage());
+            }
+        }
     }
 
     String resolveEndpointUrl() {

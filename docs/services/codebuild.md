@@ -100,6 +100,20 @@ the project's `serviceRole`, as it was when the build started and which must tru
 `ecr:GetAuthorizationToken`, as the repository policy requires. A build whose pull is not allowed, or whose repository or image
 is missing, ends `FAILED`, its `PROVISIONING` phase failing with a `CLIENT_ERROR` that carries the reason, and its image is not taken from the local image cache. Images outside ECR are unaffected.
 
+## Buildspec secrets under IAM enforcement
+
+With IAM enforcement on, the `env.parameter-store` and `env.secrets-manager` variables of a buildspec are read as the
+build's service role, which must trust `codebuild.amazonaws.com` and be allowed `ssm:GetParameters` on each parameter and
+`secretsmanager:GetSecretValue` on each secret, by its own policies and by the resource policy of the parameter or secret.
+A secret is named as the [buildspec reference](https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html)
+has it, `<secret-id>:<json-key>:<version-stage>:<version-id>`, and one of another account by its ARN. A variable that
+cannot be read, because the role may not read it or because it does not exist, fails the build in its `DOWNLOAD_SOURCE`
+phase with a `CLIENT_ERROR`, as CodeBuild's
+[troubleshooting page](https://docs.aws.amazon.com/codebuild/latest/userguide/troubleshooting.html) describes for a
+parameter: "Parameter does not exist". With enforcement off, no role is checked, and a variable that cannot be read is
+left out of the build. A secret under a customer managed key also needs `kms:Decrypt` on the key. Whether the role may
+use the KMS key of a `SecureString` parameter is not checked.
+
 ## Buildspec Support
 
 Floci parses the `buildspec.yml` embedded in the project or provided via `buildspecOverride`. Supported fields:
