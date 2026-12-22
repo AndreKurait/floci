@@ -1,5 +1,6 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.MediaTypes;
@@ -31,6 +32,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Pattern;
@@ -63,6 +65,19 @@ public class EksPodIdentityCredentialsController {
 
     /** The principal EKS assumes a cluster role as. */
     private static final String EKS_SERVICE_PRINCIPAL = ServicePrincipals.of("eks");
+    // null in unit tests that run without IAM enforcement
+    private final EmulatorConfig config;
+
+    public EksPodIdentityCredentialsController(EksService eksService,
+                                               EksOidcService oidcService,
+                                               EksPodIdentityAssociationService associationService,
+                                               IamService iamService,
+                                               WebIdentityTokenVerifier tokenVerifier,
+                                               EksBlockStorageCredentials blockStorageCredentials,
+                                               ServiceRoleAuthorizer serviceRoleAuthorizer) {
+        this(eksService, oidcService, associationService, iamService, tokenVerifier, blockStorageCredentials,
+                serviceRoleAuthorizer, null);
+    }
 
     @Inject
     public EksPodIdentityCredentialsController(EksService eksService,
@@ -71,7 +86,8 @@ public class EksPodIdentityCredentialsController {
                                                IamService iamService,
                                                WebIdentityTokenVerifier tokenVerifier,
                                                EksBlockStorageCredentials blockStorageCredentials,
-                                               ServiceRoleAuthorizer serviceRoleAuthorizer) {
+                                               ServiceRoleAuthorizer serviceRoleAuthorizer,
+                                               EmulatorConfig config) {
         this.serviceRoleAuthorizer = serviceRoleAuthorizer;
         this.eksService = eksService;
         this.oidcService = oidcService;
@@ -79,6 +95,7 @@ public class EksPodIdentityCredentialsController {
         this.iamService = iamService;
         this.tokenVerifier = tokenVerifier;
         this.blockStorageCredentials = blockStorageCredentials;
+        this.config = config;
     }
 
     @GET
@@ -217,6 +234,12 @@ public class EksPodIdentityCredentialsController {
     private Response roleCredentials(String callerAccountId, String roleArn, String sessionName, String policy,
                                      String deniedMessage) {
         String roleAccountId = AwsArnUtils.accountOrDefault(roleArn, callerAccountId);
+        // EKS Pod Identity first assumes "the role in the association that is in this account", the cluster's, and
+        // reaches another account only through the association's target role, as EKS assumes the cluster role in the
+        // cluster's own account: under IAM enforcement a role of another account gets no credentials.
+        if (enforcementEnabled() && !Objects.equals(callerAccountId, roleAccountId)) {
+            return error(400, "AccessDeniedException: " + deniedMessage + roleArn + "\n");
+        }
 
         String accessKeyId = "ASIA" + randomId(16);
         String secretAccessKey = randomSecret(40);
@@ -253,6 +276,10 @@ public class EksPodIdentityCredentialsController {
         );
 
         return Response.ok(response, MediaType.APPLICATION_JSON).build();
+    }
+
+    private boolean enforcementEnabled() {
+        return config != null && config.services().iam().enforcementEnabled();
     }
 
     private Response error(int status, String message) {

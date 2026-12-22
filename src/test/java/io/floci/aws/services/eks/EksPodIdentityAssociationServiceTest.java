@@ -1,5 +1,6 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -311,6 +312,36 @@ class EksPodIdentityAssociationServiceTest {
             assertEquals("InvalidParameterException", ex.getErrorCode(), rejected);
             assertEquals(ROLE, fixture.service.describe(fixture.cluster, created.associationId()).roleArn(), rejected);
         }
+    }
+
+    @Test
+    void anotherAccountsRoleIsRefusedForAnAssociationUnderEnforcementOnly() {
+        String otherAccountsRole = "arn:aws:iam::444455556666:role/pod-role";
+        Fixture fixture = fixture();
+        when(fixture.iam.findRole("444455556666", "pod-role")).thenReturn(Optional.of(
+                new IamRole("AROA-other", "pod-role", "/", otherAccountsRole, "{}")));
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EksPodIdentityAssociationService service = new EksPodIdentityAssociationService(fixture.storage, fixture.iam,
+                new RegionResolver("us-east-1", "000000000000"), config);
+
+        PodIdentityAssociation created = service.create(fixture.cluster, new CreatePodIdentityAssociationRequest(
+                fixture.cluster.getName(), NAMESPACE, SERVICE_ACCOUNT, otherAccountsRole, null, Map.of(), null, false,
+                null));
+        assertEquals(otherAccountsRole, created.roleArn());
+
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        AwsException refused = assertThrows(AwsException.class, () -> service.create(fixture.cluster,
+                new CreatePodIdentityAssociationRequest(fixture.cluster.getName(), NAMESPACE, "other-sa",
+                        otherAccountsRole, null, Map.of(), null, false, null)));
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals("roleArn must identify an IAM role in the cluster's account", refused.getMessage());
+        PodIdentityAssociation own = service.create(fixture.cluster, new CreatePodIdentityAssociationRequest(
+                fixture.cluster.getName(), NAMESPACE, "own-sa", ROLE, null, Map.of(), null, false, null));
+        AwsException refusedUpdate = assertThrows(AwsException.class, () -> service.update(fixture.cluster,
+                own.associationId(), new UpdatePodIdentityAssociationRequest(otherAccountsRole, null, null, null,
+                        null)));
+        assertEquals("roleArn must identify an IAM role in the cluster's account", refusedUpdate.getMessage());
+        assertEquals(ROLE, service.describe(fixture.cluster, own.associationId()).roleArn());
     }
 
     private static Fixture fixture() {

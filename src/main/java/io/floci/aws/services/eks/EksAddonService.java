@@ -482,6 +482,10 @@ public class EksAddonService {
                         "roleArn and serviceAccount are required for podIdentityAssociations", 400);
             }
             validateRoleArn(assoc.roleArn(), "roleArn");
+            // Checked for every association before any is made, so a refused one leaves none of the others.
+            if (podIdentityAssociations != null) {
+                podIdentityAssociations.requireClusterAccountRole(cluster, assoc.roleArn());
+            }
         }
     }
 

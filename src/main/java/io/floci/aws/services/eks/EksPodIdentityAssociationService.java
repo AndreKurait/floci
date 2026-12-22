@@ -1,5 +1,6 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
@@ -43,19 +44,28 @@ public class EksPodIdentityAssociationService {
     private final StorageBackend<String, StoredAssociation> associations;
     private final IamService iam;
     private final RegionResolver regionResolver;
+    // null in unit tests that run without IAM enforcement
+    private final EmulatorConfig config;
     private final SecureRandom random = new SecureRandom();
 
     @Inject
-    public EksPodIdentityAssociationService(StorageFactory factory, IamService iam, RegionResolver regionResolver) {
+    public EksPodIdentityAssociationService(StorageFactory factory, IamService iam, RegionResolver regionResolver,
+                                            EmulatorConfig config) {
         this(factory.create("eks", "eks-pod-identity-associations.json",
-                new TypeReference<Map<String, StoredAssociation>>() {}), iam, regionResolver);
+                new TypeReference<Map<String, StoredAssociation>>() {}), iam, regionResolver, config);
     }
 
     EksPodIdentityAssociationService(StorageBackend<String, StoredAssociation> associations, IamService iam,
                                      RegionResolver regionResolver) {
+        this(associations, iam, regionResolver, null);
+    }
+
+    EksPodIdentityAssociationService(StorageBackend<String, StoredAssociation> associations, IamService iam,
+                                     RegionResolver regionResolver, EmulatorConfig config) {
         this.associations = associations;
         this.iam = iam;
         this.regionResolver = regionResolver;
+        this.config = config;
     }
 
     @RegisterForReflection
@@ -88,6 +98,7 @@ public class EksPodIdentityAssociationService {
             throw invalid("roleArn is required");
         }
         validateRoleArn(roleArn, "roleArn");
+        requireClusterAccountRole(cluster, roleArn);
 
         if (request.targetRoleArn() != null && !request.targetRoleArn().isBlank()) {
             validateTargetRoleArn(request.targetRoleArn());
@@ -198,6 +209,7 @@ public class EksPodIdentityAssociationService {
         String newRoleArn = current.roleArn();
         if (request.roleArn() != null) {
             validateRoleArn(request.roleArn(), "roleArn");
+            requireClusterAccountRole(cluster, request.roleArn());
             newRoleArn = request.roleArn();
         }
         String newTargetRoleArn = current.targetRoleArn();
@@ -368,6 +380,21 @@ public class EksPodIdentityAssociationService {
         iam.findRole(arn.accountId(), roleName)
                 .filter(role -> IamService.roleArnMatches(roleArn, role))
                 .orElseThrow(() -> invalid("IAM role does not exist"));
+    }
+
+    /**
+     * Under IAM enforcement, refuses an association role of another account than the cluster's. EKS Pod Identity
+     * first assumes "the role in the association that is in this account" (CreatePodIdentityAssociation) and reaches
+     * another account only through the target role, and a role can be passed only to a service of its own account.
+     */
+    void requireClusterAccountRole(Cluster cluster, String roleArn) {
+        if (config == null || !config.services().iam().enforcementEnabled()) {
+            return;
+        }
+        String clusterAccount = AwsArnUtils.accountOrDefault(cluster.getArn(), cluster.getAccountId());
+        if (!AwsArnUtils.parse(roleArn).accountId().equals(clusterAccount)) {
+            throw invalid("roleArn must identify an IAM role in the cluster's account");
+        }
     }
 
     private static void validateTargetRoleArn(String targetRoleArn) {

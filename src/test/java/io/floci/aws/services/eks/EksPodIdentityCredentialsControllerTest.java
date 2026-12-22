@@ -1,5 +1,6 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
@@ -36,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -278,6 +280,32 @@ class EksPodIdentityCredentialsControllerTest {
         assertEquals(400, response.getStatus());
         assertTrue(response.getEntity().toString().startsWith("AccessDeniedException"));
         verify(iamService, never()).registerSession(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void anotherAccountsRoleGetsNoCredentialsUnderEnforcementOnly() throws Exception {
+        String otherAccountsRole = "arn:aws:iam::444455556666:role/app-role";
+        PodIdentityAssociation association = new PodIdentityAssociation(CLUSTER_NAME, NAMESPACE, SERVICE_ACCOUNT,
+                otherAccountsRole, "arn:aws:eks:us-east-1:" + ACCOUNT_ID + ":podidentityassociation/" + CLUSTER_NAME
+                + "/assoc-1", "assoc-1", null, 1000.0, 1000.0, null, null, false, null, null);
+        when(associationService.findAssociation(cluster, NAMESPACE, SERVICE_ACCOUNT))
+                .thenReturn(Optional.of(association));
+        when(iamService.findRole("444455556666", "app-role"))
+                .thenReturn(Optional.of(new IamRole("AROA-other", "app-role", "/", otherAccountsRole, "{}")));
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        EksPodIdentityCredentialsController enforcing = new EksPodIdentityCredentialsController(
+                eksService, oidcService, associationService, iamService, tokenVerifier, blockStorageCredentials,
+                serviceRoleAuthorizer, config);
+
+        assertEquals(200, enforcing.getCredentials("Bearer " + validToken()).getStatus());
+
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        Response response = enforcing.getCredentials("Bearer " + validToken());
+
+        assertEquals(400, response.getStatus());
+        assertEquals("AccessDeniedException: The role of the association cannot be assumed: " + otherAccountsRole
+                + "\n", response.getEntity());
+        verify(iamService, times(1)).registerSession(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test

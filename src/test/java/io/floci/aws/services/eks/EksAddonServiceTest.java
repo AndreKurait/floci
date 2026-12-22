@@ -1,5 +1,6 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
@@ -490,6 +491,30 @@ class EksAddonServiceTest {
                 fixture.service.describeUpdate(fixture.cluster, "missing-update-id", null));
         assertEquals("ResourceNotFoundException", exNotFound.getErrorCode());
         assertEquals(404, exNotFound.getHttpStatus());
+    }
+
+    @Test
+    void anAddonNamingAnotherAccountsRoleInOneAssociationMakesNoneUnderEnforcement() {
+        Fixture fixture = fixture();
+        fixture.cluster.setVersion("1.29");
+        String otherAccountsRole = "arn:aws:iam::444455556666:role/addon-role";
+        when(fixture.iam.findRole("444455556666", "addon-role")).thenReturn(Optional.of(
+                new IamRole("AROA-other", "addon-role", "/", otherAccountsRole, "{}")));
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        InMemoryStorage<String, EksPodIdentityAssociationService.StoredAssociation> associations =
+                new InMemoryStorage<>();
+        EksAddonService service = new EksAddonService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), fixture.catalog, fixture.iam, new EksPodIdentityAssociationService(
+                        associations, fixture.iam, new RegionResolver("us-east-1", "000000000000"), config));
+        CreateAddonRequest request = new CreateAddonRequest("vpc-cni", null, null, null, null, null, null,
+                List.of(new AddonPodIdentityAssociation(ROLE, "aws-node"),
+                        new AddonPodIdentityAssociation(otherAccountsRole, "other-node")));
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.create(fixture.cluster, request));
+
+        assertEquals("roleArn must identify an IAM role in the cluster's account", refused.getMessage());
+        assertEquals(List.of(), associations.scan(key -> true));
     }
 
     @Test
