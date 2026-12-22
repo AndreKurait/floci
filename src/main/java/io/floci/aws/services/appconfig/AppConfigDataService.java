@@ -22,10 +22,12 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 @ApplicationScoped
@@ -36,15 +38,23 @@ public class AppConfigDataService {
     private final AppConfigService appConfigService;
     private final ObjectMapper objectMapper;
     private final RegionResolver regions;
+    private final Clock clock;
 
     @Inject
     public AppConfigDataService(StorageFactory storageFactory, AppConfigService appConfigService,
                                 ObjectMapper objectMapper, RegionResolver regions) {
+        this(storageFactory, appConfigService, objectMapper, regions, Clock.systemUTC());
+    }
+
+    /** As above, with {@code clock} timing the poll interval a session requires. */
+    AppConfigDataService(StorageFactory storageFactory, AppConfigService appConfigService,
+                         ObjectMapper objectMapper, RegionResolver regions, Clock clock) {
         this.sessionStore = new RegionScopedStorage<>(storageFactory, regions,
                 "appconfigdata", "appconfigdata-sessions.json", new TypeReference<>() {});
         this.appConfigService = appConfigService;
         this.objectMapper = objectMapper;
         this.regions = regions;
+        this.clock = clock;
     }
 
     /**
@@ -96,6 +106,7 @@ public class AppConfigDataService {
         session.setConfigurationProfileId(profileId);
         int pollInterval = parsePollInterval(request.getOrDefault("RequiredMinimumPollIntervalInSeconds", 15));
         session.setRequiredMinimumPollIntervalInSeconds(pollInterval);
+        session.setPollIntervalRequired(request.containsKey("RequiredMinimumPollIntervalInSeconds"));
         session.setCurrentToken(UUID.randomUUID().toString());
 
         sessionStore.put(session.getCurrentToken(), session);
@@ -122,6 +133,17 @@ public class AppConfigDataService {
         if (value == null || value.isBlank()) {
             throw new AwsException("BadRequestException", name + " is required", 400);
         }
+    }
+
+    /**
+     * A token a served poll of a session that requires a poll interval handed back, presented before that interval
+     * has passed: refused as AWS refuses it, without spending the token.
+     */
+    private static AwsException pollIntervalNotSatisfied() {
+        return new AwsException("BadRequestException", "Request too early", 400, Map.of(
+                "Reason", "InvalidParameters",
+                "Details", Map.of("InvalidParameters",
+                        Map.of("ConfigurationToken", Map.of("Problem", "PollIntervalNotSatisfied")))));
     }
 
     private static AwsException invalidPollInterval() {
@@ -165,6 +187,9 @@ public class AppConfigDataService {
         synchronized (session) {
             if (!token.equals(session.getCurrentToken())) {
                 throw new AwsException("BadRequestException", "Invalid configuration token", 400);
+            }
+            if (session.isPollIntervalRequired() && clock.millis() < session.getCurrentTokenNotBeforeEpochMillis()) {
+                throw pollIntervalNotSatisfied();
             }
             return pollConfiguration(session, token, accept);
         }
@@ -215,6 +240,9 @@ public class AppConfigDataService {
 
         String nextToken = UUID.randomUUID().toString();
         session.setCurrentToken(nextToken);
+        // The interval a session requires binds the token this poll hands back, from now.
+        session.setCurrentTokenNotBeforeEpochMillis(session.isPollIntervalRequired()
+                ? clock.millis() + TimeUnit.SECONDS.toMillis(pollInterval) : 0);
         sessionStore.delete(token);
         sessionStore.put(nextToken, session);
 

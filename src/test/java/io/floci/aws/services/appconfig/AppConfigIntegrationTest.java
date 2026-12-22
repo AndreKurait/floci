@@ -294,12 +294,17 @@ class AppConfigIntegrationTest {
                 .header("Next-Poll-Interval-In-Seconds", equalTo("60"))
                 .extract().header("Next-Poll-Configuration-Token");
 
+        // The session requires 60 s between polls, so the token the poll handed back is refused until then.
         given()
                 .queryParam("configuration_token", immediateNextToken)
                 .when().get("/configuration")
                 .then()
-                .statusCode(200)
-                .header("Next-Poll-Configuration-Token", notNullValue());
+                .statusCode(400)
+                .header("Next-Poll-Configuration-Token", nullValue())
+                .body("__type", equalTo("BadRequestException"))
+                .body("message", equalTo("Request too early"))
+                .body("Reason", equalTo("InvalidParameters"))
+                .body("Details.InvalidParameters.ConfigurationToken.Problem", equalTo("PollIntervalNotSatisfied"));
     }
 
     @Test @Order(34)

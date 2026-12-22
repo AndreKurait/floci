@@ -298,6 +298,11 @@ the SDK-modeled `ResourceType` and `ReferencedBy` fields. Polling after the appl
 environment is deleted identifies the missing `Configuration` through `ConfigurationToken`,
 without consuming the token. Starting a new session identifies the specific missing resource.
 
+A session started with `RequiredMinimumPollIntervalInSeconds` refuses the token a poll hands back until that many
+seconds after the poll, as AWS does: HTTP 400 `BadRequestException` "Request too early", with `Reason`
+`InvalidParameters` and `Details.InvalidParameters.ConfigurationToken.Problem` `PollIntervalNotSatisfied`. The refusal
+does not spend the token. A session started without it is not held to an interval.
+
 Basic `AWS.AppConfig.FeatureFlags` profiles are returned in AWS retrieval-time JSON format.
 
 Feature flags with variants are returned, as AWS does, in Amazon Ion (`application/ion; type=AWS.AppConfig.FeatureFlags`)

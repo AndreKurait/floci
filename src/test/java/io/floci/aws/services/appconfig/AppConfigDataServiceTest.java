@@ -8,12 +8,14 @@ import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationSession;
 import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.TestTime;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -187,6 +189,64 @@ class AppConfigDataServiceTest {
             byte[] content = document.getBytes(StandardCharsets.UTF_8);
             assertArrayEquals(content, AppConfigDataService.transformFeatureFlags(content, MAPPER));
         }
+    }
+
+    /**
+     * A session that requires a poll interval refuses the token a served poll handed back until that interval has
+     * passed, as AWS refuses it ("Request too early", Reason InvalidParameters, Problem PollIntervalNotSatisfied), and
+     * the refusal does not spend the token.
+     */
+    @Test
+    void aSessionRequiringAPollIntervalRefusesItsNextTokenUntilTheIntervalHasPassed() {
+        TestTime time = TestTime.create();
+        AppConfigDataService service = pollingService(time, true);
+
+        String next = service.getLatestConfiguration("initial").nextPollConfigurationToken();
+        time.advance(Duration.ofSeconds(59));
+        AwsException early = assertThrows(AwsException.class, () -> service.getLatestConfiguration(next));
+
+        assertEquals("BadRequestException", early.getErrorCode());
+        assertEquals("Request too early", early.getMessage());
+        assertEquals(400, early.getHttpStatus());
+        assertEquals(Map.of("Reason", "InvalidParameters", "Details", Map.of("InvalidParameters",
+                Map.of("ConfigurationToken", Map.of("Problem", "PollIntervalNotSatisfied")))), early.getExtendedData());
+        time.advance(Duration.ofSeconds(1));
+        assertEquals(60, service.getLatestConfiguration(next).nextPollIntervalInSeconds());
+    }
+
+    /** A session started without RequiredMinimumPollIntervalInSeconds is not floored, as on AWS. */
+    @Test
+    void aSessionWithoutARequiredPollIntervalIsPolledAgainAtOnce() {
+        AppConfigDataService service = pollingService(TestTime.create(), false);
+
+        String next = service.getLatestConfiguration("initial").nextPollConfigurationToken();
+
+        assertEquals(15, service.getLatestConfiguration(next).nextPollIntervalInSeconds());
+    }
+
+    /** A service holding one session on token {@code initial}, requiring a 60 s interval when {@code required}. */
+    private static AppConfigDataService pollingService(TestTime time, boolean required) {
+        InMemoryStorageFactory factory = new InMemoryStorageFactory("000000000000");
+        AppConfigService appConfig = mock(AppConfigService.class);
+        RegionResolver regions = new RegionResolver("us-east-1", "000000000000");
+        AppConfigDataService service = new AppConfigDataService(factory, appConfig, MAPPER, regions, time.clock());
+        StorageBackend<String, ConfigurationSession> sessions = new RegionScopedStorage<>(factory, regions, "appconfigdata",
+                "appconfigdata-sessions.json", new TypeReference<Map<String, ConfigurationSession>>() {});
+        ConfigurationSession session = new ConfigurationSession();
+        session.setApplicationId("app");
+        session.setEnvironmentId("env");
+        session.setConfigurationProfileId("profile");
+        session.setCurrentToken("initial");
+        if (required) {
+            session.setRequiredMinimumPollIntervalInSeconds(60);
+            session.setPollIntervalRequired(true);
+        }
+        sessions.put("initial", session);
+        when(appConfig.findApplication("app")).thenReturn(Optional.of(new Application()));
+        Environment environment = new Environment();
+        environment.setApplicationId("app");
+        when(appConfig.findEnvironment("env")).thenReturn(Optional.of(environment));
+        return service;
     }
 
     @Test

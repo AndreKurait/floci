@@ -295,9 +295,9 @@ class AppConfigDeployedLabelStorageTest {
     }
 
     private static String session(AppConfigDataService data, Selection selection) {
+        // No RequiredMinimumPollIntervalInSeconds: a session that names one is refused an immediate second poll.
         return data.startConfigurationSession(Map.of("ApplicationIdentifier", selection.app(),
-                "EnvironmentIdentifier", selection.environment(), "ConfigurationProfileIdentifier", selection.profile(),
-                "RequiredMinimumPollIntervalInSeconds", 15));
+                "EnvironmentIdentifier", selection.environment(), "ConfigurationProfileIdentifier", selection.profile()));
     }
 
     private static void assertDeployment(Deployment deployment, String version, String label) {

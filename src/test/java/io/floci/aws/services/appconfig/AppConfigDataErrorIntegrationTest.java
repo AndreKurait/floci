@@ -2,12 +2,17 @@ package io.floci.aws.services.appconfig;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.appconfig.AppConfigClient;
 import software.amazon.awssdk.services.appconfigdata.AppConfigDataClient;
+import software.amazon.awssdk.services.appconfigdata.model.BadRequestException;
+import software.amazon.awssdk.services.appconfigdata.model.BadRequestReason;
+import software.amazon.awssdk.services.appconfigdata.model.GetLatestConfigurationResponse;
+import software.amazon.awssdk.services.appconfigdata.model.InvalidParameterProblem;
 import software.amazon.awssdk.services.appconfigdata.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.appconfigdata.model.ResourceType;
 import software.amazon.awssdk.services.appconfigdata.model.StartConfigurationSessionRequest;
@@ -81,6 +86,38 @@ class AppConfigDataErrorIntegrationTest {
                         () -> data.startConfigurationSession(resources.request()));
                 assertMissing(error, type, type == ResourceType.APPLICATION
                         ? resources.application() : resources.environment());
+            } finally {
+                assertAll(cleanup.reversed());
+            }
+        }
+    }
+
+    /**
+     * The token a poll of a session requiring a poll interval hands back, polled at once, is refused in the shape the
+     * SDK models: BadRequestException with Reason InvalidParameters and the token's Problem PollIntervalNotSatisfied.
+     */
+    @Test
+    void anEarlyPollOfASessionRequiringAPollIntervalIsRefusedAsTheSdkModelsIt() {
+        try (AppConfigClient control = AwsTestClients.create(AppConfigClient.builder(), ACCOUNT, Region.US_EAST_1);
+                AppConfigDataClient data = AwsTestClients.create(
+                        AppConfigDataClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            List<Executable> cleanup = new ArrayList<>();
+            try {
+                Resources resources = create(control, cleanup);
+                String token = data.startConfigurationSession(resources.request().toBuilder()
+                        .requiredMinimumPollIntervalInSeconds(60).build()).initialConfigurationToken();
+                GetLatestConfigurationResponse first = data.getLatestConfiguration(request ->
+                        request.configurationToken(token));
+                assertEquals(60, first.nextPollIntervalInSeconds());
+
+                BadRequestException early = assertThrows(BadRequestException.class, () -> data.getLatestConfiguration(
+                        request -> request.configurationToken(first.nextPollConfigurationToken())));
+
+                assertEquals(400, early.statusCode());
+                assertEquals("Request too early", early.awsErrorDetails().errorMessage());
+                assertEquals(BadRequestReason.INVALID_PARAMETERS, early.reason());
+                assertEquals(InvalidParameterProblem.POLL_INTERVAL_NOT_SATISFIED,
+                        early.details().invalidParameters().get("ConfigurationToken").problem());
             } finally {
                 assertAll(cleanup.reversed());
             }

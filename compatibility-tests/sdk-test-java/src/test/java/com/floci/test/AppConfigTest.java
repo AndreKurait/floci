@@ -6,8 +6,10 @@ import software.amazon.awssdk.services.appconfig.AppConfigClient;
 import software.amazon.awssdk.services.appconfig.model.*;
 import software.amazon.awssdk.services.appconfigdata.AppConfigDataClient;
 import software.amazon.awssdk.services.appconfigdata.model.BadRequestException;
+import software.amazon.awssdk.services.appconfigdata.model.BadRequestReason;
 import software.amazon.awssdk.services.appconfigdata.model.GetLatestConfigurationRequest;
 import software.amazon.awssdk.services.appconfigdata.model.GetLatestConfigurationResponse;
+import software.amazon.awssdk.services.appconfigdata.model.InvalidParameterProblem;
 import software.amazon.awssdk.services.appconfigdata.model.StartConfigurationSessionRequest;
 import software.amazon.awssdk.services.appconfigdata.model.StartConfigurationSessionResponse;
 import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
@@ -283,12 +285,16 @@ class AppConfigTest {
         assertThat(firstResponse.nextPollIntervalInSeconds()).isEqualTo(60);
         assertThat(firstResponse.nextPollConfigurationToken()).isNotNull();
 
-        GetLatestConfigurationResponse secondResponse = appConfigData.getLatestConfiguration(GetLatestConfigurationRequest.builder()
-                .configurationToken(firstResponse.nextPollConfigurationToken())
-                .build());
+        // The session requires 60 s between polls, so the token the first poll handed back is refused until then.
+        BadRequestException early = assertThrows(BadRequestException.class, () ->
+                appConfigData.getLatestConfiguration(GetLatestConfigurationRequest.builder()
+                        .configurationToken(firstResponse.nextPollConfigurationToken())
+                        .build()));
 
-        assertThat(secondResponse.nextPollIntervalInSeconds()).isEqualTo(60);
-        assertThat(secondResponse.nextPollConfigurationToken()).isNotNull();
+        assertThat(early.awsErrorDetails().errorMessage()).isEqualTo("Request too early");
+        assertThat(early.reason()).isEqualTo(BadRequestReason.INVALID_PARAMETERS);
+        assertThat(early.details().invalidParameters().get("ConfigurationToken").problem())
+                .isEqualTo(InvalidParameterProblem.POLL_INTERVAL_NOT_SATISFIED);
     }
 
     @Test
