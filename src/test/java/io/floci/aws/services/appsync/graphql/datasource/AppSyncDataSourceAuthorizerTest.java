@@ -152,11 +152,11 @@ class AppSyncDataSourceAuthorizerTest {
     }
 
     @Test
-    void unknownRoleRemainsPermissiveWhenEnforcementIsEnabled() {
+    void unknownRoleDeniesWhenEnforcementIsEnabled() {
         DataSource source = dataSource(DataSourceType.AWS_LAMBDA);
         when(iam.findRole("000000000000", "Resolver")).thenReturn(Optional.empty());
 
-        authorizer.authorize(source, Map.of("operation", "Invoke"), "us-east-1");
+        denied(authorizer, source, Map.of("operation", "Invoke"));
 
         verify(iam).findRole("000000000000", "Resolver");
         verify(iam, never()).resolvePrincipalContext(ROLE_ARN);

@@ -317,9 +317,9 @@ data source is called, and the field gets the value the code returned. Floci als
 For a `NONE` data source, no IAM service role is needed. When
 `floci.services.iam.enforcement-enabled` is off (the default), existing DynamoDB, Lambda,
 and RDS resolvers are not blocked by local IAM role checks. When it is on, Floci checks the
-configured `serviceRoleArn` before invoking a backing resource. A valid same-account role ARN
-not present in Floci's IAM store remains permissive, as with STS AssumeRole. A known role must
-belong to the data source's account and partition, trust
+configured `serviceRoleArn` before invoking a backing resource. The role must exist in Floci's
+IAM store and belong to the data source's account and partition; a role that is not there is
+denied, because a role Floci cannot find cannot be checked. The role must trust
 the AppSync service principal (`appsync.amazonaws.com`, the same in every partition), and have identity-policy permission for the requested operation and
 resource. An indexed DynamoDB Query or Scan checks the index ARN. RDS execution checks
 `rds-data:ExecuteStatement` on the cluster, and the Data API then checks the role for `secretsmanager:GetSecretValue`

@@ -93,7 +93,7 @@ public class AppSyncDataSourceAuthorizer {
         String roleName = roleId.resource().substring(roleId.resource().lastIndexOf('/') + 1);
         Optional<IamRole> role = iamService.findRole(roleId.accountId(), roleName);
         if (role.isEmpty()) {
-            return;
+            throw denied(dataSource, "service role does not exist");
         }
         if (!roleArn.equals(role.get().getArn())) {
             throw denied(dataSource, "service role does not exist");
