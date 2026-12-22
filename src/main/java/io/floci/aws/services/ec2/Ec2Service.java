@@ -13276,8 +13276,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeSecurityGroups(region, groupIds, groupNames, filterList(filters));
     }
 
+    /**
+     * The filter names DescribeSecurityGroups documents, and "tag-value", which the matcher has always
+     * honoured. A name outside this set is refused, because the matcher would otherwise have answered
+     * it for every group.
+     */
+    static final Set<String> DESCRIBE_SECURITY_GROUPS_FILTER_NAMES = Set.of(
+            "description", "group-id", "group-name", "owner-id", "tag-key", "tag-value", "vpc-id",
+            "egress.ip-permission.cidr", "egress.ip-permission.from-port", "egress.ip-permission.group-id",
+            "egress.ip-permission.group-name", "egress.ip-permission.ipv6-cidr",
+            "egress.ip-permission.prefix-list-id", "egress.ip-permission.protocol",
+            "egress.ip-permission.to-port", "egress.ip-permission.user-id",
+            "ip-permission.cidr", "ip-permission.from-port", "ip-permission.group-id",
+            "ip-permission.group-name", "ip-permission.ipv6-cidr", "ip-permission.prefix-list-id",
+            "ip-permission.protocol", "ip-permission.to-port", "ip-permission.user-id");
+
+    /** The filter names GetSecurityGroupsForVpc documents, and the tag filters, which the matcher answers. */
+    static final Set<String> GET_SECURITY_GROUPS_FOR_VPC_FILTER_NAMES = Set.of(
+            "description", "group-id", "group-name", "owner-id", "primary-vpc-id", "tag-key", "tag-value");
+
     List<SecurityGroup> describeSecurityGroups(String region, List<String> groupIds, List<String> groupNames,
                                                List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_SECURITY_GROUPS_FILTER_NAMES);
         ensureDefaultResources(region);
         return securityGroups.scan(k -> true).stream()
                 .filter(sg -> sg.getRegion().equals(region))
@@ -13295,6 +13315,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     List<SecurityGroup> getSecurityGroupsForVpc(String region, String vpcId,
                                                 List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), GET_SECURITY_GROUPS_FOR_VPC_FILTER_NAMES);
         ensureDefaultResources(region);
         getRequiredVpc(region, vpcId);
         return securityGroups.scan(k -> true).stream()
@@ -23830,6 +23851,36 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .anyMatch(pattern -> normalizedValue.matches(wildcardToRegex(pattern)));
     }
 
+    private static final String PERMISSION_FILTER_PREFIX = "ip-permission.";
+    private static final String EGRESS_PERMISSION_FILTER_PREFIX = "egress.ip-permission.";
+
+    /** Whether any of {@code rules} has the rule property named after "ip-permission." valued as {@code values}. */
+    private boolean matchesPermissionFilter(List<IpPermission> rules, String property, List<String> values) {
+        return nullToEmpty(rules).stream().anyMatch(rule -> matchesPermission(rule, property, values));
+    }
+
+    private boolean matchesPermission(IpPermission rule, String property, List<String> values) {
+        return switch (property) {
+            case "protocol" -> rule.getIpProtocol() != null && matchesValue(values, rule.getIpProtocol());
+            case "from-port" -> rule.getFromPort() != null && matchesValue(values, String.valueOf(rule.getFromPort()));
+            case "to-port" -> rule.getToPort() != null && matchesValue(values, String.valueOf(rule.getToPort()));
+            case "cidr" -> nullToEmpty(rule.getIpRanges()).stream()
+                    .anyMatch(range -> range.getCidrIp() != null && matchesValue(values, range.getCidrIp()));
+            case "ipv6-cidr" -> nullToEmpty(rule.getIpv6Ranges()).stream()
+                    .anyMatch(range -> range.getCidrIpv6() != null && matchesValue(values, range.getCidrIpv6()));
+            case "group-id" -> nullToEmpty(rule.getUserIdGroupPairs()).stream()
+                    .anyMatch(pair -> pair.getGroupId() != null && matchesValue(values, pair.getGroupId()));
+            case "group-name" -> nullToEmpty(rule.getUserIdGroupPairs()).stream()
+                    .anyMatch(pair -> pair.getGroupName() != null && matchesValue(values, pair.getGroupName()));
+            case "user-id" -> nullToEmpty(rule.getUserIdGroupPairs()).stream()
+                    .anyMatch(pair -> pair.getUserId() != null && matchesValue(values, pair.getUserId()));
+            case "prefix-list-id" -> nullToEmpty(rule.getPrefixListIds()).stream()
+                    .anyMatch(prefix -> prefix.getPrefixListId() != null
+                            && matchesValue(values, prefix.getPrefixListId()));
+            default -> false;
+        };
+    }
+
     private boolean matchesFilters(Object resource, List<Map.Entry<String, List<String>>> filters, String region) {
         if (filters == null || filters.isEmpty()) {
             return true;
@@ -24008,7 +24059,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 // default arm silently matched every group regardless of value, which is
                 // indistinguishable from "no filter" for the caller.
                 case "description" -> matchesValue(values, sg.getDescription());
-                default -> true;
+                case "owner-id" -> matchesValue(values, sg.getOwnerId());
+                case "primary-vpc-id" -> matchesValue(values, sg.getVpcId());
+                // ip-permission.* names look at the inbound rules and egress.ip-permission.* at the
+                // outbound ones; a group matches when any one of its rules does. A name no case here
+                // answers matches no group.
+                default -> filterName.startsWith(EGRESS_PERMISSION_FILTER_PREFIX)
+                        ? matchesPermissionFilter(sg.getIpPermissionsEgress(),
+                                filterName.substring(EGRESS_PERMISSION_FILTER_PREFIX.length()), values)
+                        : filterName.startsWith(PERMISSION_FILTER_PREFIX)
+                                && matchesPermissionFilter(sg.getIpPermissions(),
+                                        filterName.substring(PERMISSION_FILTER_PREFIX.length()), values);
             };
         }
         if (resource instanceof VpcPeeringConnection pcx) {
