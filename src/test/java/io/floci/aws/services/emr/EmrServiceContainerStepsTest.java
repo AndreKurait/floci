@@ -18,9 +18,12 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
+import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.docker.ContainerTeardown;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -1750,6 +1753,45 @@ class EmrServiceContainerStepsTest {
         // A runtime role's jobs "can't ... use the EC2 instance profile of the cluster".
         assertEquals("arn:aws:iam::" + ACCOUNT + ":role/step", runner.jobs.get(2).executionRole());
         assertNull(runner.jobs.get(2).storage().instanceSession());
+    }
+
+    /**
+     * Under IAM enforcement a JobFlowRole naming a profile IAM does not hold, one holding no role, or one whose role is
+     * gone is no "no role": the bootstrap actions, a step without a runtime role and the cluster's instance session
+     * each get the profile's name, which names no role, so no session is minted for any of them and none falls back to
+     * the account's credentials.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"missing", "roleless", "role-deleted"})
+    void anUnresolvedJobFlowRoleIsRefusedForEveryWorkloadUnderEnforcement(String kind) {
+        IamService iam = mock(IamService.class);
+        if (!"missing".equals(kind)) {
+            InstanceProfile profile = new InstanceProfile();
+            profile.setRoleNames("roleless".equals(kind) ? List.of() : List.of("emr-ec2"));
+            when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
+        }
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, bootstrap, iam);
+        withIam.clusterStorage.ownNetwork = true;
+        EmrStep job = sparkStep("job", "CONTINUE");
+        job.setArgs(List.of("flink", "run", "-m", "yarn-cluster", "/usr/lib/flink/examples/streaming/WordCount.jar"));
+        EmrCluster requested = bootstrapped(cluster("unresolved", true, job));
+        requested.setApplications(FLINK);
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+        EmrCluster cluster = withIam.withFlink(true).runJobFlow(requested, REGION);
+
+        withIam.runStepThread();
+        withIam.runStepThread();
+
+        assertEquals("EMR_EC2_DefaultRole", bootstrap.bootstraps.get(0).role());
+        assertEquals("EMR_EC2_DefaultRole", runner.jobs.get(0).executionRole());
+        assertEquals(List.of(List.of(cluster.getId(), "EMR_EC2_DefaultRole", ACCOUNT)),
+                withIam.clusterStorage.instanceSessions);
+        EmulatorConfig enforcing = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(enforcing.services().iam().enforcementEnabled()).thenReturn(true);
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> new LambdaExecutionRoleCredentials(iam, null, enforcing).forRole("EMR_EC2_DefaultRole", ACCOUNT,
+                        "workload"));
+        assertEquals("The role EMR_EC2_DefaultRole does not exist.", refused.getMessage());
     }
 
     @Test

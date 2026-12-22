@@ -17,22 +17,22 @@ public class Bucket {
     private Instant creationDate;
     private String versioningStatus; // null (never enabled), "Enabled", "Suspended"
     private String loggingConfiguration;
-    private Map<String, String> tags;
+    private volatile Map<String, String> tags;
     private NotificationConfiguration notificationConfiguration;
     private boolean objectLockEnabled;
     private ObjectLockRetention defaultRetention; // null if no default rule
-    private String policy;
+    private volatile String policy;
     private String corsConfiguration;
     private String lifecycleConfiguration;
     private String transitionDefaultMinimumObjectSize; // x-amz-transition-default-minimum-object-size header value
-    private String acl; // XML representation or JSON stub
+    private volatile String acl; // XML representation or JSON stub
     private String encryptionConfiguration; // XML string
     private String replicationConfiguration; // XML string
-    private String publicAccessBlockConfiguration; // XML string
-    private boolean publicAccessBlockDeleted;
-    private String ownershipControlsConfiguration; // XML string
+    private volatile String publicAccessBlockConfiguration; // XML string
+    private volatile boolean publicAccessBlockDeleted;
+    private volatile String ownershipControlsConfiguration; // XML string
     @JsonIgnore
-    private boolean ownershipEnforced;
+    private volatile boolean ownershipEnforced;
     private String requestPaymentPayer; // "BucketOwner" (default) or "Requester"; null until first PUT
     private String accelerateStatus; // "Enabled" or "Suspended"; null until first PUT
     private String abacStatus; // "Enabled" or "Disabled"; null until the first PutBucketAbac, read as "Disabled"

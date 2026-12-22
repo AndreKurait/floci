@@ -63,7 +63,7 @@ public class EmrServerlessStoredResourceArns implements StoredResourceArns {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String account = regionResolver.getAccountId();
-        Matcher matcher = EmrServerlessService.RESOURCE.matcher(parsed.resource());
+        Matcher matcher = EmrServerlessResourceType.RESOURCE.matcher(parsed.resource());
         if (!parsed.accountId().equals(account) || !matcher.matches()) {
             return Map.of();
         }
@@ -75,7 +75,7 @@ public class EmrServerlessStoredResourceArns implements StoredResourceArns {
         Map<String, String> tags;
         if (matcher.group(2) == null) {
             tags = application.filter(app -> arn.equals(app.getArn())).map(Application::getTags).orElse(null);
-        } else if ("sessions".equals(matcher.group(2))) {
+        } else if (EmrServerlessResourceType.SESSION.prefix().equals(matcher.group(2))) {
             tags = sessions.storedSession(account, matcher.group(3))
                     .filter(session -> applicationId.equals(session.getApplicationId()) && arn.equals(session.getArn()))
                     .map(Session::getTags).orElse(null);

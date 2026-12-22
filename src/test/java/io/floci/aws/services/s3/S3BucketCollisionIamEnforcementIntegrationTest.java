@@ -11,6 +11,7 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -19,9 +20,13 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import software.amazon.awssdk.services.s3.model.ObjectOwnership;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.model.Tag;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -141,6 +146,112 @@ class S3BucketCollisionIamEnforcementIntegrationTest {
                     .toBuilder().objectOwnership(ObjectOwnership.OBJECT_WRITER).build()));
             owner.headBucket(request -> request.bucket(bucket));
         }
+    }
+
+    /**
+     * A setting of CreateBucket that needs an action beside s3:CreateBucket. {@code alongside} are the actions of
+     * any other setting the request has to carry to get past the collision (an ACL needs ObjectWriter ownership,
+     * a public one being refused first), and {@code needed} the ones this setting asks for.
+     */
+    private enum Setting {
+        GRANT(List.of("s3:PutBucketOwnershipControls"), List.of("s3:PutBucketAcl")) {
+            @Override
+            CreateBucketRequest.Builder apply(CreateBucketRequest.Builder request) {
+                return request.objectOwnership(ObjectOwnership.OBJECT_WRITER).grantRead("id=\"123456789012\"");
+            }
+        },
+        OBJECT_LOCK(List.of(), List.of("s3:PutBucketObjectLockConfiguration", "s3:PutBucketVersioning")) {
+            @Override
+            CreateBucketRequest.Builder apply(CreateBucketRequest.Builder request) {
+                return request.objectLockEnabledForBucket(true);
+            }
+        },
+        TAGS(List.of(), List.of("s3:TagResource")) {
+            @Override
+            CreateBucketRequest.Builder apply(CreateBucketRequest.Builder request) {
+                return request.createBucketConfiguration(configuration -> configuration
+                        .locationConstraint("us-east-2").tags(Tag.builder().key("team").value("blue").build()));
+            }
+        };
+
+        final List<String> alongside;
+        final List<String> needed;
+
+        Setting(List<String> alongside, List<String> needed) {
+            this.alongside = alongside;
+            this.needed = needed;
+        }
+
+        abstract CreateBucketRequest.Builder apply(CreateBucketRequest.Builder request);
+
+        CreateBucketRequest request(String bucket) {
+            return apply(createRequest(bucket).toBuilder()).build();
+        }
+    }
+
+    /**
+     * What the foreign bucket's policy grants the caller does not stand in for the caller's own permission to
+     * set an ACL, Object Lock or tags on a bucket it asks to create, and the request is refused for it before
+     * the name is found taken.
+     */
+    @ParameterizedTest
+    @EnumSource(Setting.class)
+    void foreignBucketPolicyDoesNotGrantTheCreationSettingsItsCallerLacks(Setting setting) {
+        UserCredentials ownerKeys = user(OWNER, ALLOW_S3);
+        UserCredentials callerKeys = user(CALLER, allow(List.of("s3:CreateBucket"), setting.alongside));
+        try (S3Client owner = client(ownerKeys); S3Client caller = client(callerKeys)) {
+            String bucket = createBucket(owner, ownerKeys);
+            owner.putBucketPolicy(request -> request.bucket(bucket).policy(bucketPolicy(bucket, "Allow")));
+
+            assertAwsError("AccessDenied", 403, () -> caller.createBucket(setting.request(bucket)));
+            assertAwsError("BucketAlreadyExists", 409, () -> caller.createBucket(createRequest(bucket)));
+            owner.headBucket(request -> request.bucket(bucket));
+        }
+    }
+
+    /** Object Lock on creation needs both s3:PutBucketObjectLockConfiguration and s3:PutBucketVersioning. */
+    @ParameterizedTest
+    @ValueSource(strings = {"s3:PutBucketObjectLockConfiguration", "s3:PutBucketVersioning"})
+    void objectLockOnCreationNeedsBothActionsBeforeCollision(String granted) {
+        UserCredentials ownerKeys = user(OWNER, ALLOW_S3);
+        UserCredentials callerKeys = user(CALLER, allow(List.of("s3:CreateBucket", granted), List.of()));
+        try (S3Client owner = client(ownerKeys); S3Client caller = client(callerKeys)) {
+            String bucket = createBucket(owner, ownerKeys);
+            owner.putBucketPolicy(request -> request.bucket(bucket).policy(bucketPolicy(bucket, "Allow")));
+
+            assertAwsError("AccessDenied", 403, () -> caller.createBucket(Setting.OBJECT_LOCK.request(bucket)));
+            assertAwsError("BucketAlreadyExists", 409, () -> caller.createBucket(createRequest(bucket)));
+        }
+    }
+
+    /**
+     * A caller its identity policy allows the setting's actions is told the name is taken whatever the foreign
+     * bucket's policy says of it: a Deny in that policy is not the policy of the bucket the request would create.
+     */
+    @ParameterizedTest
+    @EnumSource(Setting.class)
+    void foreignBucketPolicyDoesNotDenyCreationSettingsTheCallerIsAllowed(Setting setting) {
+        UserCredentials ownerKeys = user(OWNER, ALLOW_S3);
+        UserCredentials callerKeys = user(CALLER, allow(List.of("s3:CreateBucket"),
+                Stream.concat(setting.alongside.stream(), setting.needed.stream()).toList()));
+        try (S3Client owner = client(ownerKeys); S3Client caller = client(callerKeys)) {
+            String bucket = createBucket(owner, ownerKeys);
+            for (String effect : List.of("none", "Allow", "Deny")) {
+                if (!"none".equals(effect)) {
+                    owner.putBucketPolicy(request -> request.bucket(bucket).policy(bucketPolicy(bucket, effect)));
+                }
+                assertAwsError("BucketAlreadyExists", 409, () -> caller.createBucket(setting.request(bucket)));
+            }
+            owner.headBucket(request -> request.bucket(bucket));
+        }
+    }
+
+    private static String allow(List<String> first, List<String> more) {
+        String actions = Stream.concat(first.stream(), more.stream())
+                .map(action -> "\"" + action + "\"").collect(Collectors.joining(","));
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":[%s],"Resource":"*"}]}
+                """.formatted(actions);
     }
 
     private UserCredentials user(String account, String policy) {

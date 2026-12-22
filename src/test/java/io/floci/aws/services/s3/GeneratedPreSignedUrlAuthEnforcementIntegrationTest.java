@@ -76,7 +76,9 @@ class GeneratedPreSignedUrlAuthEnforcementIntegrationTest {
         assertTrue(accessKeyId.matches("ASIA[A-Z0-9]{16}"));
         assertNotNull(sessionToken);
         assertEquals("000000000000", iamService.resolveAccountId(accessKeyId).orElseThrow());
-        assertTrue(iamService.findSecretKey(accessKeyId, sessionToken).isPresent());
+        assertTrue(iamService.findSecretKeyForVerification(accessKeyId, sessionToken, "s3").isPresent());
+        assertTrue(iamService.findSecretKey(accessKeyId, sessionToken).isEmpty(),
+                "The generated URL's credential must verify only at S3");
 
         CallerContext scopedCaller = iamService.resolveCallerContext(accessKeyId);
         assertNotNull(scopedCaller);
@@ -92,7 +94,7 @@ class GeneratedPreSignedUrlAuthEnforcementIntegrationTest {
                 policyEvaluator.simulatePrincipalPolicy(scopedCaller, "sqs:SendMessage", "*", Map.of()));
 
         S3RequestSigner scopedSigner = S3RequestSigner.signedAs(accessKeyId,
-                iamService.findSecretKey(accessKeyId, sessionToken).orElseThrow(), sessionToken);
+                iamService.findSecretKeyForVerification(accessKeyId, sessionToken, "s3").orElseThrow(), sessionToken);
         given().filter(scopedSigner).when().get("/" + bucket + "/other.csv")
                 .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
         given().filter(scopedSigner).body("changed").when().put("/" + bucket + "/" + key)
@@ -103,7 +105,7 @@ class GeneratedPreSignedUrlAuthEnforcementIntegrationTest {
         String wildcardKey = queryParam(wildcardUri, "X-Amz-Credential").split("/", 2)[0];
         String wildcardToken = queryParam(wildcardUri, "X-Amz-Security-Token");
         S3RequestSigner wildcardSigner = S3RequestSigner.signedAs(wildcardKey,
-                iamService.findSecretKey(wildcardKey, wildcardToken).orElseThrow(), wildcardToken);
+                iamService.findSecretKeyForVerification(wildcardKey, wildcardToken, "s3").orElseThrow(), wildcardToken);
         given().filter(wildcardSigner).when().get("/" + bucket + "/wild-other.csv")
                 .then().statusCode(403).body("Error.Code", equalTo("AccessDenied"));
 
@@ -148,8 +150,8 @@ class GeneratedPreSignedUrlAuthEnforcementIntegrationTest {
                 baseUrl, bucket, "report.csv", "GET", 3600));
         String newAccessKeyId = queryParam(newUri, "X-Amz-Credential").split("/", 2)[0];
         assertNotEquals(oldAccessKeyId, newAccessKeyId);
-        assertTrue(iamService.findSecretKey(newAccessKeyId,
-                queryParam(newUri, "X-Amz-Security-Token")).isPresent());
+        assertTrue(iamService.findSecretKeyForVerification(newAccessKeyId,
+                queryParam(newUri, "X-Amz-Security-Token"), "s3").isPresent());
 
         given().urlEncodingEnabled(false).when().get(newUri.getRawPath() + "?" + newUri.getRawQuery())
                 .then().statusCode(200).body(equalTo("after reset"));

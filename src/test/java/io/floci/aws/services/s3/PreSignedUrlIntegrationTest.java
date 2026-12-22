@@ -103,8 +103,10 @@ class PreSignedUrlIntegrationTest {
         assertTrue(accessKeyId.matches("ASIA[A-Z0-9]{16}"),
                 "X-Amz-Credential should use a temporary access key, got: " + credential);
         assertNotNull(sessionToken);
-        assertTrue(iamService.findSecretKey(accessKeyId, sessionToken).isPresent(),
-                "The temporary credential must be registered for SigV4 validation");
+        assertTrue(iamService.findSecretKeyForVerification(accessKeyId, sessionToken, "s3").isPresent(),
+                "The temporary credential must be registered for S3's SigV4 validation");
+        assertTrue(iamService.findSecretKey(accessKeyId, sessionToken).isEmpty(),
+                "The temporary credential must verify only at S3");
 
         URI secondUri = URI.create(generator.generatePresignedUrl(
                 "http://localhost:8080", BUCKET, "file.txt", "GET", 300));

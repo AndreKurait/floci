@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadResponse;
 import software.amazon.awssdk.services.s3.model.CompletedMultipartUpload;
@@ -28,18 +29,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class S3BucketKeyHeaderIntegrationTest {
 
-    private static final String KMS_KEY = "arn:aws:kms:us-east-1:000000000000:key/bucket-key-header";
-
     private S3Client s3;
+    private KmsClient kms;
+    // SSE-KMS needs a key that exists; each test makes its own.
+    private String kmsKey;
 
     @BeforeEach
     void createClient() {
         s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), "test", Region.US_EAST_1);
+        kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1);
+        kmsKey = kms.createKey().keyMetadata().arn();
     }
 
     @AfterEach
     void closeClient() {
-        s3.close();
+        try {
+            kms.scheduleKeyDeletion(r -> r.keyId(kmsKey).pendingWindowInDays(7));
+        } finally {
+            kms.close();
+            s3.close();
+        }
     }
 
     @Test
@@ -48,7 +57,7 @@ class S3BucketKeyHeaderIntegrationTest {
         s3.createBucket(b -> b.bucket(bucket));
         try {
             PutObjectResponse put = s3.putObject(r -> r.bucket(bucket).key("keyed")
-                    .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(KMS_KEY).bucketKeyEnabled(true),
+                    .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(kmsKey).bucketKeyEnabled(true),
                     RequestBody.fromString("body"));
             assertEquals(Boolean.TRUE, put.bucketKeyEnabled());
             HeadObjectResponse head = s3.headObject(r -> r.bucket(bucket).key("keyed"));
@@ -58,7 +67,7 @@ class S3BucketKeyHeaderIntegrationTest {
 
             CopyObjectResponse copy = s3.copyObject(r -> r.sourceBucket(bucket).sourceKey("keyed")
                     .destinationBucket(bucket).destinationKey("copy")
-                    .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(KMS_KEY));
+                    .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(kmsKey));
             assertEquals(Boolean.TRUE, copy.bucketKeyEnabled());
         } finally {
             deleteBucket(bucket, "keyed", "copy");
@@ -72,7 +81,7 @@ class S3BucketKeyHeaderIntegrationTest {
         try {
             s3.putBucketEncryption(r -> r.bucket(bucket).serverSideEncryptionConfiguration(c -> c.rules(rule -> rule
                     .applyServerSideEncryptionByDefault(d -> d.sseAlgorithm(ServerSideEncryption.AWS_KMS)
-                            .kmsMasterKeyID(KMS_KEY))
+                            .kmsMasterKeyID(kmsKey))
                     .bucketKeyEnabled(true))));
             PutObjectResponse put = s3.putObject(r -> r.bucket(bucket).key("defaulted"),
                     RequestBody.fromString("body"));
@@ -89,7 +98,7 @@ class S3BucketKeyHeaderIntegrationTest {
         s3.createBucket(b -> b.bucket(bucket));
         try {
             PutObjectResponse put = s3.putObject(r -> r.bucket(bucket).key("plain")
-                    .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(KMS_KEY),
+                    .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(kmsKey),
                     RequestBody.fromString("body"));
             assertNull(put.bucketKeyEnabled());
             assertNull(s3.headObject(r -> r.bucket(bucket).key("plain")).bucketKeyEnabled());
@@ -104,7 +113,7 @@ class S3BucketKeyHeaderIntegrationTest {
         s3.createBucket(b -> b.bucket(bucket));
         try {
             CreateMultipartUploadResponse created = s3.createMultipartUpload(r -> r.bucket(bucket).key("big")
-                    .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(KMS_KEY).bucketKeyEnabled(true));
+                    .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(kmsKey).bucketKeyEnabled(true));
             assertEquals(Boolean.TRUE, created.bucketKeyEnabled());
             UploadPartResponse part = s3.uploadPart(r -> r.bucket(bucket).key("big").uploadId(created.uploadId())
                     .partNumber(1), RequestBody.fromString("body"));

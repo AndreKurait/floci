@@ -249,7 +249,7 @@ public class PreSignedUrlGenerator {
         CredentialKey cacheKey = new CredentialKey(identity.accountId(), identity.region(), method, bucket, key);
         return temporaryCredentials.compute(cacheKey, (ignored, existing) -> {
             if (existing != null && !existing.expiration().isBefore(requiredExpiration)
-                    && iamService.findSecretKey(existing.accessKeyId(), existing.sessionToken())
+                    && iamService.findSecretKeyForVerification(existing.accessKeyId(), existing.sessionToken(), "s3")
                             .filter(existing.secretAccessKey()::equals).isPresent()) {
                 return existing;
             }

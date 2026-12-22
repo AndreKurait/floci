@@ -107,6 +107,34 @@ class S3NotificationDestinationValidationIntegrationTest {
                 .body(containsString("<ArgumentName>CloudFunction</ArgumentName>"));
     }
 
+    // As measured on AWS: a function ARN that does not fit the field's pattern, a $LATEST qualifier or an account that
+    // is not twelve digits, is refused before any destination is checked, skipped or not, with the pattern AWS gives;
+    // a version or an alias qualifier fits.
+    @ParameterizedTest
+    @ValueSource(strings = {"function:handler:$LATEST", "function:handler:live$", "function:handler.v2"})
+    void aFunctionArnOutsideThePatternIsRefusedWithAwsConstraint(String resource) {
+        String functionArn = regionResolver.buildArn("lambda", REGION, resource);
+        for (boolean skip : new boolean[] {false, true}) {
+            putNotification(notificationConfiguration(lambdaConfiguration(functionArn)), skip)
+                    .statusCode(400)
+                    .body(containsString("<Code>InvalidArgument</Code>"))
+                    .body(containsString("<Message>The ARN failed to satisfy constraint: Member must satisfy regular "
+                            + "expression pattern: ^arn:aws[\\p{Alpha}\\-]*:lambda:[\\p{Alnum}\\-]+:[\\p{Digit}]{12}:"
+                            + "function:[\\p{Alnum}\\-_]{1,64}(:[\\p{Alnum}\\-_]+)?$</Message>"))
+                    .body(containsString("<ArgumentName>CloudFunction</ArgumentName>"))
+                    .body(containsString("<ArgumentValue>" + functionArn + "</ArgumentValue>"));
+        }
+        putNotification(notificationConfiguration(lambdaConfiguration("arn:aws:lambda:us-east-1:00000000000:function:f")),
+                true).statusCode(400).body(containsString("The ARN failed to satisfy constraint"));
+        given().when().get("/" + bucket + "?notification")
+                .then().statusCode(200).body(not(containsString("CloudFunction")));
+
+        for (String qualifier : List.of("1", "live")) {
+            putNotification(notificationConfiguration(lambdaConfiguration(
+                    regionResolver.buildArn("lambda", REGION, "function:handler:" + qualifier))), true).statusCode(200);
+        }
+    }
+
     @Test
     void missingDestinationsAreReportedTogetherWithoutReplacingPreviousConfiguration() {
         String existingQueueArn = createQueue("existing", Map.of());
@@ -120,8 +148,10 @@ class S3NotificationDestinationValidationIntegrationTest {
         String missingTopic = regionResolver.buildArn("sns", REGION, "missing-topic");
         String missingFunction = regionResolver.buildArn("lambda", REGION, "function:missing-function");
         putNotification(notificationConfiguration(
-                queueConfiguration(missingQueueOne) + queueConfiguration(missingQueueTwo)
-                        + topicConfiguration(missingTopic) + lambdaConfiguration(missingFunction)), false)
+                on(queueConfiguration(missingQueueOne), "s3:ObjectCreated:Put")
+                        + on(queueConfiguration(missingQueueTwo), "s3:ObjectCreated:Copy")
+                        + on(topicConfiguration(missingTopic), "s3:ObjectRemoved:*")
+                        + on(lambdaConfiguration(missingFunction), "s3:ObjectRestore:Completed")), false)
                 .statusCode(400)
                 .body(containsString("<Code>InvalidArgument</Code>"))
                 .body(containsString("Unable to validate the following destination configurations"))
@@ -149,9 +179,9 @@ class S3NotificationDestinationValidationIntegrationTest {
         String missingFunctionArn = regionResolver.buildArn("lambda", REGION, "function:skip-function");
 
         putNotification(notificationConfiguration(queueConfiguration(existingQueueArn)
-                + queueConfiguration(missingQueueArn)
-                + topicConfiguration(missingTopicArn)
-                + lambdaConfiguration(missingFunctionArn)), true).statusCode(200);
+                + on(queueConfiguration(missingQueueArn), "s3:ObjectRemoved:*")
+                + on(topicConfiguration(missingTopicArn), "s3:ObjectRestore:*")
+                + on(lambdaConfiguration(missingFunctionArn), "s3:ObjectTagging:*")), true).statusCode(200);
 
         given().when().get("/" + bucket + "?notification")
                 .then().statusCode(200)
@@ -171,7 +201,7 @@ class S3NotificationDestinationValidationIntegrationTest {
                 Map.of("RawMessageDelivery", "true"));
 
         putNotification(notificationConfiguration(queueConfiguration(directQueueArn)
-                + topicConfiguration(topicArn)), false).statusCode(200);
+                + on(topicConfiguration(topicArn), "s3:ObjectRemoved:*")), false).statusCode(200);
 
         assertTestEvent(receiveQueueMessage(queueUrls.get(0)).getFirst().getBody());
         assertTestEvent(receiveQueueMessage(queueUrls.get(1)).getFirst().getBody());
@@ -184,12 +214,15 @@ class S3NotificationDestinationValidationIntegrationTest {
         String topicArn = createTopic("event-topic");
         snsService.subscribe(topicArn, "sqs", subscribedQueueArn, REGION,
                 Map.of("RawMessageDelivery", "true"));
+        // One event cannot match two entries (AWS refuses them as overlapping), so the topic's entry is for the
+        // object's removal.
         putNotification(notificationConfiguration(
                 queueConfiguration(directQueueArn, "<Id>queue-rule</Id>")
-                + topicConfiguration(topicArn, "<Id>topic-rule</Id>")), true)
+                + on(topicConfiguration(topicArn, "<Id>topic-rule</Id>"), "s3:ObjectRemoved:*")), true)
                 .statusCode(200);
         try {
             given().body("payload").put("/" + bucket + "/a%20b%2Bc.txt").then().statusCode(200);
+            given().delete("/" + bucket + "/a%20b%2Bc.txt").then().statusCode(204);
 
             JsonNode queueEvent = objectMapper.readTree(receiveQueueMessage(queueUrls.get(0))
                     .getFirst().getBody()).path("Records").get(0);
@@ -200,9 +233,9 @@ class S3NotificationDestinationValidationIntegrationTest {
             assertFalse(queueEvent.path("responseElements").path("x-amz-id-2").asString().isBlank());
             assertEquals("000000000000", queueEvent.path("s3").path("bucket")
                     .path("ownerIdentity").path("principalId").asString());
-            assertEquals(queueEvent.path("eventTime"), topicEvent.path("eventTime"));
-            assertEquals(queueEvent.path("responseElements"), topicEvent.path("responseElements"));
-            assertEquals(queueEvent.path("s3").path("object"), topicEvent.path("s3").path("object"));
+            assertFalse(topicEvent.path("responseElements").path("x-amz-id-2").asString().isBlank());
+            assertEquals(queueEvent.path("s3").path("object").path("key"), topicEvent.path("s3").path("object")
+                    .path("key"));
         } finally {
             given().delete("/" + bucket + "/a%20b%2Bc.txt").then().statusCode(204);
         }
@@ -218,10 +251,11 @@ class S3NotificationDestinationValidationIntegrationTest {
                 Map.of("RawMessageDelivery", "true"));
         putNotification(notificationConfiguration(
                 queueConfiguration(directQueueArn, idXml)
-                + topicConfiguration(topicArn, idXml)), true)
+                + on(topicConfiguration(topicArn, idXml), "s3:ObjectRemoved:*")), true)
                 .statusCode(200);
         try {
             given().body("payload").put("/" + bucket + "/fallback.txt").then().statusCode(200);
+            given().delete("/" + bucket + "/fallback.txt").then().statusCode(204);
 
             for (String queueUrl : queueUrls) {
                 JsonNode event = objectMapper.readTree(receiveQueueMessage(queueUrl)
@@ -333,7 +367,8 @@ class S3NotificationDestinationValidationIntegrationTest {
             String missingArn = "arn:aws:sns:" + REGION + ":" + OTHER_ACCOUNT + ":notification-missing-"
                     + UUID.randomUUID();
             putNotification(notificationConfiguration(topicConfiguration(missingArn)), false)
-                    .statusCode(400).body(containsString("The destination topic does not exist"));
+                    .statusCode(400).body(containsString(
+                            "Permissions on the destination topic do not allow S3 to publish notifications from this bucket"));
             given().when().get("/" + bucket + "?notification")
                     .then().statusCode(200).body(containsString(topicArn)).body(not(containsString(missingArn)));
 
@@ -386,6 +421,11 @@ class S3NotificationDestinationValidationIntegrationTest {
                 .contentType("application/xml").body(xml)
                 .when().put("/" + bucket + "?notification")
                 .then();
+    }
+
+    /** {@code configuration} for {@code event} instead of s3:ObjectCreated:*, so that two entries do not overlap. */
+    private static String on(String configuration, String event) {
+        return configuration.replace("<Event>s3:ObjectCreated:*</Event>", "<Event>" + event + "</Event>");
     }
 
     private static String notificationConfiguration(String contents) {

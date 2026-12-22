@@ -1,10 +1,19 @@
 package io.floci.aws.services.cur;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.S3DestinationValidation;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.UsageLine;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.Bucket;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -13,9 +22,11 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
  * Writes a Parquet artifact for a CUR/BCM run.
@@ -54,27 +65,67 @@ public class ParquetEmitter {
     private final ObjectMapper objectMapper;
     private final String stagingBucket;
     private final String defaultRegion;
+    private final IamEnforcementFilter enforcement;
+    private final ServiceCallAuthorizer serviceCalls;
+    private final RegionResolver regionResolver;
+
+    /** How long the session floci-duck writes one report with lives at most. */
+    static final Duration DELIVERY_SESSION_LIFETIME = Duration.ofMinutes(15);
+
+    /**
+     * The service that delivers a report and the resource it delivers for, which a destination bucket's policy grants
+     * the delivery to: the Cost and Usage Reports service for a report definition, BCM Data Exports for an export.
+     */
+    public record Delivery(String service, String sourceArn) {
+
+        /**
+         * A Cost and Usage Report's delivery, by {@code billingreports.amazonaws.com} for its report definition, whose
+         * ARN names the Region the CUR API serves it in.
+         */
+        public static Delivery report(String region, String accountId, String reportName) {
+            return new Delivery("billingreports",
+                    AwsArnUtils.Arn.of("cur", region, accountId, "definition/" + reportName).toString());
+        }
+
+        /** A BCM Data Export's delivery, by {@code bcm-data-exports.amazonaws.com} for the export. */
+        public static Delivery export(String exportArn) {
+            return new Delivery("bcm-data-exports", exportArn);
+        }
+    }
 
     @Inject
     public ParquetEmitter(FocusRowProjector projector,
                           FlociDuckClient duckClient,
                           S3Service s3Service,
                           ObjectMapper objectMapper,
-                          EmulatorConfig config) {
+                          EmulatorConfig config,
+                          IamEnforcementFilter enforcement,
+                          ServiceCallAuthorizer serviceCalls,
+                          RegionResolver regionResolver) {
         this(projector, duckClient, s3Service, objectMapper,
                 config.services().cur().stagingBucket(),
-                config.defaultRegion());
+                config.defaultRegion(), enforcement, serviceCalls, regionResolver);
     }
 
     ParquetEmitter(FocusRowProjector projector, FlociDuckClient duckClient,
                    S3Service s3Service, ObjectMapper objectMapper,
                    String stagingBucket, String defaultRegion) {
+        this(projector, duckClient, s3Service, objectMapper, stagingBucket, defaultRegion, null, null, null);
+    }
+
+    ParquetEmitter(FocusRowProjector projector, FlociDuckClient duckClient,
+                   S3Service s3Service, ObjectMapper objectMapper,
+                   String stagingBucket, String defaultRegion, IamEnforcementFilter enforcement,
+                   ServiceCallAuthorizer serviceCalls, RegionResolver regionResolver) {
         this.projector = projector;
         this.duckClient = duckClient;
         this.s3Service = s3Service;
         this.objectMapper = objectMapper;
         this.stagingBucket = stagingBucket;
         this.defaultRegion = defaultRegion;
+        this.enforcement = enforcement;
+        this.serviceCalls = serviceCalls;
+        this.regionResolver = regionResolver;
     }
 
     /**
@@ -98,6 +149,18 @@ public class ParquetEmitter {
      */
     public Result emit(String reportName, String destBucket, String destPrefix,
                        List<UsageLine> lines, String ownerAccountId) {
+        return emit(reportName, destBucket, destPrefix, lines, ownerAccountId, null);
+    }
+
+    /**
+     * As {@link #emit(String, String, String, List, String)}, delivered by {@code delivery}. Under IAM enforcement the
+     * report is written only where the destination bucket's policy lets the delivering service put it, as AWS
+     * delivers a report "as" its service principal, with {@code aws:SourceArn} and {@code aws:SourceAccount} naming
+     * the report and its account; and floci-duck writes it with a session that reaches only this run's staging
+     * object and the report's own key, never with the account's id.
+     */
+    public Result emit(String reportName, String destBucket, String destPrefix,
+                       List<UsageLine> lines, String ownerAccountId, Delivery delivery) {
         if (reportName == null || reportName.isEmpty()) {
             throw new AwsException("ValidationException", "reportName is required.", 400);
         }
@@ -151,7 +214,13 @@ public class ParquetEmitter {
                     + "' (FORMAT PARQUET);";
             String sql = "SELECT 1 AS ok";
 
-            duckClient.execute(sql, setupSql, resultS3Path, ownerAccountId);
+            if (enforcement == null || !enforcement.enforces()) {
+                duckClient.execute(sql, setupSql, resultS3Path, ownerAccountId);
+            } else {
+                deliverAsService(delivery, ownerAccountId, destBucket, destKey, stagingKey, resultKey,
+                        credentials -> duckClient.execute(sql, setupSql, resultS3Path, credentials.accessKeyId(),
+                                credentials.secretAccessKey(), credentials.sessionToken()));
+            }
 
             // Clean the side-effect CSV up too; never load-bearing.
             safeDelete(stagingBucket, resultKey);
@@ -168,6 +237,34 @@ public class ParquetEmitter {
             if (stagingWritten) {
                 safeDelete(stagingBucket, stagingKey);
             }
+        }
+    }
+
+    /**
+     * Runs {@code write} once the destination bucket's policy lets {@code delivery}'s service put the report at
+     * {@code destKey}, judged as AWS judges a service principal's call ({@link ServiceCallAuthorizer}), with a session
+     * floci-duck signs with that reaches this run's staging object and the report's key alone, and ends with it.
+     */
+    private void deliverAsService(Delivery delivery, String ownerAccountId, String destBucket, String destKey,
+                                  String stagingKey, String resultKey,
+                                  Consumer<IamService.ForwardAccessCredentials> write) {
+        if (delivery == null) {
+            throw new AwsException("AccessDenied", "The report has no delivering service to write it as.", 403);
+        }
+        String account = ownerAccountId != null ? ownerAccountId : regionResolver.getAccountId();
+        String destArn = S3ResourceArns.object(AwsRegions.partitionFor(defaultRegion), destBucket, destKey);
+        if (serviceCalls.authorize(delivery.service(), "s3:PutObject", destArn, delivery.sourceArn(), account)
+                != IamPolicyEvaluator.Decision.ALLOW) {
+            throw new AwsException("AccessDenied", ServicePrincipals.of(delivery.service())
+                    + " is not authorized to perform: s3:PutObject on resource: " + destArn, 403);
+        }
+        IamService.ForwardAccessCredentials credentials = enforcement.forwardAccessSession(account, account,
+                ServicePrincipals.of(delivery.service()), List.of(stagingBucket + "/" + stagingKey),
+                List.of(destBucket + "/" + destKey, stagingBucket + "/" + resultKey), DELIVERY_SESSION_LIFETIME);
+        try {
+            write.accept(credentials);
+        } finally {
+            enforcement.endForwardAccessSession(account, credentials.accessKeyId());
         }
     }
 

@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -46,7 +47,7 @@ class PreSignedUrlGeneratorSessionTest {
             return null;
         }).when(iamService).registerPresignedUrlSession(anyString(), anyString(), anyString(),
                 anyString(), any(Instant.class), anyString(), anyString(), anyString());
-        when(iamService.findSecretKey(anyString(), anyString())).thenAnswer(invocation ->
+        when(iamService.findSecretKeyForVerification(anyString(), anyString(), eq("s3"))).thenAnswer(invocation ->
                 Optional.ofNullable(secrets.get(invocation.getArgument(0))));
         doAnswer(invocation -> {
             secrets.remove(invocation.getArgument(1));
@@ -101,6 +102,34 @@ class PreSignedUrlGeneratorSessionTest {
         assertTrue(policies.getAllValues().get(2).contains("\"Action\":[\"s3:PutObject\",\"s3:GetObject\"]"));
         assertThrows(IllegalArgumentException.class, () -> generator.generatePresignedUrl(
                 "http://localhost:4566", "bucket", "a", "GET", 604801));
+    }
+
+    /**
+     * A second URL for the same object and method, while the first's credential lasts, reuses that credential: the
+     * generator asks S3's own verification lookup for it, the only one that holds a URL's session.
+     */
+    @Test
+    void aUrlForTheSameObjectReusesTheCredentialS3Verifies() {
+        Clock clock = Clock.fixed(Instant.parse("2026-09-27T00:00:00Z"), ZoneOffset.UTC);
+        Map<String, String> secrets = new ConcurrentHashMap<>();
+        IamService iamService = mock(IamService.class);
+        doAnswer(invocation -> {
+            secrets.put(invocation.getArgument(1), invocation.getArgument(2));
+            return null;
+        }).when(iamService).registerPresignedUrlSession(anyString(), anyString(), anyString(),
+                anyString(), any(Instant.class), anyString(), anyString(), anyString());
+        when(iamService.findSecretKeyForVerification(anyString(), anyString(), eq("s3"))).thenAnswer(invocation ->
+                Optional.ofNullable(secrets.get(invocation.getArgument(0))));
+        PreSignedUrlGenerator generator = new PreSignedUrlGenerator(
+                "secret", 3600, true, "us-east-1", "000000000000",
+                iamService, null, new SecureRandom(), clock);
+
+        String first = generator.generatePresignedUrl("http://localhost:4566", "bucket", "a", "GET", 60);
+        String second = generator.generatePresignedUrl("http://localhost:4566", "bucket", "a", "GET", 60);
+
+        assertEquals(accessKey(first), accessKey(second));
+        verify(iamService, times(1)).registerPresignedUrlSession(anyString(), anyString(), anyString(),
+                anyString(), any(Instant.class), anyString(), anyString(), anyString());
     }
 
     private static String accessKey(String url) {

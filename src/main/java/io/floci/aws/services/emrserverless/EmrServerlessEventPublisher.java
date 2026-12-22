@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.emrserverless.model.JobRun;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.ObjectMapper;
@@ -14,6 +15,9 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -21,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * and Region, at "every state change of a job run", with the detail of the EMR Serverless User Guide's example
  * ("Monitoring EMR Serverless with Amazon EventBridge"). {@link EmrServerlessJobRunService} takes an event as a run
  * changes, queues the events of a call once the call has written its runs, still holding them, and publishes the queue
- * once it no longer does, so a rule's target that calls EMR Serverless never waits on the call that made the change,
+ * once it no longer does. An ordered executor delivers them, so a rule's target never waits on the call that made the change,
  * and events go out in the order their changes were made.
  */
 @ApplicationScoped
@@ -38,13 +42,21 @@ public class EmrServerlessEventPublisher {
 
     private final EventBridgeService eventBridgeService;
     private final ObjectMapper objectMapper;
+    private final Executor deliveries;
     private final Queue<Event> queued = new ConcurrentLinkedQueue<>();
     private final AtomicBoolean publishing = new AtomicBoolean();
 
     @Inject
     public EmrServerlessEventPublisher(EventBridgeService eventBridgeService, ObjectMapper objectMapper) {
+        this(eventBridgeService, objectMapper, Executors.newSingleThreadExecutor(
+                Thread.ofPlatform().daemon().name("emr-serverless-events").factory()));
+    }
+
+    EmrServerlessEventPublisher(EventBridgeService eventBridgeService, ObjectMapper objectMapper,
+                                Executor deliveries) {
         this.eventBridgeService = eventBridgeService;
         this.objectMapper = objectMapper;
+        this.deliveries = deliveries;
     }
 
     /**
@@ -52,12 +64,22 @@ public class EmrServerlessEventPublisher {
      * gives a run. "flexEnabled" is there only for a Flex run, as the guide has it.
      */
     Event jobRunStateChange(JobRun run, String previousState) {
+        return captureStateChange(run, run.getState(), previousState);
+    }
+
+    /** Publishes a transition through the legacy entry point without retaining the mutable run. */
+    void jobRunStateChange(JobRun run, String state, String previousState) {
+        queue(List.of(captureStateChange(run, state, previousState)));
+        publishQueued();
+    }
+
+    Event captureStateChange(JobRun run, String state, String previousState) {
         ObjectNode detail = objectMapper.createObjectNode()
                 .put("jobRunId", run.getJobRunId())
                 .put("applicationId", run.getApplicationId())
                 .put("arn", run.getArn())
                 .put("releaseLabel", run.getReleaseLabel())
-                .put("state", run.getState());
+                .put("state", state);
         if (previousState != null) {
             detail.put("previousState", previousState);
         }
@@ -87,15 +109,36 @@ public class EmrServerlessEventPublisher {
      * leaves its events queued behind the rest for that call to send.
      */
     void publishQueued() {
-        while (!queued.isEmpty() && publishing.compareAndSet(false, true)) {
+        if (!queued.isEmpty() && publishing.compareAndSet(false, true)) {
             try {
-                Event next;
-                while ((next = queued.poll()) != null) {
-                    publish(next);
-                }
-            } finally {
+                deliveries.execute(this::drainQueued);
+            } catch (RuntimeException failure) {
                 publishing.set(false);
+                throw failure;
             }
+        }
+    }
+
+    private void drainQueued() {
+        try {
+            Event next;
+            while ((next = queued.poll()) != null) {
+                publish(next);
+            }
+        } finally {
+            publishing.set(false);
+            // A producer may have queued its event after the last poll while this drain still
+            // owned the publishing flag. Preserve that event and the ordering of the queue.
+            if (!queued.isEmpty()) {
+                publishQueued();
+            }
+        }
+    }
+
+    @PreDestroy
+    void shutdown() {
+        if (deliveries instanceof ExecutorService executor) {
+            executor.shutdownNow();
         }
     }
 

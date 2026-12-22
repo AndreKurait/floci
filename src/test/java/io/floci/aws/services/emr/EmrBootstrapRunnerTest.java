@@ -13,6 +13,8 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.FakeAwsCli;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
@@ -109,6 +111,45 @@ class EmrBootstrapRunnerTest {
                     }
                     return null;
                 });
+    }
+
+    @Test
+    void anotherAccountsRoleRunsNoActionUnderEnforcement() {
+        String otherAccountsRole = "arn:aws:iam::444455556666:role/emr-ec2";
+        IamService iam = mock(IamService.class);
+        when(iam.findRole("444455556666", "emr-ec2")).thenReturn(Optional.of(
+                new IamRole("AROAEMR", "emr-ec2", "/", otherAccountsRole, "{}")));
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        EmrBootstrapRunner enforcing = new EmrBootstrapRunner(builder, lifecycle, awsEnv,
+                new LambdaExecutionRoleCredentials(iam, null, config), s3, config);
+        BootstrapRunner.Bootstrap bootstrap = new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION, "emr-7.5.0", null,
+                null, otherAccountsRole, List.of(action("s3://bucket/bootstrap/install.sh")), null);
+
+        BootstrapRunner.Outcome outcome = enforcing.run(bootstrap, () -> false);
+
+        assertEquals(BootstrapRunner.Outcome.couldNotRun(
+                "The role " + otherAccountsRole + " belongs to another account."), outcome);
+        verify(lifecycle, never()).createAndStart(any());
+        verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
+                any());
+    }
+
+    @Test
+    void aRoleIamDoesNotHoldRunsNoActionUnderEnforcement() {
+        String missingRole = "arn:aws:iam::" + ACCOUNT + ":role/missing";
+        IamService iam = mock(IamService.class);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        EmrBootstrapRunner enforcing = new EmrBootstrapRunner(builder, lifecycle, awsEnv,
+                new LambdaExecutionRoleCredentials(iam, null, config), s3, config);
+        BootstrapRunner.Bootstrap bootstrap = new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION, "emr-7.5.0", null,
+                null, missingRole, List.of(action("s3://bucket/bootstrap/install.sh")), null);
+
+        BootstrapRunner.Outcome outcome = enforcing.run(bootstrap, () -> false);
+
+        assertEquals(BootstrapRunner.Outcome.couldNotRun("The role " + missingRole + " does not exist."), outcome);
+        verify(lifecycle, never()).createAndStart(any());
+        verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     // Catches: a bootstrap action, a user's script with no timeout, holding a control-plane connection for

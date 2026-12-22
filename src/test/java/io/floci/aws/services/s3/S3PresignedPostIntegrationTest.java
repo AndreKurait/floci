@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
@@ -15,14 +16,18 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -97,6 +102,8 @@ class S3PresignedPostIntegrationTest {
         String wildcardQueueUrl = createQueue(wildcardQueueName);
 
         try {
+            // No two entries may match the same object event (AWS refuses them as overlapping), so the wildcard
+            // entry watches its own prefix.
             given()
                 .contentType("application/xml")
                 .queryParam("notification", "")
@@ -106,16 +113,19 @@ class S3PresignedPostIntegrationTest {
                             <Id>post-notification</Id>
                             <Queue>arn:aws:sqs:us-east-1:000000000000:%s</Queue>
                             <Event>s3:ObjectCreated:Post</Event>
+                            <Filter><S3Key><FilterRule><Name>prefix</Name><Value>uploads/</Value></FilterRule></S3Key></Filter>
                         </QueueConfiguration>
                         <QueueConfiguration>
                             <Id>put-notification</Id>
                             <Queue>arn:aws:sqs:us-east-1:000000000000:%s</Queue>
                             <Event>s3:ObjectCreated:Put</Event>
+                            <Filter><S3Key><FilterRule><Name>prefix</Name><Value>uploads/</Value></FilterRule></S3Key></Filter>
                         </QueueConfiguration>
                         <QueueConfiguration>
                             <Id>wildcard-notification</Id>
                             <Queue>arn:aws:sqs:us-east-1:000000000000:%s</Queue>
                             <Event>s3:ObjectCreated:*</Event>
+                            <Filter><S3Key><FilterRule><Name>prefix</Name><Value>any/</Value></FilterRule></S3Key></Filter>
                         </QueueConfiguration>
                     </NotificationConfiguration>
                     """.formatted(postQueueName, putQueueName, wildcardQueueName))
@@ -137,6 +147,15 @@ class S3PresignedPostIntegrationTest {
                 .statusCode(204);
 
             assertQueueContainsPostNotification(postQueueUrl);
+
+            given()
+                .multiPart("key", "any/notified.txt")
+                .multiPart("file", "notified.txt", "notified".getBytes(StandardCharsets.UTF_8), "text/plain")
+            .when()
+                .post("/" + BUCKET)
+            .then()
+                .statusCode(204);
+
             assertQueueContainsPostNotification(wildcardQueueUrl);
 
             String putQueueResponse = given()
@@ -1121,6 +1140,7 @@ class S3PresignedPostIntegrationTest {
         // Delete all objects
         given().delete("/" + BUCKET + "/uploads/test-file.txt");
         given().delete("/" + BUCKET + "/uploads/notified.txt");
+        given().delete("/" + BUCKET + "/any/notified.txt");
         given().delete("/" + BUCKET + "/uploads/binary-data.bin");
         given().delete("/" + BUCKET + "/uploads/holds-boundary.txt");
         given().delete("/" + BUCKET + "/uploads/no-policy.txt");
@@ -1249,60 +1269,68 @@ class S3PresignedPostIntegrationTest {
     void presignedPostPreservesKmsEncryptionOnEachVersion(String encryption) {
         String bucket = "presigned-post-kms-bucket-" + encryption.replace(':', '-');
         String key = "uploads/encrypted.txt";
-        String[] kmsKeys = {
-                "arn:aws:kms:us-east-1:000000000000:key/11111111-1111-1111-1111-111111111111",
-                "arn:aws:kms:us-east-1:000000000000:key/22222222-2222-2222-2222-222222222222"
-        };
-        String[] versionIds = new String[kmsKeys.length];
+        List<String> ownedKeys = new ArrayList<>();
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1)) {
+            try {
+                for (int index = 0; index < 2; index++) {
+                    ownedKeys.add(kms.createKey().keyMetadata().arn());
+                }
+                String[] kmsKeys = ownedKeys.toArray(String[]::new);
+                String[] versionIds = new String[kmsKeys.length];
 
-        given().put("/" + bucket).then().statusCode(200);
-        given()
-            .body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
-        .when()
-            .put("/" + bucket + "?versioning")
-        .then()
-            .statusCode(200);
+                given().put("/" + bucket).then().statusCode(200);
+                given()
+                    .body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
+                .when()
+                    .put("/" + bucket + "?versioning")
+                .then()
+                    .statusCode(200);
 
-        for (int index = 0; index < kmsKeys.length; index++) {
-            versionIds[index] = given()
-                .multiPart("key", key)
-                .multiPart("x-amz-server-side-encryption", encryption)
-                .multiPart("x-amz-server-side-encryption-aws-kms-key-id", kmsKeys[index])
-                .multiPart("file", "encrypted.txt",
-                        ("version-" + index).getBytes(StandardCharsets.UTF_8), "text/plain")
-            .when()
-                .post("/" + bucket)
-            .then()
-                .statusCode(204)
-                .header("x-amz-server-side-encryption", equalTo(encryption))
-                .header("x-amz-server-side-encryption-aws-kms-key-id", equalTo(kmsKeys[index]))
-                .extract().header("x-amz-version-id");
-            assertThat(versionIds[index], notNullValue());
-        }
-        assertThat(versionIds[0], not(equalTo(versionIds[1])));
+                for (int index = 0; index < kmsKeys.length; index++) {
+                    versionIds[index] = given()
+                        .multiPart("key", key)
+                        .multiPart("x-amz-server-side-encryption", encryption)
+                        .multiPart("x-amz-server-side-encryption-aws-kms-key-id", kmsKeys[index])
+                        .multiPart("file", "encrypted.txt",
+                                ("version-" + index).getBytes(StandardCharsets.UTF_8), "text/plain")
+                    .when()
+                        .post("/" + bucket)
+                    .then()
+                        .statusCode(204)
+                        .header("x-amz-server-side-encryption", equalTo(encryption))
+                        .header("x-amz-server-side-encryption-aws-kms-key-id", equalTo(kmsKeys[index]))
+                        .extract().header("x-amz-version-id");
+                    assertThat(versionIds[index], notNullValue());
+                }
+                assertThat(versionIds[0], not(equalTo(versionIds[1])));
 
-        for (int index = 0; index < kmsKeys.length; index++) {
-            given()
-                .queryParam("versionId", versionIds[index])
-                .header("x-amz-checksum-mode", "ENABLED")
-            .when()
-                .head("/" + bucket + "/" + key)
-            .then()
-                .statusCode(200)
-                .header("x-amz-version-id", equalTo(versionIds[index]))
-                .header("x-amz-server-side-encryption", equalTo(encryption))
-                .header("x-amz-server-side-encryption-aws-kms-key-id", equalTo(kmsKeys[index]))
-                .header("x-amz-checksum-crc64nvme", notNullValue());
+                for (int index = 0; index < kmsKeys.length; index++) {
+                    given()
+                        .queryParam("versionId", versionIds[index])
+                        .header("x-amz-checksum-mode", "ENABLED")
+                    .when()
+                        .head("/" + bucket + "/" + key)
+                    .then()
+                        .statusCode(200)
+                        .header("x-amz-version-id", equalTo(versionIds[index]))
+                        .header("x-amz-server-side-encryption", equalTo(encryption))
+                        .header("x-amz-server-side-encryption-aws-kms-key-id", equalTo(kmsKeys[index]))
+                        .header("x-amz-checksum-crc64nvme", notNullValue());
 
-            given()
-                .queryParam("versionId", versionIds[index])
-            .when()
-                .get("/" + bucket + "/" + key)
-            .then()
-                .statusCode(200)
-                .header("x-amz-server-side-encryption", equalTo(encryption))
-                .header("x-amz-server-side-encryption-aws-kms-key-id", equalTo(kmsKeys[index]))
-                .body(equalTo("version-" + index));
+                    given()
+                        .queryParam("versionId", versionIds[index])
+                    .when()
+                        .get("/" + bucket + "/" + key)
+                    .then()
+                        .statusCode(200)
+                        .header("x-amz-server-side-encryption", equalTo(encryption))
+                        .header("x-amz-server-side-encryption-aws-kms-key-id", equalTo(kmsKeys[index]))
+                        .body(equalTo("version-" + index));
+                }
+            } finally {
+                ownedKeys.forEach(keyArn -> kms.scheduleKeyDeletion(request -> request.keyId(keyArn)
+                        .pendingWindowInDays(7)));
+            }
         }
     }
 
@@ -1338,38 +1366,44 @@ class S3PresignedPostIntegrationTest {
         // form fields", x-amz-server-side-encryption-context and x-amz-server-side-encryption-bucket-key-enabled among
         // them; a context that is not Base64 JSON of string pairs is refused, and nothing is stored.
         String bucket = "presigned-post-kms-context-bucket";
-        String kmsKey = "arn:aws:kms:us-east-1:000000000000:key/33333333-3333-3333-3333-333333333333";
-        String team = Base64.getEncoder().encodeToString("{\"team\":\"a\"}".getBytes(StandardCharsets.UTF_8));
-        given().put("/" + bucket).then().statusCode(200);
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1)) {
+            String kmsKey = kms.createKey().keyMetadata().arn();
+            try {
+                String team = Base64.getEncoder().encodeToString("{\"team\":\"a\"}".getBytes(StandardCharsets.UTF_8));
+                given().put("/" + bucket).then().statusCode(200);
 
-        given()
-            .multiPart("key", "kept.txt")
-            .multiPart("x-amz-server-side-encryption", "aws:kms")
-            .multiPart("x-amz-server-side-encryption-aws-kms-key-id", kmsKey)
-            .multiPart("x-amz-server-side-encryption-context", team)
-            .multiPart("x-amz-server-side-encryption-bucket-key-enabled", "true")
-            .multiPart("file", "kept.txt", "kept".getBytes(StandardCharsets.UTF_8), "text/plain")
-        .when()
-            .post("/" + bucket)
-        .then()
-            .statusCode(204);
-        S3Object kept = s3Service.getObject(bucket, "kept.txt");
-        Assertions.assertTrue(kept.isBucketKeyEnabled());
-        Assertions.assertEquals(Map.of("team", "a"), kept.getSseKmsEncryptionContext());
+                given()
+                    .multiPart("key", "kept.txt")
+                    .multiPart("x-amz-server-side-encryption", "aws:kms")
+                    .multiPart("x-amz-server-side-encryption-aws-kms-key-id", kmsKey)
+                    .multiPart("x-amz-server-side-encryption-context", team)
+                    .multiPart("x-amz-server-side-encryption-bucket-key-enabled", "true")
+                    .multiPart("file", "kept.txt", "kept".getBytes(StandardCharsets.UTF_8), "text/plain")
+                .when()
+                    .post("/" + bucket)
+                .then()
+                    .statusCode(204);
+                S3Object kept = s3Service.getObject(bucket, "kept.txt");
+                Assertions.assertTrue(kept.isBucketKeyEnabled());
+                Assertions.assertEquals(Map.of("team", "a"), kept.getSseKmsEncryptionContext());
 
-        given()
-            .multiPart("key", "refused.txt")
-            .multiPart("x-amz-server-side-encryption", "aws:kms")
-            .multiPart("x-amz-server-side-encryption-aws-kms-key-id", kmsKey)
-            .multiPart("x-amz-server-side-encryption-context", "not-valid-base64-json!!")
-            .multiPart("file", "refused.txt", "refused".getBytes(StandardCharsets.UTF_8), "text/plain")
-        .when()
-            .post("/" + bucket)
-        .then()
-            .statusCode(400)
-            .body(containsString("<Code>InvalidArgument</Code>"))
-            .body(containsString("<ArgumentName>x-amz-server-side-encryption-context</ArgumentName>"));
-        given().head("/" + bucket + "/refused.txt").then().statusCode(404);
+                given()
+                    .multiPart("key", "refused.txt")
+                    .multiPart("x-amz-server-side-encryption", "aws:kms")
+                    .multiPart("x-amz-server-side-encryption-aws-kms-key-id", kmsKey)
+                    .multiPart("x-amz-server-side-encryption-context", "not-valid-base64-json!!")
+                    .multiPart("file", "refused.txt", "refused".getBytes(StandardCharsets.UTF_8), "text/plain")
+                .when()
+                    .post("/" + bucket)
+                .then()
+                    .statusCode(400)
+                    .body(containsString("<Code>InvalidArgument</Code>"))
+                    .body(containsString("<ArgumentName>x-amz-server-side-encryption-context</ArgumentName>"));
+                given().head("/" + bucket + "/refused.txt").then().statusCode(404);
+            } finally {
+                kms.scheduleKeyDeletion(request -> request.keyId(kmsKey).pendingWindowInDays(7));
+            }
+        }
     }
 
     @Test

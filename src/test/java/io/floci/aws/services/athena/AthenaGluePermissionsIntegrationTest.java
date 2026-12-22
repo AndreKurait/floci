@@ -15,9 +15,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Locale;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -160,7 +162,7 @@ class AthenaGluePermissionsIntegrationTest {
     @Test
     void ddlNeedsToBeAllowedToWriteItsResultAndChangesNothingWithoutIt() {
         String database = "perm_db_" + suffix();
-        String bucket = "athena-perm-results-" + suffix();
+        String bucket = bucket("athena-perm-results");
         String glue = allow(new String[]{"glue:GetDatabase", "glue:CreateDatabase"}, GLUE + "catalog",
                 GLUE + "database/" + database);
         User user = user("athena-perm-result");
@@ -180,16 +182,92 @@ class AthenaGluePermissionsIntegrationTest {
 
         user.policy(ATHENA + "," + glue + "," + allow(new String[]{"s3:PutObject"}, "arn:aws:s3:::" + bucket + "/ddl/*"));
         cleanup.register(() -> glue("DeleteDatabase", "{\"Name\":\"" + database + "\"}"));
-        assertEquals("SUCCEEDED", user.run("CREATE DATABASE " + database, null, "s3://" + bucket + "/ddl/")
-                .getString("QueryExecution.Status.State"));
+        JsonPath created = user.run("CREATE DATABASE " + database, null, "s3://" + bucket + "/ddl/");
+        assertEquals("SUCCEEDED", created.getString("QueryExecution.Status.State"));
+        deleteResult(created);
+    }
+
+    /** Athena writes to the caller's bucket and never makes it: without it the statement fails and changes nothing. */
+    @Test
+    void ddlWhoseResultBucketDoesNotExistFailsMakesNoBucketAndChangesNothing() {
+        String existing = database();
+        String database = "perm_db_" + suffix();
+        String bucket = "athena-perm-missing-" + suffix();
+        User user = user("athena-perm-missing");
+        user.policy(ATHENA + ",{\"Effect\":\"Allow\",\"Action\":[\"glue:*\",\"s3:*\"],\"Resource\":\"*\"}");
+
+        JsonPath created = user.run("CREATE DATABASE " + database, null, "s3://" + bucket + "/ddl/");
+        JsonPath table = user.run("CREATE EXTERNAL TABLE " + existing + ".orders (id string) LOCATION 's3://" + bucket
+                + "/orders/'", null, "s3://" + bucket + "/ddl/");
+
+        for (JsonPath failed : List.of(created, table)) {
+            assertEquals("FAILED", failed.getString("QueryExecution.Status.State"));
+            assertEquals("The specified bucket does not exist",
+                    failed.getString("QueryExecution.Status.StateChangeReason"));
+        }
+        s3().when().head("/" + bucket).then().statusCode(404);
+        glue("GetDatabase", "{\"Name\":\"" + database + "\"}").statusCode(400);
+        glue("GetTable", "{\"DatabaseName\":\"" + existing + "\",\"Name\":\"orders\"}").statusCode(400);
+    }
+
+    /** Athena writes the result with the caller's identity, so its write carries {@code aws:CalledVia} as Athena's. */
+    @Test
+    void aDenyOnWhatAthenaIsCalledForHoldsForDdlAndItsResult() {
+        String database = "perm_db_" + suffix();
+        String bucket = bucket("athena-perm-via");
+        String allowed = ATHENA + ",{\"Effect\":\"Allow\",\"Action\":[\"glue:*\",\"s3:*\"],\"Resource\":\"*\"}";
+        User user = user("athena-perm-via");
+        user.policy(allowed + ",{\"Effect\":\"Deny\",\"Action\":\"s3:PutObject\",\"Resource\":\"*\","
+                + "\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:CalledVia\":\"athena.amazonaws.com\"}}}");
+
+        JsonPath denied = user.run("CREATE DATABASE " + database, null, "s3://" + bucket + "/ddl/");
+
+        assertEquals("FAILED", denied.getString("QueryExecution.Status.State"));
+        assertEquals("Insufficient permissions to execute the query. User: arn:aws:iam::000000000000:user/"
+                + user.name() + " is not authorized to perform: s3:PutObject on resource: arn:aws:s3:::" + bucket
+                + "/ddl/" + denied.getString("QueryExecution.QueryExecutionId")
+                + ".txt with an explicit deny in an identity-based policy ",
+                denied.getString("QueryExecution.Status.StateChangeReason"));
+        glue("GetDatabase", "{\"Name\":\"" + database + "\"}").statusCode(400);
+
+        user.policy(allowed + ",{\"Effect\":\"Deny\",\"Action\":\"glue:CreateDatabase\",\"Resource\":\"*\","
+                + "\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:CalledVia\":\"athena.amazonaws.com\"}}}");
+        JsonPath deniedByGlue = user.run("CREATE DATABASE " + database, null, "s3://" + bucket + "/ddl/");
+        assertEquals("FAILED", deniedByGlue.getString("QueryExecution.Status.State"));
+        assertEquals("Insufficient permissions to execute the query. User: arn:aws:iam::000000000000:user/"
+                + user.name() + " is not authorized to perform: glue:CreateDatabase on resource: " + GLUE
+                + "catalog with an explicit deny in an identity-based policy ",
+                deniedByGlue.getString("QueryExecution.Status.StateChangeReason"));
+        glue("GetDatabase", "{\"Name\":\"" + database + "\"}").statusCode(400);
+
+        user.policy(allowed);
+        cleanup.register(() -> glue("DeleteDatabase", "{\"Name\":\"" + database + "\"}"));
+        JsonPath created = user.run("CREATE DATABASE " + database, null, "s3://" + bucket + "/ddl/");
+        assertEquals("SUCCEEDED", created.getString("QueryExecution.Status.State"));
+        deleteResult(created);
+    }
+
+    /** With no location configured the result goes to Floci's own bucket, which the caller needs no permission for. */
+    @Test
+    void ddlWithNoResultLocationWritesToFlocisOwnBucket() {
+        String database = "perm_db_" + suffix();
+        User user = user("athena-perm-default");
+        user.policy(ATHENA + "," + allow(new String[]{"glue:GetDatabase", "glue:CreateDatabase"}, GLUE + "catalog",
+                GLUE + "database/" + database));
+
+        cleanup.register(() -> glue("DeleteDatabase", "{\"Name\":\"" + database + "\"}"));
+        JsonPath created = user.run("CREATE DATABASE " + database);
+
+        assertEquals("SUCCEEDED", created.getString("QueryExecution.Status.State"),
+                created.getString("QueryExecution.Status.StateChangeReason"));
+        s3().when().get(resultPath(created)).then().statusCode(200);
+        deleteResult(created);
     }
 
     @Test
     void aGrantOnTheOutputBucketsTagsLetsDdlWriteItsResult() {
         String database = "perm_db_" + suffix();
-        String bucket = "athena-perm-tags-" + suffix();
-        s3().when().put("/" + bucket).then().statusCode(200);
-        cleanup.register(() -> s3().when().delete("/" + bucket).then().statusCode(204));
+        String bucket = bucket("athena-perm-tags");
         s3().body("<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet></Tagging>")
                 .when().put("/" + bucket + "?tagging").then().statusCode(204);
         s3().body("<AbacStatus xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Enabled</Status></AbacStatus>")
@@ -205,8 +283,24 @@ class AthenaGluePermissionsIntegrationTest {
 
         assertEquals("SUCCEEDED", created.getString("QueryExecution.Status.State"),
                 created.getString("QueryExecution.Status.StateChangeReason"));
-        String location = created.getString("QueryExecution.ResultConfiguration.OutputLocation");
-        s3().when().delete(location.substring("s3:/".length())).then().statusCode(204);
+        deleteResult(created);
+    }
+
+    /** A bucket the admin creates for one test, deleted afterwards, once the test deleted what it holds. */
+    private String bucket(String name) {
+        String bucket = name + "-" + suffix();
+        s3().when().put("/" + bucket).then().statusCode(200);
+        cleanup.register(() -> s3().when().delete("/" + bucket).then().statusCode(204));
+        return bucket;
+    }
+
+    /** The path of a query's result object, {@code /bucket/key}. */
+    private static String resultPath(JsonPath execution) {
+        return execution.getString("QueryExecution.ResultConfiguration.OutputLocation").substring("s3:/".length());
+    }
+
+    private static void deleteResult(JsonPath execution) {
+        s3().when().delete(resultPath(execution)).then().statusCode(204);
     }
 
     /** A Glue database the admin creates for one test, deleted afterwards. */
@@ -235,10 +329,6 @@ class AthenaGluePermissionsIntegrationTest {
     private static ValidatableResponse glue(String operation, String body) {
         return given().header("Authorization", auth(ADMIN, "glue")).header("X-Amz-Target", "AWSGlue." + operation)
                 .contentType("application/x-amz-json-1.1").body(body).when().post("/").then();
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 
     /** An IAM user whose one inline policy each step replaces. */

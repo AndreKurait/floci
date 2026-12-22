@@ -30,7 +30,7 @@ public class EmrStudio {
     private String defaultS3Location;
     private String idpAuthUrl;
     private String idpRelayStateParameterName;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private String idcInstanceArn;
     private Boolean trustedIdentityPropagationEnabled;
     private String idcUserAssignment;

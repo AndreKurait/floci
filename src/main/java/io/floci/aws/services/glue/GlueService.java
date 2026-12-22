@@ -166,7 +166,9 @@ public class GlueService {
     private static final String CATALOG_KEY = "catalog";
     /** The ARN resources below the catalog that AWS counts as Data Catalog resources. */
     private static final List<String> DATA_CATALOG_PREFIXES =
-            List.of("catalog/", "database/", "table/", "userDefinedFunction/", "connection/");
+            List.of(GlueResourceType.CATALOG.prefix(), GlueResourceType.DATABASE.prefix(),
+                    GlueResourceType.TABLE.prefix(), GlueResourceType.USER_DEFINED_FUNCTION.prefix(),
+                    GlueResourceType.CONNECTION.prefix());
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Set<String> POLICY_EXISTS_CONDITIONS = Set.of("MUST_EXIST", "NOT_EXIST", "NONE");
     private static final Set<String> ENABLE_HYBRID_VALUES = Set.of("TRUE", "FALSE");
@@ -225,12 +227,21 @@ public class GlueService {
     private final ResourceGroupsTaggingService resourceGroupsTaggingService;
     private final KmsService kmsService;
 
-    @Inject
     public GlueService(StorageFactory storageFactory,
                        GlueSchemaRegistryService schemaRegistryService,
                        RegionResolver regionResolver,
                        ResourceGroupsTaggingService resourceGroupsTaggingService,
                        KmsService kmsService) {
+        this(storageFactory, schemaRegistryService, regionResolver, resourceGroupsTaggingService, kmsService,
+                new GlueCustomEntityService(storageFactory, regionResolver, JSON, resourceGroupsTaggingService));
+    }
+
+    @Inject
+    public GlueService(StorageFactory storageFactory,
+                       GlueSchemaRegistryService schemaRegistryService,
+                       RegionResolver regionResolver,
+                       ResourceGroupsTaggingService resourceGroupsTaggingService,
+                       KmsService kmsService, GlueCustomEntityService customEntities) {
         this.databaseStore = new RegionScopedStorage<>(storageFactory, regionResolver,
                 "glue", "databases.json", new TypeReference<>() {});
         this.tableStore = new RegionScopedStorage<>(storageFactory, regionResolver,
@@ -268,7 +279,7 @@ public class GlueService {
         this.workflowStore = new RegionScopedStorage<>(storageFactory, regionResolver,
                 "glue", "workflows.json", new TypeReference<>() {});
         this.schemaRegistryService = schemaRegistryService;
-        this.customEntities = new GlueCustomEntityService(storageFactory, regionResolver, JSON, resourceGroupsTaggingService);
+        this.customEntities = customEntities;
         this.regionResolver = regionResolver;
         this.resourceGroupsTaggingService = resourceGroupsTaggingService;
         this.kmsService = kmsService;
@@ -399,9 +410,8 @@ public class GlueService {
         database.setName(databaseName);
         database.setCatalogId(regionResolver.getAccountId());
         databaseStore.put(databaseName, database);
-        if (tags != null && !tags.isEmpty()) {
-            resourceGroupsTaggingService.tagResources(List.of(databaseArn(region, databaseName)), tags, region);
-        }
+        tagNewResource(databaseArn(region, databaseName), tags, region, this, database,
+                () -> databaseStore.get(databaseName), () -> databaseStore.delete(databaseName));
         LOG.infov("Created Glue Database: {0}", database.getName());
     }
 
@@ -1758,35 +1768,35 @@ public class GlueService {
     }
 
     private String databaseArn(String region, String databaseName) {
-        return regionResolver.buildArn("glue", region, "database/" + databaseName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.DATABASE.prefix() + databaseName);
     }
 
     private String tableArn(String region, String databaseName, String tableName) {
-        return regionResolver.buildArn("glue", region, "table/" + databaseName + "/" + tableName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.TABLE.prefix() + databaseName + "/" + tableName);
     }
 
     private String userDefinedFunctionArn(String region, String databaseName, String functionName) {
-        return regionResolver.buildArn("glue", region, "userDefinedFunction/" + databaseName + "/" + functionName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.USER_DEFINED_FUNCTION.prefix() + databaseName + "/" + functionName);
     }
 
     private String jobArn(String region, String jobName) {
-        return regionResolver.buildArn("glue", region, "job/" + jobName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.JOB.prefix() + jobName);
     }
 
     private String connectionArn(String region, String connectionName) {
-        return regionResolver.buildArn("glue", region, "connection/" + connectionName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.CONNECTION.prefix() + connectionName);
     }
 
     private String crawlerArn(String region, String crawlerName) {
-        return regionResolver.buildArn("glue", region, "crawler/" + crawlerName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.CRAWLER.prefix() + crawlerName);
     }
 
     private String triggerArn(String region, String triggerName) {
-        return regionResolver.buildArn("glue", region, "trigger/" + triggerName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.TRIGGER.prefix() + triggerName);
     }
 
     private String workflowArn(String region, String workflowName) {
-        return regionResolver.buildArn("glue", region, "workflow/" + workflowName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.WORKFLOW.prefix() + workflowName);
     }
 
     private static Pattern compileFunctionPattern(String pattern) {
@@ -2130,9 +2140,8 @@ public class GlueService {
         job.setCreatedOn(now);
         job.setLastModifiedOn(now);
         jobStore.put(name, job);
-        if (tags != null && !tags.isEmpty()) {
-            resourceGroupsTaggingService.tagResources(List.of(jobArn(region, name)), tags, region);
-        }
+        tagNewResource(jobArn(region, name), tags, region, this, job,
+                () -> jobStore.get(name), () -> jobStore.delete(name));
         LOG.infov("Created Glue Job: {0}", name);
     }
 
@@ -2439,9 +2448,8 @@ public class GlueService {
         crawler.setState("READY");
         crawler.setVersion(1L);
         crawlerStore.put(name, crawler);
-        if (tags != null && !tags.isEmpty()) {
-            resourceGroupsTaggingService.tagResources(List.of(crawlerArn(region, name)), tags, region);
-        }
+        tagNewResource(crawlerArn(region, name), tags, region, this, crawler,
+                () -> crawlerStore.get(name), () -> crawlerStore.delete(name));
         LOG.infov("Created Glue Crawler: {0}", name);
     }
 
@@ -2583,9 +2591,8 @@ public class GlueService {
         workflow.setCreatedOn(now);
         workflow.setLastModifiedOn(now);
         workflowStore.put(name, workflow);
-        if (tags != null && !tags.isEmpty()) {
-            resourceGroupsTaggingService.tagResources(List.of(workflowArn(region, name)), tags, region);
-        }
+        tagNewResource(workflowArn(region, name), tags, region, this, workflow,
+                () -> workflowStore.get(name), () -> workflowStore.delete(name));
         LOG.infov("Created Glue workflow {0}", name);
     }
 
@@ -2689,9 +2696,8 @@ public class GlueService {
             throw new AwsException("AlreadyExistsException", "Trigger " + name + " already exists.", 400);
         }
         triggerStore.put(name, trigger);
-        if (tags != null && !tags.isEmpty()) {
-            resourceGroupsTaggingService.tagResources(List.of(triggerArn(region, name)), tags, region);
-        }
+        tagNewResource(triggerArn(region, name), tags, region, this, trigger,
+                () -> triggerStore.get(name), () -> triggerStore.delete(name));
         LOG.infov("Created Glue trigger {0}", name);
     }
 
@@ -2937,9 +2943,8 @@ public class GlueService {
         connection.setCreationTime(now);
         connection.setLastUpdatedTime(now);
         connectionStore.put(name, connection);
-        if (tags != null && !tags.isEmpty()) {
-            resourceGroupsTaggingService.tagResources(List.of(connectionArn(region, name)), tags, region);
-        }
+        tagNewResource(connectionArn(region, name), tags, region, this, connection,
+                () -> connectionStore.get(name), () -> connectionStore.delete(name));
         LOG.infov("Created Glue Connection: {0}", name);
         // Nothing is validated against the data store, so there is no IN_PROGRESS phase to report.
         return CONNECTION_STATUS_READY;
@@ -3319,11 +3324,39 @@ public class GlueService {
         return Base64.getEncoder().encodeToString(Digests.md5(policyInJson.getBytes(StandardCharsets.UTF_8)));
     }
 
+    /**
+     * Applies the tags a resource was created with, which are the tags IAM reads for it; if the tagging store refuses
+     * them the resource, just stored, is removed before the failure is rethrown, so a create that failed leaves no
+     * resource without the tags it asked for. Only that resource is removed: under {@code monitor}, the lock the
+     * resource's writers take, it goes only while the name still holds the object this create stored, so a resource
+     * another request created under the name since is left alone.
+     */
+    private <T> void tagNewResource(String arn, Map<String, String> tags, String region, Object monitor, T created,
+                                    Supplier<Optional<T>> stored, Runnable remove) {
+        if (tags == null || tags.isEmpty()) {
+            return;
+        }
+        try {
+            resourceGroupsTaggingService.tagResources(List.of(arn), tags, region);
+        } catch (RuntimeException failure) {
+            try {
+                synchronized (monitor) {
+                    if (stored.get().filter(current -> current == created).isPresent()) {
+                        remove.run();
+                    }
+                }
+            } catch (RuntimeException removeFailure) {
+                failure.addSuppressed(removeFailure);
+            }
+            throw failure;
+        }
+    }
+
     public void tagResource(String arn, Map<String, String> tags, String region) {
         validateArn(arn);
         if (GlueCustomEntityService.ownsArn(arn)) {
             customEntities.tagResource(arn, tags, region);
-        } else if (arn.contains(":registry/") || arn.contains(":schema/")) {
+        } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             schemaRegistryService.tagResource(arn, tags, region);
         } else {
             validateResourceExists(arn);
@@ -3335,7 +3368,7 @@ public class GlueService {
         validateArn(arn);
         if (GlueCustomEntityService.ownsArn(arn)) {
             customEntities.untagResource(arn, tagKeys, region);
-        } else if (arn.contains(":registry/") || arn.contains(":schema/")) {
+        } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             schemaRegistryService.untagResource(arn, tagKeys, region);
         } else {
             validateResourceExists(arn);
@@ -3347,7 +3380,7 @@ public class GlueService {
         validateArn(arn);
         if (GlueCustomEntityService.ownsArn(arn)) {
             return customEntities.getTags(arn, region);
-        } else if (arn.contains(":registry/") || arn.contains(":schema/")) {
+        } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             return schemaRegistryService.getTags(arn, region);
         } else {
             validateResourceExists(arn);
@@ -3367,7 +3400,7 @@ public class GlueService {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String resource = parsed.resource();
-        Map<String, ?> applied = resource.startsWith("registry/") || resource.startsWith("schema/")
+        Map<String, ?> applied = resource.startsWith(GlueResourceType.REGISTRY.prefix()) || resource.startsWith(GlueResourceType.SCHEMA.prefix())
                 ? schemaRegistryService.storedTags(arn)
                 : resourceGroupsTaggingService.storedTags(parsed.accountId(), parsed.region(), arn);
         Map<String, String> tags = new LinkedHashMap<>();
@@ -3389,35 +3422,35 @@ public class GlueService {
         // At most six parts: a job, table or other name may itself contain ':'.
         if (AwsArnUtils.isArn(arn)) {
             String resource = AwsArnUtils.parse(arn).resource();
-            if (resource.startsWith("job/")) {
+            if (resource.startsWith(GlueResourceType.JOB.prefix())) {
                 getJob(resource.substring(4));
                 return;
-            } else if (resource.startsWith("crawler/")) {
+            } else if (resource.startsWith(GlueResourceType.CRAWLER.prefix())) {
                 getCrawler(resource.substring(8));
                 return;
-            } else if (resource.startsWith("trigger/")) {
+            } else if (resource.startsWith(GlueResourceType.TRIGGER.prefix())) {
                 getTrigger(resource.substring(8));
                 return;
-            } else if (resource.startsWith("workflow/")) {
+            } else if (resource.startsWith(GlueResourceType.WORKFLOW.prefix())) {
                 getWorkflow(resource.substring(9));
                 return;
-            } else if (resource.startsWith("connection/")) {
+            } else if (resource.startsWith(GlueResourceType.CONNECTION.prefix())) {
                 getConnection(resource.substring(11), false);
                 return;
-            } else if (resource.startsWith("dataQualityRuleset/")) {
-                getDataQualityRuleset(resource.substring("dataQualityRuleset/".length()),
+            } else if (resource.startsWith(GlueResourceType.DATA_QUALITY_RULESET.prefix())) {
+                getDataQualityRuleset(resource.substring(GlueResourceType.DATA_QUALITY_RULESET.prefix().length()),
                         AwsArnUtils.parse(arn).region());
                 return;
-            } else if (resource.startsWith("database/")) {
+            } else if (resource.startsWith(GlueResourceType.DATABASE.prefix())) {
                 getDatabase(resource.substring(9));
                 return;
-            } else if (resource.startsWith("table/")) {
+            } else if (resource.startsWith(GlueResourceType.TABLE.prefix())) {
                 String[] tableParts = resource.substring(6).split("/");
                 if (tableParts.length >= 2) {
                     getTable(tableParts[0], tableParts[1]);
                     return;
                 }
-            } else if (resource.startsWith("userDefinedFunction/")) {
+            } else if (resource.startsWith(GlueResourceType.USER_DEFINED_FUNCTION.prefix())) {
                 String[] funcParts = resource.substring(20).split("/");
                 if (funcParts.length >= 2) {
                     getUserDefinedFunction(funcParts[0], funcParts[1]);
@@ -3467,9 +3500,8 @@ public class GlueService {
             created.setCreatedOn(now);
             created.setLastModifiedOn(now);
             dataQualityRulesetStore.put(key, created);
-            if (tags != null && !tags.isEmpty()) {
-                resourceGroupsTaggingService.tagResources(List.of(dataQualityRulesetArn(region, name)), tags, region);
-            }
+            tagNewResource(dataQualityRulesetArn(region, name), tags, region, dataQualityRulesetStore, created,
+                    () -> dataQualityRulesetStore.get(key), () -> dataQualityRulesetStore.delete(key));
             LOG.infov("Created Glue data quality ruleset: {0}", name);
             return created;
         }
@@ -3604,7 +3636,7 @@ public class GlueService {
     }
 
     private String dataQualityRulesetArn(String region, String name) {
-        return regionResolver.buildArn("glue", region, "dataQualityRuleset/" + name);
+        return regionResolver.buildArn("glue", region, GlueResourceType.DATA_QUALITY_RULESET.prefix() + name);
     }
 
     private static String dataQualityRulesetKey(String region, String name) {

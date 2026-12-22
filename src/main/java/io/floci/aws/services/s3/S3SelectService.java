@@ -54,9 +54,9 @@ public class S3SelectService {
     }
 
     /**
-     * The credential floci-duck reads an object with: a key S3 verifies, with its secret and session token, or
-     * the 12-digit id of an account, which routes the reads to that account's buckets where S3 checks no
-     * signature.
+     * The credential floci-duck reads an object with: a grant of that one read ({@link S3SelectReadGrants}), with
+     * its secret and session token, where S3 or IAM checks requests, or else the 12-digit id of an account, which
+     * routes the reads to that account's buckets where nothing is checked. Never the caller's own key.
      */
     public record DuckCredential(String accessKeyId, String secretAccessKey, String sessionToken) {
 

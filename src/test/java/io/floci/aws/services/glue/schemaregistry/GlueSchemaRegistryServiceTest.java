@@ -8,13 +8,15 @@ import io.floci.aws.services.glue.schemaregistry.model.RegistryId;
 import io.floci.aws.services.glue.schemaregistry.model.Schema;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaId;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaVersion;
+import io.floci.aws.testing.ParkingStore;
+import io.floci.aws.testing.TestTime;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
-import java.time.Instant;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -28,13 +30,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
+import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 class GlueSchemaRegistryServiceTest {
 
@@ -60,6 +63,60 @@ class GlueSchemaRegistryServiceTest {
         assertEquals("arn:aws:glue:us-east-1:" + ACCOUNT_ID + ":registry/my-registry", registry.getRegistryArn());
         assertNotNull(registry.getCreatedTime());
         assertNotNull(registry.getUpdatedTime());
+    }
+
+    /** Tags are an authorization input: a store that refuses the write leaves the tags the next reader sees. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfARegistryAndASchema() {
+        AtomicBoolean refuse = new AtomicBoolean();
+        GlueSchemaRegistryService tagged = new GlueSchemaRegistryService(refusingStore(refuse),
+                refusingStore(refuse), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, ACCOUNT_ID));
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        String registryArn = tagged.createRegistry("tagged", null, tags, REGION).getRegistryArn();
+        String schemaArn = tagged.createSchema(new RegistryId("tagged", null), "users", "AVRO", "BACKWARD", null,
+                AVRO_V1, tags, REGION).schema().getSchemaArn();
+        refuse.set(true);
+
+        for (String arn : List.of(registryArn, schemaArn)) {
+            assertEquals(tags, tagged.storedTags(arn));
+            assertThrows(IllegalStateException.class,
+                    () -> tagged.tagResource(arn, Map.of("env", "dev", "extra", "x"), REGION));
+            assertEquals(tags, tagged.storedTags(arn));
+            assertThrows(IllegalStateException.class,
+                    () -> tagged.untagResource(arn, List.of("owner", "env"), REGION));
+            assertEquals(tags, tagged.storedTags(arn));
+            assertEquals(tags, tagged.getTags(arn, REGION));
+        }
+    }
+
+    /** UpdateRegistry takes the monitor the tag writes take, so a tag write parked in the store holds it back. */
+    @Test
+    void updateRegistryWaitsForATagWriteInFlight() throws Exception {
+        ParkingStore<Registry> parking = new ParkingStore<>();
+        GlueSchemaRegistryService guarded = new GlueSchemaRegistryService(parking, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, ACCOUNT_ID));
+        String arn = guarded.createRegistry("guarded", "first", Map.of("owner", "platform"), REGION).getRegistryArn();
+        parking.parkNextWrite();
+
+        assertOperationWaitsForParkedStore(parking, () -> guarded.tagResource(arn, Map.of("env", "dev"), REGION),
+                () -> guarded.updateRegistry(new RegistryId("guarded", null), "second", REGION));
+
+        Registry stored = guarded.getRegistry(new RegistryId("guarded", null), REGION);
+        assertEquals("second", stored.getDescription());
+        assertEquals(Map.of("owner", "platform", "env", "dev"), stored.getTags());
+    }
+
+    private static <T> InMemoryStorage<String, T> refusingStore(AtomicBoolean refuse) {
+        return new InMemoryStorage<>() {
+            @Override
+            public synchronized void put(String key, T value) {
+                if (refuse.get()) {
+                    throw new IllegalStateException("the store refused the write");
+                }
+                super.put(key, value);
+            }
+        };
     }
 
     @Test
@@ -190,16 +247,22 @@ class GlueSchemaRegistryServiceTest {
     }
 
     @Test
-    void updateRegistryChangesDescriptionAndUpdatedTime() throws InterruptedException {
+    void updateRegistryChangesDescriptionAndUpdatedTime() {
+        TestTime time = TestTime.create();
+        service = new GlueSchemaRegistryService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, ACCOUNT_ID),
+                time.clock());
         service.createRegistry("r1", "old", null, REGION);
-        Instant beforeTime = service.getRegistry(new RegistryId("r1", null), REGION).getUpdatedTime();
-        Thread.sleep(10);
+        Registry created = service.getRegistry(new RegistryId("r1", null), REGION);
+        assertEquals(TestTime.DEFAULT_START, created.getCreatedTime());
+        assertEquals(TestTime.DEFAULT_START, created.getUpdatedTime());
+        time.advance(Duration.ofMillis(10));
 
         Registry updated = service.updateRegistry(new RegistryId("r1", null), "new", REGION);
 
         assertEquals("new", updated.getDescription());
-        assertTrue(updated.getUpdatedTime().isAfter(beforeTime),
-                "updatedTime should advance: before=" + beforeTime + " after=" + updated.getUpdatedTime());
+        assertEquals(TestTime.DEFAULT_START.plusMillis(10), updated.getUpdatedTime());
+        assertEquals(TestTime.DEFAULT_START, updated.getCreatedTime(), "an update leaves the created time alone");
     }
 
     @Test
@@ -671,18 +734,17 @@ class GlueSchemaRegistryServiceTest {
         }
     }
 
-    private void assertBlockedOnService(Thread worker, Future<?> task) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (System.nanoTime() < deadline && !task.isDone()) {
-            ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(worker.threadId());
-            if (info != null && info.getThreadState() == Thread.State.BLOCKED
-                    && info.getLockInfo() != null
-                    && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(service)) {
-                return;
-            }
-            Thread.sleep(10);
-        }
-        fail("Expected worker to block on the schema service monitor");
+    private void assertBlockedOnService(Thread worker, Future<?> task) {
+        await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1))
+                .until(() -> task.isDone() || isBlockedOnService(worker));
+        assertFalse(task.isDone(), "Expected worker to block on the schema service monitor");
+    }
+
+    private boolean isBlockedOnService(Thread worker) {
+        ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(worker.threadId());
+        return info != null && info.getThreadState() == Thread.State.BLOCKED
+                && info.getLockInfo() != null
+                && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(service);
     }
 
     private record LegacyAvroVersions(SchemaId schemaId, SchemaVersion first, SchemaVersion second) {}
