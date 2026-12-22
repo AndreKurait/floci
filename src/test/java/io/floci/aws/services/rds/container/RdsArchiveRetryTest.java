@@ -363,40 +363,18 @@ class RdsArchiveRetryTest {
     /**
      * The replay runs with the client's shell escape off when the client has the option: MySQL's
      * {@code --skip-system-command} (8.0.40, 8.4.3) or MariaDB's {@code --sandbox}. A client with
-     * neither still restores, since an option it does not know would fail every restore.
+     * neither still restores, since an option it does not know would fail every restore. The client
+     * here answers {@code --version} whatever option came before it, as MariaDB's does, so only a
+     * real statement shows which option it takes.
      */
     @ParameterizedTest
     @CsvSource({"--skip-system-command,--skip-system-command", "--sandbox,--sandbox", "none,"})
     void mysqlRestoreScriptTurnsTheClientShellEscapeOffWhenTheClientHasTheOption(String accepted,
             String expected, @TempDir Path dir) throws Exception {
-        Path dump = dir.resolve("dump.sql");
-        Files.writeString(dump, "SELECT 1;");
-        Path log = dir.resolve("calls.log");
-        Path client = dir.resolve("client");
-        // An option the client does not know fails its option parsing before --version is reached.
-        Files.writeString(client, """
-                #!/bin/sh
-                echo "$*" >> "$CALLS"
-                for argument in "$@"; do
-                  case "$argument" in
-                    --version) exit 0 ;;
-                    --skip-system-command|--sandbox) [ "$argument" = "$ACCEPTS" ] || exit 7 ;;
-                  esac
-                done
-                exit 0
-                """);
-        assertTrue(client.toFile().setExecutable(true));
-        Path file = dir.resolve("restore.sh");
-        Files.writeString(file, RdsContainerManager.mysqlRestoreScript().replace("/tmp/dump", dir + "/dump"));
-        ProcessBuilder pb = new ProcessBuilder("sh", file.toString(), client.toString(), "admin")
-                .redirectErrorStream(true);
-        pb.environment().put("CALLS", log.toString());
-        pb.environment().put("ACCEPTS", accepted);
-        Process process = pb.start();
-        process.getInputStream().readAllBytes();
+        Restore result = runMysqlRestoreWithClient(dir, accepted, false);
 
-        assertEquals(0, process.waitFor());
-        List<String> calls = Files.readAllLines(log);
+        assertEquals(0, result.exit());
+        List<String> calls = Files.readAllLines(dir.resolve("calls.log"));
         String replay = calls.getLast();
         assertTrue(replay.endsWith("-h127.0.0.1 --protocol=TCP -uadmin"), replay);
         List<String> options = List.of(replay.split(" "));
@@ -407,8 +385,69 @@ class RdsArchiveRetryTest {
             assertEquals(1, options.stream().filter(o -> o.equals("--skip-system-command")
                     || o.equals("--sandbox")).count(), replay);
         }
-        assertTrue(calls.stream().filter(call -> call.contains("-e SELECT 1")).count() == 1, calls.toString());
-        assertTrue(!Files.exists(dump), "the replayed dump is removed");
+        assertEquals("-h127.0.0.1 --protocol=TCP -uadmin -e SELECT 1", calls.getFirst(),
+                "the server is seen up before any option is tried");
+        assertTrue(calls.stream().noneMatch(call -> call.contains("--version")), calls.toString());
+        assertTrue(!result.dumpLeft(), "the replayed dump is removed");
+    }
+
+    /**
+     * A probe that fails on the server rather than on its option does not show the client lacks the
+     * option, so the restore is retried with the dump kept, never replayed with the shell escape on.
+     */
+    @Test
+    void mysqlRestoreScriptRetriesWhenAnOptionProbeFailsOnTheServer(@TempDir Path dir) throws Exception {
+        Restore result = runMysqlRestoreWithClient(dir, "--sandbox", true);
+
+        assertEquals(2, result.exit());
+        assertTrue(result.dumpLeft(), "the retry needs the dump");
+        assertTrue(Files.readAllLines(dir.resolve("calls.log")).stream()
+                .allMatch(call -> call.contains("-e SELECT 1")), "nothing was replayed");
+    }
+
+    /**
+     * Runs the MySQL restore script with a fake client that takes the option {@code accepted} (or neither,
+     * given {@code none}), refuses the other as MySQL and MariaDB do, and answers {@code --version} whatever
+     * came before it, as MariaDB's does. With {@code serverBlip}, the first statement probing the accepted
+     * option loses its connection.
+     */
+    private Restore runMysqlRestoreWithClient(Path dir, String accepted, boolean serverBlip) throws Exception {
+        Path dump = dir.resolve("dump.sql");
+        Files.writeString(dump, "SELECT 1;");
+        Path client = dir.resolve("client");
+        Files.writeString(client, """
+                #!/bin/sh
+                echo "$*" >> "$CALLS"
+                for argument in "$@"; do
+                  [ "$argument" = --version ] && exit 0
+                done
+                for argument in "$@"; do
+                  case "$argument" in
+                    --skip-system-command|--sandbox)
+                      if [ "$argument" != "$ACCEPTS" ]; then
+                        echo "client: unknown option '$argument'" >&2
+                        exit 1
+                      fi
+                      if [ "$BLIP" = true ] && [ ! -e "$CALLS.blipped" ]; then
+                        touch "$CALLS.blipped"
+                        echo "ERROR 2013 (HY000): Lost connection to server during query" >&2
+                        exit 1
+                      fi ;;
+                  esac
+                done
+                exit 0
+                """);
+        assertTrue(client.toFile().setExecutable(true));
+        Path file = dir.resolve("restore.sh");
+        Files.writeString(file, RdsContainerManager.mysqlRestoreScript().replace("/tmp/dump", dir + "/dump"));
+        ProcessBuilder pb = new ProcessBuilder("sh", file.toString(), client.toString(), "admin")
+                .redirectErrorStream(true);
+        pb.environment().put("CALLS", dir.resolve("calls.log").toString());
+        pb.environment().put("ACCEPTS", accepted);
+        pb.environment().put("BLIP", String.valueOf(serverBlip));
+        Process process = pb.start();
+        process.getInputStream().readAllBytes();
+        return new Restore(process.waitFor(), Files.exists(dump), accepted);
     }
 
     @ParameterizedTest
