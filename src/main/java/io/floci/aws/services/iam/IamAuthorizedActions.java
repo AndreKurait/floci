@@ -74,9 +74,6 @@ public final class IamAuthorizedActions {
 
     static final String RESOURCE_NAME = "aws/iam-authorized-actions.json";
 
-    /** The sides of the tagging API action table an action on each entry can be chosen from. */
-    private static final Set<String> BY_RESOURCE_TYPE_SIDES = Set.of("tag", "untag");
-
     /** What an S3 request's encryption context pair holds the ARN of: an object, or its bucket. */
     private static final Set<String> CONTEXT_ARNS = Set.of("object", "bucket");
     /** What the pair holds the ARN of where the service has one for each resource: the resource itself. */
@@ -1137,9 +1134,19 @@ public final class IamAuthorizedActions {
     public static List<TaggingApiActions.Side> taggingSides(String operation) {
         return perEntry(operation).stream()
                 .map(PerEntry::byResourceType)
-                .map(TaggingApiActions.Side::of)
                 .filter(Objects::nonNull)
+                .map(IamAuthorizedActions::taggingSide)
                 .toList();
+    }
+
+    /** The side of the tagging API action table {@code key} names, which the table's load checks it names. */
+    private static TaggingApiActions.Side taggingSide(String key) {
+        TaggingApiActions.Side side = TaggingApiActions.Side.of(key);
+        if (side == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives the side '" + key
+                    + "', which the tagging API action table does not have");
+        }
+        return side;
     }
 
     /**
@@ -2224,7 +2231,7 @@ public final class IamAuthorizedActions {
             for (JsonNode each : operation.getValue()) {
                 if (each.has("byResourceType")) {
                     String side = JsonNodes.asText(each.path("byResourceType"), "");
-                    if (each.size() != 1 || !BY_RESOURCE_TYPE_SIDES.contains(side)) {
+                    if (each.size() != 1 || TaggingApiActions.Side.of(side) == null) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                                 + operation.getKey() + " an action on each entry chosen from no side of the tagging"
                                 + " API action table");
