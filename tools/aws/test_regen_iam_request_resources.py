@@ -3003,6 +3003,7 @@ def test_a_namespace_reads_the_operations_of_the_rest_models_floci_routes_under_
                    "PRINCIPAL_SOURCES", "MEMBER_SOURCES", "CATALOG_SOURCES", "INHERITED_PARAMETER_SOURCES"):
         isolated.setattr(r, source, {})
     isolated.setattr(r, "verify_required_type_source", lambda: [])
+    isolated.setattr(r, "verify_smithy_source", lambda: [])
     write_models(tmp_path, {"svc": model({"GetThing": {"ThingName": "String"}, "ListThings": {}}),
                             "svc-v2": rest_model({"DescribeThing": {"ThingName": "String"}},
                                                  {"DescribeThing": {"ThingName": "uri:ThingName"}})})
@@ -3029,6 +3030,7 @@ def test_verify_reports_a_rest_models_operation_whose_action_aws_no_longer_has(i
                    "PRINCIPAL_SOURCES", "MEMBER_SOURCES", "CATALOG_SOURCES", "INHERITED_PARAMETER_SOURCES"):
         isolated.setattr(r, source, {})
     isolated.setattr(r, "verify_required_type_source", lambda: [])
+    isolated.setattr(r, "verify_smithy_source", lambda: [])
     write_models(tmp_path, {"svc": model({"GetThing": {"ThingName": "String"}, "ListThings": {}}),
                             "svc-v2": rest_model({"DescribeThing": {"ThingName": "String"}},
                                                  {"DescribeThing": {"ThingName": "uri:ThingName"}})})
