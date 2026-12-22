@@ -1210,14 +1210,12 @@ public class ElbV2DataPlane implements Resettable {
         }
         try {
             server.requestHandler(admitted(standaloneRequestHandler(port)));
-            List<Future<?>> binds = new ArrayList<>();
-            binds.add(server.listen());
-            binds.addAll(listenOnSiblings(server, hosts, host -> {
+            List<Sibling> siblings = createSiblings(server, hosts, host -> {
                 HttpServer sibling = vertx.createHttpServer(new HttpServerOptions(options).setHost(host));
                 sibling.requestHandler(admitted(standaloneRequestHandler(port)));
-                return new Sibling(sibling.listen(), sibling::close);
-            }));
-            Future.join(binds)
+                return new Sibling(sibling::listen, sibling::close);
+            });
+            Future.join(listenAll(server.listen(), siblings))
                     .onSuccess(started -> {
                         if (sharedTls) {
                             startServerNameBackend(port, state, generation, server, options, secure);
@@ -1603,14 +1601,12 @@ public class ElbV2DataPlane implements Resettable {
         tcpServers.put(port, server);
         try {
             server.connectHandler(admittedSockets(socket -> handleTcpConnection(socket, state)));
-            List<Future<?>> binds = new ArrayList<>();
-            binds.add(server.listen());
-            binds.addAll(listenOnSiblings(server, hosts, host -> {
+            List<Sibling> siblings = createSiblings(server, hosts, host -> {
                 NetServer sibling = vertx.createNetServer(new NetServerOptions(options).setHost(host));
                 sibling.connectHandler(admittedSockets(socket -> handleTcpConnection(socket, state)));
-                return new Sibling(sibling.listen(), sibling::close);
-            }));
-            Future.join(binds).onSuccess(ignored -> portStarted(port, state, generation, "TCP"))
+                return new Sibling(sibling::listen, sibling::close);
+            });
+            Future.join(listenAll(server.listen(), siblings)).onSuccess(ignored -> portStarted(port, state, generation, "TCP"))
                     .onFailure(err -> onCurrentPort(port, state, () -> {
                         if (state.generation == generation && tcpServers.remove(port, server)) {
                             scheduleBindRetry(port, state);
@@ -2022,26 +2018,36 @@ public class ElbV2DataPlane implements Resettable {
         return bridgeGatewayRelay == null ? peer : bridgeGatewayRelay.clientOf(peer);
     }
 
-    /** A server listening on one more address of a port, and how to close it. */
-    private record Sibling(Future<?> listening, Supplier<Future<Void>> close) {
+    /** A server for one more address of a port, not yet listening, and how to start and close it. */
+    private record Sibling(Supplier<Future<?>> listen, Supplier<Future<Void>> close) {
     }
 
     /**
-     * Opens a server on each address after the first, which {@code primary} listens on, recording each to close with
-     * it as soon as it is open, so one that fails to open leaves the ones before it to the primary's close. Returns
-     * their binds.
+     * Creates a server for each address after the first, which {@code primary} serves, recording each to close with
+     * it as soon as it exists. None listens yet: a server that cannot be created leaves the ones before it never
+     * opened, where one already listening would open after the failure and close again a moment later.
      */
-    private List<Future<?>> listenOnSiblings(Object primary, List<String> hosts, Function<String, Sibling> open) {
-        List<Future<?>> binds = new ArrayList<>();
+    private List<Sibling> createSiblings(Object primary, List<String> hosts, Function<String, Sibling> create) {
+        List<Sibling> siblings = new ArrayList<>();
         if (hosts.size() < 2) {
-            return binds;
+            return siblings;
         }
         List<Supplier<Future<Void>>> closers = new CopyOnWriteArrayList<>();
         addressSiblings.put(primary, closers);
         for (String host : hosts.subList(1, hosts.size())) {
-            Sibling sibling = open.apply(host);
+            Sibling sibling = create.apply(host);
             closers.add(sibling.close());
-            binds.add(sibling.listening());
+            siblings.add(sibling);
+        }
+        return siblings;
+    }
+
+    /** Starts {@code siblings} after the primary's own bind, and returns every bind. */
+    private static List<Future<?>> listenAll(Future<?> primaryBind, List<Sibling> siblings) {
+        List<Future<?>> binds = new ArrayList<>();
+        binds.add(primaryBind);
+        for (Sibling sibling : siblings) {
+            binds.add(sibling.listen().get());
         }
         return binds;
     }

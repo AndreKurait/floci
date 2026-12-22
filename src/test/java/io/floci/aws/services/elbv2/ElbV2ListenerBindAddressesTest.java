@@ -12,7 +12,10 @@ import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.aws.testutil.RefusingListenerAddresses;
 import io.vertx.core.Vertx;
+import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
+import io.vertx.core.internal.net.NetServerInternal;
+import io.vertx.core.net.NetServerOptions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -25,16 +28,20 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.publishRuntime;
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.removeRuntime;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
@@ -108,29 +115,57 @@ class ElbV2ListenerBindAddressesTest {
         awaitRefused("127.0.0.2");
     }
 
-    /** A server that fails to open on a later address leaves none of the earlier ones listening. */
-    @Test
+    /**
+     * A server that cannot be created for a later address leaves the earlier ones never listening: one that listened
+     * would open after the failure and close again a moment later.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP", "TCP"})
     @Timeout(30)
-    void aPortThatFailsToOpenOnALaterAddressClosesTheEarlierOnes() throws Exception {
+    void aPortThatFailsToOpenOnALaterAddressListensOnNoAddress(String protocol) throws Exception {
         wire();
+        List<Object> created = new CopyOnWriteArrayList<>();
         Vertx failing = spy(vertx);
         doAnswer(invocation -> {
             HttpServerOptions options = invocation.getArgument(0);
-            if ("127.0.0.3".equals(options.getHost())) {
-                throw new IllegalStateException("cannot open on 127.0.0.3");
-            }
-            return invocation.callRealMethod();
+            failOnTheLastAddress(options.getHost());
+            return watched(HttpServer.class, invocation.callRealMethod(), created);
         }).when(failing).createHttpServer(any(HttpServerOptions.class));
+        doAnswer(invocation -> {
+            NetServerOptions options = invocation.getArgument(0);
+            failOnTheLastAddress(options.getHost());
+            return watched(NetServerInternal.class, invocation.callRealMethod(), created);
+        }).when(failing).createNetServer(any(NetServerOptions.class));
         plane.vertx = failing;
         plane.listenerAddresses = HostListenerAddresses.fixed("127.0.0.1", "127.0.0.2", "127.0.0.3");
-        Listener http = listener("HTTP");
-        when(plane.elbV2Service.getLoadBalancerForListener(REGION, http.getListenerArn(), http.getLoadBalancerArn()))
-                .thenReturn(loadBalancer());
+        Listener listener = listener(protocol);
+        when(plane.elbV2Service.getLoadBalancerForListener(
+                REGION, listener.getListenerArn(), listener.getLoadBalancerArn())).thenReturn(loadBalancer());
 
-        assertThrows(RuntimeException.class, () -> publishRuntime(plane, http, REGION, port, List.of(fixedResponse())));
+        assertThrows(RuntimeException.class, () -> publishRuntime(
+                plane, listener, REGION, port, List.of(protocol.equals("TCP") ? forward() : fixedResponse())));
 
-        awaitRefused("127.0.0.1");
-        awaitRefused("127.0.0.2");
+        assertEquals(2, created.size(), "the servers of the first two addresses were created");
+        for (Object server : created) {
+            assertTrue(mockingDetails(server).getInvocations().stream()
+                            .noneMatch(call -> call.getMethod().getName().equals("listen")),
+                    "no server of the port was asked to listen once one could not be created");
+        }
+        assertFalse(accepts("127.0.0.1"));
+        assertFalse(accepts("127.0.0.2"));
+    }
+
+    private static void failOnTheLastAddress(String host) {
+        if ("127.0.0.3".equals(host)) {
+            throw new IllegalStateException("cannot open on 127.0.0.3");
+        }
+    }
+
+    /** {@code server} behind a mock that passes every call on to it and remembers them. */
+    private static <T> T watched(Class<T> type, Object server, List<Object> created) {
+        T watched = mock(type, delegatesTo(server));
+        created.add(watched);
+        return watched;
     }
 
     /** A request its admission refuses, as one on the bridge address from no Docker network, is closed. */
