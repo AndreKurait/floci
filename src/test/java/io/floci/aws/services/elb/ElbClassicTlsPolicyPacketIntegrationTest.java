@@ -30,6 +30,13 @@ class ElbClassicTlsPolicyPacketIntegrationTest extends ElbClassicVpcPacketIntegr
 
     public static class TlsPolicyFrontend extends ProtectedFrontend {}
 
+    // Inherited tests this class's profile cannot change. Not annotated, so JUnit does not run them here;
+    // PacketIntegrationMatrixTest holds the matrix.
+    @Override
+    void frontendIngressControlsTlsBeforeAnyBackendRequestAndUsesTheLoadBalancerAsBackendPeer() {
+        // Run by ElbClassicVpcPacketIntegrationTest: TlsPolicyFrontend adds nothing to ProtectedFrontend.
+    }
+
     @Test
     void policyControlsRealHandshakeVersionsCiphersAndPreferenceBeforeTheBackend() throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);

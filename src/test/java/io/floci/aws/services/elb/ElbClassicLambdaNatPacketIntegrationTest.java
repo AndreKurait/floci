@@ -57,6 +57,22 @@ class ElbClassicLambdaNatPacketIntegrationTest extends ElbClassicPublicNatPacket
         }
     }
 
+    // Inherited tests this class's profile cannot change. Not annotated, so JUnit does not run them here;
+    // PacketIntegrationMatrixTest holds the matrix.
+    @Override
+    void frontendIngressControlsTlsBeforeAnyBackendRequestAndUsesTheLoadBalancerAsBackendPeer() throws Exception {
+        // Run by ElbClassicPublicNatPacketIntegrationTest: only the Lambda test uses LambdaRouting's image.
+        // ElbOverlappingVpcPacketIntegrationTest runs it again through this override.
+        super.frontendIngressControlsTlsBeforeAnyBackendRequestAndUsesTheLoadBalancerAsBackendPeer();
+    }
+
+    @Override
+    void nativeRoutesAndFrontendRulesControlTheActualNatSourceAddress() throws Exception {
+        // Run by ElbClassicPublicNatPacketIntegrationTest: only the Lambda test uses LambdaRouting's image.
+        // ElbOverlappingVpcPacketIntegrationTest runs it again through this override.
+        super.nativeRoutesAndFrontendRulesControlTheActualNatSourceAddress();
+    }
+
     record ServerNetwork(String vpcCidr, String subnetCidr, String backendAddress) {}
 
     ServerNetwork serverNetwork() {

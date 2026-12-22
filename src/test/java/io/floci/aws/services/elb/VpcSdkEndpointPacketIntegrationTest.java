@@ -80,6 +80,33 @@ class VpcSdkEndpointPacketIntegrationTest extends VpcPublicAwsApiPacketIntegrati
         }
     }
 
+    // Inherited tests this class's profile cannot change. Not annotated, so JUnit does not run them here;
+    // PacketIntegrationMatrixTest holds the matrix.
+    @Override
+    void frontendIngressControlsTlsBeforeAnyBackendRequestAndUsesTheLoadBalancerAsBackendPeer() {
+        // Run by VpcPublicAwsApiPacketIntegrationTest: only this class's SDK tests use SdkWorkloads' image.
+    }
+
+    @Override
+    void nativeRoutesAndFrontendRulesControlTheActualNatSourceAddress() {
+        // Run by VpcPublicAwsApiPacketIntegrationTest: only this class's SDK tests use SdkWorkloads' image.
+    }
+
+    @Override
+    void standardAwsHostnameRequiresEgressNatAndInternetRoutesForHttpAndVerifiedTls() {
+        // Run by VpcPublicAwsApiPacketIntegrationTest: only this class's SDK tests use SdkWorkloads' image.
+    }
+
+    @Override
+    void publicInstanceRequiresPublicAddressInternetRouteAndEgressForVerifiedAwsTls() {
+        // Run by VpcPublicAwsApiPacketIntegrationTest: only this class's SDK tests use SdkWorkloads' image.
+    }
+
+    @Override
+    void elasticIpAssociationAndRemovalUpdatePublicApiReachability() {
+        // Run by VpcPublicAwsApiPacketIntegrationTest: only this class's SDK tests use SdkWorkloads' image.
+    }
+
     @Test
     void ec2SdkUsesTheNatWithoutAnEndpointOverride() throws Exception {
         RoutedWorkload workload = routedWorkload();

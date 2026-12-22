@@ -67,6 +67,18 @@ class ElbClassicMultiAzPacketIntegrationTest extends ElbClassicPublicNatPacketIn
         }
     }
 
+    // Inherited tests this class's profile cannot change. Not annotated, so JUnit does not run them here;
+    // PacketIntegrationMatrixTest holds the matrix.
+    @Override
+    void frontendIngressControlsTlsBeforeAnyBackendRequestAndUsesTheLoadBalancerAsBackendPeer() {
+        // Run by ElbOverlappingVpcPacketIntegrationTest under the same isolate-address-spaces delta.
+    }
+
+    @Override
+    void nativeRoutesAndFrontendRulesControlTheActualNatSourceAddress() {
+        // Run by ElbOverlappingVpcPacketIntegrationTest under the same isolate-address-spaces delta.
+    }
+
     @Test
     @Timeout(value = 8, unit = TimeUnit.MINUTES)
     void threeProtectedNodesHonorZoneRoutingNatIngressAndSubnetRemoval() throws Exception {

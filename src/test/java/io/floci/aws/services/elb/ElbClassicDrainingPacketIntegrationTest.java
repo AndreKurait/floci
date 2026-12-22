@@ -43,6 +43,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ElbClassicDrainingPacketIntegrationTest extends ElbClassicPublicNatPacketIntegrationTest {
     public static class DrainingRouting extends PublicRouting {}
 
+    // Inherited tests this class's profile cannot change. Not annotated, so JUnit does not run them here;
+    // PacketIntegrationMatrixTest holds the matrix.
+    @Override
+    void frontendIngressControlsTlsBeforeAnyBackendRequestAndUsesTheLoadBalancerAsBackendPeer() {
+        // Run by ElbClassicPublicNatPacketIntegrationTest: DrainingRouting adds nothing to PublicRouting.
+    }
+
+    @Override
+    void nativeRoutesAndFrontendRulesControlTheActualNatSourceAddress() {
+        // Run by ElbClassicPublicNatPacketIntegrationTest: DrainingRouting adds nothing to PublicRouting.
+    }
+
     @Inject
     ElbClassicHealthChecker healthChecker;
 
