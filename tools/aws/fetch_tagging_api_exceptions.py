@@ -55,7 +55,6 @@ KVS_API = "https://docs.aws.amazon.com/kinesisvideostreams/latest/APIReference/{
 SCHEDULER_API = "https://docs.aws.amazon.com/scheduler/latest/APIReference/{0}.md"
 APIGATEWAY_GUIDE = "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-tagging-iam-policy.md"
 BATCH_GUIDE = "https://docs.aws.amazon.com/batch/latest/userguide/capacity-tags-access-policy.md"
-LAKEFORMATION_GUIDE = "https://docs.aws.amazon.com/lake-formation/latest/dg/tag-based-access-control.md"
 OPERATION = r"[A-Z][A-Za-z]+"
 ACTION = r"[a-z0-9-]+:[A-Za-z]+"
 # What Kinesis Data Streams' TagResource and UntagResource each say they tag.
@@ -86,9 +85,12 @@ SPECS: tuple[dict, ...] = (
                   r"EC2 instances that the compute environment manages\.",
                   rf"To set this field, your IAM principal must have permission for the (?P<action>{ACTION}) action "
                   rf"on the compute environment resource\."]},
-    {"kind": "notRead", "url": LAKEFORMATION_GUIDE,
-     "actions": ["lakeformation:AddLFTagsToResource", "lakeformation:RemoveLFTagsFromResource"],
-     "patterns": [r"IAM tags are not the same as LF-Tags\. These tags are not interchangeable\."]},
+    {"kind": "notRead", "url": AUTHORIZATION_PAGE.format(page="list_lakeformation"),
+     "described": "lakeformation:AddLFTagsToResource",
+     "patterns": [r"Grants permission to attach Lake Formation tags to catalog resources"]},
+    {"kind": "notRead", "url": AUTHORIZATION_PAGE.format(page="list_lakeformation"),
+     "described": "lakeformation:RemoveLFTagsFromResource",
+     "patterns": [r"Grants permission to remove lakeformation tags from catalog resources"]},
     {"kind": "anyOf", "url": S3_API.format("API_PutBucketTagging"), "namespace": "s3", "type": "bucket", "own": True,
      "patterns": [rf"When you enable ABAC for a general purpose bucket, you can no longer use this operation for that "
                   rf"bucket and must use the (?P<action>{OPERATION}) or (?P<action2>{OPERATION}) operations "

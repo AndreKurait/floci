@@ -513,7 +513,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     }
 
     private String queue(String account) {
-        String name = "tagging-" + UUID.randomUUID().toString().substring(0, 12);
+        String name = uniqueName(12);
         try (SqsClient sqs = sqs(account)) {
             String url = sqs.createQueue(r -> r.queueName(name)).queueUrl();
             registerDelete(() -> sqs(account), owner -> owner.deleteQueue(r -> r.queueUrl(url)));
@@ -533,7 +533,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     private String restApi(Map<String, String> tags) {
         try (ApiGatewayClient apigateway = AwsTestClients.create(ApiGatewayClient.builder(), ACCOUNT, Region.US_EAST_1,
                 baseUri)) {
-            String id = apigateway.createRestApi(r -> r.name("tagging-" + UUID.randomUUID().toString().substring(0, 8))
+            String id = apigateway.createRestApi(r -> r.name(uniqueName(8))
                     .tags(tags)).id();
             registerDelete(() -> AwsTestClients.create(ApiGatewayClient.builder(), ACCOUNT, Region.US_EAST_1, baseUri),
                     owner -> owner.deleteRestApi(r -> r.restApiId(id)));
@@ -546,7 +546,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     }
 
     private String bucket() {
-        String name = "tagging-" + UUID.randomUUID().toString().substring(0, 12);
+        String name = uniqueName(12);
         try (S3Client s3 = s3()) {
             s3.createBucket(r -> r.bucket(name));
         }
@@ -597,7 +597,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     }
 
     private String glueJob() {
-        String name = "tagging-" + UUID.randomUUID().toString().substring(0, 12);
+        String name = uniqueName(12);
         ObjectNode job = JSON.createObjectNode().put("Name", name)
                 .put("Role", "arn:aws:iam::" + ACCOUNT + ":role/tagging-glue");
         job.putObject("Command").put("Name", "glueetl").put("ScriptLocation", "s3://tagging-scripts/job.py");
@@ -622,7 +622,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
 
     /** A user of {@code account} allowed the tagging API's own actions and {@code statements} beside them. */
     private String user(String account, String... statements) {
-        return namedUser(account, "tagging-" + UUID.randomUUID().toString().substring(0, 8), statements);
+        return namedUser(account, uniqueName(8), statements);
     }
 
     private String namedUser(String account, String name, String... statements) {
@@ -634,7 +634,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
 
     /** A user of {@code account} allowed {@code statements} and not the tagging API's own actions. */
     private String userWithout(String account, String... statements) {
-        return userWithPolicy(account, "tagging-" + UUID.randomUUID().toString().substring(0, 8), policy(statements));
+        return userWithPolicy(account, uniqueName(8), policy(statements));
     }
 
     private String userWithPolicy(String account, String name, String document) {
@@ -642,6 +642,11 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
                 .accessKeyId();
         EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(account, "iam"), name, "tagging", document);
         return key;
+    }
+
+    /** A name no other test's resource or user has: {@code tagging-} and the first {@code length} of a UUID. */
+    private static String uniqueName(int length) {
+        return "tagging-" + UUID.randomUUID().toString().substring(0, length);
     }
 
     private static String statement(String action, String resource) {

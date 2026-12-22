@@ -145,6 +145,11 @@ public final class RequestChecks {
      * {@code FailedResourcesMap} and writes the others, a call checked so is refused whole: no service calls the
      * tagging API as a role yet, and the refusal never lets through what the direct request would refuse.
      */
+    /** Whether {@code operation} is a Resource Groups Tagging API write, whose checks {@link #taggingApiChecks} makes. */
+    public static boolean taggingApiWrite(String operation) {
+        return TAGGING_API_WRITES.containsKey(operation);
+    }
+
     private static List<Check> taggingApiChecks(String operation, SentRequest request) {
         List<TaggingApiActions.Side> sides = TAGGING_API_WRITES.get(operation);
         if (sides == null) {

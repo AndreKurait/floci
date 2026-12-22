@@ -62,8 +62,7 @@ class TaggingApiActionsTest {
     void aBucketTakesEitherNativeActionAndAlsoNeedsGetBucketTagging() {
         assertNeeds(BUCKET, Side.TAG, List.of("s3:PutBucketTagging", "s3:TagResource"),
                 List.of("s3:GetBucketTagging"));
-        assertNeeds(BUCKET, Side.UNTAG, List.of("s3:PutBucketTagging", "s3:UntagResource"),
-                List.of("s3:GetBucketTagging"));
+        assertNeeds(BUCKET, Side.UNTAG, List.of("s3:PutBucketTagging", "s3:UntagResource"), List.of());
     }
 
     /** "to untag AWS Glue Connection, you must also have the glue:GetConnection permission" */
@@ -132,6 +131,11 @@ class TaggingApiActionsTest {
         assertEquals(List.of("apigateway:POST"), TaggingApiActions.needed(httpApi, Side.TAG).candidates());
         assertEquals(List.of("apigateway:DELETE"), TaggingApiActions.needed(httpApi, Side.UNTAG).candidates());
         assertEquals(List.of("apigateway:DELETE"), TaggingApiActions.needed(restApi, Side.UNTAG).candidates());
+        // A portal and a portal product are apigatewayv2's too, whose TagResource is a POST.
+        for (String resource : List.of("arn:aws:apigateway:us-east-1::/portals/p1a2b3",
+                "arn:aws:apigateway:us-east-1::/portalproducts/q4r5s6")) {
+            assertEquals(List.of("apigateway:POST"), TaggingApiActions.needed(resource, Side.TAG).candidates());
+        }
     }
 
     /**

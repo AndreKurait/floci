@@ -112,7 +112,8 @@ ROUTES = {"models": {
                                   ["GetRestApi", {"method": "GET", "requestUri": "/restapis/{restapi_id}"}]]},
     "apigatewayv2": {"operations": [["TagResource", {"method": "POST", "requestUri": "/v2/tags/{resource-arn}"}],
                                     ["UntagResource", {"method": "DELETE", "requestUri": "/v2/tags/{resource-arn}"}],
-                                    ["GetApi", {"method": "GET", "requestUri": "/v2/apis/{apiId}"}]]},
+                                    ["GetApi", {"method": "GET", "requestUri": "/v2/apis/{apiId}"}],
+                                    ["GetPortal", {"method": "GET", "requestUri": "/v2/portals/{portalId}"}]]},
 }}
 
 PERMISSIONS = {"operations": [
@@ -183,7 +184,8 @@ TAG_ON_CREATE = {"operations": {"sqs:CreateQueue": {"tagging": ["sqs:TagQueue"]}
                                 "s3:PutObject": {"tagging": ["s3:PutObjectTagging"]},
                                 "sts:AssumeRole": {"tagging": ["sts:TagSession"]},
                                 "rds:CreateDataGroup": {"tagging": ["rds:AddTagsToDataGroup"]},
-                                "autoscaling:CreateAutoScalingGroup": {"tagging": ["autoscaling:CreateOrUpdateTags"]}}}
+                                "autoscaling:CreateAutoScalingGroup": {"tagging": ["autoscaling:CreateOrUpdateTags"]}},
+                 "namespaces": {"apigateway": ["apigateway", "apigatewayv2"]}}
 
 INPUTS = {"arnFormats": ARN_FORMATS, "permissions": PERMISSIONS, "routes": ROUTES, "tagOnCreate": TAG_ON_CREATE,
           "descriptions": described(DOCUMENTS), "exceptions": EXCEPTIONS}
@@ -402,17 +404,20 @@ def test_the_namespace_authorized_by_method_is_the_one_with_a_resource_named_by_
 def test_api_gateway_is_checked_by_each_client_s_method_on_its_tags_resource(built):
     entry = built["namespaces"]["apigateway"]["*"]
     assert entry["tag"] == ["apigateway:PUT"] and entry["untag"] == ["apigateway:DELETE"]
-    assert entry["byPath"] == {"/apis/": {"tag": ["apigateway:POST"]}}
+    assert entry["byPath"] == {"/apis/": {"tag": ["apigateway:POST"]}, "/portals/": {"tag": ["apigateway:POST"]}}
     assert entry["on"] == TAGS_FORMAT and "unmeasured" not in entry
     assert entry["requestKeys"]["apigateway:POST"] == [REQUEST_TAG, TAG_KEYS]
 
 
-def test_the_second_client_s_prefix_must_be_one_its_routes_alone_use():
-    assert g.client_prefixes(ROUTES, "apigatewayv2", "apigateway") == {"/apis/"}
+def test_each_prefix_only_the_second_client_s_routes_use_names_its_resources():
+    # The clients iam-tag-on-create.json gives the namespace decide which client tags a resource, by the paths their
+    # routes alone use: no prefix is written into the generator.
+    clients = {"apigateway": ["apigateway", "apigatewayv2"]}
+    assert g.other_clients("apigateway", ROUTES, clients) == {"/apis/": "apigatewayv2", "/portals/": "apigatewayv2"}
     routes = copy.deepcopy(ROUTES)
     routes["models"]["apigatewayv2"]["operations"][2][1]["requestUri"] = "/v2/restapis/{apiId}"
-    _, problems = g.by_method(routes, ARN_FORMATS, {}, {})
-    assert any("gives /apis/ to other routes than apigatewayv2's" in problem for problem in problems)
+    assert g.other_clients("apigateway", routes, clients) == {"/portals/": "apigatewayv2"}
+    assert g.other_clients("apigateway", ROUTES, {}) == {}
 
 
 def test_api_gateway_also_needs_patch_on_the_resource_itself_to_tag_or_untag_it(built):
@@ -444,16 +449,15 @@ def test_the_s3_bucket_is_any_of_its_native_actions_and_also_needs_reading_its_t
     bucket = built["namespaces"]["s3"]["bucket"]
     assert bucket["tag"] == ["s3:PutBucketTagging", "s3:TagResource"]
     assert bucket["untag"] == ["s3:PutBucketTagging", "s3:UntagResource"]
-    assert bucket["also"] == {"tag": ["s3:GetBucketTagging"], "untag": ["s3:GetBucketTagging"]}
+    assert bucket["also"] == {"tag": ["s3:GetBucketTagging"]}
     assert "sources" not in bucket
 
 
-def test_untagging_a_bucket_also_needs_reading_its_tags_until_measured():
-    """No page says untagging a bucket needs s3:GetBucketTagging: the stricter reading is kept, unsourced."""
-    assert g.UNMEASURED_ALSO == {("s3", "bucket", "untag"): "s3:GetBucketTagging"}
+def test_untagging_a_bucket_needs_only_what_a_page_gives():
+    """The TagResources page names s3:GetBucketTagging for tagging a bucket; no page names it for untagging one."""
     also = g.vendored_also(PERMISSIONS, g.exceptions_of(EXCEPTIONS))
     assert also[("s3", "bucket", "tag")] == ["s3:GetBucketTagging"]
-    assert also[("s3", "bucket", "untag")] == ["s3:GetBucketTagging"]
+    assert ("s3", "bucket", "untag") not in also
 
 
 def test_a_candidate_record_naming_an_action_the_reference_does_not_mark_as_tagging_stops_the_sync():
@@ -514,8 +518,8 @@ def test_check_fails_on_a_hand_edited_entry(built):
     assert any("s3 bucket does not also need ['s3:GetBucketTagging'] on tag" in problem
                for problem in g.derive(edited, inputs()))
     edited = copy.deepcopy(built)
-    edited["namespaces"]["s3"]["bucket"]["also"].pop("untag")
-    assert any("s3 bucket does not also need ['s3:GetBucketTagging'] on untag" in problem
+    edited["namespaces"]["s3"]["bucket"]["also"]["untag"] = ["s3:GetBucketTagging"]
+    assert any("s3 bucket also needs ['s3:GetBucketTagging'] on untag, not what the vendored sources give" in problem
                for problem in g.derive(edited, inputs()))
     edited = copy.deepcopy(built)
     edited["namespaces"]["apigateway"]["*"]["byPath"]["/apis/"]["tag"] = ["apigateway:PUT"]
@@ -614,7 +618,8 @@ def test_the_vendored_file_is_well_formed_and_matches_its_vendored_inputs():
     assert namespaces["sqs"]["queue"]["tag"] == ["sqs:TagQueue"]
     assert namespaces["ec2"]["instance"]["tag"] == ["ec2:CreateTags"]
     assert namespaces["route53"]["hostedzone"]["untag"] == ["route53:ChangeTagsForResource"]
-    assert namespaces["s3"]["bucket"]["also"] == {"tag": ["s3:GetBucketTagging"], "untag": ["s3:GetBucketTagging"]}
+    assert namespaces["s3"]["bucket"]["also"] == {"tag": ["s3:GetBucketTagging"]}
+    assert set(namespaces["apigateway"]["*"]["byPath"]) == {"/apis/", "/portals/", "/portalproducts/"}
     assert namespaces["kinesisvideo"]["stream"]["tag"] == ["kinesisvideo:TagStream"]
     assert namespaces["kinesisvideo"]["stream"]["untag"] == ["kinesisvideo:UntagStream"]
     assert set(vendored["notTaggable"]["s3"]) == {"object", "accesspointobject"}

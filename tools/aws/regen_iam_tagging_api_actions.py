@@ -30,7 +30,7 @@ that resource through the service's own API, so allowing any one of them never l
 the service's API does. A type with several candidates on a side must have every one of them named by an `anyOf`
 record, so a type that gains a candidate is decided rather than widened unseen. `also` lists the actions a type needs
 on top, every one of them, from the vendored sources' notes ("to tag an Amazon S3 bucket, you must also have the
-s3:GetBucketTagging permission") and `also` records, and `UNMEASURED_ALSO`, which no page gives. `requestKeys` gives
+s3:GetBucketTagging permission") and `also` records. `requestKeys` gives
 each action the request-tag keys the reference lists for it or for the type (`aws:RequestTag/${TagKey}`,
 `aws:TagKeys`), which Floci gives that action alone: the tags of a TagResources request, and the keys an UntagResources
 request removes as `aws:TagKeys`.
@@ -39,8 +39,9 @@ A namespace whose tagging actions name no resource type at all, as Cloud Map's d
 on `*` (`on`) for every ARN of the namespace, as the reference's actions are. A namespace whose ARN formats give one
 resource named by a URL-encoded ARN (`${UrlEncodedResourceARN}`), API Gateway's `/tags/<URL-encoded ARN>`, authorizes
 its tagging by HTTP method on that resource, with the method of each client's own TagResource and UntagResource route in
-src/main/resources/aws/rest-routes.json, where HTTP and WebSocket APIs, named `/apis/<id>`, are the apigatewayv2
-client's (`OTHER_CLIENTS`). `notTaggable` lists the types the tagging API does not tag: those a `notTaggable` record
+src/main/resources/aws/rest-routes.json, each client iam-tag-on-create.json gives the namespace naming its resources by
+the path prefixes its routes alone use (`other_clients`): apigatewayv2's `/apis/`, `/portals/` and `/portalproducts/`.
+`notTaggable` lists the types the tagging API does not tag: those a `notTaggable` record
 names, and those whose every tagging-only action read is a data-plane action (`IsDataPlane`: S3's objects, tagged with
 PutObjectTagging), each with what decides it. Floci answers one with InternalServiceException, which FailureInfo gives
 for "the resource type in the request is not supported". `tagOnCreateExceptions` lists the tagging actions
@@ -113,17 +114,6 @@ SIDES = ("tag", "untag")
 ANY_TYPE = "*"
 URL_ENCODED_ARN = "${UrlEncodedResourceARN}"
 ENTRY_KEYS = {"tag", "untag", "requestKeys", "also", "alsoOn", "on", "byPath"}
-
-# What a type also needs that no page gives, kept until an AWS capture measures it: UntagResources on a bucket without
-# s3:GetBucketTagging. Kept as the stricter reading until measured; AWS documents s3:GetBucketTagging for tagging a
-# bucket, not for untagging.
-UNMEASURED_ALSO: dict[tuple[str, str, str], str] = {("s3", "bucket", "untag"): "s3:GetBucketTagging"}
-
-# The clients of a namespace authorized by method beside its own, by the path prefix naming their resources, which no
-# vendored source gives: the Service Authorization Reference's "Amazon API Gateway Management V2" page
-# (list_apigatewayv2) gives the formats of HTTP and WebSocket APIs as /apis/${ApiId}, and the generation checks that
-# rest-routes.json gives the prefix to the client's routes alone (`client_prefixes`).
-OTHER_CLIENTS: dict[str, dict[str, str]] = {"apigateway": {"/apis/": "apigatewayv2"}}
 
 # The tagging API's own namespace is no owning service: an ARN that names it is a resource of no service the API tags,
 # so the file gives it no entry, and Floci refuses it under IAM enforcement rather than write it on `tag:` alone.
@@ -286,8 +276,8 @@ def _with_keys(entry: dict, actions: dict[str, dict], type_keys: set[str]) -> di
 
 
 def vendored_also(permissions: dict, exceptions: dict[str, list[dict]]) -> dict[tuple[str, str, str], list[str]]:
-    """Each action a type also needs, by namespace, type and side: those the vendored source's notes give, those the
-    `also` records give, and `UNMEASURED_ALSO`."""
+    """Each action a type also needs, by namespace, type and side: those the vendored source's notes give, and those
+    the `also` records give."""
     found: dict[tuple[str, str, str], list[str]] = {}
     for operation in permissions["operations"]:
         for also in operation["also"]:
@@ -295,8 +285,6 @@ def vendored_also(permissions: dict, exceptions: dict[str, list[dict]]) -> dict[
     for record in exceptions["also"]:
         for side in record["sides"]:
             found.setdefault((record["namespace"], record["type"], side), []).append(record["action"])
-    for (namespace, kind, side), action in UNMEASURED_ALSO.items():
-        found.setdefault((namespace, kind, side), []).append(action)
     return found
 
 
@@ -340,16 +328,26 @@ def _clients(document: dict, operation: str) -> set[str]:
             for sdk in listed.get("SDK") or []}
 
 
+def other_clients(namespace: str, routes: dict, clients_of: dict[str, list[str]]) -> dict[str, str]:
+    """The clients of a namespace authorized by method beside the one of its own name, by each path prefix naming
+    their resources: each client iam-tag-on-create.json gives the namespace (`clients_of`), with every first path
+    segment its routes in rest-routes.json use and the namespace's own client's do not (`client_prefixes`), such as
+    apigatewayv2's `/apis/`, `/portals/` and `/portalproducts/`."""
+    return {prefix: client for client in clients_of.get(namespace, []) if client != namespace
+            for prefix in sorted(client_prefixes(routes, client, namespace))}
+
+
 def by_method(routes: dict, arn_formats: dict[str, dict[str, str]], documents: dict[str, dict],
-              also: dict[tuple[str, str, str], list[str]]) -> tuple[dict[str, dict], list[str]]:
+              also: dict[tuple[str, str, str], list[str]],
+              clients_of: dict[str, list[str]]) -> tuple[dict[str, dict], list[str]]:
     """The namespaces authorized by method (`method_types`), each with the method its clients' TagResource and
-    UntagResource routes use, by the path prefix naming that client's resources, checked on the namespace's resource
-    named by a URL-encoded ARN, and what it also needs (`also`, by namespace, type and side), checked on the resource
-    itself; and the problems with them: a prefix the routes do not give its client alone, or, where `documents` hold
-    the namespace, clients or an also the reference's TagResource and UntagResource do not list."""
+    UntagResource routes use, by the path prefix naming that client's resources (`other_clients`), checked on the
+    namespace's resource named by a URL-encoded ARN, and what it also needs (`also`, by namespace, type and side),
+    checked on the resource itself; and the problems with them: where `documents` hold the namespace, clients or an
+    also the reference's TagResource and UntagResource do not list."""
     found, problems = {}, []
     for namespace, kind in method_types(arn_formats).items():
-        clients = {"": namespace, **OTHER_CLIENTS.get(namespace, {})}
+        clients = {"": namespace, **other_clients(namespace, routes, clients_of)}
         entry: dict = {"tag": [], "untag": [], "on": arn_formats[namespace][kind], "byPath": {}}
         for prefix, client in clients.items():
             operations = _operations(routes, client)
@@ -360,9 +358,6 @@ def by_method(routes: dict, arn_formats: dict[str, dict[str, str]], documents: d
                     raise ValueError(f"rest-routes.json gives {client} no {operation} route")
                 methods[side] = [f"{namespace}:{route['method']}"]
             if prefix:
-                if prefix not in client_prefixes(routes, client, namespace):
-                    problems.append(f"rest-routes.json gives {prefix} to other routes than {client}'s, so it does not "
-                                    f"name {client}'s resources: fix OTHER_CLIENTS")
                 entry["byPath"][prefix] = {side: actions for side, actions in methods.items()
                                            if actions != entry[side]}
             else:
@@ -476,7 +471,8 @@ def build_namespaces(documents: list[dict], inputs: dict) -> tuple[dict[str, dic
             entries[kind] = _ordered(_with_keys(entry, actions, type_keys.get(kind) or set()))
         if entries:
             result[namespace] = entries
-    entries, method_problems = by_method(inputs["routes"], arn_formats, by_namespace, also)
+    entries, method_problems = by_method(inputs["routes"], arn_formats, by_namespace, also,
+                                         inputs["tagOnCreate"].get("namespaces") or {})
     result.update(entries)
     problems += method_problems
     for (namespace, kind, side) in also:
@@ -675,7 +671,7 @@ def derive(document: dict, inputs: dict | None = None) -> list[str]:
         for kind in kinds:
             if kind in (namespaces.get(namespace) or {}):
                 problems.append(f"{namespace} {kind} is notTaggable but has an entry")
-    entries, method_problems = by_method(routes, arn_formats, {}, also)
+    entries, method_problems = by_method(routes, arn_formats, {}, also, inputs["tagOnCreate"].get("namespaces") or {})
     problems += method_problems
     for namespace, given in entries.items():
         held = {kind: {key: value for key, value in entry.items() if key != "requestKeys"}
@@ -699,7 +695,7 @@ def derive(document: dict, inputs: dict | None = None) -> list[str]:
             for side, extra in (entry.get("also") or {}).items():
                 if sorted(set(also.get((namespace, kind, side), []))) != extra:
                     problems.append(f"{namespace} {kind} also needs {extra} on {side}, not what the vendored sources "
-                                    f"and UNMEASURED_ALSO give")
+                                    f"give")
             if namespace in methods:
                 continue
             for side in SIDES:
@@ -716,7 +712,7 @@ def derive(document: dict, inputs: dict | None = None) -> list[str]:
         entry = (namespaces.get(namespace) or {}).get(kind) or {}
         if sorted(set(wanted)) != sorted((entry.get("also") or {}).get(side, [])):
             problems.append(f"{namespace} {kind} does not also need {sorted(set(wanted))} on {side}, as the vendored "
-                            f"sources and UNMEASURED_ALSO give")
+                            f"sources give")
     for operation in permissions["operations"]:
         example = operation["example"]
         needed = example["permissions"][1]

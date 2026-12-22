@@ -74,14 +74,12 @@ Service Authorization Reference by `make iam-tagging-api-actions-sync`. A type
 whose service lists several tagging actions, such as a CloudWatch Logs log
 group (`logs:TagLogGroup`, `logs:TagResource`), takes any one of them, and a
 few types need an action on top: an S3 bucket takes `s3:PutBucketTagging` or
-`s3:TagResource` and also needs `s3:GetBucketTagging`, and untagging a Glue
-connection also needs `glue:GetConnection`. Untagging an S3 bucket also needs
-`s3:GetBucketTagging` here: AWS documents it for tagging a bucket, not for
-untagging one, so Floci keeps the stricter reading until it is measured.
-API Gateway is checked as its own
+`s3:TagResource` and also needs `s3:GetBucketTagging` to tag it, and untagging
+a Glue connection also needs `glue:GetConnection`. API Gateway is checked as its own
 `TagResource` is, by method on `arn:aws:apigateway:<region>::/tags/<URL-encoded
-ARN>`: `apigateway:PUT` for a REST API resource, `apigateway:POST` for an HTTP
-or WebSocket API (`/apis/<id>`), and `apigateway:DELETE` to untag. Both also
+ARN>`: `apigateway:PUT` for a REST API resource, `apigateway:POST` for an
+apigatewayv2 resource (`/apis/<id>`, `/portals/<id>`, `/portalproducts/<id>`),
+and `apigateway:DELETE` to untag. Both also
 need `apigateway:PATCH` on the resource itself, with that resource's own tags as
 `aws:ResourceTag/<key>`, as the API Gateway guide says: "To update the tags for
 a resource, the user must have PATCH permissions for that resource."
@@ -106,8 +104,10 @@ alone; that includes every ARN of a service the generated IAM tables give no
 ARN formats, such as Auto Scaling. An S3 object or an EventBridge Scheduler
 schedule, which the tagging API does not tag, is reported with
 `InternalServiceException`, status 500. With IAM enforcement off, or for a
-caller IAM does not evaluate (the default `test` credentials, or an account's
-root without service control policies), none of this is checked.
+caller IAM does not evaluate (the default `test` credentials), none of this is
+checked. An account's root is checked even where no service control policy
+limits it: its identity allows every action, and a resource's own policy, such
+as a bucket policy, still refuses it an ARN by an explicit Deny.
 
 A service that calls the tagging API as a role is checked the same way, but a
 refused ARN refuses the whole call rather than being reported on its own.
