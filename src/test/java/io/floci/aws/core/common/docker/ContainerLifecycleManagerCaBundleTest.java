@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.CopyArchiveFromContainerCmd;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerCmd;
 import com.github.dockerjava.api.command.CreateContainerResponse;
@@ -24,6 +25,7 @@ import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerDetector;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,6 +39,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -143,24 +146,73 @@ class ContainerLifecycleManagerCaBundleTest {
     }
 
     @Test
-    void aLabelledContainerAlsoGetsTheBundleAsItsSystemCaFilesAndAnotherDoesNot() throws Exception {
+    void theSystemCaFilesKeepWhatTheImageTrustedAndGainFlociCas() throws Exception {
         when(tlsConfig.enabled()).thenReturn(true);
         writeBundle();
         stubCreateContainer();
         CopyArchiveToContainerCmd copyCmd = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
         when(dockerClient.copyArchiveToContainerCmd("container-id")).thenReturn(copyCmd);
-
-        ContainerSpec plain = new ContainerBuilder(config, null, null).newContainer("busybox:stable")
-                .withName("plain").build();
-        manager().create(plain);
-        verify(copyCmd).withRemotePath("/etc");
-        verify(copyCmd, never()).withRemotePath("/etc/ssl/certs");
+        List<byte[]> written = new ArrayList<>();
+        when(copyCmd.withTarInputStream(any(InputStream.class))).thenAnswer(invocation -> {
+            written.add(((InputStream) invocation.getArgument(0)).readAllBytes());
+            return copyCmd;
+        });
+        String original = "-----BEGIN CERTIFICATE-----\nORIGINAL\n-----END CERTIFICATE-----";
+        CopyArchiveFromContainerCmd read = mock(CopyArchiveFromContainerCmd.class);
+        when(dockerClient.copyArchiveFromContainerCmd(anyString(), anyString())).thenReturn(read);
+        when(read.exec()).thenAnswer(invocation -> tarOf("tls-ca-bundle.pem", original));
 
         ContainerSpec labelled = new ContainerBuilder(config, null, null).newContainer("busybox:stable")
                 .withName("labelled").withLabels(Map.of(ContainerCaBundle.SYSTEM_TRUST_LABEL, "true")).build();
         manager().create(labelled);
+
         verify(copyCmd).withRemotePath("/etc/ssl/certs");
         verify(copyCmd).withRemotePath("/etc/pki/ca-trust/extracted/pem");
+        String system = null;
+        for (byte[] archive : written) {
+            try (TarArchiveInputStream in = new TarArchiveInputStream(new ByteArrayInputStream(archive))) {
+                TarArchiveEntry entry = in.getNextEntry();
+                if (entry.getName().equals("ca-certificates.crt")) {
+                    system = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                }
+            }
+        }
+        assertNotNull(system);
+        assertTrue(system.startsWith(original), "the image's own certificates stay first: " + system);
+        assertTrue(system.endsWith(BUNDLE_PEM), "and Floci's follow: " + system);
+    }
+
+    @Test
+    void anImageWithoutTheSystemCaFileIsLeftAlone() throws Exception {
+        when(tlsConfig.enabled()).thenReturn(true);
+        writeBundle();
+        stubCreateContainer();
+        CopyArchiveToContainerCmd copyCmd = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.copyArchiveToContainerCmd("container-id")).thenReturn(copyCmd);
+        CopyArchiveFromContainerCmd read = mock(CopyArchiveFromContainerCmd.class);
+        when(dockerClient.copyArchiveFromContainerCmd(anyString(), anyString())).thenReturn(read);
+        when(read.exec()).thenThrow(new NotFoundException("no such file"));
+
+        ContainerSpec labelled = new ContainerBuilder(config, null, null).newContainer("busybox:stable")
+                .withName("labelled").withLabels(Map.of(ContainerCaBundle.SYSTEM_TRUST_LABEL, "true")).build();
+        manager().create(labelled);
+
+        verify(copyCmd, never()).withRemotePath("/etc/ssl/certs");
+        verify(copyCmd, never()).withRemotePath("/etc/pki/ca-trust/extracted/pem");
+    }
+
+    private static InputStream tarOf(String name, String content) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tar =
+                     new TarArchiveOutputStream(bytes)) {
+            byte[] data = content.getBytes(StandardCharsets.UTF_8);
+            TarArchiveEntry entry = new TarArchiveEntry(name);
+            entry.setSize(data.length);
+            tar.putArchiveEntry(entry);
+            tar.write(data);
+            tar.closeArchiveEntry();
+        }
+        return new ByteArrayInputStream(bytes.toByteArray());
     }
 
     @ParameterizedTest

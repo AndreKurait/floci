@@ -44,10 +44,14 @@ import io.floci.core.docker.FlociLabels;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.jboss.logging.Logger;
 
+import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -1083,14 +1087,43 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         int installed = 0;
         for (List<String> file : SYSTEM_TRUST_FILES) {
             try {
-                RetryingTarCopier.copyBytes(dockerClient, containerId, file.get(0), file.get(1), content, 0644, 1, 0);
+                byte[] original = readFromContainer(containerId, file.get(0) + "/" + file.get(1));
+                if (original == null) {
+                    continue;
+                }
+                byte[] combined = appendBundle(original, content);
+                RetryingTarCopier.copyBytes(dockerClient, containerId, file.get(0), file.get(1), combined, 0644, 1, 0);
                 installed++;
             } catch (RuntimeException e) {
-                LOG.debugv("Container {0} has no {1}/{2} to replace: {3}", containerId, file.get(0), file.get(1),
+                LOG.debugv("Container {0} has no {1}/{2} to extend: {3}", containerId, file.get(0), file.get(1),
                         e.getMessage());
             }
         }
         return installed;
+    }
+
+    /** The image's own file followed by Floci's bundle, so what the image trusted it still trusts. */
+    static byte[] appendBundle(byte[] original, byte[] bundle) {
+        ByteArrayOutputStream combined = new ByteArrayOutputStream(original.length + bundle.length + 1);
+        combined.writeBytes(original);
+        if (original.length > 0 && original[original.length - 1] != '\n') {
+            combined.write('\n');
+        }
+        combined.writeBytes(bundle);
+        return combined.toByteArray();
+    }
+
+    /** The content of a regular file of the container, or null when it has none there. */
+    private byte[] readFromContainer(String containerId, String path) {
+        try (InputStream stream = dockerClient.copyArchiveFromContainerCmd(containerId, path).exec();
+             TarArchiveInputStream tar = new TarArchiveInputStream(stream)) {
+            TarArchiveEntry entry = tar.getNextEntry();
+            return entry == null || !entry.isFile() ? null : tar.readAllBytes();
+        } catch (NotFoundException e) {
+            return null;
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**
