@@ -254,7 +254,7 @@ public class RedpandaManager {
 
         // Handle persistence mounting
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-            ContainerStorageHelper.applyNamedVolume(specBuilder, lifecycleManager,
+            ContainerStorageHelper.applyOwnedNamedVolume(specBuilder, lifecycleManager,
                     resolveVolumeName(cluster), "/var/lib/redpanda/data");
         } else {
             // Legacy host-path mode: host-persistent-path is an absolute path
@@ -375,7 +375,7 @@ public class RedpandaManager {
     }
 
     public void removeClusterStorage(MskCluster cluster) {
-        ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, resolveVolumeName(cluster));
+        ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, resolveVolumeName(cluster));
     }
 
     /**

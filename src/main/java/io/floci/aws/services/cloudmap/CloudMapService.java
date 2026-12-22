@@ -14,6 +14,7 @@ import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Namespace;
 import io.floci.aws.services.cloudmap.model.Operation;
@@ -65,8 +66,8 @@ public class CloudMapService implements StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(CloudMapService.class);
     private static final String SERVICE = "servicediscovery";
-    private static final String NAMESPACE_RESOURCE = "namespace/";
-    private static final String SERVICE_RESOURCE = "service/";
+    private static final String NAMESPACE_RESOURCE = CloudMapResourceType.NAMESPACE.prefix();
+    private static final String SERVICE_RESOURCE = CloudMapResourceType.SERVICE.prefix();
     private static final String ALNUM = "abcdefghijklmnopqrstuvwxyz0123456789";
     /** Route 53 answers a service discovery query with at most eight records. */
     private static final int MAX_DNS_ANSWERS = 8;
@@ -195,6 +196,10 @@ public class CloudMapService implements StoredResourceArns {
             }
         }
         return result;
+    }
+
+    public PaginatedResult<Namespace> listNamespaces(String region, Integer maxResults, String nextToken) {
+        return listNamespaces(region, List.of(), maxResults, nextToken);
     }
 
     public PaginatedResult<Namespace> listNamespaces(String region, List<NamespaceFilter> filters,
@@ -588,6 +593,27 @@ public class CloudMapService implements StoredResourceArns {
 
     public Optional<DnsAnswer> resolveDnsNameIfOwned(String queryName, int type) {
         return resolveDnsNameIfOwned(queryName, type, dnsNamespacesByLongestName());
+    }
+
+    public Optional<DnsAnswer> resolvePublicDnsNameIfOwned(String queryName, int type, ClientVpc origin) {
+        if (route53Service.isCoveredByPrivateZone(queryName, origin)) {
+            return Optional.empty();
+        }
+        String recordType = switch (type) {
+            case 1 -> "A";
+            case 28 -> "AAAA";
+            case 33 -> "SRV";
+            default -> null;
+        };
+        Optional<String> zone = route53Service.publicDnsRegistrationZoneId(queryName, recordType);
+        if (zone.isEmpty()) {
+            return Optional.empty();
+        }
+        List<Namespace> namespaces = dnsNamespacesByLongestName().stream()
+                .filter(namespace -> "DNS_PUBLIC".equals(namespace.getType())
+                        && zone.orElseThrow().equals(namespace.getHostedZoneId()))
+                .toList();
+        return resolveDnsNameIfOwned(queryName, type, namespaces);
     }
 
     public Optional<DnsAnswer> resolveDnsNameIfOwned(String queryName, int type, ClientVpc origin) {
@@ -992,15 +1018,13 @@ public class CloudMapService implements StoredResourceArns {
 
     private void addTags(Object resource, Map<String, String> tags) {
         if (resource instanceof Namespace ns) {
-            Map<String, String> merged = new LinkedHashMap<>(ns.getTags());
-            merged.putAll(tags);
-            ns.setTags(merged);
-            namespaceStore.put(ns.getId(), ns);
+            Map<String, String> previous = ns.getTags();
+            ns.setTags(TagCommits.with(previous, tags));
+            TagCommits.put(namespaceStore, ns.getId(), ns, previous, ns::setTags);
         } else if (resource instanceof Service s) {
-            Map<String, String> merged = new LinkedHashMap<>(s.getTags());
-            merged.putAll(tags);
-            s.setTags(merged);
-            serviceStore.put(s.getId(), s);
+            Map<String, String> previous = s.getTags();
+            s.setTags(TagCommits.with(previous, tags));
+            TagCommits.put(serviceStore, s.getId(), s, previous, s::setTags);
         }
     }
 
@@ -1016,15 +1040,13 @@ public class CloudMapService implements StoredResourceArns {
 
     private void removeTags(Object resource, List<String> tagKeys) {
         if (resource instanceof Namespace ns) {
-            Map<String, String> remaining = new LinkedHashMap<>(ns.getTags());
-            tagKeys.forEach(remaining::remove);
-            ns.setTags(remaining);
-            namespaceStore.put(ns.getId(), ns);
+            Map<String, String> previous = ns.getTags();
+            ns.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(namespaceStore, ns.getId(), ns, previous, ns::setTags);
         } else if (resource instanceof Service s) {
-            Map<String, String> remaining = new LinkedHashMap<>(s.getTags());
-            tagKeys.forEach(remaining::remove);
-            s.setTags(remaining);
-            serviceStore.put(s.getId(), s);
+            Map<String, String> previous = s.getTags();
+            s.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(serviceStore, s.getId(), s, previous, s::setTags);
         }
     }
 
@@ -1058,7 +1080,7 @@ public class CloudMapService implements StoredResourceArns {
      */
     @Override
     public Optional<String> findNamedByOtherServiceInAccount(String type, String name, String account, String region) {
-        if (!"namespace".equals(type)) {
+        if (!CloudMapResourceType.NAMESPACE.stem().equals(type)) {
             return Optional.empty();
         }
         return AccountAwareStorageBackend.readAllInAccount(namespaceStore, account, key -> true).stream()

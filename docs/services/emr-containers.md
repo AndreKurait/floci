@@ -156,7 +156,10 @@ wrapper with `FLOCI_SERVICES_EMRCONTAINERS_RUNNER_MODE=docker` (see [Docker](../
   properties of the run's `configurationOverrides.applicationConfiguration` before their own options, which
   win; the run's other classifications are not applied. `s3://` and `s3a://` paths reach Floci's S3 through
   S3A, so the entry point and its files can be read from there, and the Glue Data Catalog client is pointed at
-  Floci's Glue. The driver gets its execution role's credentials.
+  Floci's Glue. The driver gets its execution role's credentials. With
+  `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` an execution role of another account gets none: the run fails
+  without starting, as a role can be passed only to a service of its own account. So does one IAM does not hold in
+  the virtual cluster's account.
 * **Image**: `spark.kubernetes.driver.container.image`, or else `spark.kubernetes.container.image`, from the
   `spark-defaults` or a `--conf` in the parameters, names the run's custom image, as the development guide's
   "Customizing Docker images" has it. An image in Floci's ECR is pulled from Floci's registry.

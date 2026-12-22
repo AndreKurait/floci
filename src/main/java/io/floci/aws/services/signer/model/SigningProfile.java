@@ -90,6 +90,40 @@ public class SigningProfile {
     private String revisionId;
     private List<ProfilePermission> permissions = new ArrayList<>();
 
+    /**
+     * A copy a caller can change and then store, so a store that refuses the write leaves this one as it was: every
+     * field is carried over, the maps and the permission list as new ones holding new permissions.
+     */
+    public SigningProfile copy() {
+        SigningProfile copy = new SigningProfile();
+        copy.profileName = profileName;
+        copy.profileVersion = profileVersion;
+        copy.profileVersionArn = profileVersionArn;
+        copy.arn = arn;
+        copy.platformId = platformId;
+        copy.platformDisplayName = platformDisplayName;
+        copy.signingMaterialCertificateArn = signingMaterialCertificateArn;
+        copy.signatureValidityPeriodType = signatureValidityPeriodType;
+        copy.signatureValidityPeriodValue = signatureValidityPeriodValue;
+        copy.overrides = overrides;
+        copy.signingParameters = signingParameters == null ? null : new LinkedHashMap<>(signingParameters);
+        copy.tags = tags == null ? null : new LinkedHashMap<>(tags);
+        copy.status = status;
+        copy.statusReason = statusReason;
+        copy.revocationEffectiveFrom = revocationEffectiveFrom;
+        copy.revokedAt = revokedAt;
+        copy.revokedBy = revokedBy;
+        copy.revisionId = revisionId;
+        copy.permissions = new ArrayList<>();
+        if (permissions != null) {
+            for (ProfilePermission permission : permissions) {
+                copy.permissions.add(new ProfilePermission(permission.getAction(), permission.getPrincipal(),
+                        permission.getStatementId(), permission.getProfileVersion()));
+            }
+        }
+        return copy;
+    }
+
     public String getProfileName() {
         return profileName;
     }

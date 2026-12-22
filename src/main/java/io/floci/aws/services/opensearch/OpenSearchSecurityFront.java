@@ -4,6 +4,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.HttpServerListener;
 import io.floci.aws.core.common.auth.SigV4HttpRequestAuthenticator;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.vertx.core.MultiMap;
@@ -20,6 +21,8 @@ import org.jboss.logging.Logger;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -51,7 +54,8 @@ final class OpenSearchSecurityFront {
     private final String backendHost;
     private final int backendPort;
     private final int maxBodyBytes;
-    private HttpServerListener listener;
+    /** One listener per address, all on one port. */
+    private List<HttpServerListener> listeners = List.of();
     private HttpClient client;
     private int port;
 
@@ -75,15 +79,29 @@ final class OpenSearchSecurityFront {
         this.maxBodyBytes = maxBodyBytes;
     }
 
-    /** Listens on {@code port}, or any free one for 0, and waits for the listener to start. */
+    /** Listens on {@code port}, or any free one for 0, waiting until it does; throws when it can't, holding nothing. */
     void start(int port) {
+        start(port, List.of("127.0.0.1"));
+    }
+
+    /**
+     * {@link #start(int)} on each of {@code hosts}, one server apiece: the first on {@code port}, or any free one for
+     * 0, the rest on the port the first listens on.
+     */
+    void start(int port, List<String> hosts) {
+        start(port, hosts, ConnectionAdmission.ALL);
+    }
+
+    /** {@link #start(int, List)}, serving only the connections {@code admission} admits. */
+    void start(int port, List<String> hosts, ConnectionAdmission admission) {
         client = vertx.createHttpClient(new HttpClientOptions().setConnectTimeout(5000).setKeepAlive(true));
-        listener = new HttpServerListener(vertx,
-                () -> vertx.createHttpServer(new HttpServerOptions().setHost("0.0.0.0").setPort(port)),
-                server -> server.requestHandler(this::handle).listen(), BIND_TIMEOUT);
+        List<HttpServerListener> created = new ArrayList<>();
+        listeners = created;
+        int listening = port;
         try {
-            HttpServer bound = listener.listen(port, true).toCompletionStage().toCompletableFuture().get();
-            this.port = bound.actualPort();
+            for (String host : hosts) {
+                listening = listen(host, listening, admission, created).actualPort();
+            }
         } catch (ExecutionException e) {
             stop();
             throw new IllegalStateException("Could not listen on port " + port + " for the SigV4 front of OpenSearch "
@@ -93,9 +111,30 @@ final class OpenSearchSecurityFront {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted listening for the SigV4 front of OpenSearch domain "
                     + domainName, e);
+        } catch (RuntimeException e) {
+            // One that throws while it opens leaves none of those before it listening.
+            stop();
+            throw e;
         }
+        this.port = listening;
         LOG.infov("SigV4 front of OpenSearch domain {0} listens on port {1}", domainName,
                 String.valueOf(this.port));
+    }
+
+    /**
+     * A listener on {@code port} of {@code host}, added to {@code created} as it is made so a failed start closes it.
+     * A bind on a given port that is refused as in use is tried again ({@link HttpServerListener}): the port may be the
+     * one the front before this one listened on, which the operating system can keep a moment after that front's
+     * {@link #stop} returned.
+     */
+    private HttpServer listen(String host, int port, ConnectionAdmission admission, List<HttpServerListener> created)
+            throws ExecutionException, InterruptedException {
+        HttpServerListener listener = new HttpServerListener(vertx,
+                () -> vertx.createHttpServer(new HttpServerOptions().setHost(host).setPort(port)),
+                server -> server.requestHandler(ConnectionAdmission.requests(vertx, admission, this::handle)).listen(),
+                BIND_TIMEOUT);
+        created.add(listener);
+        return listener.listen(port, true).toCompletionStage().toCompletableFuture().get();
     }
 
     /** The port the front listens on. */
@@ -103,18 +142,22 @@ final class OpenSearchSecurityFront {
         return port;
     }
 
-    /** Stops listening and waits for the server to close. */
+    /**
+     * Stops listening, waiting until each listener is closed. The operating system can keep a port a moment longer, so
+     * a front started on it right after retries a refused bind.
+     */
     void stop() {
-        try {
-            if (listener != null) {
+        for (HttpServerListener listener : listeners) {
+            try {
                 listener.close().toCompletionStage().toCompletableFuture().get();
+            } catch (ExecutionException e) {
+                LOG.debugv("SigV4 front of OpenSearch domain {0} did not close cleanly: {1}", domainName,
+                        e.getMessage());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
-        } catch (ExecutionException e) {
-            LOG.debugv("SigV4 front of OpenSearch domain {0} did not close cleanly: {1}", domainName,
-                    e.getMessage());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
         }
+        listeners = List.of();
         if (client != null) {
             client.close();
             client = null;
