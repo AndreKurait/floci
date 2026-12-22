@@ -1,7 +1,6 @@
 package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AccountResolver;
-import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -60,8 +59,7 @@ class RedshiftDataResourceResolverIdentityTest {
         resolver = new RedshiftDataResourceResolver(
                 redshiftService, secretsManagerService, MAPPER,
                 credentialBroker, regionResolver, serverlessService,
-                iamDbUserResolver, requestContext, SecretKeyAuthorizers.unchecked(secretsManagerService),
-                mock(IamEnforcementFilter.class));
+                iamDbUserResolver, requestContext, SecretKeyAuthorizers.unchecked(secretsManagerService));
     }
 
     @Test
@@ -201,7 +199,7 @@ class RedshiftDataResourceResolverIdentityTest {
         return new RedshiftDataResourceResolver(redshiftService, secretsManagerService, MAPPER, credentialBroker,
                 regionResolver, serverlessService,
                 new RedshiftIamDbUserResolver(iamService, mock(AccountResolver.class)), requestContext,
-                SecretKeyAuthorizers.unchecked(secretsManagerService), mock(IamEnforcementFilter.class));
+                SecretKeyAuthorizers.unchecked(secretsManagerService));
     }
 
     private static RedshiftServerlessService.WorkgroupTarget workgroup() {

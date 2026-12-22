@@ -334,6 +334,40 @@ class SecretsManagerKmsIamIntegrationTest {
                 assertDenied(() -> user.getSecretValue(r -> r.secretId(replica))));
     }
 
+    /** Refusing one caller, or a key KMS doesn't use, must not stop the replica the secret already has. */
+    @Test
+    void aRefusedReplicationLeavesTheReplicaTheRegionHasInSync() throws Exception {
+        String key = key();
+        String secret = secret(key);
+        String replica = secret.replace("us-east-1", REPLICA.id());
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", REPLICA, endpoint)) {
+            String replicaKey = kms.createKey().keyMetadata().arn();
+            String disabled = kms.createKey().keyMetadata().arn();
+            kms.disableKey(r -> r.keyId(disabled));
+            asAdmin(admin -> admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
+                    to -> to.region(REPLICA.id()).kmsKeyId(replicaKey))));
+
+            asUser(denied("kms:Decrypt", key), user -> assertInSync(replicaKey, user.replicateSecretToRegions(
+                    r -> r.secretId(secret).addReplicaRegions(to -> to.region(REPLICA.id()))).replicationStatus()));
+            asAdmin(admin -> {
+                assertInSync(replicaKey, admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
+                        to -> to.region(REPLICA.id()).kmsKeyId(disabled))).replicationStatus());
+                return admin.putSecretValue(r -> r.secretId(secret).secretString("next"));
+            });
+
+            asUser(denied("kms:Decrypt", key), REPLICA, user ->
+                    assertEquals("next", user.getSecretValue(r -> r.secretId(replica)).secretString()));
+            asUser(denied("kms:Decrypt", replicaKey), REPLICA, user ->
+                    assertDenied(() -> user.getSecretValue(r -> r.secretId(replica))));
+        }
+    }
+
+    private static void assertInSync(String key, List<ReplicationStatusType> statuses) {
+        assertEquals(1, statuses.size());
+        assertEquals("InSync", statuses.getFirst().statusAsString());
+        assertEquals(key, statuses.getFirst().kmsKeyId());
+    }
+
     /** A replica naming its key by an alias keeps the values it holds under the key the alias pointed at. */
     @Test
     void aReplicasAliasPointedElsewhereLeavesItsValuesUnderTheirKey() throws Exception {

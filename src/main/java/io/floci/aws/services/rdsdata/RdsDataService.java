@@ -682,7 +682,7 @@ public class RdsDataService implements Resettable {
      * The credentials the secret holds. Every call reads its request's secret, a commit, a rollback and a statement
      * inside a transaction too, which run on the connection the transaction opened: one Secrets Manager cannot read
      * is refused ({@code SecretsErrorException}), as is one holding no username and password. It is read as
-     * {@code caller}, whose {@code secretsmanager:GetSecretValue} whoever dispatches the request has checked: "Data
+     * {@code caller}, checked for the secret found and for its key ({@link SecretKeyAuthorizer#getSecretValue}): "Data
      * API transparently calls Secrets Manager, which allows (or denies) the user's request for the secret".
      */
     private DatabaseSecretCredentials secretCredentials(String secretArn, String region, Caller caller) {

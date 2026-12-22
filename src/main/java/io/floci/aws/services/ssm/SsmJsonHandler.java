@@ -528,9 +528,6 @@ public class SsmJsonHandler {
 
     /** As {@link #authorizeSecretRead}, for the key the secret's value is encrypted with. */
     private void authorizeSecretKey(SsmCaller caller, Parameter reference, String region) {
-        if (secureStrings == null) {
-            return;
-        }
         try {
             secureStrings.authorizeReferencedValue(caller, reference, region);
         } catch (AwsException refused) {

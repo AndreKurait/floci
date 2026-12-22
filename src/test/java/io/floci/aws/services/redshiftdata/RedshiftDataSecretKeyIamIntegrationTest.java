@@ -73,6 +73,7 @@ class RedshiftDataSecretKeyIamIntegrationTest {
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     private String key;
+    private String secret;
     private String target;
 
     @BeforeAll
@@ -104,10 +105,10 @@ class RedshiftDataSecretKeyIamIntegrationTest {
         try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1, endpoint)) {
             key = kms.createKey().keyMetadata().arn();
         }
-        String secret = secrets.createSecret(r -> r.name(name).kmsKeyId(key)
+        secret = secrets.createSecret(r -> r.name(name).kmsKeyId(key)
                 .secretString("{\"username\":\"app\",\"password\":\"pw\"}")).arn();
         cleanup.register(() -> secrets.deleteSecret(r -> r.secretId(secret).forceDeleteWithoutRecovery(true)));
-        target = "\"WorkgroupName\":\"" + name + "\",\"Database\":\"analytics\",\"SecretArn\":\"" + secret + "\"";
+        target = target(name, secret);
     }
 
     @Test
@@ -131,7 +132,43 @@ class RedshiftDataSecretKeyIamIntegrationTest {
         }
     }
 
-    /** EventBridge, Pipes and Scheduler deliver as a target's role, checked for the secret before the call. */
+    /** A request naming the secret without its random suffix reads the same secret, so it meets the same Deny. */
+    @Test
+    void aDenyOnTheSecretRefusesARequestNamingItByAPartialArn() {
+        String allow = statement("Allow", "redshift-data:*", "*") + "," + statement("Allow", "secretsmanager:*", "*")
+                + "," + statement("Allow", "kms:Decrypt", key);
+        String deny = allow + "," + statement("Deny", "secretsmanager:GetSecretValue", secret);
+        target = target.replace(secret, secret.substring(0, secret.length() - "-AbCdEf".length()));
+
+        send(user(allow), "ExecuteStatement").statusCode(200);
+        send(user(deny), "ExecuteStatement").statusCode(400).body("__type", containsString("AccessDeniedException"))
+                .body("message", containsString("secretsmanager:GetSecretValue"))
+                .body("message", containsString(secret));
+        deliver(role(allow));
+        assertSecretRefused(role(deny));
+    }
+
+    @Test
+    void aDenyInTheSecretsPolicyRefusesADeliverysRole() {
+        String role = role(statement("Allow", "secretsmanager:*", "*") + "," + statement("Allow", "kms:Decrypt", key));
+        deliver(role);
+        try (SecretsManagerClient secrets = AwsTestClients.create(SecretsManagerClient.builder(), "test",
+                Region.US_EAST_1, endpoint)) {
+            secrets.putResourcePolicy(r -> r.secretId(secret).resourcePolicy("""
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*",
+                      "Action":"secretsmanager:GetSecretValue","Resource":"*"}]}"""));
+        }
+
+        assertSecretRefused(role);
+    }
+
+    private void assertSecretRefused(String role) {
+        AwsException refused = assertThrows(AwsException.class, () -> deliver(role));
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("secretsmanager:GetSecretValue"), refused.getMessage());
+    }
+
+    /** EventBridge, Pipes and Scheduler deliver as a target's role. */
     @Test
     void aDeliverysRoleNeedsTheKeyOfTheSecretItNames() {
         AwsException refused = assertThrows(AwsException.class,
@@ -139,7 +176,12 @@ class RedshiftDataSecretKeyIamIntegrationTest {
         assertEquals("AccessDeniedException", refused.getErrorCode());
         assertTrue(refused.getMessage().contains("kms:Decrypt"), refused.getMessage());
 
-        deliver(role(statement("Allow", "kms:Decrypt", key)));
+        deliver(role(statement("Allow", "secretsmanager:GetSecretValue", secret) + ","
+                + statement("Allow", "kms:Decrypt", key)));
+    }
+
+    private static String target(String workgroup, String secret) {
+        return "\"WorkgroupName\":\"" + workgroup + "\",\"Database\":\"analytics\",\"SecretArn\":\"" + secret + "\"";
     }
 
     private void deliver(String role) {
