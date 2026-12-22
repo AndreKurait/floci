@@ -94,8 +94,10 @@ class AutoScalingTagPropagationIntegrationTest {
                     () -> client.createOrUpdateTags(request -> request.tags(batch)));
             assertEquals(400, error.statusCode());
             assertEquals("ValidationError", error.awsErrorDetails().errorCode());
-            assertTrue(error.awsErrorDetails().errorMessage()
-                    .contains("Tags.member." + (invalidFirst ? 1 : 3) + ".PropagateAtLaunch"));
+            assertTrue(error.awsErrorDetails().errorMessage().contains(
+                    "Incomplete tags information for these tags. Tag - 'Key:" + invalid.key()
+                            + ",PropagateAtLaunch:null,ResourceId:" + name
+                            + ",ResourceType:auto-scaling-group' ,"), error.awsErrorDetails().errorMessage());
             assertEquals(before, describeGroupTags(client, name));
         });
     }
