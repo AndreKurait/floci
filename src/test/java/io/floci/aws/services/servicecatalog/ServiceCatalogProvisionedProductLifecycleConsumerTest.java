@@ -12,7 +12,8 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.testing.ServiceCatalogRequests.call;
+import static io.floci.aws.testing.ServiceCatalogRequests.createProduct;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -37,10 +38,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class ServiceCatalogProvisionedProductLifecycleConsumerTest {
 
-    private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
-    private static final String AUTH_HEADER =
-            "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/servicecatalog/aws4_request";
-
     @Inject
     ObjectMapper objectMapper;
 
@@ -50,23 +47,6 @@ class ServiceCatalogProvisionedProductLifecycleConsumerTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
-    }
-
-    private static Response call(String action, String body) {
-        return given()
-                .contentType(CONTENT_TYPE)
-                .header("X-Amz-Target", "AWS242ServiceCatalogService." + action)
-                .header("Authorization", AUTH_HEADER)
-                .body(body)
-            .when()
-                .post("/");
-    }
-
-    private static String createProduct(String name) {
-        return call("CreateProduct", "{\"Name\":\"" + name + "\",\"Owner\":\"floci-test\","
-                + "\"ProvisioningArtifactParameters\":[{\"Name\":\"v1\"}]}")
-                .then().statusCode(200)
-                .extract().path("ProductViewDetail.ProductViewSummary.Id");
     }
 
     private static String firstArtifactId(String productId) {
