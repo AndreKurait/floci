@@ -6607,20 +6607,29 @@ change how the other AWS-compatible APIs are configured or authorized.
   and restriction presence; the earliest current expiry is returned.
 
 Success returns `correlationId`, `operation` (`Verify` or `Lookup`),
-`kind` (`ASSUMED_ROLE` or `EC2_INSTANCE_PROFILE`), `accountId`, `originAccountId`, `roleArn`, `roleId`,
-`roleSessionName`, `principalArn`, `principalId`, `expiresAt` and the explicit
+`kind` (`ASSUMED_ROLE`, `EC2_INSTANCE_PROFILE` or `ECS_TASK_ROLE`), `accountId`, `originAccountId`,
+`roleArn`, `roleId`, `roleSessionName`, `principalArn`, `principalId`, `expiresAt` and the explicit
 boolean `sessionPolicyPresent`. Only `Lookup` selected by `accessKeyId` also returns
 `accessKeyId`, bound to the current selected issuer record. `Verify` and principal
-lookups omit `accessKeyId`. Tokens, secrets and signing keys are never returned. Inline `Policy` or any supplied managed `PolicyArns` marks restrictions
+lookups omit `accessKeyId`. Only the session of a task that an ECS service launched also
+returns `ecsServiceArn`, that service's ARN; every other response omits it. Tokens, secrets and
+signing keys are never returned. Inline `Policy` or any supplied managed `PolicyArns` marks restrictions
 present; this flag does not claim those policies were evaluated. Consumers must
 apply their own authorization and inspect current public IAM policies and
 permissions boundaries.
 
-Normal AssumeRole sessions and EC2 instance-profile sessions issued in this process qualify.
+Normal AssumeRole sessions, EC2 instance-profile sessions and ECS task-role sessions issued in this
+process qualify.
 An EC2 response keeps its distinct kind, instance ID as session name, and instance-profile
 principal ID. The stored EC2 role ID and origin account must match the current IAM role.
 Instance identity-role credentials do not qualify. EC2 sessions are removed when the instance
 is unregistered and are discarded on process restart.
+An ECS response keeps its distinct kind and has the task ID as session name. It is given only while the
+task runs with that role, from its launch until ECS begins to stop its containers (`STOPPING`): a
+`DEACTIVATING` task still serves its in-flight requests, so its session still verifies. A task told to
+stop before it is `RUNNING` is refused at once. The task's service comes from the scheduler's own
+record, never from the `group` a `RunTask` caller chose. The service-role session of a CodeBuild build
+does not qualify, though the same endpoint serves it.
 The AssumeRole provenance marker is not persisted; restored sessions, WebIdentity, SAML, other workload credentials,
 GetSessionToken, federation and long-term credentials refuse. Removing or replacing
 the issuer role invalidates admission. The role and registry are checked again
@@ -6673,9 +6682,9 @@ The replay set lives in memory, so a restart forgets it: keep the transport priv
 `sessionToken` (the session's token), `date` (`YYYYMMDD`), `region`, `service` and `level`.
 The date must be the current UTC date, or the neighbouring one within 15 minutes of midnight.
 
-**Eligible sessions.** The ones the issued-session endpoints above admit, issued in this
-process: AssumeRole sessions (including those chained from a Lambda execution role) and EC2
-instance-profile sessions minted through IMDS. IAM user keys, ECS task-role, Lambda execution,
+**Eligible sessions.** The ones the issued-session endpoints above admit other than ECS task-role
+sessions, issued in this process: AssumeRole sessions (including those chained from a Lambda
+execution role) and EC2 instance-profile sessions minted through IMDS. IAM user keys, ECS task-role, Lambda execution,
 GetSessionToken, federation, web-identity, SAML and identity-role credentials, and any session
 restored after a restart, are refused.
 

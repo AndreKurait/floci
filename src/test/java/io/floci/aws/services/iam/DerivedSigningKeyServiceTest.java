@@ -178,7 +178,7 @@ class DerivedSigningKeyServiceTest {
         DerivedSigningKeySettings settings = new DerivedSigningKeySettings("AKIDDERIVEDKEYCALLER01",
                 DerivedSigningKeyCallerAuthenticatorTest.SECRET, Set.of("us-east-1"), Set.of("example-svc"),
                 Set.of("signing"));
-        IssuedSessionVerifier unreachable = new IssuedSessionVerifier(null) {
+        IssuedSessionVerifier unreachable = new IssuedSessionVerifier(null, null) {
             @Override
             List<Snapshot> eligible(String accessKeyId) {
                 throw new AssertionError("a scope refusal must not look up credentials");
@@ -204,11 +204,11 @@ class DerivedSigningKeyServiceTest {
         return new IssuedSessionVerifier.Snapshot("ASSUMED_ROLE", "ASIAAAAAAAAAAAAAAAAA", "secret", "t", account,
                 account, "arn:aws:iam::" + account + ":role/r", "AROAEXAMPLE", "s",
                 "arn:aws:sts::" + account + ":assumed-role/r/s", "AROAEXAMPLE:s",
-                Instant.parse("2026-11-06T13:00:00Z"), false);
+                Instant.parse("2026-11-06T13:00:00Z"), false, null);
     }
 
     private static DerivedSigningKeyService serviceReturning(List<IssuedSessionVerifier.Snapshot> sessions) {
-        return new DerivedSigningKeyService(new IssuedSessionVerifier(null) {
+        return new DerivedSigningKeyService(new IssuedSessionVerifier(null, null) {
             @Override
             List<Snapshot> eligible(String accessKeyId) {
                 return sessions;
