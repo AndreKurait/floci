@@ -425,8 +425,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static boolean isSnsTopic(String serviceToken) {
-        return serviceToken.startsWith("arn:") && serviceToken.split(":", 6).length > 2
-                && "sns".equals(serviceToken.split(":", 6)[2]);
+        return AwsArnUtils.isArnFor(serviceToken, "sns");
     }
 
     private JsonNode invokeCustomResourceHandler(String serviceToken, String requestType, String logicalId,

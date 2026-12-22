@@ -49,14 +49,14 @@ public class FidelityConfigSource implements ConfigSource {
             return "default";
         }
         String normal = chosen.trim().toLowerCase(Locale.ROOT);
-        if (!normal.equals("default") && !normal.equals("aws")) {
+        if (!normal.equals("default") && !normal.equals("aws")) { // partition-literal: a fidelity profile name, not a partition
             throw new IllegalArgumentException("floci.fidelity must be default or aws, not '" + chosen + "'");
         }
         return normal;
     }
 
     public static Map<String, String> settingsFor(String profile) {
-        return "aws".equals(profile) ? AWS : Map.of();
+        return "aws".equals(profile) ? AWS : Map.of(); // partition-literal: a fidelity profile name, not a partition
     }
 
     private static Map<String, String> awsSettings() {

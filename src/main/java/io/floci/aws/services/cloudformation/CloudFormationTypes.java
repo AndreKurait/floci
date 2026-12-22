@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -90,10 +91,10 @@ public class CloudFormationTypes {
                 + "\",\"additionalProperties\":true,\"properties\":{}}";
     }
 
-    /** The ARN {@code ListTypes} and {@code DescribeType} give a public type. */
-    public static String arn(String partition, String region, String typeName) {
-        return "arn:" + partition + ":cloudformation:" + region + "::type/resource/"
-                + typeName.replace("::", "-");
+    /** The ARN {@code ListTypes} and {@code DescribeType} give a public type, in {@code region}'s partition. */
+    public static String arn(String region, String typeName) {
+        return AwsArnUtils.Arn.of("cloudformation", region, "", "type/resource/" + typeName.replace("::", "-"))
+                .toString();
     }
 
     private static AwsException notFound(String typeName) {

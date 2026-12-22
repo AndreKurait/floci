@@ -835,7 +835,7 @@ public class CloudFormationQueryHandler {
                         .elem("Type", "RESOURCE")
                         .elem("TypeName", info.typeName())
                         .elem("DefaultVersionId", "00000001")
-                        .elem("TypeArn", CloudFormationTypes.arn("aws", region, info.typeName()))
+                        .elem("TypeArn", CloudFormationTypes.arn(region, info.typeName()))
                         .elem("Description", info.description())
                         .elem("IsActivated", "true")
                         .end("member");
@@ -857,7 +857,7 @@ public class CloudFormationQueryHandler {
         try {
             CloudFormationTypes.TypeInfo info = cfnTypes.describe(params.getFirst("Type"), params.getFirst("TypeName"));
             String xml = new XmlBuilder().start("DescribeTypeResponse", CF_NS).start("DescribeTypeResult")
-                    .elem("Arn", CloudFormationTypes.arn("aws", region, info.typeName()))
+                    .elem("Arn", CloudFormationTypes.arn(region, info.typeName()))
                     .elem("Type", "RESOURCE")
                     .elem("TypeName", info.typeName())
                     .elem("DefaultVersionId", "00000001")
