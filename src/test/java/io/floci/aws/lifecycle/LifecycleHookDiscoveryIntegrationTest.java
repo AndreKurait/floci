@@ -73,6 +73,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "Lambda durable executions",
                 "Logs export recovery",
                 "MSK broker relays",
+                "MSK runtime",
                 "MWAA runtime",
                 "MemoryDB runtime",
                 "Neptune runtime",

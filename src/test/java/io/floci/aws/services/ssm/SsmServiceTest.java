@@ -1896,7 +1896,7 @@ class SsmServiceTest {
 
         AwsException ex = assertThrows(AwsException.class, () ->
                 ssmService.updateAssociation(created.getAssociationId(), null, null, "99",
-                        null, null, null, null, null, null, null, region));
+                        null, null, null, null, null, null, null, null, region));
         assertEquals("InvalidDocumentVersion", ex.getErrorCode());
 
         // The association's DocumentVersion is unchanged after the rejected update
@@ -1938,7 +1938,7 @@ class SsmServiceTest {
 
         SsmAssociation updated = ssmService.updateAssociation(
                 created.getAssociationId(), null, null, null, null, null,
-                "rate(1 hour)", "5", null, null, null, region);
+                "rate(1 hour)", "5", null, null, null, null, region);
 
         assertEquals("rate(1 hour)", updated.getScheduleExpression());
         assertEquals("5", updated.getMaxErrors());
@@ -1960,7 +1960,7 @@ class SsmServiceTest {
         created.setLastExecutionDate(previousExecution);
 
         SsmAssociation updated = ssmService.updateAssociation(created.getAssociationId(), null, null, null,
-                null, null, "rate(6 hours)", null, null, null, null, region);
+                null, null, "rate(6 hours)", null, null, null, null, null, region);
 
         assertEquals("2", updated.getAssociationVersion());
         assertEquals("Pending", updated.getStatus().getName());
@@ -1978,7 +1978,7 @@ class SsmServiceTest {
         String region = "us-east-1";
         AwsException ex = assertThrows(AwsException.class, () ->
                 ssmService.updateAssociation("non-existent-id", null, null, null,
-                        null, null, null, null, null, null, null, region));
+                        null, null, null, null, null, null, null, null, region));
         assertEquals("AssociationDoesNotExist", ex.getErrorCode());
         assertEquals(400, ex.getHttpStatus());
     }

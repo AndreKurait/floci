@@ -127,22 +127,15 @@ INVOKING = {"Converse": ["InvokeModel"], "ConverseStream": ["InvokeModelWithResp
             "InvokeModelWithResponseStream": ["InvokeModel", "InvokeModelWithResponseStream"]}
 RENDERING = sorted(INVOKING)
 PROMPT_TYPES = ["prompt", "prompt-version"]
-# The resource types the reference gives bedrock:ApplyGuardrail, which it lists among each inference operation's
-# actions, with their ARN formats.
-GUARDRAIL_TYPES = {"guardrail": "arn:${Partition}:bedrock:${Region}:${Account}:guardrail/${GuardrailId}",
-                   "guardrail-profile": "arn:${Partition}:bedrock:${Region}:${Account}:guardrail-profile/${ResourceId}"}
 BEDROCK_ANCHOR = {**BEDROCK_BEARER, "Operations": [
     own_operation("Rerank", "Rerank", "bedrock-agent-runtime"),
     own_operation("RetrieveAndGenerate", "RetrieveAndGenerate", "bedrock-agent-runtime"),
     own_operation("RetrieveAndGenerateStream", "RetrieveAndGenerate", "bedrock-agent-runtime"),
     *(own_operation(name, name) for name in TRUSTED_ACCESS),
     *(own_operation(name, name, "bedrock") for name in STORAGE),
-    *({"Name": name, "AuthorizedActions": [{"Service": "bedrock", "Name": action}
-                                           for action in ["ApplyGuardrail", *actions]],
-       "SDK": [{"Name": "bedrock-runtime"}]} for name, actions in INVOKING.items())],
-    "Resources": [{"Name": kind, "ARNFormats": [arn_format]} for kind, arn_format in GUARDRAIL_TYPES.items()],
-    "Actions": [
-    {"Name": "ApplyGuardrail", "Resources": [{"Name": kind} for kind in GUARDRAIL_TYPES]},
+    own_operation("ApplyGuardrail", "ApplyGuardrail", "bedrock-runtime"),
+    *({"Name": name, "AuthorizedActions": [{"Service": "bedrock", "Name": action} for action in actions],
+       "SDK": [{"Name": "bedrock-runtime"}]} for name, actions in INVOKING.items())], "Actions": [
     *BEDROCK_BEARER["Actions"], {"Name": "Rerank"}, {"Name": "RetrieveAndGenerate"},
     {"Name": "InvokeModel", "Resources": [{"Name": "foundation-model"}, {"Name": "inference-profile"}]},
     *({"Name": name} for name in TRUSTED_ACCESS),
@@ -150,7 +143,9 @@ BEDROCK_ANCHOR = {**BEDROCK_BEARER, "Operations": [
     {"Name": "UpdateProject", "Resources": [{"Name": "project"}]},
     {"Name": "GetProject", "Resources": [{"Name": "project"}]},
     {"Name": "InvokeModelWithResponseStream", "Resources": [{"Name": "foundation-model"}]},
-    {"Name": "RenderPrompt", "Resources": [{"Name": kind} for kind in PROMPT_TYPES]}]}
+    {"Name": "RenderPrompt", "Resources": [{"Name": kind} for kind in PROMPT_TYPES]},
+    {"Name": "ApplyGuardrail", "Resources": [{"Name": "guardrail"}, {"Name": "guardrail-profile"}]},
+    {"Name": "GetGuardrail", "Resources": [{"Name": "guardrail"}]}]}
 ORGANIZATIONS_ANCHOR = {"Name": "organizations", "Operations": [], "Actions": [{"Name": "DescribeOrganization"}]}
 
 
@@ -528,6 +523,20 @@ def test_generating_from_saved_files_writes_a_file_check_accepts(tmp_path):
     assert r.main(["--check", "--output", str(output), "--routes", routes]) == 0
     assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output)]) == 0
 
+
+def test_verification_fails_where_the_reference_no_longer_lists_the_operation_a_post_is_served_as(tmp_path, monkeypatch,
+                                                                                                capsys):
+    sources = saved_sources(tmp_path, ANCHOR_SERVICES)
+    output = tmp_path / "iam-authorized-actions.json"
+    routes = no_routes(tmp_path)
+    assert r.main(["--source-dir", str(sources), "--output", str(output), "--routes", routes]) == 0
+
+    def unlisted(documents, source):
+        raise ValueError("the Service Reference's s3 document does not list PutObject")
+
+    monkeypatch.setattr(r, "post_object_fields", unlisted)
+    assert r.main(["--verify", "--source-dir", str(sources), "--output", str(output)]) == 1
+    assert "does not list PutObject" in capsys.readouterr().err
 
 def test_verification_reads_the_companions_from_the_sources_generation_reads(tmp_path):
     # An API Gateway update patching its policy needs UpdateRestApiPolicy, from the vendored API Gateway sources and
@@ -2863,6 +2872,30 @@ def test_the_vendored_post_object_source_gives_s3_put_object():
     assert r.post_object(POST_OBJECT_DOCUMENTS, source) == ["s3:PutObject"]
 
 
+def test_a_browser_post_is_served_as_the_operation_its_form_fields_are_the_headers_of():
+    source = {**POST_OBJECT_SOURCE, "postObject": {**POST_OBJECT_SOURCE["postObject"], "fields": "PutObject"}}
+    documents = [{**POST_OBJECT_DOCUMENTS[0], "Operations": [{"Name": "PutObject"}, {"Name": "CopyObject"}]}]
+    found = r.post_object_fields(documents, source)
+    assert found == "s3:PutObject"
+    assert r.post_object_fields([{"Name": "sqs", "Actions": [], "Operations": []}], source) is None
+    assert r.post_object_fields(documents, None) is None
+    document = anchored()
+    document["postObjectFields"] = found
+    assert r.validate(document, []) == []
+    document["postObjectFields"] = "sqs:SendMessage"
+    assert any("postObjectFields" in problem for problem in r.validate(document, []))
+    with pytest.raises(ValueError, match="does not list"):
+        r.post_object_fields([{**POST_OBJECT_DOCUMENTS[0], "Operations": [{"Name": "CopyObject"}]}], source)
+    with pytest.raises(ValueError, match="does not list"):
+        r.post_object_fields(documents, POST_OBJECT_SOURCE)
+
+
+def test_the_vendored_post_object_source_serves_a_post_as_put_object():
+    source = r.load_s3_post_object_permissions()
+    documents = [{**POST_OBJECT_DOCUMENTS[0], "Operations": [{"Name": "PutObject"}]}]
+    assert r.post_object_fields(documents, source) == "s3:PutObject"
+
+
 GRANT_DOCUMENTS = [
     {"Name": "sns", "Actions": [{"Name": "Publish"}, {"Name": "Subscribe"}], "Operations": []},
     {"Name": "kms", "Actions": [{"Name": "Decrypt"}, {"Name": "GenerateDataKey"}, {"Name": "GenerateDataKeyPair"},
@@ -4266,92 +4299,79 @@ def test_prompt_permissions_the_reference_or_botocore_do_not_bear_out_fail_the_g
         r.bedrock_prompt_companions(documents, source, {"bedrock-runtime": model})
 
 
-# What the Amazon Bedrock user guide gives of invoking guardrails, as fetch_bedrock_guardrail_permissions.py vendors
-# it, and the member the request condition key table's source names an inference request's guardrail in.
-GUARDRAIL_RESOURCE = "arn:aws:bedrock:us-east-1:123456789012:guardrail/guardrail-id"
+# What the Amazon Bedrock user guide gives of applying a guardrail, as fetch_bedrock_guardrail_permissions.py and
+# fetch_bedrock_guardrail_conditions.py vendor it.
+GUARDRAIL_PERMISSIONS = {"actions": [
+    {"action": "bedrock:ApplyGuardrail",
+     "sentence": "bedrock:ApplyGuardrail – Required to apply a guardrail during model invocation."},
+    {"action": "bedrock:GetGuardrail",
+     "sentence": "bedrock:GetGuardrail – Required to use a guardrail during model invocation."}]}
+GUARDRAIL_COMPANIONS = [{"action": f"bedrock:{name}", "keyResource": "bedrock:GuardrailIdentifier",
+                         "callerPolicyWhenChained": False} for name in ("ApplyGuardrail", "GetGuardrail")]
 
 
-def guardrail_source(resources: list[str] | None = None, action: str = "bedrock:ApplyGuardrail") -> dict:
-    return {"section": "Permissions for invoking guardrails to filter content",
-            "sentence": "Append the following statement to the Statement field in the policy for the role to allow "
-                        "for model inference and to invoke guardrails.",
-            "inference": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
-            "guardrail": {"action": action, "resources": [GUARDRAIL_RESOURCE] if resources is None else resources}}
+def guardrail_keys(operations: list[str] = RENDERING, kind: str = "guardrail") -> dict:
+    return {"keys": [{"key": "bedrock:GuardrailIdentifier", "operations": operations, "member": "guardrailIdentifier",
+                      "type": kind, "arn": "arn:${Partition}:bedrock:${Region}:${Account}:guardrail/${GuardrailId}"}]}
 
 
-def guardrail_conditions(operations: list[str] | None = None) -> dict:
-    return {"keys": [{"key": "bedrock:GuardrailIdentifier", "operations": RENDERING if operations is None
-                      else operations, "member": "guardrailIdentifier", "type": "guardrail",
-                      "arn": GUARDRAIL_TYPES["guardrail"]}]}
+def guarding(applying: list[str] = RENDERING, kinds: tuple[str, ...] = ("guardrail", "guardrail-profile")) -> dict:
+    """Bedrock's anchor with `applying` listing bedrock:ApplyGuardrail beside their own action, which acts on
+    `kinds`. No operation lists bedrock:GetGuardrail beside its own, as in the reference."""
+    return {**BEDROCK_ANCHOR, "Operations": [
+        {**operation, "AuthorizedActions": [*operation["AuthorizedActions"],
+                                            *([{"Service": "bedrock", "Name": "ApplyGuardrail"}]
+                                              if operation["Name"] in applying else [])]}
+        for operation in BEDROCK_ANCHOR["Operations"]],
+        "Actions": [{**action, "Resources": [{"Name": kind} for kind in kinds]}
+                    if action["Name"] == "ApplyGuardrail" else action for action in BEDROCK_ANCHOR["Actions"]]}
 
 
-def guardrail_runtime_model(header_member: str = "guardrailIdentifier", also: str | None = None) -> dict:
-    """botocore's runtime client: InvokeModel and its stream naming their guardrail in a header, Converse and its
-    stream in their body's guardrailConfig, and in the structure `also` too where given."""
-    shapes = {"GuardrailIdentifier": {"type": "string"},
-              "GuardrailConfiguration": {"type": "structure",
-                                         "members": {"guardrailIdentifier": {"shape": "GuardrailIdentifier"}}}}
-    for name in RENDERING:
-        members = {header_member: {"shape": "GuardrailIdentifier", "location": "header",
-                                   "locationName": "X-Amzn-Bedrock-GuardrailIdentifier"}} \
-            if name.startswith("Invoke") else {"guardrailConfig": {"shape": "GuardrailConfiguration"},
-                                               **({also: {"shape": "GuardrailConfiguration"}} if also else {})}
-        shapes[f"{name}Request"] = {"type": "structure", "members": members}
-    return {"operations": {name: {"input": {"shape": f"{name}Request"}} for name in RENDERING}, "shapes": shapes}
-
-
-def test_an_inference_request_naming_a_guardrail_needs_applying_it():
-    found = r.bedrock_guardrail_companions([BEDROCK_ANCHOR], guardrail_source(), guardrail_conditions(),
-                                           {"bedrock-runtime": guardrail_runtime_model()})["bedrock"]
+def test_a_model_invocation_applying_a_guardrail_needs_applying_and_getting_it_on_the_guardrail_it_names():
+    found = r.bedrock_guardrail_companions([guarding()], GUARDRAIL_PERMISSIONS, guardrail_keys())["bedrock"]
+    # The operations are those the key page says apply a guardrail; ApplyGuardrail is checked as the action itself.
     assert sorted(found) == RENDERING
     for operation in RENDERING:
-        place = "^X-Amzn-Bedrock-GuardrailIdentifier" if operation.startswith("Invoke") \
-            else "guardrailConfig.guardrailIdentifier"
-        # Of the one type the guide's resource is, not the guardrail profile the action also acts on.
-        assert found[operation] == [{"action": "bedrock:ApplyGuardrail", "member": place, "on": [place],
-                                     "types": ["guardrail"], "byId": True, "callerPolicyWhenChained": False}]
+        assert found[operation] == GUARDRAIL_COMPANIONS
+    # The prerequisites are enough on their own: the reference lists bedrock:GetGuardrail for none of them.
+    assert r.bedrock_guardrail_companions([guarding(applying=[])], GUARDRAIL_PERMISSIONS,
+                                          guardrail_keys())["bedrock"] == found
     document = anchored()
     document["companions"] = {"bedrock": found}
     assert r.validate(document, []) == []
-    assert r.bedrock_guardrail_companions([BEDROCK_ANCHOR], None, guardrail_conditions()) == {}
+    assert r.bedrock_guardrail_companions([guarding()], None, guardrail_keys()) == {}
 
 
-@pytest.mark.parametrize("companion", [
-    {"action": "bedrock:ApplyGuardrail", "member": "^X-A", "on": ["^X-A"], "types": ["guardrail", "guardrail-profile"],
-     "byId": True, "callerPolicyWhenChained": False},
-    {"action": "bedrock:ApplyGuardrail", "member": "^X-A", "on": ["^X-A"], "types": ["guardrail"], "byId": False,
-     "callerPolicyWhenChained": False},
-    {"action": "bedrock:ApplyGuardrail", "member": "^", "on": ["^"], "types": ["guardrail"], "byId": True,
-     "callerPolicyWhenChained": False},
-])
-def test_a_companion_naming_its_resources_by_id_of_no_one_type_or_no_header_is_rejected(companion):
+def test_a_key_resource_of_another_namespace_is_malformed():
     document = anchored()
-    document["companions"] = {"bedrock": {"InvokeModel": [companion]}}
+    document["companions"] = {"bedrock": {"Converse": [{"action": "bedrock:ApplyGuardrail",
+                                                        "keyResource": "kms:EncryptionContextKeys",
+                                                        "callerPolicyWhenChained": False}]}}
     assert r.validate(document, []) != []
 
 
-@pytest.mark.parametrize("documents, source, conditions, model, message", [
-    ([bedrock_actions("ApplyGuardrail")], guardrail_source(), guardrail_conditions(), guardrail_runtime_model(),
-     "does not list"),
-    ([BEDROCK_ANCHOR], guardrail_source(["arn:aws:bedrock:us-east-1:123456789012:prompt/p"]), guardrail_conditions(),
-     guardrail_runtime_model(), "not one"),
-    ([BEDROCK_ANCHOR], guardrail_source(), guardrail_conditions(RENDERING[1:]), guardrail_runtime_model(),
-     "does not name as the inference APIs"),
-    ([{**BEDROCK_ANCHOR, "Operations": [{**operation, "AuthorizedActions": operation["AuthorizedActions"][1:]}
-                                        if operation["Name"] == "Converse" else operation
-                                        for operation in BEDROCK_ANCHOR["Operations"]]}],
-     guardrail_source(), guardrail_conditions(), guardrail_runtime_model(), "does not name as the inference APIs"),
-    ([BEDROCK_ANCHOR], guardrail_source(), None, guardrail_runtime_model(), "does not name as the inference APIs"),
-    ([BEDROCK_ANCHOR], guardrail_source(), guardrail_conditions(), guardrail_runtime_model("guardrailId"),
-     "in 0 places"),
-    ([BEDROCK_ANCHOR], guardrail_source(), guardrail_conditions(), guardrail_runtime_model(also="checkConfig"),
-     "in 2 places"),
+def without_action(document: dict, name: str) -> dict:
+    return {**document, "Actions": [action for action in document["Actions"] if action["Name"] != name]}
+
+
+def with_action_on(document: dict, name: str, kinds: tuple[str, ...]) -> dict:
+    return {**document, "Actions": [{**action, "Resources": [{"Name": kind} for kind in kinds]}
+                                    if action["Name"] == name else action for action in document["Actions"]]}
+
+
+@pytest.mark.parametrize("documents, keys, message", [
+    ([guarding(kinds=("guardrail-profile",))], guardrail_keys(), "gives 0 keys"),
+    ([guarding()], guardrail_keys(kind="prompt"), "gives 0 keys"),
+    ([with_action_on(guarding(), "GetGuardrail", ("guardrail-profile",))], guardrail_keys(), "gives 0 keys"),
+    ([guarding()], guardrail_keys(RENDERING[1:]), "names no guardrail in"),
+    ([guarding()], guardrail_keys([*RENDERING, "InvokeAgent"]), "lists no operation"),
+    ([without_action(guarding(), "ApplyGuardrail")], guardrail_keys(), "does not list"),
+    ([without_action(guarding(), "GetGuardrail")], guardrail_keys(), "does not list"),
 ])
-def test_guardrail_permissions_the_reference_or_botocore_do_not_bear_out_fail_the_generation(documents, source,
-                                                                                            conditions, model,
-                                                                                            message):
+def test_guardrail_permissions_the_reference_or_the_key_page_do_not_bear_out_fail_the_generation(documents, keys,
+                                                                                                 message):
     with pytest.raises(ValueError, match=message):
-        r.bedrock_guardrail_companions(documents, source, conditions, {"bedrock-runtime": model})
+        r.bedrock_guardrail_companions(documents, GUARDRAIL_PERMISSIONS, keys)
 
 
 # What the trusted access programs pages give, as fetch_bedrock_scope_permissions.py vendors them.

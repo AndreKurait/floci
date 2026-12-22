@@ -105,7 +105,7 @@ class RestAuthorizerRoleTest extends ServiceRoleLambdaContract {
         assertEquals(200, invoke());
         when(iam.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of()));
         assertEquals(200, invoke());
-        cache.flush(new RestLambdaAuthorizer.Scope(OWNER, "us-east-1", "api", "prod"));
+        cache.flush(new StageScope(OWNER, "us-east-1", "api", "prod"));
         assertEquals(500, invoke());
         verify(lambda).invokeTarget(eq("us-east-1"), eq(FUNCTION), any(byte[].class), eq(InvocationType.RequestResponse));
     }

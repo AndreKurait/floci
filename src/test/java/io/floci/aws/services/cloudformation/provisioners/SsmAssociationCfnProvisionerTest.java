@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.services.ssm.SsmStateManagerService;
 import io.floci.aws.services.ssm.model.SsmAssociation;
 import io.floci.aws.services.ssm.model.SsmDocument;
 import org.junit.jupiter.api.Test;
@@ -33,7 +34,8 @@ class SsmAssociationCfnProvisionerTest {
     private static final String REGION = "us-east-1";
     private static final String ID = "9381a922-8299-4f94-9434-bb5272026d19";
     private final SsmService ssm = mock(SsmService.class);
-    private final SsmAssociationCfnProvisioner provisioner = new SsmAssociationCfnProvisioner(ssm);
+    private final SsmStateManagerService stateManager = mock(SsmStateManagerService.class);
+    private final SsmAssociationCfnProvisioner provisioner = new SsmAssociationCfnProvisioner(ssm, stateManager);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
@@ -48,6 +50,7 @@ class SsmAssociationCfnProvisionerTest {
 
         assertEquals(ID, resource.getPhysicalId());
         assertEquals(ID, resource.getAttributes().get("AssociationId"));
+        verify(stateManager).onAssociationCreated(association, REGION);
     }
 
     @Test
@@ -65,7 +68,7 @@ class SsmAssociationCfnProvisionerTest {
         document();
         when(ssm.describeAssociation(ID, null, null, REGION)).thenReturn(association());
         when(ssm.updateAssociation(eq(ID), eq("Inventory"), isNull(), eq("$DEFAULT"), any(), isNull(),
-                isNull(), isNull(), isNull(), isNull(), eq("1"), eq(REGION)))
+                isNull(), isNull(), isNull(), isNull(), isNull(), eq("1"), eq(REGION)))
                 .thenThrow(new AwsException("InvalidAssociationVersion", "A concurrent update won.", 400));
         StackResource resource = resource();
         resource.setPhysicalId(ID);
@@ -78,17 +81,18 @@ class SsmAssociationCfnProvisionerTest {
         assertFalse(provisioner.retainsFailedUpdateState(resource));
         assertFalse(provisioner.rollbackUpdate(resource));
         verify(ssm, times(1)).updateAssociation(eq(ID), eq("Inventory"), isNull(), eq("$DEFAULT"), any(),
-                isNull(), isNull(), isNull(), isNull(), isNull(), eq("1"), eq(REGION));
+                isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), eq("1"), eq(REGION));
+        verifyNoInteractions(stateManager);
     }
 
     @Test
     void deleteToleratesOnlyAnAlreadyMissingAssociation() {
         doThrow(new AwsException("AssociationDoesNotExist", "Gone", 400))
-                .when(ssm).deleteAssociation(ID, null, null, REGION);
+                .when(stateManager).deleteAssociation(ID, null, null, REGION);
         assertDoesNotThrow(() -> provisioner.delete("AWS::SSM::Association", ID, REGION));
 
         doThrow(new AwsException("AccessDeniedException", "Denied", 400))
-                .when(ssm).deleteAssociation(ID, null, null, REGION);
+                .when(stateManager).deleteAssociation(ID, null, null, REGION);
         AwsException failure = assertThrows(AwsException.class,
                 () -> provisioner.delete("AWS::SSM::Association", ID, REGION));
         assertEquals("AccessDeniedException", failure.getErrorCode());

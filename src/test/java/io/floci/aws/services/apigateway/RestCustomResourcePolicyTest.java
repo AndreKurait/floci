@@ -197,7 +197,7 @@ class RestCustomResourcePolicyTest {
         policy(document("Allow", "*", INVOKE, ""));
         assertEquals(200, invoke());
         verify(lambda, times(1)).invokeTarget(eq("us-east-1"), contains(":function:auth"), any(byte[].class), any());
-        cache.flush(new RestLambdaAuthorizer.Scope(OWNER, "us-east-1", "api", "prod"));
+        cache.flush(new StageScope(OWNER, "us-east-1", "api", "prod"));
         authorizerPolicy("Deny", INVOKE);
         assertEquals(403, invoke());
         verify(lambda, times(2)).invokeTarget(eq("us-east-1"), contains(":function:auth"), any(byte[].class), any());

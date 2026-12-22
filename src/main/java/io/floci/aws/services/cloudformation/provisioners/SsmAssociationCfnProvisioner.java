@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.services.ssm.SsmStateManagerService;
 import io.floci.aws.services.ssm.model.SsmAssociation;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.core.JacksonException;
@@ -19,16 +20,21 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-/** Owns association configuration and identity; State Manager execution is separate. */
+/**
+ * Owns association configuration and identity. An association is evaluated by State Manager as one made through the
+ * API is ({@link SsmStateManagerService}).
+ */
 @ApplicationScoped
 public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String UPDATE_SNAPSHOT = "__FlociSsmAssociationUpdate";
     private final SsmService ssm;
+    private final SsmStateManagerService stateManager;
 
-    public SsmAssociationCfnProvisioner(SsmService ssm) {
+    public SsmAssociationCfnProvisioner(SsmService ssm, SsmStateManagerService stateManager) {
         this.ssm = ssm;
+        this.stateManager = stateManager;
     }
 
     @Override
@@ -69,6 +75,7 @@ public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
                     documentVersion(resolved), instanceId, targets(resolved), parameters(resolved),
                     text(resolved, "ScheduleExpression"), text(resolved, "MaxErrors"),
                     text(resolved, "MaxConcurrency"), text(resolved, "ComplianceSeverity"), ctx.region());
+            stateManager.onAssociationCreated(association, ctx.region());
         }
         resource.setPhysicalId(association.getAssociationId());
         resource.getAttributes().put("AssociationId", association.getAssociationId());
@@ -76,10 +83,12 @@ public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private SsmAssociation update(String id, JsonNode props, String expectedVersion, String region) {
-        return ssm.updateAssociation(id, text(props, "Name"), text(props, "AssociationName"),
+        SsmAssociation updated = ssm.updateAssociation(id, text(props, "Name"), text(props, "AssociationName"),
                 documentVersion(props), targets(props), parameters(props), text(props, "ScheduleExpression"),
                 text(props, "MaxErrors"), text(props, "MaxConcurrency"), text(props, "ComplianceSeverity"),
-                expectedVersion, region);
+                null, expectedVersion, region);
+        stateManager.onAssociationUpdated(updated, region);
+        return updated;
     }
 
     private static String documentVersion(JsonNode props) {
@@ -244,7 +253,7 @@ public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         CfnDeletes.safeDelete("SSM association", physicalId,
-                () -> ssm.deleteAssociation(physicalId, null, null, region), "AssociationDoesNotExist");
+                () -> stateManager.deleteAssociation(physicalId, null, null, region), "AssociationDoesNotExist");
     }
 
     @Override

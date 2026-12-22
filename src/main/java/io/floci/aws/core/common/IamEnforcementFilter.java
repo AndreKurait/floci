@@ -874,16 +874,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // it names any (Companion#readsPath): a Bedrock organization's storage for openai needs
         // organizations:DescribeOrganization. One checked on what members name (Companion#on) is checked on each ARN
         // of its types the request gives there, and on nothing else: a Rerank needs bedrock:InvokeModel on its
-        // reranker model. One naming its resource by ID as well (Companion#byId) is checked on the ARN of that ID in
-        // the request's partition, Region and account: a Converse naming its guardrail by its ID needs
-        // bedrock:ApplyGuardrail on the caller's guardrail of that ID, the one Bedrock applies.
+        // reranker model.
         // A key of the OpenAPI definition the request imports is set where the definition gives it
         // (Companion#readsDefinition): an ImportRestApi giving a resource policy needs apigateway:UpdateRestApiPolicy.
         // One a resource's record calls for (Companion#held) is checked on each resource the request acts on whose
         // record, as its service keeps it, holds a value there, or with types on what it holds there of them: a
         // PublishPortal needs apigateway:GetPortalProduct on the products its portal includes. One a flag of the
         // request calls for as well is so checked only where the request sets it: an RDS DeleteDBCluster setting
-        // DeleteDBInstances needs rds:DeleteDBInstance on each DB instance its cluster holds.
+        // DeleteDBInstances needs rds:DeleteDBInstance on each DB instance its cluster holds. One checked on a key's
+        // resource (Companion#keyResource) is checked on what the request names where that key reads it, as the key
+        // reads it: a Converse applying a guardrail needs bedrock:ApplyGuardrail on that guardrail.
         boolean roleSession = callerArns.map(arns -> CallerArns.TYPE_ASSUMED_ROLE.equals(arns.principalType()))
                 .orElse(false);
         for (Companion companion : companions) {
@@ -895,6 +895,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 List<String> heldOn = heldBy(companion, checkedOn, arnBuilder::storedResourceArns);
                 if (!heldOn.isEmpty() && abortIfDenied(ctx, caller, principal, companion.action(), action,
                         credentialScope, heldOn, targetContexts, region, accountId, akid)) {
+                    return;
+                }
+                continue;
+            }
+            if (companion.keyResource() != null) {
+                // The resource a key holds the ARN of, where the request names it: the guardrail a Converse applies.
+                List<String> keyed = IamConditionContextResolver.placedResourceArns(resolvedOperation.operation(),
+                        companion.keyResource(), path -> IamConditionContextResolver.requestValues(credentialScope,
+                                path, ctx), requestPartition(), region, accountId);
+                if (!keyed.isEmpty() && abortIfDenied(ctx, caller, principal, companion.action(), action,
+                        credentialScope, keyed, targetContexts, region, accountId, akid)) {
                     return;
                 }
                 continue;
@@ -922,8 +933,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
             List<String> companionOn = !sets ? checkedOn
                     : !companion.on().isEmpty() ? RequestResources.namedIn(resolvedOperation.operation(),
-                            companion.action(), companion.types(), companion.on(), companion.byId(), credentialScope,
-                            ctx, requestPartition(), region, accountId)
+                            companion.action(), companion.types(), companion.on(), credentialScope, ctx)
                     : companion.types().isEmpty() ? checkedOn
                     : RequestResources.ofTypes(resolvedOperation.operation(), companion.types(), checkedOn, ctx,
                             requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));
@@ -2768,6 +2778,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** A CloudTrail record to write when IAM refuses a request: its event name and its Region. */
     private record DeniedEvent(String name, String region) {
+    }
+
+    /**
+     * Records in CloudTrail, under {@code PostObject} in {@code region}, a browser POST upload to {@code resource} that
+     * a check of what S3 asks another service for as its caller refused with {@code refusal}
+     * ({@link #authorizeForwarded}), as {@link #authorizePostObject} records the POST's own refusals: no filter sees
+     * the form's credential, and no response filter records a POST.
+     */
+    public void recordPostObjectDenial(String authorizationHeader, String resource, String region,
+                                       AwsException refusal) {
+        emitS3Denial(accountResolver.extractAccessKeyId(authorizationHeader), "PostObject", Map.of(), null, resource,
+                region, refusal.getMessage());
     }
 
     /**

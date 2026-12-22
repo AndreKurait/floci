@@ -2715,14 +2715,12 @@
         },
         {
           "action": "bedrock:ApplyGuardrail",
-          "member": "guardrailConfig.guardrailIdentifier",
-          "on": [
-            "guardrailConfig.guardrailIdentifier"
-          ],
-          "types": [
-            "guardrail"
-          ],
-          "byId": true,
+          "keyResource": "bedrock:GuardrailIdentifier",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetGuardrail",
+          "keyResource": "bedrock:GuardrailIdentifier",
           "callerPolicyWhenChained": false
         }
       ],
@@ -2741,14 +2739,12 @@
         },
         {
           "action": "bedrock:ApplyGuardrail",
-          "member": "guardrailConfig.guardrailIdentifier",
-          "on": [
-            "guardrailConfig.guardrailIdentifier"
-          ],
-          "types": [
-            "guardrail"
-          ],
-          "byId": true,
+          "keyResource": "bedrock:GuardrailIdentifier",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetGuardrail",
+          "keyResource": "bedrock:GuardrailIdentifier",
           "callerPolicyWhenChained": false
         }
       ],
@@ -2850,14 +2846,12 @@
         },
         {
           "action": "bedrock:ApplyGuardrail",
-          "member": "^X-Amzn-Bedrock-GuardrailIdentifier",
-          "on": [
-            "^X-Amzn-Bedrock-GuardrailIdentifier"
-          ],
-          "types": [
-            "guardrail"
-          ],
-          "byId": true,
+          "keyResource": "bedrock:GuardrailIdentifier",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetGuardrail",
+          "keyResource": "bedrock:GuardrailIdentifier",
           "callerPolicyWhenChained": false
         }
       ],
@@ -2876,14 +2870,12 @@
         },
         {
           "action": "bedrock:ApplyGuardrail",
-          "member": "^X-Amzn-Bedrock-GuardrailIdentifier",
-          "on": [
-            "^X-Amzn-Bedrock-GuardrailIdentifier"
-          ],
-          "types": [
-            "guardrail"
-          ],
-          "byId": true,
+          "keyResource": "bedrock:GuardrailIdentifier",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock:GetGuardrail",
+          "keyResource": "bedrock:GuardrailIdentifier",
           "callerPolicyWhenChained": false
         }
       ],
@@ -4453,6 +4445,7 @@
   "postObject": [
     "s3:PutObject"
   ],
+  "postObjectFields": "s3:PutObject",
   "serviceGrants": {
     "iam": {
       "sns": [

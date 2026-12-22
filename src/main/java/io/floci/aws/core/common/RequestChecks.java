@@ -376,8 +376,9 @@ public final class RequestChecks {
      * member calls for where the request names it, or gives it one of the companion's values at a path into it:
      * a CreateSecret naming {@code AddReplicaRegions} needs {@code secretsmanager:ReplicateSecretToRegions}. Each is
      * checked on what the operation is checked on, those of its own types among them, or that the operation creates,
-     * where it takes types of its own, and what the request names at its paths where it reads them, none being none to
-     * check; with {@code contexts}, the keys the request's tags give the operation's own action. One the table checks
+     * where it takes types of its own, and what the request names at its paths where it reads them, or where a key
+     * reads its resource ({@link IamAuthorizedActions.Companion#keyResource}), none being none to check; with
+     * {@code contexts}, the keys the request's tags give the operation's own action. One the table checks
      * on {@code *} is so checked, with the keys the request gives it. A member a direct request sends in a header
      * calls for it at the values the header would ({@link #setIn}). A member sent in a query parameter or a label of a
      * URI is none the request sets, and a value only a copy's source or the caller carries is none either, nor is one a resource's record holds
@@ -388,6 +389,14 @@ public final class RequestChecks {
                                                String partition, String region, String accountId) {
         List<Check> checks = new ArrayList<>();
         for (IamAuthorizedActions.Companion companion : IamAuthorizedActions.companions(operation)) {
+            if (companion.keyResource() != null) {
+                for (String resource : IamConditionContextResolver.placedResourceArns(operation,
+                        companion.keyResource(), request::values, partition, region, accountId)) {
+                    contexts.forEach(context -> checks.add(new Check(companion.action(), resource,
+                            Map.copyOf(context))));
+                }
+                continue;
+            }
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()
                     || companion.held() != null || !setIn(companion, request)) {
                 continue;
@@ -405,8 +414,7 @@ public final class RequestChecks {
                 continue;
             }
             List<String> on = !companion.on().isEmpty()
-                    ? RequestResources.namedIn(companion.action(), companion.types(), companion.on(),
-                            companion.byId(), request, partition, region, accountId)
+                    ? RequestResources.namedIn(companion.action(), companion.types(), companion.on(), request)
                     : companion.types().isEmpty() ? resources
                     : RequestResources.ofTypes(operation, companion.types(), resources, request, partition,
                             region, accountId);

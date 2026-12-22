@@ -448,23 +448,19 @@ class RequestChecksTest {
     }
 
     /**
-     * A Converse sent as a role naming its guardrail, by its ID or its ARN, needs {@code bedrock:ApplyGuardrail} on
-     * that guardrail, an ID naming the one of the request's partition, Region and account, as the Amazon Bedrock user
-     * guide's statement "to allow for model inference and to invoke guardrails" grants it; one naming none needs
-     * nothing more.
+     * A Converse applying a guardrail needs {@code bedrock:ApplyGuardrail} on it, named by its ID or its ARN, as the
+     * filter checks the same request; one applying none needs nothing of it.
      */
     @Test
-    void aConverseNamingAGuardrailNeedsApplyingThatGuardrail() throws Exception {
+    void aGuardrailAConverseAppliesIsCheckedForApplyingIt() throws Exception {
         String guardrail = "arn:aws:bedrock:us-east-1:000000000000:guardrail/gr1";
-        String foreign = "arn:aws:bedrock:us-east-1:111111111111:guardrail/gr1";
-        for (String named : List.of("gr1", guardrail, foreign)) {
-            assertEquals(List.of(named.equals(foreign) ? foreign : guardrail), checks("bedrock:Converse",
-                    "{\"messages\":[],\"guardrailConfig\":{\"guardrailIdentifier\":\"" + named
-                            + "\",\"guardrailVersion\":\"1\"}}").stream()
-                    .filter(check -> check.action().equals("bedrock:ApplyGuardrail"))
-                    .map(RequestChecks.Check::resource).toList(), named);
+        for (String named : List.of("gr1", guardrail)) {
+            assertEquals(List.of(guardrail), checks("bedrock:Converse", "{\"modelId\":\"m\",\"messages\":[],"
+                    + "\"guardrailConfig\":{\"guardrailIdentifier\":\"" + named + "\",\"guardrailVersion\":\"1\"}}")
+                    .stream().filter(check -> check.action().equals("bedrock:ApplyGuardrail"))
+                    .map(RequestChecks.Check::resource).toList());
         }
-        assertEquals(List.of(), checks("bedrock:Converse", "{\"messages\":[]}").stream()
+        assertEquals(List.of(), checks("bedrock:Converse", "{\"modelId\":\"m\",\"messages\":[]}").stream()
                 .filter(check -> check.action().equals("bedrock:ApplyGuardrail")).toList());
     }
 

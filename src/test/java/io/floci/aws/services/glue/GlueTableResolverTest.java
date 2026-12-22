@@ -324,7 +324,7 @@ class GlueTableResolverTest {
         String from = GlueTableResolver.readPlan(table).fromClause();
 
         // A table naming no SerDe is read as LazySimpleSerDe reads it: a quote is text and \\N is NULL.
-        assertThat(from, equalTo("read_csv('s3://bucket/events/**/[!_.]*', header = false, delim = ',', quote = '', "
+        assertThat(from, equalTo("read_csv('s3://bucket/events/**/[!_.]*', header = false, delim = ',', quote = '', escape = '', "
                 + "nullstr = '\\N', auto_detect = false, null_padding = true, strict_mode = false, "
                 + "columns = {'id': 'VARCHAR'})"));
     }
@@ -404,6 +404,21 @@ class GlueTableResolverTest {
         String projection = GlueTableResolver.buildProjection(table);
 
         assertThat(projection, containsString("\"x\"\" FROM t --\""));
+    }
+
+    @Test
+    void readPlanReadsLazySimpleSerDesEscapeDelimiter() {
+        Table table = table("org.apache.hadoop.mapred.TextInputFormat", "s3://bucket/events/",
+                List.of(column("id", "int")));
+        StorageDescriptor.SerDeInfo serde = new StorageDescriptor.SerDeInfo();
+        serde.setSerializationLibrary("org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe");
+        serde.setParameters(Map.of("field.delim", "|", "escape.delim", "\\"));
+        table.getStorageDescriptor().setSerdeInfo(serde);
+
+        assertThat(GlueTableResolver.readPlan(table).fromClause(), containsString("quote = '', escape = '\\', "));
+
+        serde.setSerializationLibrary("org.apache.hadoop.hive.serde2.OpenCSVSerde");
+        assertThat(GlueTableResolver.readPlan(table).fromClause(), not(containsString("escape = ")));
     }
 
     @Test

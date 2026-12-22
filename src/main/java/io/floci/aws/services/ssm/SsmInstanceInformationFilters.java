@@ -117,9 +117,9 @@ record SsmInstanceInformationFilters(Map<String, List<String>> values, boolean m
     }
 
     private static final Set<String> INSTANCE_FILTER_KEYS =
-            Set.of("InstanceIds", "AgentVersion", "PingStatus", "PlatformTypes", "ResourceType");
+            Set.of("InstanceIds", "AgentVersion", "PingStatus", "PlatformTypes", "ResourceType", "AssociationStatus");
     private static final Set<String> VALUELESS_INSTANCE_FILTER_KEYS =
-            Set.of("IamRole", "ActivationIds", "AssociationStatus", "SourceIds", "SourceTypes");
+            Set.of("IamRole", "ActivationIds", "SourceIds", "SourceTypes");
     private static final int INSTANCE_FILTER_MAX_VALUES = 100;
     /** The keys whose values are a closed set, each in the order AWS lists them in its refusal. */
     private static final Map<String, List<String>> INSTANCE_FILTER_VALUES = Map.of(
@@ -137,7 +137,8 @@ record SsmInstanceInformationFilters(Map<String, List<String>> values, boolean m
                 && matches(filters.get("AgentVersion"), info.getAgentVersion())
                 && matches(filters.get("PingStatus"), info.getPingStatus())
                 && matches(filters.get("PlatformTypes"), info.getPlatformType())
-                && matches(filters.get("ResourceType"), info.getResourceType());
+                && matches(filters.get("ResourceType"), info.getResourceType())
+                && matches(filters.get("AssociationStatus"), info.getAssociationStatus());
     }
 
     private static boolean matches(List<String> wanted, String actual) {

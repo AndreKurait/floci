@@ -184,6 +184,13 @@ public class SsmCommandService implements Resettable {
         }
     }
 
+    void saveInstanceInformation(InstanceInformation info, String region) {
+        if (info == null || info.getInstanceId() == null) {
+            return;
+        }
+        instanceStore.put(instanceKey(region, info.getInstanceId()), info);
+    }
+
     // ── Public SendCommand API ──────────────────────────────────────────────
 
     public Command sendCommand(JsonNode request, String region) {

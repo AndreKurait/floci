@@ -3,6 +3,7 @@ package io.floci.aws.services.mwaa.proxy;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.tls.ReloadingKeyManager;
+import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.quarkus.tls.CertificateUpdatedEvent;
 import io.quarkus.tls.TlsConfiguration;
 import io.quarkus.tls.TlsConfigurationRegistry;
@@ -14,6 +15,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.io.IOException;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -67,6 +69,18 @@ public class MwaaProxyManager {
             throw new RuntimeException("Failed to start MWAA web proxy for environment " + environmentName
                     + " on port " + proxyPort, e);
         }
+    }
+
+    /**
+     * Calls the REST API of an environment's Airflow, signed in as its admin. Any answer of Airflow's is returned,
+     * errors included; an {@link IOException} means there is none to return.
+     */
+    public AirflowRestResponse callRestApi(String environmentName, InvokeRestApiRequest request) throws IOException {
+        MwaaWebProxy proxy = proxies.get(environmentName);
+        if (proxy == null) {
+            throw new IOException("The environment's Airflow webserver is not running");
+        }
+        return proxy.callRestApi(request);
     }
 
     /** Floci's server certificate when TLS is on, {@code null} for a plain HTTP proxy. */

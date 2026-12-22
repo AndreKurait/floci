@@ -5,43 +5,25 @@ import org.junit.jupiter.api.Assumptions;
 
 import java.io.IOException;
 import java.time.Duration;
-import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /** Probe that lets Docker-backed integration tests skip themselves when no daemon answers. */
 public final class DockerAvailability {
 
-    /**
-     * Asks the daemon for its version only, not for {@code docker info}, which also counts every container, image
-     * and volume and so is slow on a busy CI runner.
-     */
-    private static final List<String> PROBE = List.of("docker", "version", "--format", "{{.Server.Version}}");
-
-    /**
-     * How long a daemon that is there may take to answer. A missing CLI or a daemon that is not running answers at
-     * once, so this only bounds a slow or wedged one: a 10 second limit skipped a whole class on a slow runner.
-     */
-    static final Duration PROBE_TIMEOUT = Duration.ofSeconds(30);
-
-    /** Set once a probe succeeds, so later classes in the same JVM neither probe again nor risk a slow probe. */
-    private static volatile boolean answered;
+    private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(30);
 
     private DockerAvailability() {
     }
 
-    /** True when the Docker daemon answers the CLI within {@link #PROBE_TIMEOUT}, or has done so before. */
+    /** True when the Docker server answers a version request within the probe timeout. */
     public static boolean isAvailable() throws InterruptedException {
-        if (!answered && probe(PROBE, PROBE_TIMEOUT)) {
-            answered = true;
-        }
-        return answered;
+        return isAvailable("docker", PROBE_TIMEOUT);
     }
 
-    /** True when {@code command} exits 0 within {@code limit}; false when it cannot start, fails or runs too long. */
-    static boolean probe(List<String> command, Duration limit) throws InterruptedException {
+    static boolean isAvailable(String docker, Duration timeout) throws InterruptedException {
         Process process;
         try {
-            process = new ProcessBuilder(command)
+            process = new ProcessBuilder(docker, "version", "--format", "{{.Server.Version}}")
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start();
@@ -49,11 +31,13 @@ public final class DockerAvailability {
             // The Docker CLI is optional on development machines.
             return false;
         }
-        if (!process.waitFor(limit.toMillis(), TimeUnit.MILLISECONDS)) {
-            process.destroyForcibly();
-            return false;
+        try {
+            return process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS) && process.exitValue() == 0;
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
         }
-        return process.exitValue() == 0;
     }
 
     /** True when the daemon Floci itself talks to, through {@code dockerClient}, answers a ping. */

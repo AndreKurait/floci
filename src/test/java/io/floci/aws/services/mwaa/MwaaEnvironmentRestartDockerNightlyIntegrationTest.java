@@ -4,12 +4,14 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
+import io.floci.aws.services.mwaa.model.EnvironmentStatus;
 import io.floci.aws.services.mwaa.proxy.MwaaProxyManager;
 import io.floci.aws.testing.DockerAvailability;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
+import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +34,9 @@ import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -132,6 +137,7 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
         given().contentType(JSON)
                 .body("""
                         {"ExecutionRoleArn": "arn:aws:iam::000000000000:role/mwaa-execution-role",
+                         "NetworkConfiguration": {"SubnetIds": ["subnet-1", "subnet-2"], "SecurityGroupIds": ["sg-1"]},
                          "SourceBucketArn": "arn:aws:s3:::%s", "DagS3Path": "dags",
                          "AirflowVersion": "%s", "AirflowConfigurationOptions": {"%s": "10"}}
                         """.formatted(name, airflowVersion, refreshOption))
@@ -144,6 +150,8 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
 
             Environment running = mwaaService.getEnvironment(name);
             String airflowContainer = running.getAirflowContainerId();
+            // This Floci would otherwise bring the containers back itself while the test stops them.
+            running.setStatus(EnvironmentStatus.UNAVAILABLE);
             proxyManager.stopProxy(mwaaService.environmentIdentity(running));
             environmentManager.stopContainers(running);
             // What a restart reads back: the records on disk, not the ones in memory.
@@ -160,6 +168,7 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
             assertEquals(200, get.status(), get.toString());
             assertTrue(get.stdout().contains("kept"), get.toString());
             assertADagRuns(name, airflowVersion.startsWith("3."));
+            assertInvokeRestApi(name, airflowVersion.startsWith("3."));
         } finally {
             given().when().delete("/environments/" + name);
         }
@@ -209,6 +218,37 @@ class MwaaEnvironmentRestartDockerNightlyIntegrationTest {
                             }
                             return "success".equals(state);
                         });
+    }
+
+    /** Reads, writes and fails through InvokeRestApi, on the DAG the environment now has. */
+    private static void assertInvokeRestApi(String name, boolean airflow3) {
+        invokeRestApi(name, "GET", "/dags", "\"QueryParameters\": {\"paused\": false}")
+                .then().statusCode(200)
+                .body("RestApiStatusCode", equalTo(200))
+                .body("RestApiResponse.dags.dag_id", hasItem(DAG));
+        invokeRestApi(name, "POST", "/variables", "\"Body\": {\"key\": \"from_api\", \"value\": \"set\"}")
+                .then().statusCode(200)
+                .body("RestApiStatusCode", equalTo(airflow3 ? 201 : 200))
+                .body("RestApiResponse.key", equalTo("from_api"));
+        invokeRestApi(name, "DELETE", "/variables/from_api", "\"Body\": {}")
+                .then().statusCode(200)
+                .body("RestApiStatusCode", equalTo(204));
+        invokeRestApi(name, "GET", "/variables/from_api", "\"Body\": {}, \"QueryParameters\": {}")
+                .then().statusCode(400)
+                .body("__type", equalTo("RestApiClientException"))
+                .body("RestApiStatusCode", equalTo(404))
+                .body("RestApiResponse.detail", notNullValue());
+        // Airflow resolves no dot segments, so a path cannot leave the API.
+        invokeRestApi(name, "GET", "/../../login/", "\"Body\": {}")
+                .then().statusCode(400)
+                .body("__type", equalTo("RestApiClientException"))
+                .body("RestApiStatusCode", equalTo(404));
+    }
+
+    private static Response invokeRestApi(String name, String method, String path, String documents) {
+        return given().contentType(JSON)
+                .body("{\"Path\": \"" + path + "\", \"Method\": \"" + method + "\", " + documents + "}")
+                .when().post("/restapi/" + name);
     }
 
     /** Waits for the environment to be AVAILABLE and returns its webserver URL. */

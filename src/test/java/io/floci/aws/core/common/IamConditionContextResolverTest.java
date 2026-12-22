@@ -1958,6 +1958,30 @@ class IamConditionContextResolverTest {
                         || action.startsWith("ssmmessages:"), action));
     }
 
+    /**
+     * Every companion the authorized-actions table checks on a key's resource has that key placed in the operation's
+     * request by the request condition key table; without it, the companion would never be checked.
+     */
+    @Test
+    void everyCompanionCheckedOnAKeysResourceHasThatKeyPlaced() {
+        JsonNode companions = VendoredResources.read("aws/iam-authorized-actions.json", "authorized actions",
+                input -> JacksonConfig.jsonMapper().readTree(input)).path("companions");
+        int keyed = 0;
+        for (Map.Entry<String, JsonNode> namespace : companions.properties()) {
+            for (String operation : namespace.getValue().propertyNames()) {
+                String action = namespace.getKey() + ":" + operation;
+                for (IamAuthorizedActions.Companion companion : IamAuthorizedActions.companions(action)) {
+                    if (companion.keyResource() != null) {
+                        assertNotNull(RequestConditionKeys.placedResource(action, companion.keyResource()),
+                                action + " " + companion.keyResource());
+                        keyed++;
+                    }
+                }
+            }
+        }
+        assertTrue(keyed > 0);
+    }
+
     @SuppressWarnings("unchecked")
     private IamConditionContextResolver resolverAt(Instant now) {
         return new IamConditionContextResolver(mock(Instance.class), mock(Instance.class), mock(Instance.class),

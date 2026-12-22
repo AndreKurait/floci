@@ -265,8 +265,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final String DEFAULT_INSTANCE_TYPE = "t2.micro";
     private static final String DOCUMENTATION_PREFIX = "203.0.113.";
     private static final long MAX_MOCK_PUBLIC_ADDRESS_POOL_SIZE = 256;
-    private static final Set<String> VALID_VOLUME_TYPES =
-            Set.of("standard", "io1", "io2", "gp2", "sc1", "st1", "gp3");
+    /**
+     * The volume types, each with its size range in GiB as CreateVolume enforces it (measured by dry run, a volume from
+     * a snapshot included); the API reference gives the same ranges.
+     */
+    private static final Map<String, VolumeSizeRange> VOLUME_SIZE_RANGES_GIB = Map.of(
+            "gp2", new VolumeSizeRange(1, 16384), "gp3", new VolumeSizeRange(1, 65536),
+            "io1", new VolumeSizeRange(4, 16384), "io2", new VolumeSizeRange(4, 65536),
+            "st1", new VolumeSizeRange(125, 16384), "sc1", new VolumeSizeRange(125, 16384),
+            "standard", new VolumeSizeRange(1, 1024),
+            // The EBS Adaptive Volume types.
+            "gp3a", new VolumeSizeRange(1, 65536), "io2a", new VolumeSizeRange(4, 65536));
+    /** The size of a volume that gets neither a size nor a snapshot's. */
+    private static final int DEFAULT_VOLUME_SIZE_GIB = 8;
     /** The volume types whose IOPS are provisioned, and so the only ones a launch keeps Iops for. */
     private static final Set<String> PROVISIONED_IOPS_VOLUME_TYPES = Set.of("gp3", "io1", "io2");
     /** The accounts behind the two non-self owner aliases DescribeImages accepts. */
@@ -2239,6 +2250,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
     }
+
+    /** A volume type's smallest and largest size in GiB. */
+    private record VolumeSizeRange(int min, int max) {}
 
     /** A volume attached to an instance as a block device, at {@code device}. */
     private record BlockDeviceAttachment(Volume volume, String device, Instance instance) {
@@ -23916,19 +23930,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private CheckedVolume checkedVolume(String region, String volumeType, int size, Boolean encrypted, int iops,
                                         Integer throughput, String snapshotId,
                                         Function<String, Optional<Snapshot>> ownSnapshot) {
-        String effectiveType = volumeType != null ? volumeType : "gp2";
-        requireValidVolumeType(effectiveType);
+        requireCreatableVolumeType(volumeType);
+        String effectiveType = creatableVolumeType(volumeType);
         int volumeSize = size;
         boolean volumeEncrypted = Boolean.TRUE.equals(encrypted);
         if (snapshotId != null && !snapshotId.isBlank()) {
             Snapshot snapshot = volumeSnapshot(region, snapshotId, ownSnapshot, VOLUME_SNAPSHOT_NOT_FOUND);
             refuseUnencrypted(snapshot, encrypted);
-            if (snapshot.getVolumeSize() == null || snapshot.getVolumeSize() <= 0) {
-                throw new AwsException("InvalidParameterValue", "Snapshot has no valid size.", 400);
-            }
             // At least the snapshot's size: a smaller Size, or none, is raised to it rather than refused (measured).
+            // A snapshot recorded without a size (RegisterImage's, for a mapping naming none) gives the default size.
             // Encrypted when the snapshot is.
-            volumeSize = Math.max(size, snapshot.getVolumeSize());
+            volumeSize = volumeSizeFrom(snapshot, size);
+            if (volumeSize == 0) {
+                volumeSize = DEFAULT_VOLUME_SIZE_GIB;
+            }
             volumeEncrypted |= snapshot.isEncrypted();
         }
         validatedVolumeIops(effectiveType, volumeSize, iops, throughput);
@@ -23973,6 +23988,64 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** CreateVolume's own message for a snapshot it cannot find, not DescribeSnapshots' (measured). */
     private static final String VOLUME_SNAPSHOT_NOT_FOUND = "Snapshot does not exist";
+
+    /**
+     * As above, and refused when the volume made from it would fall outside {@code volumeType}'s size range: the range
+     * applies to the size the volume gets, the snapshot's when {@code size} is smaller or unset (measured: an st1
+     * volume from an 8 GiB snapshot with no size is refused for its 8 GiB, an io1 one asking 3 GiB is not).
+     */
+    public Snapshot requireVolumeSnapshot(String region, String snapshotId, Boolean encrypted, String volumeType,
+                                          int size) {
+        Snapshot source = requireVolumeSnapshot(region, snapshotId, encrypted);
+        int volumeSize = volumeSizeFrom(source, size);
+        // 0 only for a snapshot recorded without a size (RegisterImage's, for a mapping naming none): the volume gets
+        // the default size.
+        requireVolumeSizeInRange(volumeType, volumeSize > 0 ? volumeSize : DEFAULT_VOLUME_SIZE_GIB);
+        return source;
+    }
+
+    /** The size of a volume asking {@code size} GiB, made from {@code source} if not null: at least the snapshot's. */
+    private static int volumeSizeFrom(Snapshot source, int size) {
+        return source == null || source.getVolumeSize() == null ? size : Math.max(size, source.getVolumeSize());
+    }
+
+    /**
+     * Refuses a volume type CreateVolume does not know, with its own error (measured: {@code UnknownVolumeType}, where
+     * other calls answer {@code InvalidParameterValue}). Type names are matched ignoring case, as AWS matches them.
+     */
+    public static void requireCreatableVolumeType(String volumeType) {
+        if (volumeType != null && !VOLUME_SIZE_RANGES_GIB.containsKey(volumeType.toLowerCase(Locale.ROOT))) {
+            throw new AwsException("UnknownVolumeType",
+                    "Unsupported volume type '" + volumeType + "' for volume creation.", 400);
+        }
+    }
+
+    /**
+     * The type of a volume asking {@code volumeType}, in lower case as AWS names the types, gp2 when it asks for none:
+     * the volume is recorded, and its authorization reads it, as the type it is, however the request spells it.
+     */
+    private static String creatableVolumeType(String volumeType) {
+        return volumeType != null ? volumeType.toLowerCase(Locale.ROOT) : "gp2";
+    }
+
+    /**
+     * Refuses a volume of {@code size} GiB outside {@code volumeType}'s range with CreateVolume's messages (measured,
+     * which name the type in lower case), the type being gp2 when the request names none.
+     */
+    public static void requireVolumeSizeInRange(String volumeType, int size) {
+        requireCreatableVolumeType(volumeType);
+        String type = creatableVolumeType(volumeType);
+        VolumeSizeRange range = VOLUME_SIZE_RANGES_GIB.get(type);
+        if (size < range.min()) {
+            throw new AwsException("InvalidParameterValue", "The volume size is invalid for " + type + " volumes: "
+                    + size + " GiB. " + type + " volumes must be at least " + range.min()
+                    + " GiB in size. Please specify a volume size above the minimum limit.", 400);
+        }
+        if (size > range.max()) {
+            throw new AwsException("InvalidParameterValue", "Volume of " + size + "GiB is too large for volume type "
+                    + type + "; maximum is " + range.max() + "GiB", 400);
+        }
+    }
 
     /** A volume from an encrypted snapshot asked to be unencrypted is refused, as AWS refuses it. */
     private static void refuseUnencrypted(Snapshot source, Boolean encrypted) {
@@ -24020,7 +24093,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private Volume newVolume(String region, String availabilityZone, String volumeType, int size,
                              boolean encrypted, String kmsKeyId, int iops, Integer throughput,
                              String snapshotId, boolean encryptedByDefault, Supplier<String> defaultKmsKeyId) {
-        String effectiveType = volumeType != null ? volumeType : "gp2";
+        String effectiveType = creatableVolumeType(volumeType);
         int effectiveIops = validatedVolumeIops(effectiveType, size, iops, throughput);
         Volume vol = new Volume();
         vol.setVolumeId("vol-" + randomHex(17));
@@ -24053,18 +24126,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     static final int GP3_BASELINE_THROUGHPUT = 125;
 
     private static int validatedVolumeIops(String type, int size, int iops, Integer throughput) {
-        int minimumSize = switch (type) {
-            case "io1", "io2" -> 4;
-            case "st1", "sc1" -> 125;
-            default -> 1;
-        };
-        int maximumSize = switch (type) {
-            case "gp3", "io2" -> 65536;
-            case "standard" -> 1024;
-            default -> 16384;
-        };
-        if (size < minimumSize || size > maximumSize) {
-            throw new AwsException("InvalidParameterValue", "Size is outside the supported range for " + type, 400);
+        requireVolumeSizeInRange(type, size);
+        if ("gp3a".equals(type) || "io2a".equals(type)) {
+            // Only the Adaptive Volume types' sizes were measured: their IOPS and throughput are kept as sent.
+            return iops;
         }
         if (throughput != null && !"gp3".equals(type)) {
             throw new AwsException("InvalidParameterCombination",
@@ -24322,7 +24387,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private static void requireValidVolumeType(String volumeType) {
-        if (!VALID_VOLUME_TYPES.contains(volumeType)) {
+        if (!VOLUME_SIZE_RANGES_GIB.containsKey(volumeType)) {
             throw new AwsException("InvalidParameterValue",
                     "Value (" + volumeType + ") for parameter volumeType is invalid. Unknown volume type.", 400);
         }

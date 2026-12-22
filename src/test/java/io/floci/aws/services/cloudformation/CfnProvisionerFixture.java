@@ -240,6 +240,7 @@ import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.ssm.SsmPatchBaselineService;
 import io.floci.aws.services.ssm.SsmResourceDataSyncService;
 import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.services.ssm.SsmStateManagerService;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.transfer.TransferService;
@@ -254,6 +255,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -493,7 +496,7 @@ final class CfnProvisionerFixture {
             if (ssmService != null) {
                 discovered.add(new SsmCfnProvisioner(ssmService));
                 discovered.add(new SsmDocumentCfnProvisioner(ssmService));
-                discovered.add(new SsmAssociationCfnProvisioner(ssmService));
+                discovered.add(new SsmAssociationCfnProvisioner(ssmService, stateManager(ssmService)));
             }
             if (ssmPatchBaselines != null) {
                 discovered.add(new SsmPatchBaselineCfnProvisioner(ssmPatchBaselines));
@@ -1285,5 +1288,16 @@ final class CfnProvisionerFixture {
                     dynamicReferences,
                     config);
         }
+    }
+
+    /** A State Manager that evaluates nothing and deletes the associations {@code ssmService} keeps. */
+    private static SsmStateManagerService stateManager(SsmService ssmService) {
+        SsmStateManagerService stateManager = mock(SsmStateManagerService.class);
+        doAnswer(call -> {
+            ssmService.deleteAssociation(call.getArgument(0), call.getArgument(1), call.getArgument(2),
+                    call.getArgument(3));
+            return null;
+        }).when(stateManager).deleteAssociation(any(), any(), any(), any());
+        return stateManager;
     }
 }

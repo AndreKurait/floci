@@ -135,8 +135,8 @@ public final class IamAuthorizedActions {
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, SubscriberDelivery subscriberDelivery,
                  Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
-                 List<String> postObject, Map<String, Map<String, List<String>>> serviceGrants,
-                 StepFunctionsTasks stepFunctionsTasks) {
+                 List<String> postObject, String postObjectFields,
+                 Map<String, Map<String, List<String>>> serviceGrants, StepFunctionsTasks stepFunctionsTasks) {
     }
 
     /**
@@ -595,12 +595,7 @@ public final class IamAuthorizedActions {
      * generating its response, as the Amazon Bedrock user guide's reranking permissions say ("bedrock:InvokeModel,
      * optionally scoped to the reranking models and to the models to use for generating responses"), and a Converse
      * whose {@code /modelId} names a prompt needs {@code bedrock:RenderPrompt} on it ("Required to invoke a prompt
-     * from Prompt management"). A member may also be a header, {@code ^} and its name, as the request condition key
-     * table spells one. With {@code byId}, a value at those paths that is no ARN is the ID of a resource of the one
-     * type the companion names, which is checked on the ARN of that ID in the request's partition, Region and account:
-     * an InvokeModel naming a guardrail by its ID in {@code X-Amzn-Bedrock-GuardrailIdentifier} needs
-     * {@code bedrock:ApplyGuardrail} on that guardrail, as the Amazon Bedrock user guide's guardrail permissions say
-     * ("to allow for model inference and to invoke guardrails"). A step of a path may take the elements of a list whose
+     * from Prompt management"). A step of a path may take the elements of a list whose
      * field holds a path at or under the one given ({@code patchOperations[path=/policy].op}): an API Gateway
      * UpdateRestApi whose patch operation changes the API's {@code policy} needs
      * {@code apigateway:UpdateRestApiPolicy}. A member named as the OpenAPI
@@ -616,12 +611,15 @@ public final class IamAuthorizedActions {
      * product its portal includes. With a {@code member} and its {@code values} too, only a request setting that flag
      * needs it: an RDS DeleteDBCluster setting {@code DeleteDBInstances} needs {@code rds:DeleteDBInstance} on each DB
      * instance its cluster's {@code DBClusterMembers} name.
+     *
+     * <p>With {@code keyResource}, the action is checked on the resource that condition key holds the ARN of, where
+     * the request names one: a Converse applying a guardrail needs {@code bedrock:ApplyGuardrail} on it.
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
                             String header, List<String> values, boolean source, String defaultValue,
                             boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
-                            String held, boolean byId) {
+                            String held, String keyResource) {
 
         /**
          * A companion every request of an operation needs, whatever it sets, of no one's carried value, on resources of
@@ -629,7 +627,7 @@ public final class IamAuthorizedActions {
          */
         public static Companion onEveryRequest(String action, List<String> types) {
             return new Companion(action, null, null, null, null, null, false, true, List.copyOf(types), null,
-                    List.of(), false, null, false, false, Map.of(), List.of(), null, false);
+                    List.of(), false, null, false, false, Map.of(), List.of(), null, null);
         }
 
         /**
@@ -638,7 +636,7 @@ public final class IamAuthorizedActions {
          */
         public static Companion onEveryRequestAnywhere(String action, Map<String, CompanionKey> keys) {
             return new Companion(action, null, null, null, null, null, false, true, List.of(), null, List.of(), false,
-                    null, false, true, Map.copyOf(keys), List.of(), null, false);
+                    null, false, true, Map.copyOf(keys), List.of(), null, null);
         }
 
         /**
@@ -658,13 +656,13 @@ public final class IamAuthorizedActions {
         }
 
         /**
-         * Whether the companion's member is a label of the request's URI ({@code /modelProvider}), a path into its
-         * body ({@code a.b.*.c}) or a header ({@code ^X-Amzn-Bedrock-GuardrailIdentifier}), whose values
-         * {@link #givenIn} reads, rather than a member of the request named on its own.
+         * Whether the companion's member is a label of the request's URI ({@code /modelProvider}) or a path into its
+         * body ({@code a.b.*.c}), whose values {@link #givenIn} reads, rather than a member of the request named on its
+         * own.
          */
         public boolean readsPath() {
             return member != null && header == null
-                    && (member.startsWith("/") || member.startsWith("^") || member.indexOf('.') >= 0);
+                    && (member.startsWith("/") || member.indexOf('.') >= 0);
         }
 
         /**
@@ -887,6 +885,21 @@ public final class IamAuthorizedActions {
             throw new IllegalStateException(RESOURCE_NAME + " gives no action a browser POST upload is checked as");
         }
         return actions;
+    }
+
+    /**
+     * The operation a browser POST upload is served as, {@code s3:<operation>}: the one whose request headers the POST
+     * Object page says the form's fields are ("Parameters that are passed to PUT through HTTP headers are instead
+     * passed as form fields to POST", each field described by the API reference page of PutObject), so what S3 asks
+     * another service for that operation as its caller ({@link #forwarded}) it asks for the POST's too.
+     */
+    public static String postObjectFields() {
+        String operation = Holder.TABLE.postObjectFields();
+        if (operation == null) {
+            // No upload goes unchecked: a file the generator wrote without the S3 reference gives none.
+            throw new IllegalStateException(RESOURCE_NAME + " gives no operation a browser POST upload is served as");
+        }
+        return operation;
     }
 
     /**
@@ -1341,7 +1354,8 @@ public final class IamAuthorizedActions {
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
                 subscriberDelivery(document.path("subscriberDelivery")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
-                postObject(document.path("postObject")), serviceGrants(document.path("serviceGrants")),
+                postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
+                serviceGrants(document.path("serviceGrants")),
                 stepFunctionsTasks(document.path("stepFunctionsTasks")));
     }
 
@@ -1371,6 +1385,18 @@ public final class IamAuthorizedActions {
         if (found.isEmpty() || found.stream().anyMatch(action -> action.indexOf(':') <= 0)) {
             throw new IllegalStateException(RESOURCE_NAME + " gives no action a browser POST upload is checked as, "
                     + "or one that is none");
+        }
+        return found;
+    }
+
+    private static String postObjectFields(JsonNode operation) {
+        if (operation.isMissingNode()) {
+            return null;
+        }
+        String found = JsonNodes.asText(operation, "");
+        if (!found.startsWith("s3:") || found.length() == "s3:".length()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives '" + found + "' as the operation a browser POST "
+                    + "upload is served as, which is no S3 operation");
         }
         return found;
     }
@@ -2116,13 +2142,20 @@ public final class IamAuthorizedActions {
                 boolean always = JsonNodes.asBoolean(companion.path("always"), false);
                 boolean anyResource = JsonNodes.asBoolean(companion.path("anyResource"), false);
                 String held = JsonNodes.asText(companion.path("held"), null);
-                // One naming its resources by ID is checked on what members name, of the one type an ID is that of.
-                boolean byId = JsonNodes.asBoolean(companion.path("byId"), false);
-                if (companion.has("byId") && (!companion.path("byId").isBoolean() || held != null || always
-                        || anyResource || !companion.has("on") || texts(companion.path("types")).size() != 1)) {
-                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
-                            + operation.getKey() + " a companion naming its resources by ID that is checked on no one "
-                            + "type members name");
+                String keyResource = JsonNodes.asText(companion.path("keyResource"), null);
+                if (keyResource != null) {
+                    // One checked on the resource a key of the namespace holds the ARN of, with nothing else to read.
+                    if (!keyResource.startsWith(namespace.getKey() + ":") || companion.size() != 3
+                            || !companion.has("callerPolicyWhenChained")) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                                + operation.getKey() + " a companion checked on a key's resource that names another "
+                                + "source or a key of another namespace");
+                    }
+                    needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
+                            null, null, null, null, null,
+                            JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false, List.of(),
+                            null, List.of(), false, null, false, false, Map.of(), List.of(), null, keyResource));
+                    continue;
                 }
                 if (held != null) {
                     // One the resource's record calls for, with nothing of the request beside it but a flag a member
@@ -2142,7 +2175,7 @@ public final class IamAuthorizedActions {
                             member, null, null, null, null,
                             JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
                             texts(companion.path("types")), null, values, false, null, false, false, Map.of(),
-                            List.of(), held, false));
+                            List.of(), held, null));
                     continue;
                 }
                 if (always) {
@@ -2175,7 +2208,7 @@ public final class IamAuthorizedActions {
                     needed.add(new Companion(anyAction(namespace.getKey(), operation.getKey(),
                             companion.path("action")), member, null, null, null, null, false, false, List.of(), null,
                             List.copyOf(values), false, null, false, true, companionKeys(namespace.getKey() + ":"
-                            + operation.getKey(), companion.path("keys")), List.of(), null, false));
+                            + operation.getKey(), companion.path("keys")), List.of(), null, null));
                     continue;
                 }
                 if (companion.has("keys")) {
@@ -2213,7 +2246,7 @@ public final class IamAuthorizedActions {
                         texts(companion.path("types")),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
                         defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of(), on,
-                        null, byId));
+                        null, null));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));

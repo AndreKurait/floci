@@ -47,7 +47,9 @@ class RedshiftTableLoaderTest {
 
     @AfterEach
     void tearDown() throws SQLException {
-        connection.close();
+        if (connection != null) {
+            connection.close();
+        }
     }
 
     /**

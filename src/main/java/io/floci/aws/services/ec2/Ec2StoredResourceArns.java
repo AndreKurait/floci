@@ -367,7 +367,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         if (size != null && size < 0 || iops != null && iops <= 0
                 || (size == null || size == 0) && !isSet(request.get("SnapshotId"))) {
             // As the handler refuses them (requireVolumeSize, and its Iops check): such a create makes nothing. A size
-            // of 0 with a snapshot is unset, so the volume takes the snapshot's size.
+            // of 0 with a snapshot is unset, so the volume takes the snapshot's size. The volume's type and its size's
+            // range are checked by the plan itself, as the create checks them.
             return List.of();
         }
         return ec2.plannedVolume(region, request.get("AvailabilityZone"), request.get("VolumeType"),

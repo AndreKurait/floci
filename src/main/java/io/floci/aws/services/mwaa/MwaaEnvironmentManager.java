@@ -167,13 +167,28 @@ public class MwaaEnvironmentManager {
      */
     public void startEnvironment(Environment environment, String airflowVersion, byte[] startupScriptContent,
                                  byte[] requirementsContent) {
+        prepareNewEnvironment(environment);
+        launch(environment, currentVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
+    }
+
+    /** Gives a new environment its secrets, and removes any container or volume an earlier one of its name left. */
+    public void prepareNewEnvironment(Environment environment) {
         requireNotShuttingDown(environment);
         newSecrets(environment);
         removeSurvivingContainers(environment);
         for (String volume : allVolumeNames(environment)) {
             lifecycleManager.removeOwnedVolumeStrict(volume);
         }
-        launch(environment, currentVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
+    }
+
+    /** Whether an environment's first start downloads an image. */
+    public boolean needsImagePull(String airflowVersion) {
+        return lifecycleManager.needsImagePull(config.services().mwaa().defaultPostgresImage())
+                || lifecycleManager.needsImagePull(airflowImage(airflowVersion));
+    }
+
+    private static String airflowImage(String airflowVersion) {
+        return "apache/airflow:%s-%s".formatted(airflowVersion, pythonTagFor(airflowVersion));
     }
 
     /**
@@ -213,6 +228,8 @@ public class MwaaEnvironmentManager {
         }
         requireNotShuttingDown(environment);
         removeSurvivingContainers(environment);
+        // One removed from outside Floci is not found by its name, and still holds its VPC address.
+        releaseVpcLeaseIfGone(environment.getAirflowContainerId());
         launch(environment, keptVolumes(environment), airflowVersion, startupScriptContent, requirementsContent);
     }
 
@@ -416,7 +433,7 @@ public class MwaaEnvironmentManager {
         lifecycleManager.ensureVolume(dagsVolume);
         lifecycleManager.ensureVolume(logsVolume);
 
-        String image = "apache/airflow:%s-%s".formatted(airflowVersion, pythonTagFor(airflowVersion));
+        String image = airflowImage(airflowVersion);
         // The environment's own, generated the first time it starts.
         if (environment.getAirflowAdminPassword() == null) {
             environment.setAirflowAdminPassword(generateSecret(24));
@@ -1183,8 +1200,8 @@ public class MwaaEnvironmentManager {
         // Same order as real MWAA: the startup script, then requirements.txt, then Airflow. The
         // exported environment is saved for the DAG-sync reinstall. A failing install is logged and
         // Airflow still starts; the first DAG-sync pass reads its exit code and installs again.
-        // The triggerer and the DAG processor are restarted if they exit, since nothing else would
-        // bring them back.
+        // The triggerer, the scheduler and the DAG processor are restarted if they exit, since nothing else
+        // would bring them back.
         return snapshot
                 + "if [ -f /startup.sh ]; then . /startup.sh || exit 1; fi\n"
                 + restore
@@ -1197,7 +1214,7 @@ public class MwaaEnvironmentManager {
                 + "--role Admin --email admin@example.com || true); "
                 + restartedInBackground("triggerer")
                 + (airflow3 ? restartedInBackground("dag-processor") : "")
-                + "airflow scheduler & "
+                + restartedInBackground("scheduler")
                 + "exec airflow " + (airflow3 ? "api-server" : "webserver");
     }
 

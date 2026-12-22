@@ -1371,16 +1371,11 @@ public final class RequestResources {
      * The resources a request names in the members at {@code paths}, each an ARN of one of {@code types} of
      * {@code action}'s namespace, for an action a companion checks on what they name ({@code Companion#on}): a Rerank
      * needs {@code bedrock:InvokeModel} on the reranker model it names. A value that is no ARN of those types names
-     * none of them: the members say they hold an ARN, and no source says what another value names. With
-     * {@code byId} ({@code Companion#byId}), a value that is no ARN is the ID of a resource of the one type, whose ARN
-     * it names in {@code partition}, {@code region} and {@code accountId}, the request's, as its service finds the
-     * resource of that ID: a Converse naming its guardrail by its ID names the caller's guardrail of that ID.
+     * none of them: the members say they hold an ARN, and no source says what another value names.
      */
     public static List<String> namedIn(String operation, String action, List<String> types, List<String> paths,
-                                       boolean byId, String credentialScope, ContainerRequestContext ctx,
-                                       String partition, String region, String accountId) {
-        return namedIn(action, types, paths, path -> routedValues(operation, path, credentialScope, ctx), byId,
-                partition, region, accountId);
+                                       String credentialScope, ContainerRequestContext ctx) {
+        return namedIn(action, types, paths, path -> routedValues(operation, path, credentialScope, ctx));
     }
 
     /**
@@ -1416,13 +1411,11 @@ public final class RequestResources {
     }
 
     /**
-     * As {@link #namedIn(String, String, List, List, boolean, String, ContainerRequestContext, String, String,
-     * String)}, for a request that is not an HTTP request of its own, which names nothing in a query parameter, a
-     * header or a label of a URI.
+     * As {@link #namedIn(String, String, List, List, String, ContainerRequestContext)}, for a request that is not an
+     * HTTP request of its own, which names nothing in a query parameter, a header or a label of a URI.
      */
-    public static List<String> namedIn(String action, List<String> types, List<String> paths, boolean byId,
-                                       SentRequest request, String partition, String region, String accountId) {
-        return namedIn(action, types, paths, request::values, byId, partition, region, accountId);
+    public static List<String> namedIn(String action, List<String> types, List<String> paths, SentRequest request) {
+        return namedIn(action, types, paths, request::values);
     }
 
     /**
@@ -1532,18 +1525,13 @@ public final class RequestResources {
     }
 
     private static List<String> namedIn(String action, List<String> types, List<String> paths,
-                                        Function<String, List<String>> values, boolean byId, String partition,
-                                        String region, String accountId) {
+                                        Function<String, List<String>> values) {
         Predicate<String> ofType = ofType(action, types);
-        RequestResourceMembers.ArnFormat format = byId ? identifiedBy(action, types) : null;
         Set<String> found = new LinkedHashSet<>();
         for (String path : paths) {
             for (String value : values.apply(path)) {
-                // A value starting arn: is no ID, whatever else it is: the service refuses one that is no whole ARN.
-                String named = format == null || AwsArnUtils.looksLikeArn(value) ? value
-                        : idArn(format.format(), value, partition, region, accountId);
-                if (ofType.test(named)) {
-                    found.add(named);
+                if (ofType.test(value)) {
+                    found.add(value);
                 }
             }
         }

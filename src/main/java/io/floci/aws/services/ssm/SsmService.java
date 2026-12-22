@@ -20,6 +20,7 @@ import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.eks.EksAmiReleaseVersions;
+import io.floci.aws.services.eventbridge.ScheduleExpressionParser;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
@@ -2072,9 +2073,28 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             String complianceSeverity,
             Map<String, String> tags,
             String region) {
+        return createAssociation(name, associationName, documentVersion, instanceId, targets, parameters,
+                scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, false, tags, region);
+    }
+
+    public synchronized SsmAssociation createAssociation(
+            String name,
+            String associationName,
+            String documentVersion,
+            String instanceId,
+            List<SsmAssociation.Target> targets,
+            Map<String, List<String>> parameters,
+            String scheduleExpression,
+            String maxErrors,
+            String maxConcurrency,
+            String complianceSeverity,
+            boolean applyOnlyAtCronInterval,
+            Map<String, String> tags,
+            String region) {
         validateTagKeys(tags);
         SsmDocument document = associatedDocument(name, region);
         validateDocumentVersion(document, documentVersion);
+        validateScheduleAndCronFlag(scheduleExpression, applyOnlyAtCronInterval);
 
         if (instanceId != null && !instanceId.isBlank()) {
             boolean duplicate = listAssociations(region).stream()
@@ -2107,13 +2127,16 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         association.setMaxErrors(maxErrors);
         association.setMaxConcurrency(maxConcurrency);
         association.setComplianceSeverity(complianceSeverity);
+        association.setApplyOnlyAtCronInterval(applyOnlyAtCronInterval);
         association.setAssociationVersion("1");
         association.setTags(tags);
-        // Execution starts only when a targeted agent discovers this association.
+        // Execution starts only when a targeted agent discovers this association, or when
+        // SsmStateManagerService runs it for a node with no connected agent.
         association.setStatus(new SsmAssociation.AssociationStatus(
                 "Pending", "Awaiting association execution", now, null));
         association.setOverview(new SsmAssociation.AssociationOverview("Pending", "Creating"));
         association.setCreatedDate(now);
+        association.setLastUpdateAssociationDate(now);
 
         associationStore.put(regionKey(region, associationId), association);
         LOG.infov("Created association {0} ({1}) for document {2} in region {3}",
@@ -2132,8 +2155,25 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             String maxConcurrency,
             String complianceSeverity,
             String region) {
-        return updateAssociation(associationId, null, associationName, documentVersion, targets, parameters,
+        return updateAssociation(associationId, associationName, documentVersion, targets, parameters,
                 scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, null, region);
+    }
+
+    public synchronized SsmAssociation updateAssociation(
+            String associationId,
+            String associationName,
+            String documentVersion,
+            List<SsmAssociation.Target> targets,
+            Map<String, List<String>> parameters,
+            String scheduleExpression,
+            String maxErrors,
+            String maxConcurrency,
+            String complianceSeverity,
+            Boolean applyOnlyAtCronInterval,
+            String region) {
+        return updateAssociation(associationId, null, associationName, documentVersion, targets, parameters,
+                scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, applyOnlyAtCronInterval, null,
+                region);
     }
 
     public synchronized SsmAssociation updateAssociation(
@@ -2147,6 +2187,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             String maxErrors,
             String maxConcurrency,
             String complianceSeverity,
+            Boolean applyOnlyAtCronInterval,
             String expectedAssociationVersion,
             String region) {
         String storageKey = regionKey(region, associationId);
@@ -2170,6 +2211,8 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         if (name != null || documentVersion != null) {
             validateDocumentVersion(associatedDocument(selectedName, region), selectedVersion);
         }
+        boolean cronOnly = Boolean.TRUE.equals(applyOnlyAtCronInterval);
+        validateScheduleAndCronFlag(scheduleExpression, cronOnly);
 
         // Validate against the new document before mutating the stored association.
         if (name != null) association.setName(name);
@@ -2181,15 +2224,72 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         association.setMaxErrors(maxErrors);
         association.setMaxConcurrency(maxConcurrency);
         association.setComplianceSeverity(complianceSeverity);
+        association.setApplyOnlyAtCronInterval(cronOnly);
 
         association.setAssociationVersion(String.valueOf(currentVersion + 1));
+        Instant now = Instant.now();
         association.setStatus(new SsmAssociation.AssociationStatus(
-                "Pending", "Awaiting association execution", Instant.now(), null));
+                "Pending", "Awaiting association execution", now, null));
         association.setOverview(new SsmAssociation.AssociationOverview("Pending", "Updating"));
+        association.setLastUpdateAssociationDate(now);
 
         associationStore.put(storageKey, association);
         LOG.infov("Updated association {0} in region {1}", associationId, region);
         return association;
+    }
+
+    synchronized void saveAssociation(SsmAssociation association, String region) {
+        if (association == null || association.getAssociationId() == null) {
+            return;
+        }
+        associationStore.put(regionKey(region, association.getAssociationId()), association);
+    }
+
+    record StoredAssociation(String accountId, String region, SsmAssociation association) {}
+
+    List<StoredAssociation> listAllStoredAssociations() {
+        List<StoredAssociation> result = new ArrayList<>();
+        if (associationStore instanceof AccountAwareStorageBackend<SsmAssociation> aware) {
+            for (AccountAwareStorageBackend.AccountEntry<SsmAssociation> entry : aware.scanAllAccountEntries(k -> true)) {
+                String region = regionFromKey(entry.key());
+                if (region != null && entry.value() != null) {
+                    result.add(new StoredAssociation(entry.accountId(), region, entry.value()));
+                }
+            }
+            return result;
+        }
+        String accountId = regionResolver != null ? regionResolver.getAccountId() : "000000000000";
+        for (String key : associationStore.keys()) {
+            String region = regionFromKey(key);
+            if (region != null) {
+                associationStore.get(key).ifPresent(assoc -> result.add(new StoredAssociation(accountId, region, assoc)));
+            }
+        }
+        return result;
+    }
+
+    private static String regionFromKey(String storageKey) {
+        if (storageKey == null) {
+            return null;
+        }
+        int sep = storageKey.indexOf("::");
+        return sep > 0 ? storageKey.substring(0, sep) : null;
+    }
+
+    private static void validateScheduleAndCronFlag(String scheduleExpression, boolean applyOnlyAtCronInterval) {
+        if (!applyOnlyAtCronInterval) {
+            return;
+        }
+        if (scheduleExpression == null || !ScheduleExpressionParser.isCronExpression(scheduleExpression)) {
+            throw new AwsException("InvalidSchedule",
+                    "ApplyOnlyAtCronInterval can only be enabled with a cron schedule expression.", 400);
+        }
+        try {
+            ScheduleExpressionParser.validate(scheduleExpression);
+        } catch (IllegalArgumentException e) {
+            throw new AwsException("InvalidSchedule",
+                    "Invalid cron schedule expression: " + e.getMessage(), 400);
+        }
     }
 
     private static long parseAssociationVersion(String version) {
@@ -2222,24 +2322,32 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         }
         executions.put(instanceId, execution);
         association.setInstanceExecutions(executions);
+        SsmAssociation.AssociationOverview overview = executionOverview(association, targetedInstances);
+        Instant last = association.getLastExecutionDate();
+        if (last == null || execution.executionDate().isAfter(last)) {
+            association.setLastExecutionDate(execution.executionDate());
+        }
+        association.setStatus(new SsmAssociation.AssociationStatus(
+                overview.getStatus(), "Latest execution reported by targeted agents",
+                association.getLastExecutionDate(), null));
+        association.setOverview(overview);
+        associationStore.put(regionKey(region, associationId), association);
+    }
+
+    /** What the targeted nodes' executions of the association's current version add up to. */
+    static SsmAssociation.AssociationOverview executionOverview(SsmAssociation association,
+                                                                Set<String> targetedInstances) {
+        String version = associationVersion(association);
         List<String> statuses = targetedInstances.stream().map(id -> {
-            SsmAssociation.InstanceExecution reported = executions.get(id);
-            return reported != null && expectedVersion.equals(reported.associationVersion())
-                    ? reported.status() : "Pending";
+            SsmAssociation.InstanceExecution reported = association.getInstanceExecutions().get(id);
+            return reported != null && version.equals(reported.associationVersion()) ? reported.status() : "Pending";
         }).toList();
         boolean failed = statuses.stream().anyMatch(status ->
                 isTerminalExecution(status) && !"Success".equals(status));
         String status = failed ? "Failed"
                 : !statuses.isEmpty() && statuses.stream().allMatch("Success"::equals) ? "Success" : "Pending";
         String detail = "Pending".equals(status) && statuses.contains("InProgress") ? "InProgress" : status;
-        Instant last = association.getLastExecutionDate();
-        if (last == null || execution.executionDate().isAfter(last)) {
-            association.setLastExecutionDate(execution.executionDate());
-        }
-        association.setStatus(new SsmAssociation.AssociationStatus(
-                status, "Latest execution reported by targeted agents", association.getLastExecutionDate(), null));
-        association.setOverview(new SsmAssociation.AssociationOverview(status, detail));
-        associationStore.put(regionKey(region, associationId), association);
+        return new SsmAssociation.AssociationOverview(status, detail);
     }
 
     private static boolean isTerminalExecution(String status) {

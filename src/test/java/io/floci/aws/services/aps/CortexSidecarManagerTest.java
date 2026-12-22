@@ -23,6 +23,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
@@ -219,6 +221,28 @@ class CortexSidecarManagerTest {
         assertTrue(CortexSidecarManager.command().contains("-ruler.enable-api=true"));
         assertTrue(CortexSidecarManager.command().contains(
                 "-alertmanager.web.external-url=http://localhost:9009/alertmanager"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, false", "false, false", "true, true"})
+    void onlyNativeLinuxNeedsTheGatewayForSnsNotifications(boolean linux, boolean containerized) throws IOException {
+        managedContainerStarts();
+        when(config.docker().logMaxSize()).thenReturn("10m");
+        when(config.docker().logMaxFile()).thenReturn("2");
+        when(networks.network("aps")).thenReturn("floci-aws-backend-aps");
+        when(networks.joinsBackendNetwork(any())).thenReturn(containerized);
+        when(networks.flociAddressOn("floci-aws-backend-aps")).thenReturn(Optional.of("172.30.0.2"));
+        DockerHostResolver host = mock(DockerHostResolver.class);
+        when(host.isLinuxHost()).thenReturn(linux);
+        ContainerBuilder containers = new ContainerBuilder(config, host, mock(EmbeddedDnsServer.class));
+
+        new CortexSidecarManager(containers, lifecycleManager, containerDetector, config, networks, reachable,
+                () -> apiHost, logShipper).ensureReady();
+
+        ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).createAndStart(spec.capture(), beforeStart());
+        assertEquals(linux && !containerized ? List.of("host.docker.internal:host-gateway") : List.of(),
+                spec.getValue().extraHosts());
     }
 
     @Test

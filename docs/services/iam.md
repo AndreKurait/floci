@@ -3581,8 +3581,10 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   where it reads the source, against IAM and against the bucket policy.
 - **Encryption keys:** an operation reading or writing an object encrypted with an AWS KMS customer managed key
   also needs the KMS action the S3 user guide's permissions table marks conditionally required for it, on that
-  key: `kms:GenerateDataKey` for `PutObject`, `CopyObject`'s destination, `CreateMultipartUpload`, `UploadPart`
-  and `UploadPartCopy`'s destination, and `kms:Decrypt` for `GetObject`, `GetObjectAttributes`,
+  key: `kms:GenerateDataKey` for `PutObject` (a browser POST too, which the table serves as `PutObject`, the
+  operation whose request headers the POST Object page says its form fields are, checked against the form's
+  credential), `CopyObject`'s destination, `CreateMultipartUpload`,
+  `UploadPart` and `UploadPartCopy`'s destination, and `kms:Decrypt` for `GetObject`, `GetObjectAttributes`,
   `SelectObjectContent`, `ListParts`, `CompleteMultipartUpload` and a copy's source. They are the table's
   `forwarded` entries: S3 asks KMS as the caller, so each is checked with `aws:ViaAWSService` true and
   `kms:ViaService` naming S3's endpoint in the bucket's Region, against the key's policy and the caller's. Each also
@@ -6255,26 +6257,23 @@ check. The two sentences and the member of each request are vendored in
 `tools/aws/sources/bedrock-prompt-permissions.json` (`tools/aws/fetch_bedrock_prompt_permissions.py`), and the
 generator reads them into the `companions` section of `src/main/resources/aws/iam-authorized-actions.json`.
 
-## Amazon Bedrock guardrails applied at inference
+## Amazon Bedrock guardrails applied during inference
 
-The Bedrock user guide's guardrail permissions give the statement a role needs "to allow for model inference and to
-invoke guardrails": `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`, and `bedrock:ApplyGuardrail`
-on `arn:aws:bedrock:<region>:<account>:guardrail/<guardrail-id>`. So a `Converse`, `ConverseStream`, `InvokeModel` or
-`InvokeModelWithResponseStream` naming a guardrail, in its `guardrailConfig` or its
-`X-Amzn-Bedrock-GuardrailIdentifier` header, also needs `bedrock:ApplyGuardrail` on that guardrail, the operations the
-Service Authorization Reference lists the action for beside their inference action. A request naming no guardrail needs
-no such check. The guardrail is named by its ID or its ARN: an ID is checked as the ARN of the caller's guardrail of
-that ID in the request's Region, the one Bedrock applies (`byId`). The Service Authorization Reference gives a guardrail
-one ARN format, with no version, so the check is on that ARN whatever version the request names. A guardrail ARN of
-another account or Region names none of the caller's guardrails: Bedrock Runtime refuses one of another account as a
-guardrail it cannot find, and one of another Region as misshapen, before reading any. The guide's statement is
+The Bedrock user guide gives "bedrock:ApplyGuardrail – Required to apply a guardrail during model invocation" and
+"bedrock:GetGuardrail – Required to use a guardrail during model invocation". So a `Converse`, `ConverseStream`,
+`InvokeModel` or `InvokeModelWithResponseStream` request naming a guardrail (`guardrailConfig.guardrailIdentifier`, or
+the `X-Amzn-Bedrock-GuardrailIdentifier` header) also needs both actions on that guardrail, read as
+`bedrock:GuardrailIdentifier` reads it: an ID is the ARN of the caller's guardrail of that ID in the request's Region.
+The operations are those the guardrail condition key page says apply a guardrail. A request naming no guardrail needs
+neither. The check is made whether or not Floci applies the guardrail
+(`FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_ENABLED`), as authorization reads the request alone. The sentences are
 vendored in `tools/aws/sources/bedrock-guardrail-permissions.json` (`tools/aws/fetch_bedrock_guardrail_permissions.py`),
-and the member of each request is the one
-`tools/aws/sources/bedrock-guardrail-condition-keys.json` reads `bedrock:GuardrailIdentifier` from.
+and the generator reads them, with the guardrail condition key page's operations, into the `companions` section
+(`keyResource`).
 
-Not covered: guardrails an account or organization enforces on every request (`ENFORCED`), which the request does not
-name.
-
+A guardrail ARN of another account or Region names none of the caller's guardrails: Bedrock Runtime refuses one of
+another account as a guardrail it cannot find, and one of another Region as misshapen, before reading any. Not covered:
+guardrails an account or organization enforces on every request (`ENFORCED`), which the request does not name.
 ## Amazon Bedrock stored responses
 
 The Responses API Amazon Bedrock serves on its `bedrock-runtime` endpoint has no botocore model. Its user guide page

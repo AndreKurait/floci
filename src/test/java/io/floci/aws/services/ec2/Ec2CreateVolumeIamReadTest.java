@@ -77,13 +77,7 @@ class Ec2CreateVolumeIamReadTest {
      */
     @Test
     void theCheckReadsAVolumeOnlyForASizeTheHandlerTakes() {
-        Snapshot stored = new Snapshot();
-        stored.setSnapshotId("snap-sized");
-        stored.setVolumeSize(20);
-        stored.setState("completed");
-        stored.setRegion(REGION);
-        stored.setOwnerId(ACCOUNT);
-        rawSnapshots.put(REGION + "::snap-sized", stored);
+        snapshot("snap-sized", 20);
         String zone = REGION + "a";
 
         List<Object> fromSnapshot = reader.made("ec2:CreateVolume", "volume",
@@ -94,6 +88,57 @@ class Ec2CreateVolumeIamReadTest {
                 Map.of("AvailabilityZone", zone, "Size", "-1", "SnapshotId", "snap-sized"))) {
             assertEquals(List.of(), reader.made("ec2:CreateVolume", "volume", refused, REGION), refused.toString());
         }
+    }
+
+    /**
+     * The check reads a volume only of a type and size CreateVolume makes (requireVolumeSizeInRange): none for a type it
+     * does not know, or a size outside its type's range, the snapshot's size counting where it is the larger. A type is
+     * read as the volume records it, in lower case, whatever the request's case, and a snapshot recorded without a size
+     * gives the default one.
+     */
+    @Test
+    void theCheckReadsAVolumeOnlyOfATypeAndSizeTheCreateMakes() {
+        snapshot("snap-sized", 20);
+        snapshot("snap-unsized", null);
+        snapshot("snap-large", 2000);
+        String zone = REGION + "a";
+
+        for (Map<String, String> refused : List.of(
+                Map.of("AvailabilityZone", zone, "Size", "8", "VolumeType", "gp9"),
+                Map.of("AvailabilityZone", zone, "SnapshotId", "snap-sized", "VolumeType", "gp9"),
+                Map.of("AvailabilityZone", zone, "Size", "16385"),
+                Map.of("AvailabilityZone", zone, "Size", "3", "VolumeType", "io1", "Iops", "100"),
+                Map.of("AvailabilityZone", zone, "Size", "124", "VolumeType", "ST1"),
+                Map.of("AvailabilityZone", zone, "SnapshotId", "snap-sized", "VolumeType", "st1"),
+                Map.of("AvailabilityZone", zone, "Size", "8", "SnapshotId", "snap-large", "VolumeType", "standard"))) {
+            assertEquals(List.of(), reader.made("ec2:CreateVolume", "volume", refused, REGION), refused.toString());
+        }
+        assertEquals(List.of("gp3", 8), typeAndSize(Map.of("AvailabilityZone", zone, "Size", "8",
+                "VolumeType", "GP3")));
+        assertEquals(List.of("gp2", 16384), typeAndSize(Map.of("AvailabilityZone", zone, "Size", "16384")));
+        assertEquals(List.of("gp2", 20), typeAndSize(Map.of("AvailabilityZone", zone, "Size", "8",
+                "SnapshotId", "snap-sized")));
+        assertEquals(List.of("gp2", 8), typeAndSize(Map.of("AvailabilityZone", zone, "SnapshotId", "snap-unsized")));
+
+        Volume created = service.createVolume(REGION, zone, "GP3", 8, false, 0, null, null, List.of());
+        assertEquals("gp3", created.getVolumeType(), "the create records the type the check read");
+    }
+
+    private List<Object> typeAndSize(Map<String, String> parameters) {
+        List<Object> made = reader.made("ec2:CreateVolume", "volume", parameters, REGION);
+        assertEquals(1, made.size(), parameters.toString());
+        Volume volume = (Volume) made.getFirst();
+        return List.of(volume.getVolumeType(), volume.getSize());
+    }
+
+    private void snapshot(String id, Integer size) {
+        Snapshot stored = new Snapshot();
+        stored.setSnapshotId(id);
+        stored.setVolumeSize(size);
+        stored.setState("completed");
+        stored.setRegion(REGION);
+        stored.setOwnerId(ACCOUNT);
+        rawSnapshots.put(REGION + "::" + id, stored);
     }
 
     /**

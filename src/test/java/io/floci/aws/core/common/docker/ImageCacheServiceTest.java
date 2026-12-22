@@ -264,6 +264,23 @@ class ImageCacheServiceTest {
     }
 
     @Test
+    void needsAPullOnlyWithoutALocalImageOfTheDaemonsPlatform() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        InspectImageCmd inspectImage = mock(InspectImageCmd.class);
+        when(dockerClient.inspectImageCmd(IMAGE)).thenReturn(inspectImage);
+        when(inspectImage.exec())
+                .thenReturn(new InspectImageResponse().withId("sha256:amd64").withOs("linux").withArch("amd64"))
+                .thenReturn(new InspectImageResponse().withId("sha256:arm64").withOs("linux").withArch("arm64"))
+                .thenThrow(new NotFoundException("No such image"));
+        ImageCacheService service = newService(dockerClient, "arm64");
+
+        assertTrue(service.needsPull(IMAGE), "an image of another platform");
+        assertFalse(service.needsPull(IMAGE));
+        assertTrue(service.needsPull(IMAGE), "no image");
+        verify(dockerClient, never()).pullImageCmd(IMAGE);
+    }
+
+    @Test
     void acceptsThePulledImageWhenInspectionReportsTheHostVariant() throws Exception {
         DockerClient dockerClient = mock(DockerClient.class);
         InspectImageCmd inspectImage = mock(InspectImageCmd.class);

@@ -111,6 +111,30 @@ class Ec2CreateVolumeSnapshotIamIntegrationTest {
         }
     }
 
+    /**
+     * A volume type is checked as the type the volume is, not as the request spells it: a Deny on io1 volumes refuses an
+     * {@code IO1} create, which would make one.
+     */
+    @Test
+    void aVolumeTypeInUpperCaseIsCheckedAsTheTypeItMakes() throws Exception {
+        String io1Denied = "{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":\"ec2:*\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"ec2:CreateVolume\",\"Resource\":\"*\",\"Condition\":"
+                + "{\"StringEquals\":{\"ec2:VolumeType\":\"io1\"}}}]}";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "volsnap-", "volsnap", io1Denied);
+                Ec2Client ec2 = client(user)) {
+            for (String type : List.of("io1", "IO1")) {
+                Ec2Exception denied = assertThrows(Ec2Exception.class,
+                        () -> ec2.createVolume(r -> r.availabilityZone(ZONE).size(4).iops(100).volumeType(type)), type);
+                assertEquals("UnauthorizedOperation", denied.awsErrorDetails().errorCode(), type);
+            }
+            String volumeId = ec2.createVolume(r -> r.availabilityZone(ZONE).size(4).volumeType("GP3")).volumeId();
+            Volume made = ec2.describeVolumes(r -> r.volumeIds(volumeId)).volumes().getFirst();
+            ec2.deleteVolume(r -> r.volumeId(volumeId));
+            assertEquals("gp3", made.volumeTypeAsString());
+        }
+    }
+
     private static List<String> volumesFrom(Ec2Client ec2, String snapshotId) {
         return ec2.describeVolumes(r -> r.filters(Filter.builder().name("snapshot-id").values(snapshotId).build()))
                 .volumes().stream().map(Volume::volumeId).toList();

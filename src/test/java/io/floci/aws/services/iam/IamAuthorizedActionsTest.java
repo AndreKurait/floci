@@ -208,27 +208,38 @@ class IamAuthorizedActionsTest {
     }
 
     /**
-     * The Bedrock user guide's statement "to allow for model inference and to invoke guardrails" grants
-     * bedrock:ApplyGuardrail on the guardrail beside the inference actions: each inference operation the Service
-     * Reference authorizes with it needs it on the guardrail its request names, by its ID or its ARN, where the request
-     * condition key table reads the guardrail from, Converse's guardrailConfig and InvokeModel's header.
+     * The Bedrock user guide's prerequisites require bedrock:ApplyGuardrail and bedrock:GetGuardrail during model
+     * invocation: each needed on the guardrail {@code bedrock:GuardrailIdentifier} holds the ARN of.
      */
     @Test
-    void anInferenceNamingAGuardrailNeedsApplyGuardrailOnItByItsIdOrArn() {
-        Map<String, String> named = Map.of("bedrock:Converse", "guardrailConfig.guardrailIdentifier",
-                "bedrock:ConverseStream", "guardrailConfig.guardrailIdentifier",
-                "bedrock:InvokeModel", "^X-Amzn-Bedrock-GuardrailIdentifier",
-                "bedrock:InvokeModelWithResponseStream", "^X-Amzn-Bedrock-GuardrailIdentifier");
-        named.forEach((operation, member) -> {
-            IamAuthorizedActions.Companion apply = only(operation, "bedrock:ApplyGuardrail");
-            assertEquals(member, apply.member(), operation);
-            assertEquals(List.of(member), apply.on(), operation);
-            assertEquals(List.of("guardrail"), apply.types(), operation);
-            assertTrue(apply.byId(), operation);
-            assertTrue(apply.readsPath(), operation);
-        });
-        assertTrue(IamAuthorizedActions.companions("bedrock:ApplyGuardrail").stream()
-                .noneMatch(companion -> companion.action().equals("bedrock:ApplyGuardrail")));
+    void aModelInvocationNeedsApplyAndGetGuardrailOnTheGuardrailItsKeyHolds() {
+        for (String operation : List.of("bedrock:Converse", "bedrock:ConverseStream", "bedrock:InvokeModel",
+                "bedrock:InvokeModelWithResponseStream")) {
+            for (String action : List.of("bedrock:ApplyGuardrail", "bedrock:GetGuardrail")) {
+                IamAuthorizedActions.Companion companion = only(operation, action);
+                assertEquals("bedrock:GuardrailIdentifier", companion.keyResource());
+                assertNull(companion.member());
+                assertFalse(companion.always());
+            }
+        }
+    }
+
+    @Test
+    void aCompanionCheckedOnAKeysResourceNamesAKeyOfItsNamespaceAndNothingElse() throws IOException {
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"bedrock\": {\"Converse\": [";
+        IamAuthorizedActions.Companion parsed = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"bedrock:ApplyGuardrail\", \"keyResource\": \"bedrock:GuardrailIdentifier\", "
+                + "\"callerPolicyWhenChained\": false}]}}}")).companions().get("bedrock:Converse").getFirst();
+        assertEquals("bedrock:GuardrailIdentifier", parsed.keyResource());
+        for (String companion : List.of(
+                "{\"action\": \"bedrock:ApplyGuardrail\", \"keyResource\": \"kms:EncryptionContextKeys\", "
+                        + "\"callerPolicyWhenChained\": false}",
+                "{\"action\": \"bedrock:ApplyGuardrail\", \"keyResource\": \"bedrock:GuardrailIdentifier\", "
+                        + "\"member\": \"a\", \"callerPolicyWhenChained\": false}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
     }
 
     @Test
@@ -305,30 +316,16 @@ class IamAuthorizedActionsTest {
                 + "\"bedrock:RenderPrompt\", \"member\": \"/modelId\", \"on\": [\"/modelId\"], "
                 + "\"types\": [\"prompt\"]}]}}}")).companions().get("bedrock:Rerank").getFirst();
         assertEquals(List.of("/modelId"), labelled.on());
-        assertFalse(labelled.byId());
         // Another namespace's action, on what the request names of that namespace's types.
         IamAuthorizedActions.Companion elsewhere = IamAuthorizedActions.parse(json(base + "{\"action\": "
                 + "\"secretsmanager:GetSecretValue\", \"member\": \"secretArn\", \"on\": [\"secretArn\"], "
                 + "\"types\": [\"Secret\"]}]}}}")).companions().get("bedrock:Rerank").getFirst();
         assertEquals("secretsmanager:GetSecretValue", elsewhere.action());
-        IamAuthorizedActions.Companion identified = IamAuthorizedActions.parse(json(base + "{\"action\": "
-                + "\"bedrock:ApplyGuardrail\", \"member\": \"^X-A\", \"on\": [\"^X-A\"], "
-                + "\"types\": [\"guardrail\"], \"byId\": true}]}}}")).companions().get("bedrock:Rerank").getFirst();
-        assertTrue(identified.byId());
-        assertTrue(identified.readsPath());
         for (String companion : List.of(
                 // Another namespace's action of a type it does not give, or on no member's value.
                 "{\"action\": \"secretsmanager:GetSecretValue\", \"member\": \"a\", \"on\": [\"a\"], "
                         + "\"types\": [\"foundation-model\"]}",
                 "{\"action\": \"secretsmanager:GetSecretValue\", \"member\": \"a\", \"types\": [\"Secret\"]}",
-                // Named by ID, but of no one type, of a value that is no flag, or on no member.
-                "{\"action\": \"bedrock:ApplyGuardrail\", \"member\": \"a.b\", \"on\": [\"a.b\"], "
-                        + "\"types\": [\"guardrail\", \"guardrail-profile\"], \"byId\": true}",
-                "{\"action\": \"bedrock:ApplyGuardrail\", \"member\": \"a.b\", \"on\": [\"a.b\"], "
-                        + "\"types\": [\"guardrail\"], \"byId\": \"true\"}",
-                "{\"action\": \"bedrock:ApplyGuardrail\", \"member\": \"a.b\", \"types\": [\"guardrail\"], "
-                        + "\"byId\": true}",
-                "{\"action\": \"bedrock:ApplyGuardrail\", \"always\": true, \"byId\": true}",
                 // No types, a slash that is no label of the URI, a header, or no member.
                 "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"a.b\"]}",
                 "{\"action\": \"bedrock:InvokeModel\", \"member\": \"a.b\", \"on\": [\"/a.b\"], "
@@ -525,6 +522,17 @@ class IamAuthorizedActionsTest {
     @Test
     void theFileGivesTheActionsABrowserPostIsCheckedAs() {
         assertEquals(List.of("s3:PutObject"), IamAuthorizedActions.postObject());
+    }
+
+    /**
+     * A browser POST upload is served as the operation whose request headers the POST Object page says its form fields
+     * are, so the KMS use S3 makes for a PutObject is checked for it too.
+     */
+    @Test
+    void theFileGivesTheOperationABrowserPostIsServedAs() {
+        assertEquals("s3:PutObject", IamAuthorizedActions.postObjectFields());
+        assertEquals("kms:GenerateDataKey",
+                IamAuthorizedActions.forwarded(IamAuthorizedActions.postObjectFields()).get(0).action());
     }
 
     /**

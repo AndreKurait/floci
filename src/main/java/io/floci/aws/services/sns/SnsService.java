@@ -2213,8 +2213,7 @@ public class SnsService implements Resettable, ResourceProvider {
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
         String key = topicKey(region, resourceArn);
         Topic topic = topicStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Resource does not exist.", 404));
+                .orElseThrow(SnsResourceNotFoundException::new);
         // A store that refuses the write leaves the topic the tags it had: IAM reads them for aws:ResourceTag.
         Map<String, String> previous = topic.getTags();
         if (tags != null) {
@@ -2227,8 +2226,7 @@ public class SnsService implements Resettable, ResourceProvider {
     public synchronized void untagResource(String resourceArn, List<String> tagKeys, String region) {
         String key = topicKey(region, resourceArn);
         Topic topic = topicStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Resource does not exist.", 404));
+                .orElseThrow(SnsResourceNotFoundException::new);
         Map<String, String> previous = topic.getTags();
         if (tagKeys != null) {
             topic.setTags(TagCommits.without(previous, tagKeys));
@@ -2249,8 +2247,7 @@ public class SnsService implements Resettable, ResourceProvider {
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
         String key = topicKey(region, resourceArn);
         Topic topic = topicStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Resource does not exist.", 404));
+                .orElseThrow(SnsResourceNotFoundException::new);
         return new LinkedHashMap<>(topic.getTags());
     }
 

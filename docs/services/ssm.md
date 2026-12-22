@@ -212,7 +212,7 @@ their names with `InvalidDocumentName`.
 
 | AWS-managed document | Type | Behaviour |
 |---|---|---|
-| `AWS-UpdateSSMAgent` | `Command` | Available by name or its AWS-managed document ARN for associations. Floci serves the document and association to target agents; a connected agent can retrieve and execute the update. Floci does not perform the agent update on the server. |
+| `AWS-UpdateSSMAgent` | `Command` | The document State Manager associates to update the agent. A node whose own agent holds a message gateway connection retrieves the document and association and runs the update itself. For every other matching managed instance, Floci upgrades (or downgrades when `allowDowngrade=true`) the instance's `AgentVersion`, records execution targets and compliance status, and marks disallowed downgrades `Failed` / `NON_COMPLIANT`. |
 
 With IAM enforcement on, creating an Automation runbook whose content names its `assumeRole` as a role ARN also needs
 `iam:PassRole` on that role for `ssm.amazonaws.com`, as AWS checks it at creation. The content is read as JSON, or as
@@ -224,19 +224,30 @@ request is checked first: for a runbook AWS owns, such as `AWS-RestartEC2Instanc
 describes it. A role ARN written with `{{global:ACCOUNT_ID}}` in place of the account is checked in the account the
 request is made in.
 
-### Associations
+### Associations and Compliance
 
 | Action | Description |
 |---|---|
-| `CreateAssociation` | Associate a document with an instance or with targets. Floci does not run it, so the association reports `Success` at once |
-| `DescribeAssociation` | Get an association by ID, or by document name and instance |
-| `UpdateAssociation` | Change an association's name, document version, targets, parameters or schedule, and raise its version |
-| `DeleteAssociation` | Delete an association by ID, or by document name and instance |
+| `CreateAssociation` | Associate a document with an instance or with targets (`InstanceIds`, `tag:<key>`, `tag-key`) and, for `AWS-UpdateSSMAgent`, evaluate matching managed instances immediately unless `ApplyOnlyAtCronInterval` is `true` |
+| `DescribeAssociation` | Get an association by ID, or by document name and instance, including `Overview` counts and execution timestamps |
+| `UpdateAssociation` | Change an association's name, document version, targets, parameters or schedule, raise its version, and re-evaluate unless `ApplyOnlyAtCronInterval` is `true` |
+| `DeleteAssociation` | Delete an association by ID, or by document name and instance, along with its execution history |
 | `ListAssociations` | List associations, filtered by `AssociationFilterList` |
+| `StartAssociationsOnce` | Run one or more existing associations immediately on demand |
+| `DescribeAssociationExecutions` | List recorded executions for an association, with `ExecutionId`, `Status` and `CreatedTime` filters |
+| `DescribeAssociationExecutionTargets` | List per-instance target results for an association execution |
+| `DescribeInstanceAssociationsStatus` | List the latest association execution status for a managed instance |
+| `ListComplianceItems` | List `Association` compliance items (`COMPLIANT` / `NON_COMPLIANT`) derived from the latest execution targets |
+| `ListResourceComplianceSummaries` | Aggregate compliance counts and severities per managed instance |
 
 `CreateAssociation` resolves `Name` against the AWS-managed documents as well as the caller's own, so an
 association to `AWS-UpdateSSMAgent` needs no document of its own. Only a managed `Command` document takes that
-path; a managed session document still answers `InvalidDocument`.
+path; a managed session document still answers `InvalidDocument`. Per-node State Manager execution, `MaxErrors`
+enforcement, and compliance reporting are simulated for `AWS-UpdateSSMAgent` associations (other documents remain
+control-plane only without fabricating per-node compliance). Both `rate(...)` and `cron(...)` schedules are
+evaluated from persisted association state (surviving restarts); `ApplyOnlyAtCronInterval` requires a `cron(...)`
+expression. Each instance's latest `AssociationStatus` and `AssociationOverview` are reflected in
+`DescribeInstanceInformation` and recomputed when an association is deleted.
 
 ### Service settings and maintenance windows
 
@@ -498,14 +509,21 @@ associations, `InstanceIds` targets, and live EC2 tag targets in the caller's ac
 and region.
 
 New associations remain `Pending` until an agent reports execution through
-`UpdateInstanceAssociationStatus`. Reports retain each node's association version,
+`UpdateInstanceAssociationStatus`, or, for `AWS-UpdateSSMAgent`, until Floci evaluates it for
+the matching nodes whose own agent holds no message gateway connection (see
+[Associations and Compliance](#associations-and-compliance)). A node whose agent is connected
+runs that document itself, so Floci neither changes its `AgentVersion` nor records an execution
+for it, and an association reaching both kinds of node stays `Pending` until each has succeeded
+or one has failed. Reports retain each node's association version,
 status and execution date. One successful target does not complete other pending
 targets. Older reports cannot overwrite newer executions, and a delayed progress
 report cannot undo a completed execution at the same date. An updated association
 requires reports for its new version.
 
 These agent APIs do not provide centralized dispatch, concurrency/error budgets,
-resource-group target resolution, or compliance aggregation. Association creation
+resource-group target resolution, or compliance aggregation: what an agent reports is shown on
+the association and by `ListInstanceAssociations`, not in `DescribeAssociationExecutions` or
+the compliance lists. Association creation
 alone does not prove that a document ran or inventory was collected. The Run Command
 execution paths below are separate.
 
@@ -529,7 +547,7 @@ numeric version from the previous document cannot carry over. Missing documents 
 invalid versions leave the association unchanged.
 
 Updates replace the optional `AssociationName`, `Parameters`, `ScheduleExpression`,
-`MaxErrors`, `MaxConcurrency` and `ComplianceSeverity` values. Include their current
+`MaxErrors`, `MaxConcurrency`, `ComplianceSeverity` and `ApplyOnlyAtCronInterval` values. Include their current
 values in the request to retain them; omitting them clears the previous configuration.
 
 `AssociationVersion` provides optimistic concurrency: an explicit version must match

@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -131,6 +132,29 @@ public class RedpandaManager {
      */
     public boolean isDockerReachable() {
         return lifecycleManager.isDockerReachable();
+    }
+
+    /** Whether the cluster's first start downloads the broker's image, or its node exporter's when it runs one. */
+    public boolean needsImagePull(MskCluster cluster) {
+        return lifecycleManager.needsImagePull(config.services().msk().defaultImage())
+                || (MskBrokerAddresses.runsNodeExporter(cluster)
+                        && lifecycleManager.needsImagePull(config.services().msk().nodeExporterImage()));
+    }
+
+    /**
+     * Downloads the images the cluster's first start needs. A node exporter image that cannot be downloaded is only
+     * logged, as the cluster runs without its node exporter then.
+     */
+    public void pullImages(MskCluster cluster) {
+        lifecycleManager.pullImage(config.services().msk().defaultImage());
+        if (!MskBrokerAddresses.runsNodeExporter(cluster)) {
+            return;
+        }
+        try {
+            lifecycleManager.pullImage(config.services().msk().nodeExporterImage());
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not download the node exporter image of MSK cluster {0}", cluster.getClusterName());
+        }
     }
 
     public void startContainer(MskCluster cluster) {
@@ -286,6 +310,12 @@ public class RedpandaManager {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** Whether the cluster's broker was started and is gone or stopped; false when Docker does not answer. */
+    public boolean hasBrokerExited(MskCluster cluster) {
+        return cluster.getContainerId() != null
+                && lifecycleManager.probeContainer(cluster.getContainerId()) == ContainerLiveness.NOT_RUNNING;
     }
 
     /**

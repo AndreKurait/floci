@@ -18,6 +18,8 @@ import io.floci.aws.services.iam.CallerIdentityArn;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.ssm.model.AssociationExecution;
+import io.floci.aws.services.ssm.model.AssociationExecutionTarget;
 import io.floci.aws.services.ssm.model.Command;
 import io.floci.aws.services.ssm.model.CommandInvocation;
 import io.floci.aws.services.ssm.model.InstanceInformation;
@@ -41,6 +43,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.net.URI;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -74,6 +77,7 @@ public class SsmJsonHandler {
     private final SsmService ssmService;
     private final SsmCommandService commandService;
     private final SsmInventoryService inventoryService;
+    private final SsmStateManagerService stateManagerService;
     private final SsmSessionJsonHandler sessionHandler;
     private final ObjectMapper objectMapper;
     private final IamEnforcementFilter iamEnforcementFilter;
@@ -150,7 +154,7 @@ public class SsmJsonHandler {
                           IamService iamService, RegionResolver regionResolver, RequestContext requestContext,
                           SsmSecureStringReads secureStrings, RoleResourceAccessAuthorizer roleAccess) {
         this(ssmService, commandService, null, objectMapper, iamEnforcementFilter, null, null, null, null, null,
-                null, sessionHandler, iamService, regionResolver, requestContext, secureStrings, roleAccess);
+                null, sessionHandler, iamService, regionResolver, requestContext, secureStrings, roleAccess, null);
     }
 
     public SsmJsonHandler(SsmService ssmService, SsmCommandService commandService,
@@ -163,7 +167,7 @@ public class SsmJsonHandler {
                           IamService iamService, RegionResolver regionResolver, RequestContext requestContext) {
         this(ssmService, commandService, inventoryService, objectMapper, iamEnforcementFilter, patchBaselines,
                 resourceDataSyncs, agentAssociations, managedNodeDiscovery, ec2Registrations, sessions,
-                sessionHandler, iamService, regionResolver, requestContext, null, null);
+                sessionHandler, iamService, regionResolver, requestContext, null, null, null);
     }
 
     @Inject
@@ -175,10 +179,12 @@ public class SsmJsonHandler {
                           SsmEc2RegistrationService ec2Registrations, SsmSessionService sessions,
                           SsmSessionJsonHandler sessionHandler,
                           IamService iamService, RegionResolver regionResolver, RequestContext requestContext,
-                          SsmSecureStringReads secureStrings, RoleResourceAccessAuthorizer roleAccess) {
+                          SsmSecureStringReads secureStrings, RoleResourceAccessAuthorizer roleAccess,
+                          SsmStateManagerService stateManagerService) {
         this.ssmService = ssmService;
         this.commandService = commandService;
         this.inventoryService = inventoryService;
+        this.stateManagerService = stateManagerService;
         this.sessionHandler = sessionHandler;
         this.objectMapper = objectMapper;
         this.iamEnforcementFilter = iamEnforcementFilter;
@@ -310,6 +316,13 @@ public class SsmJsonHandler {
             case "DescribeAssociation" -> () -> handleDescribeAssociation(request, region);
             case "DeleteAssociation" -> () -> handleDeleteAssociation(request, region);
             case "ListAssociations" -> () -> handleListAssociations(request, region);
+            case "StartAssociationsOnce" -> () -> handleStartAssociationsOnce(request, region);
+            case "DescribeAssociationExecutions" -> () -> handleDescribeAssociationExecutions(request, region);
+            case "DescribeAssociationExecutionTargets" -> () -> handleDescribeAssociationExecutionTargets(request, region);
+            case "DescribeInstanceAssociationsStatus" -> () -> handleDescribeInstanceAssociationsStatus(request, region);
+            // Compliance
+            case "ListComplianceItems" -> () -> handleListComplianceItems(request, region);
+            case "ListResourceComplianceSummaries" -> () -> handleListResourceComplianceSummaries(request, region);
             // Read-only list operations (resources not modeled: empty results)
             case "DescribeMaintenanceWindows" -> () -> handleDescribeMaintenanceWindows(request, region);
             // Agent registration (internal, not in public SDK)
@@ -1182,6 +1195,8 @@ public class SsmJsonHandler {
         String maxErrors = request.hasNonNull("MaxErrors") ? JsonNodes.asText(request.path("MaxErrors")) : null;
         String maxConcurrency = request.hasNonNull("MaxConcurrency") ? JsonNodes.asText(request.path("MaxConcurrency")) : null;
         String complianceSeverity = request.hasNonNull("ComplianceSeverity") ? JsonNodes.asText(request.path("ComplianceSeverity")) : null;
+        boolean applyOnlyAtCronInterval = request.hasNonNull("ApplyOnlyAtCronInterval")
+                && JsonNodes.asBoolean(request.path("ApplyOnlyAtCronInterval"), false);
 
         List<SsmAssociation.Target> targets = parseTargets(request);
         Map<String, List<String>> parameters = parseParameters(request);
@@ -1195,7 +1210,8 @@ public class SsmJsonHandler {
 
         SsmAssociation assoc = ssmService.createAssociation(
                 name, associationName, documentVersion, instanceId, targets, parameters, scheduleExpression,
-                maxErrors, maxConcurrency, complianceSeverity, requestTags(request), region);
+                maxErrors, maxConcurrency, complianceSeverity, applyOnlyAtCronInterval, requestTags(request), region);
+        assoc = stateManagerService.onAssociationCreated(assoc, region);
 
         return Response.ok(associationDescriptionResponse(assoc)).build();
     }
@@ -1216,12 +1232,15 @@ public class SsmJsonHandler {
         String maxErrors = request.hasNonNull("MaxErrors") ? request.path("MaxErrors").asText() : null;
         String maxConcurrency = request.hasNonNull("MaxConcurrency") ? request.path("MaxConcurrency").asText() : null;
         String complianceSeverity = request.hasNonNull("ComplianceSeverity") ? request.path("ComplianceSeverity").asText() : null;
+        Boolean applyOnlyAtCronInterval = request.hasNonNull("ApplyOnlyAtCronInterval")
+                ? JsonNodes.asBoolean(request.path("ApplyOnlyAtCronInterval"), false) : null;
         List<SsmAssociation.Target> targets = parseTargets(request);
         Map<String, List<String>> parameters = parseParameters(request);
 
         SsmAssociation assoc = ssmService.updateAssociation(
                 associationId, name, associationName, documentVersion, targets, parameters, scheduleExpression,
-                maxErrors, maxConcurrency, complianceSeverity, associationVersion, region);
+                maxErrors, maxConcurrency, complianceSeverity, applyOnlyAtCronInterval, associationVersion, region);
+        assoc = stateManagerService.onAssociationUpdated(assoc, region);
 
         return Response.ok(associationDescriptionResponse(assoc)).build();
     }
@@ -1284,8 +1303,316 @@ public class SsmJsonHandler {
                     "Either AssociationId or both Name and InstanceId must be specified.", 400);
         }
 
-        ssmService.deleteAssociation(associationId, name, instanceId, region);
+        stateManagerService.deleteAssociation(associationId, name, instanceId, region);
         return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleStartAssociationsOnce(JsonNode request, String region) {
+        List<String> associationIds = new ArrayList<>();
+        JsonNode idsNode = request.path("AssociationIds");
+        if (idsNode.isArray()) {
+            idsNode.forEach(n -> associationIds.add(JsonNodes.asText(n)));
+        }
+        stateManagerService.startAssociationsOnce(associationIds, region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleDescribeAssociationExecutions(JsonNode request, String region) {
+        String associationId = request.hasNonNull("AssociationId") ? JsonNodes.asText(request.path("AssociationId")) : null;
+        if (associationId == null || associationId.isBlank()) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notNull("associationId"));
+        }
+        List<SsmStateManagerService.ExecutionFilter> filters = new ArrayList<>();
+        JsonNode filtersNode = request.path("Filters");
+        if (filtersNode.isArray()) {
+            for (JsonNode filter : filtersNode) {
+                String key = JsonNodes.asText(filter.path("Key"), null);
+                String value = JsonNodes.asText(filter.path("Value"), null);
+                String type = JsonNodes.asText(filter.path("Type"), "EQUAL");
+                filters.add(new SsmStateManagerService.ExecutionFilter(key, value, type));
+            }
+        }
+        Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "ValidationException");
+        String nextToken = Pagination.parseNextToken(request, "NextToken", "ValidationException");
+
+        PaginatedResult<AssociationExecution> page = stateManagerService.describeAssociationExecutions(
+                associationId, filters, maxResults, nextToken, region);
+
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode executions = objectMapper.createArrayNode();
+        for (AssociationExecution exec : page.items()) {
+            ObjectNode node = objectMapper.createObjectNode();
+            node.put("AssociationId", exec.getAssociationId());
+            if (exec.getAssociationVersion() != null) {
+                node.put("AssociationVersion", exec.getAssociationVersion());
+            }
+            node.put("ExecutionId", exec.getExecutionId());
+            node.put("Status", exec.getStatus());
+            if (exec.getDetailedStatus() != null) {
+                node.put("DetailedStatus", exec.getDetailedStatus());
+            }
+            if (exec.getCreatedTime() != null) {
+                node.put("CreatedTime", EpochSeconds.fromInstant(exec.getCreatedTime()));
+            }
+            if (exec.getLastExecutionDate() != null) {
+                node.put("LastExecutionDate", EpochSeconds.fromInstant(exec.getLastExecutionDate()));
+            }
+            if (exec.getResourceCountByStatus() != null) {
+                node.put("ResourceCountByStatus", exec.getResourceCountByStatus());
+            }
+            executions.add(node);
+        }
+        response.set("AssociationExecutions", executions);
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    private Response handleDescribeAssociationExecutionTargets(JsonNode request, String region) {
+        String associationId = request.hasNonNull("AssociationId") ? JsonNodes.asText(request.path("AssociationId")) : null;
+        if (associationId == null || associationId.isBlank()) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notNull("associationId"));
+        }
+        String executionId = request.hasNonNull("ExecutionId") ? JsonNodes.asText(request.path("ExecutionId")) : null;
+        if (executionId == null || executionId.isBlank()) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notNull("executionId"));
+        }
+        List<SsmStateManagerService.TargetFilter> filters = new ArrayList<>();
+        JsonNode filtersNode = request.path("Filters");
+        if (filtersNode.isArray()) {
+            for (JsonNode filter : filtersNode) {
+                String key = JsonNodes.asText(filter.path("Key"), null);
+                String value = JsonNodes.asText(filter.path("Value"), null);
+                if (key != null && value != null) {
+                    filters.add(new SsmStateManagerService.TargetFilter(key, value));
+                }
+            }
+        }
+        Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "ValidationException");
+        String nextToken = Pagination.parseNextToken(request, "NextToken", "ValidationException");
+
+        PaginatedResult<AssociationExecutionTarget> page = stateManagerService.describeAssociationExecutionTargets(
+                associationId, executionId, filters, maxResults, nextToken, region);
+
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode targets = objectMapper.createArrayNode();
+        for (AssociationExecutionTarget target : page.items()) {
+            ObjectNode node = objectMapper.createObjectNode();
+            node.put("AssociationId", target.getAssociationId());
+            if (target.getAssociationVersion() != null) {
+                node.put("AssociationVersion", target.getAssociationVersion());
+            }
+            node.put("ExecutionId", target.getExecutionId());
+            node.put("ResourceId", target.getResourceId());
+            node.put("ResourceType", target.getResourceType());
+            node.put("Status", target.getStatus());
+            if (target.getDetailedStatus() != null) {
+                node.put("DetailedStatus", target.getDetailedStatus());
+            }
+            if (target.getLastExecutionDate() != null) {
+                node.put("LastExecutionDate", EpochSeconds.fromInstant(target.getLastExecutionDate()));
+            }
+            if (target.getOutputSourceId() != null || target.getOutputSourceType() != null) {
+                ObjectNode outputSource = objectMapper.createObjectNode();
+                if (target.getOutputSourceId() != null) {
+                    outputSource.put("OutputSourceId", target.getOutputSourceId());
+                }
+                if (target.getOutputSourceType() != null) {
+                    outputSource.put("OutputSourceType", target.getOutputSourceType());
+                }
+                node.set("OutputSource", outputSource);
+            }
+            targets.add(node);
+        }
+        response.set("AssociationExecutionTargets", targets);
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    private Response handleDescribeInstanceAssociationsStatus(JsonNode request, String region) {
+        String instanceId = request.hasNonNull("InstanceId") ? JsonNodes.asText(request.path("InstanceId")) : null;
+        if (instanceId == null || instanceId.isBlank()) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notNull("instanceId"));
+        }
+        Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "ValidationException");
+        String nextToken = Pagination.parseNextToken(request, "NextToken", "ValidationException");
+
+        PaginatedResult<AssociationExecutionTarget> page = stateManagerService.describeInstanceAssociationsStatus(
+                instanceId, maxResults, nextToken, region);
+
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode infos = objectMapper.createArrayNode();
+        for (AssociationExecutionTarget target : page.items()) {
+            ObjectNode node = objectMapper.createObjectNode();
+            node.put("AssociationId", target.getAssociationId());
+            if (target.getDocumentName() != null) {
+                node.put("Name", target.getDocumentName());
+            }
+            if (target.getDocumentVersion() != null) {
+                node.put("DocumentVersion", target.getDocumentVersion());
+            }
+            if (target.getAssociationVersion() != null) {
+                node.put("AssociationVersion", target.getAssociationVersion());
+            }
+            node.put("InstanceId", target.getResourceId());
+            if (target.getLastExecutionDate() != null) {
+                node.put("ExecutionDate", EpochSeconds.fromInstant(target.getLastExecutionDate()));
+            }
+            node.put("Status", target.getStatus());
+            if (target.getDetailedStatus() != null) {
+                node.put("DetailedStatus", target.getDetailedStatus());
+            }
+            if (target.getExecutionSummary() != null) {
+                node.put("ExecutionSummary", target.getExecutionSummary());
+            }
+            if (target.getErrorCode() != null) {
+                node.put("ErrorCode", target.getErrorCode());
+            }
+            if (target.getAssociationName() != null) {
+                node.put("AssociationName", target.getAssociationName());
+            }
+            infos.add(node);
+        }
+        response.set("InstanceAssociationStatusInfos", infos);
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    private Response handleListComplianceItems(JsonNode request, String region) {
+        List<SsmStateManagerService.ComplianceFilter> filters = parseComplianceFilters(request);
+        List<String> resourceIds = parseStringArray(request.path("ResourceIds"));
+        List<String> resourceTypes = parseStringArray(request.path("ResourceTypes"));
+        Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "ValidationException");
+        String nextToken = Pagination.parseNextToken(request, "NextToken", "ValidationException");
+
+        PaginatedResult<SsmStateManagerService.ComplianceItemView> page = stateManagerService.listComplianceItems(
+                filters, resourceIds, resourceTypes, maxResults, nextToken, region);
+
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode items = objectMapper.createArrayNode();
+        for (SsmStateManagerService.ComplianceItemView item : page.items()) {
+            ObjectNode node = objectMapper.createObjectNode();
+            node.put("ComplianceType", item.complianceType());
+            node.put("ResourceType", item.resourceType());
+            node.put("ResourceId", item.resourceId());
+            node.put("Id", item.id());
+            if (item.title() != null) {
+                node.put("Title", item.title());
+            }
+            node.put("Status", item.status());
+            node.put("Severity", item.severity());
+            node.set("ExecutionSummary", complianceExecutionSummaryNode(
+                    item.executionTime(), item.executionId(), item.executionType()));
+            if (item.details() != null && !item.details().isEmpty()) {
+                ObjectNode detailsNode = objectMapper.createObjectNode();
+                item.details().forEach(detailsNode::put);
+                node.set("Details", detailsNode);
+            }
+            items.add(node);
+        }
+        response.set("ComplianceItems", items);
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    private Response handleListResourceComplianceSummaries(JsonNode request, String region) {
+        List<SsmStateManagerService.ComplianceFilter> filters = parseComplianceFilters(request);
+        Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "ValidationException");
+        String nextToken = Pagination.parseNextToken(request, "NextToken", "ValidationException");
+
+        PaginatedResult<SsmStateManagerService.ResourceComplianceSummaryView> page =
+                stateManagerService.listResourceComplianceSummaries(filters, maxResults, nextToken, region);
+
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode summaries = objectMapper.createArrayNode();
+        for (SsmStateManagerService.ResourceComplianceSummaryView summary : page.items()) {
+            ObjectNode node = objectMapper.createObjectNode();
+            node.put("ComplianceType", summary.complianceType());
+            node.put("ResourceType", summary.resourceType());
+            node.put("ResourceId", summary.resourceId());
+            node.put("Status", summary.status());
+            node.put("OverallSeverity", summary.overallSeverity());
+            node.set("ExecutionSummary", complianceExecutionSummaryNode(
+                    summary.executionTime(), summary.executionId(), summary.executionType()));
+
+            ObjectNode compliantNode = objectMapper.createObjectNode();
+            compliantNode.put("CompliantCount", summary.compliantCount());
+            compliantNode.set("SeveritySummary", severitySummaryNode(summary.compliantSeverity()));
+            node.set("CompliantSummary", compliantNode);
+
+            ObjectNode nonCompliantNode = objectMapper.createObjectNode();
+            nonCompliantNode.put("NonCompliantCount", summary.nonCompliantCount());
+            nonCompliantNode.set("SeveritySummary", severitySummaryNode(summary.nonCompliantSeverity()));
+            node.set("NonCompliantSummary", nonCompliantNode);
+
+            summaries.add(node);
+        }
+        response.set("ResourceComplianceSummaryItems", summaries);
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    private List<SsmStateManagerService.ComplianceFilter> parseComplianceFilters(JsonNode request) {
+        List<SsmStateManagerService.ComplianceFilter> filters = new ArrayList<>();
+        JsonNode filtersNode = request.path("Filters");
+        if (filtersNode.isArray()) {
+            for (JsonNode filter : filtersNode) {
+                String key = JsonNodes.asText(filter.path("Key"), null);
+                List<String> values = parseStringArray(filter.path("Values"));
+                String type = JsonNodes.asText(filter.path("Type"), "EQUAL");
+                if (key != null && !values.isEmpty()) {
+                    filters.add(new SsmStateManagerService.ComplianceFilter(key, values, type));
+                }
+            }
+        }
+        return filters;
+    }
+
+    private static List<String> parseStringArray(JsonNode node) {
+        List<String> out = new ArrayList<>();
+        if (node != null && node.isArray()) {
+            node.forEach(item -> out.add(JsonNodes.asText(item)));
+        }
+        return out;
+    }
+
+    private ObjectNode complianceExecutionSummaryNode(Instant executionTime,
+                                                      String executionId, String executionType) {
+        ObjectNode summary = objectMapper.createObjectNode();
+        if (executionTime != null) {
+            summary.put("ExecutionTime", EpochSeconds.fromInstant(executionTime));
+        }
+        if (executionId != null) {
+            summary.put("ExecutionId", executionId);
+        }
+        if (executionType != null) {
+            summary.put("ExecutionType", executionType);
+        }
+        return summary;
+    }
+
+    private ObjectNode severitySummaryNode(SsmStateManagerService.SeverityCounts counts) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("CriticalCount", counts.criticalCount());
+        node.put("HighCount", counts.highCount());
+        node.put("MediumCount", counts.mediumCount());
+        node.put("LowCount", counts.lowCount());
+        node.put("InformationalCount", counts.informationalCount());
+        node.put("UnspecifiedCount", counts.unspecifiedCount());
+        return node;
     }
 
     private ArrayNode targetsToArray(List<SsmAssociation.Target> targets) {
@@ -1327,10 +1654,7 @@ public class SsmJsonHandler {
             node.set("Targets", targetsToArray(assoc.getTargets()));
         }
         if (assoc.getOverview() != null) {
-            ObjectNode overviewNode = objectMapper.createObjectNode();
-            overviewNode.put("Status", assoc.getOverview().getStatus());
-            overviewNode.put("DetailedStatus", assoc.getOverview().getDetailedStatus());
-            node.set("Overview", overviewNode);
+            node.set("Overview", associationOverviewToNode(assoc.getOverview()));
         }
         if (assoc.getScheduleExpression() != null) {
             node.put("ScheduleExpression", assoc.getScheduleExpression());
@@ -1395,16 +1719,22 @@ public class SsmJsonHandler {
             desc.set("Status", statusNode);
         }
         if (assoc.getOverview() != null) {
-            ObjectNode overviewNode = objectMapper.createObjectNode();
-            overviewNode.put("Status", assoc.getOverview().getStatus());
-            overviewNode.put("DetailedStatus", assoc.getOverview().getDetailedStatus());
-            desc.set("Overview", overviewNode);
+            desc.set("Overview", associationOverviewToNode(assoc.getOverview()));
         }
         if (assoc.getCreatedDate() != null) {
             desc.put("Date", EpochSeconds.fromInstant(assoc.getCreatedDate()));
         }
         if (assoc.getLastExecutionDate() != null) {
             desc.put("LastExecutionDate", EpochSeconds.fromInstant(assoc.getLastExecutionDate()));
+        }
+        if (assoc.getLastSuccessfulExecutionDate() != null) {
+            desc.put("LastSuccessfulExecutionDate", EpochSeconds.fromInstant(assoc.getLastSuccessfulExecutionDate()));
+        }
+        if (assoc.getLastUpdateAssociationDate() != null) {
+            desc.put("LastUpdateAssociationDate", EpochSeconds.fromInstant(assoc.getLastUpdateAssociationDate()));
+        }
+        if (assoc.isApplyOnlyAtCronInterval()) {
+            desc.put("ApplyOnlyAtCronInterval", true);
         }
         if (assoc.getComplianceSeverity() != null) {
             desc.put("ComplianceSeverity", assoc.getComplianceSeverity());
@@ -1418,6 +1748,19 @@ public class SsmJsonHandler {
 
         response.set("AssociationDescription", desc);
         return response;
+    }
+
+    private ObjectNode associationOverviewToNode(SsmAssociation.AssociationOverview overview) {
+        ObjectNode overviewNode = objectMapper.createObjectNode();
+        overviewNode.put("Status", overview.getStatus());
+        overviewNode.put("DetailedStatus", overview.getDetailedStatus());
+        if (overview.getAssociationStatusAggregatedCount() != null
+                && !overview.getAssociationStatusAggregatedCount().isEmpty()) {
+            ObjectNode countsNode = objectMapper.createObjectNode();
+            overview.getAssociationStatusAggregatedCount().forEach(countsNode::put);
+            overviewNode.set("AssociationStatusAggregatedCount", countsNode);
+        }
+        return overviewNode;
     }
 
     private Response handleDescribeMaintenanceWindows(JsonNode request, String region) {
@@ -1898,6 +2241,7 @@ public class SsmJsonHandler {
         return Response.ok(response).build();
     }
 
+
     // ── Serialisation helpers ──────────────────────────────────────────────
 
     private ObjectNode commandToNode(Command c) {
@@ -2019,6 +2363,24 @@ public class SsmJsonHandler {
         node.put("ResourceType", info.getResourceType());
         if (info.getLastPingDateTime() != null) node.put("LastPingDateTime", EpochSeconds.fromInstant(info.getLastPingDateTime()));
         if (info.getRegistrationDate() != null) node.put("RegistrationDate", EpochSeconds.fromInstant(info.getRegistrationDate()));
+        if (info.getAssociationStatus() != null) {
+            node.put("AssociationStatus", info.getAssociationStatus());
+        }
+        if (info.getLastAssociationExecutionDate() != null) {
+            node.put("LastAssociationExecutionDate", EpochSeconds.fromInstant(info.getLastAssociationExecutionDate()));
+        }
+        if (info.getLastSuccessfulAssociationExecutionDate() != null) {
+            node.put("LastSuccessfulAssociationExecutionDate",
+                    EpochSeconds.fromInstant(info.getLastSuccessfulAssociationExecutionDate()));
+        }
+        if (info.getAssociationOverview() != null && !info.getAssociationOverview().isEmpty()) {
+            ObjectNode overviewNode = objectMapper.createObjectNode();
+            overviewNode.put("DetailedStatus", info.getAssociationStatus());
+            ObjectNode countsNode = objectMapper.createObjectNode();
+            info.getAssociationOverview().forEach(countsNode::put);
+            overviewNode.set("InstanceAssociationStatusAggregatedCount", countsNode);
+            node.set("AssociationOverview", overviewNode);
+        }
         return node;
     }
 
