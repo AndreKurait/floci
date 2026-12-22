@@ -140,11 +140,13 @@ key policy alone, with the source ARN and account the service publishes for, exc
 - Lambda asynchronous invoke: a topic named as the on-success or on-failure destination, or as the function's
   dead-letter target, is checked as the function's execution role, with the same inference. A record the role may not
   publish is logged and dropped.
+- AWS IoT rule actions: an `sns` action, and an `sns` error action, is checked as the role its `roleArn` names, with the
+  same inference. An action the role may not make fails like any other failed action of the rule.
 
-Not checked, because the AWS pages do not say what the caller needs or Floci publishes without one: AWS IoT rule `sns`
-actions (`IotService`), the on-failure destination of a stream event source mapping (`StreamBatchFailures`), AWS
-Backup vault notifications, CloudFormation custom resources that name a topic as their service token, Cognito's SMS and email delivery, CodePipeline and Amazon Redshift event
-notifications, account events, IAM delegation notices, the other event sources of the guide's table (CodeCommit, DMS,
+Not checked, because the AWS pages do not say what the caller needs or Floci publishes without one: the on-failure
+destination of a stream event source mapping (`StreamBatchFailures`), AWS Backup vault notifications, CloudFormation
+custom resources that name a topic as their service token, Cognito's SMS and email delivery, CodePipeline and Amazon
+Redshift event notifications, account events, IAM delegation notices, the other event sources of the guide's table (CodeCommit, DMS,
 Directory Service, DynamoDB, Glacier, RDS, Snowball Edge, Systems Manager Incident Manager, AWS Config), and delivery
 from a subscription to an encrypted queue, which is the queue's key (see [SQS](sqs.md)).
 

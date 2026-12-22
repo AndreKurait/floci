@@ -566,6 +566,12 @@ Supported rule behavior:
 - `republish` action republishes to another MQTT topic through `IotMqttBrokerService`.
 - `sqs` action sends to an SQS queue through Floci's SQS service boundary.
 - `sns` action publishes to an SNS topic through Floci's SNS service boundary.
+- With IAM enforcement on, an `sqs` or `sns` action to a queue or topic encrypted with a customer managed KMS key is
+  checked as the role the action's `roleArn` names, on that key's policy and the role's policies, as for the
+  [SQS](sqs.md#the-queues-kms-key) and [SNS](sns.md#the-topics-kms-key) send. The AWS IoT pages do not say what the role
+  needs, so this is inferred from the role making the send. An action the role may not make fails like any other
+  failed action, and the rule's `errorAction` receives it. The role's own `sqs:SendMessage` or `sns:Publish` is not
+  checked.
 - `s3` action writes to the configured bucket/key through Floci's S3 service boundary.
 - `dynamoDBv2` action writes JSON object fields as DynamoDB attribute values through Floci's DynamoDB service boundary, as the account that owns the rule.
 - `kinesis` action puts the document into a Kinesis stream through Floci's Kinesis service boundary.

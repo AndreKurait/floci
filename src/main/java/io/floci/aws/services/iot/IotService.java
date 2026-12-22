@@ -22,6 +22,7 @@ import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iot.model.IotCertificate;
@@ -43,10 +44,13 @@ import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import org.jboss.logging.Logger;
@@ -168,6 +172,15 @@ public class IotService {
     private final RuleSqlEvaluator ruleSqlEvaluator;
     /** Resolved lazily: fleet indexing reads this service, and dynamic thing groups are its queries. */
     private final Provider<IotFleetIndexingService> fleetIndexing;
+
+    /**
+     * The KMS key checks of a rule action's send, set by CDI: an {@code sqs} or {@code sns} action sends as the role
+     * it names. Null only in a service built by hand in a test, which then checks no key.
+     */
+    @Inject
+    Instance<SqsKeyAuthorizer> queueKeys;
+    @Inject
+    Instance<SnsKeyAuthorizer> topicKeys;
 
     @Inject
     public IotService(StorageFactory storageFactory,
@@ -2267,12 +2280,20 @@ public class IotService {
                     String body = JsonNodes.asBoolean(action.path("useBase64"), false)
                             ? Base64.getEncoder().encodeToString(payload)
                             : new String(payload, StandardCharsets.UTF_8);
+                    if (queueKeys != null) {
+                        queueKeys.get().requireProducer(Caller.role(JsonNodes.asText(action.path("roleArn"), null)),
+                                queueUrl, region);
+                    }
                     sqsService.sendMessage(queueUrl, body, null, region);
                 }
             }
             case "sns" -> {
                 String targetArn = JsonNodes.asText(action.path("targetArn"), null);
                 if (targetArn != null && !targetArn.isBlank()) {
+                    if (topicKeys != null) {
+                        topicKeys.get().requireProducer(Caller.role(JsonNodes.asText(action.path("roleArn"), null)),
+                                targetArn);
+                    }
                     snsService.publish(targetArn, null, new String(payload, StandardCharsets.UTF_8), null, region);
                 }
             }

@@ -347,13 +347,15 @@ reused:
 - Lambda asynchronous invoke: a queue named as the on-success or on-failure destination, or as the function's
   dead-letter queue, is checked as the function's execution role, with the same inference. A record the role may not
   send is logged and dropped.
+- AWS IoT rule actions: an `sqs` action, and an `sqs` error action, is checked as the role its `roleArn` names, with the
+  same inference. An action the role may not make fails like any other failed action of the rule.
 
 Not checked, because the AWS pages do not say what the caller needs: the queue a pipe reads from, and
 `StartMessageMoveTask`.
 
-Not checked, because the sender passes no caller to the queue: the IoT rule action `sqs`, and the `OnFailure`
-destination of a Lambda event source mapping on a stream or a table, which delivers a record's failure details to a
-queue. Both send with no role to check, so a Deny on the queue's key does not stop them.
+Not checked, because the sender passes no caller to the queue: the `OnFailure` destination of a Lambda event source
+mapping on a stream or a table, which delivers a record's failure details to a queue. It sends with no role to check,
+so a Deny on the queue's key does not stop it.
 
 ## Storage write failures
 
