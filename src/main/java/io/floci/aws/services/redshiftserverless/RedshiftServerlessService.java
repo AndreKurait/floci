@@ -516,6 +516,9 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         if (!managed && wasManaged && blankToNull(adminUserPassword) == null) {
             throw ServerlessSupport.validation("adminUserPassword is required when disabling managed admin credentials.");
         }
+        if (wasManaged && !managed) {
+            requireAdminSecrets().requireCallerMayGiveUp(current, caller);
+        }
         if (managed) {
             updated.setAdminUsername(adminUserOf(updated));
             if (!wasManaged || forceManagedPasswordRotation) {
@@ -1241,9 +1244,11 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                     + namespaceName + ".");
         }
         Namespace namespace = getNamespace(namespaceName, region);
+        // Before the workgroup's data is replaced, which a refusal after it would have to put back.
         if (Boolean.TRUE.equals(manageAdminPassword)) {
-            // Before the workgroup's data is replaced, which a refusal after it would have to put back.
             requireAdminSecrets().requireCallerMayManage(namespace, adminPasswordSecretKmsKeyId, region, caller);
+        } else if (snapshot.getAdminUserPassword() != null && namespace.getAdminPasswordSecretArn() != null) {
+            requireAdminSecrets().requireCallerMayGiveUp(namespace, caller);
         }
         Runnable restoreCredentials = () -> restoreSnapshotCredentials(namespace, snapshot, manageAdminPassword,
                 adminPasswordSecretKmsKeyId, region, caller);

@@ -28,9 +28,10 @@ public class RedshiftManagedSecretAccess {
     /** Provisioned Redshift, and the owning service of the secret of either. */
     static final String REDSHIFT = "redshift";
     private static final String UPDATE_SECRET = "secretsmanager:UpdateSecret";
+    private static final String DELETE_SECRET = "secretsmanager:DeleteSecret";
     private static final List<String> SECRET_ACTIONS = List.of("secretsmanager:CreateSecret",
             "secretsmanager:TagResource", "secretsmanager:RotateSecret", "secretsmanager:DescribeSecret",
-            UPDATE_SECRET, "secretsmanager:DeleteSecret", ManagedSecretCallerAccess.GET_RANDOM_PASSWORD);
+            UPDATE_SECRET, DELETE_SECRET, ManagedSecretCallerAccess.GET_RANDOM_PASSWORD);
     /** {@link SecretKeyAuthorizer} checks the other two as the value is stored. */
     private static final List<String> GRANT_ACTIONS = List.of("kms:CreateGrant", "kms:RetireGrant");
     /** What Secrets Manager and KMS answer for a permission or a key the caller does not have. */
@@ -88,6 +89,19 @@ public class RedshiftManagedSecretAccess {
             refusedAsRedshift(() -> {
                 callerAccess.requireMay(service, UPDATE_SECRET, secretArn, kmsKeyId);
                 requireMayGiveKey(service, kmsKeyId, region);
+                return null;
+            });
+        }
+    }
+
+    /**
+     * Refuses a caller that may not have {@code service} delete the secret {@code secretArn} of a password it gives up
+     * having managed. One that goes with its cluster or namespace is not checked.
+     */
+    public void requireCallerMayDelete(Caller caller, String service, String secretArn) {
+        if (checks(caller)) {
+            refusedAsRedshift(() -> {
+                callerAccess.requireMay(service, DELETE_SECRET, secretArn);
                 return null;
             });
         }

@@ -62,10 +62,11 @@ class RedshiftManagedSecretIamIntegrationTest {
 
     private static final String REGION = "us-east-1";
     private static final String UPDATE_SECRET = "secretsmanager:UpdateSecret";
+    private static final String DELETE_SECRET = "secretsmanager:DeleteSecret";
     private static final String GET_RANDOM_PASSWORD = "secretsmanager:GetRandomPassword";
     private static final List<String> SECRET_ACTIONS = List.of("secretsmanager:CreateSecret",
             "secretsmanager:TagResource", "secretsmanager:RotateSecret", "secretsmanager:DescribeSecret",
-            UPDATE_SECRET, "secretsmanager:DeleteSecret");
+            UPDATE_SECRET, DELETE_SECRET);
     private static final List<String> KEY_ACTIONS =
             List.of("kms:CreateGrant", "kms:RetireGrant", "kms:GenerateDataKey", "kms:Decrypt");
     private static final String REDSHIFT_SECRETS = "arn:aws:secretsmanager:us-east-1:" + ACCOUNT + ":secret:redshift!*";
@@ -292,19 +293,45 @@ class RedshiftManagedSecretIamIntegrationTest {
     }
 
     @Test
+    void givingUpAManagedPasswordNeedsThePermissionToDeleteItsSecret() {
+        String secret = createNamespace(serverlessRoot, null).adminPasswordSecretArn();
+        String first = value(secret);
+        Runnable giveUp = () -> serverlessCaller.updateNamespace(request -> request.namespaceName(id)
+                .manageAdminPassword(false).adminUserPassword("The-Second-1"));
+
+        allow(STORE, statement("Deny", DELETE_SECRET, secret));
+        assertRefused("AccessDeniedException", 403, DELETE_SECRET, giveUp);
+        assertEquals(secret, namespace().adminPasswordSecretArn());
+        assertEquals(first, value(secret));
+
+        allow(statement("Allow", DELETE_SECRET, secret));
+        giveUp.run();
+        assertNull(namespace().adminPasswordSecretArn());
+        assertTrue(storedSecrets().isEmpty());
+    }
+
+    @Test
+    void restoringASnapshotWithAPasswordOfItsOwnNeedsThePermissionToDeleteTheManagedOne() {
+        namespaceWithASnapshot();
+        String secret = serverlessRoot.updateNamespace(request -> request.namespaceName(id).manageAdminPassword(true))
+                .namespace().adminPasswordSecretArn();
+        Runnable restore = () -> serverlessCaller.restoreFromSnapshot(request -> request.namespaceName(id)
+                .workgroupName(id).snapshotName(id));
+
+        allow();
+        assertRefused("AccessDeniedException", 403, DELETE_SECRET, restore);
+        verify(runtime, never()).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+        assertEquals(secret, namespace().adminPasswordSecretArn());
+
+        allow(statement("Allow", DELETE_SECRET, secret));
+        restore.run();
+        assertNull(namespace().adminPasswordSecretArn());
+        assertTrue(storedSecrets().isEmpty());
+    }
+
+    @Test
     void restoringASnapshotUnderAManagedPasswordNeedsThePermissionsToStoreIt() {
-        serverlessRoot.createNamespace(request -> request.namespaceName(id).adminUsername("dbadmin")
-                .adminUserPassword("The-First-1"));
-        when(runtime.start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
-        doAnswer(dump -> Files.writeString(dump.getArgument(5), "SELECT 1;")).when(runtime)
-                .takeSnapshot(any(), any(), any(), any(), any(), any());
-        doAnswer(replay -> {
-            replay.<Runnable>getArgument(6).run();
-            return null;
-        }).when(runtime).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
-        serverlessRoot.createWorkgroup(request -> request.workgroupName(id).namespaceName(id));
-        serverlessRoot.createSnapshot(request -> request.snapshotName(id).namespaceName(id));
+        namespaceWithASnapshot();
         Runnable restore = () -> serverlessCaller.restoreFromSnapshot(request -> request.namespaceName(id)
                 .workgroupName(id).snapshotName(id).manageAdminPassword(true));
 
@@ -331,6 +358,22 @@ class RedshiftManagedSecretIamIntegrationTest {
         restore.run();
         assertEquals(secret, namespace().adminPasswordSecretArn());
         assertNotEquals(first, value(secret));
+    }
+
+    /** A namespace with a password of its own, its running workgroup and a snapshot of it that holds data. */
+    private void namespaceWithASnapshot() {
+        serverlessRoot.createNamespace(request -> request.namespaceName(id).adminUsername("dbadmin")
+                .adminUserPassword("The-First-1"));
+        when(runtime.start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any()))
+                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        doAnswer(dump -> Files.writeString(dump.getArgument(5), "SELECT 1;")).when(runtime)
+                .takeSnapshot(any(), any(), any(), any(), any(), any());
+        doAnswer(replay -> {
+            replay.<Runnable>getArgument(6).run();
+            return null;
+        }).when(runtime).restoreSnapshot(any(), any(), any(), any(), any(), any(), any());
+        serverlessRoot.createWorkgroup(request -> request.workgroupName(id).namespaceName(id));
+        serverlessRoot.createSnapshot(request -> request.snapshotName(id).namespaceName(id));
     }
 
     private static void assertRefused(String code, int status, String action, Runnable call) {

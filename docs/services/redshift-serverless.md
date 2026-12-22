@@ -106,7 +106,9 @@ Namespace and workgroup state is account and Region scoped and persisted through
 With [IAM enforcement](iam.md) on, the caller of `CreateNamespace`, `UpdateNamespace` or `RestoreFromSnapshot` needs
 [the permissions a provisioned cluster's managed password takes](redshift.md#managed-passwords-under-iam-enforcement).
 A missing one is refused with `AccessDeniedException` (403), and nothing is created or changed. Replacing the managed
-password or its key takes `secretsmanager:UpdateSecret` on the secret and the permissions for its key. KMS sees the
+password or its key takes `secretsmanager:UpdateSecret` on the secret and the permissions for its key. Going back to a
+password of your own, with `manageAdminPassword=false` or by restoring a snapshot that has one, takes
+`secretsmanager:DeleteSecret` on the secret; `DeleteNamespace` deletes it without that check. KMS sees the
 grants on the key as asked for through `redshift-serverless.<region>.amazonaws.com` (`kms:ViaService`). The checks do
 not cover namespaces CloudFormation creates or updates.
 

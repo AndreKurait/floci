@@ -58,6 +58,13 @@ public class RedshiftServerlessAdminSecrets {
         }
     }
 
+    /** Refuses a checked {@code caller} that may not have the secret of {@code namespace} deleted, if it has one. */
+    void requireCallerMayGiveUp(Namespace namespace, Caller caller) {
+        if (checks(caller) && namespace.getAdminPasswordSecretArn() != null) {
+            access.requireCallerMayDelete(caller, SERVICE, namespace.getAdminPasswordSecretArn());
+        }
+    }
+
     void create(Namespace namespace, String kmsKeyId, String region, Caller caller) {
         String name = RedshiftManagedSecretAccess.secretName(namespace.getNamespaceId());
         String description = "Managed admin credentials for Redshift Serverless namespace "
