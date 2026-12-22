@@ -233,6 +233,30 @@ class EcrRegistryAuthenticationHttpTest {
         assertNull(forwardedAuthorization.get());
     }
 
+    // Catches: one account's password pulling or pushing another account's repository that grants it nothing.
+    @Test
+    void anotherAccountsRepositoryWithoutAGrantRefusesPullAndPush() throws Exception {
+        String token = "Basic " + auth.issue("us-east-1").authorizationToken();
+        String other = "222222222222.dkr.ecr.us-east-1.localhost:4566";
+
+        assertEquals(403, requestToHost(HttpMethod.GET, "/v2/app/manifests/latest", token, other));
+        assertEquals(403, requestToHost(HttpMethod.HEAD, "/v2/app/blobs/sha256:" + "a".repeat(64), token, other));
+        assertEquals(403, requestToHost(HttpMethod.PUT, "/v2/app/manifests/latest", token, other));
+        assertEquals(403, requestToHost(HttpMethod.POST, "/v2/app/blobs/uploads/", token, other));
+        assertEquals(0, backendRequests.get());
+    }
+
+    // Catches: the backing registry's catalog, every account's repository names, listed through the data plane.
+    @Test
+    void theRegistryCatalogIsNeverListed() throws Exception {
+        String token = "Basic " + auth.issue("us-east-1").authorizationToken();
+
+        assertNotEquals(200, request(HttpMethod.GET, "/v2/_catalog", token));
+        assertNotEquals(200, requestToHost(HttpMethod.GET, "/v2/_catalog", token, "localhost:4566"));
+        assertNotEquals(200, requestToHost(HttpMethod.GET, "/v2/_catalog?n=1000", token, "localhost:4566"));
+        assertEquals(0, backendRequests.get());
+    }
+
     @Test
     void crossRegionPasswordCannotReachRegistryButRemainsUsableInItsRegion() throws Exception {
         String token = "Basic " + auth.issue("us-east-1").authorizationToken();
