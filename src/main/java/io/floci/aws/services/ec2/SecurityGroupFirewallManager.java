@@ -81,6 +81,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongConsumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -2089,16 +2090,49 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         // exactly when that namespace is.
         Set<String> admittedPeers = new HashSet<>(admitted);
         admitted.forEach(primary -> attachedOf(primary).forEach(policy -> admittedPeers.add(policy.endpoint().eniId())));
-        List<AttachedPolicy> held = attachedOf(eniId);
-        StringBuilder compiled = new StringBuilder(SecurityGroupNftCompiler.compile(target.endpoint(), peers,
-                target.prefixLists(), vpcResolvers, isolatedAddressSpaces(), peer -> admittedPeers.contains(peer.eniId()),
-                origins, emulatorAddresses(target.endpoint(), self), publicInstances,
-                held.stream().map(AttachedPolicy::device).toList()));
+        PolicyInputs inputs = new PolicyInputs(target, peers, vpcResolvers, origins, self, publicInstances,
+                peer -> admittedPeers.contains(peer.eniId()), attachedOf(eniId));
+        Map<String, PeerView> known = endpoints.values().stream()
+                .filter(peer -> !peer.endpoint().eniId().equals(eniId))
+                .collect(Collectors.toMap(peer -> peer.endpoint().eniId(), this::peerView));
+        Applied current = applied.get(eniId);
+        // A policy that decides every packet as the installed one does is not written again: a peer that comes or goes
+        // changes no verdict of a namespace that accepts nothing in and everything out.
+        String decisions = policy(inputs, true);
+        boolean unchanged = current != null && current.helperId().equals(target.helperId())
+                && current.decisions().equals(decisions);
+        String rules = unchanged && !force ? current.rules() : policy(inputs, false);
+        return new Installation(eniId, new Applied(target.helperId(), rules, decisions, Map.copyOf(known),
+                Set.copyOf(admitted)), !unchanged || force);
+    }
+
+    /** Everything one endpoint's policy text depends on in one pass. */
+    private record PolicyInputs(ProtectedEndpoint target, List<SecurityGroupNftCompiler.Endpoint> peers,
+                                List<String> vpcResolvers, List<SecurityGroupNftCompiler.EmulatorOrigin> origins,
+                                List<SelfAddress> self, Set<String> publicInstances,
+                                Predicate<SecurityGroupNftCompiler.Endpoint> admitted, List<AttachedPolicy> held) {}
+
+    /** The policy of {@code inputs}' endpoint and its hot-attached interfaces, or only what it decides. */
+    private String policy(PolicyInputs inputs, boolean decisionsOnly) {
+        SecurityGroupNftCompiler.Endpoint endpoint = inputs.target().endpoint();
+        List<AttachedPolicy> held = inputs.held();
+        List<SecurityGroupNftCompiler.AttachedDevice> devices = held.stream().map(AttachedPolicy::device).toList();
+        List<String> emulatorAddresses = emulatorAddresses(endpoint, inputs.self());
+        StringBuilder compiled = new StringBuilder(decisionsOnly
+                ? SecurityGroupNftCompiler.decisions(endpoint, inputs.peers(), inputs.target().prefixLists(),
+                        inputs.vpcResolvers(), isolatedAddressSpaces(), inputs.admitted(), inputs.origins(),
+                        emulatorAddresses, inputs.publicInstances(), devices)
+                : SecurityGroupNftCompiler.compile(endpoint, inputs.peers(), inputs.target().prefixLists(),
+                        inputs.vpcResolvers(), isolatedAddressSpaces(), inputs.admitted(), inputs.origins(),
+                        emulatorAddresses, inputs.publicInstances(), devices));
         for (AttachedPolicy policy : held) {
-            compiled.append(SecurityGroupNftCompiler.compileAttached(policy.endpoint(), policy.device(), peers,
-                    policy.prefixLists(), peer -> admittedPeers.contains(peer.eniId())));
+            compiled.append(decisionsOnly
+                    ? SecurityGroupNftCompiler.attachedDecisions(policy.endpoint(), policy.device(), inputs.peers(),
+                            policy.prefixLists(), inputs.admitted())
+                    : SecurityGroupNftCompiler.compileAttached(policy.endpoint(), policy.device(), inputs.peers(),
+                            policy.prefixLists(), inputs.admitted()));
         }
-        for (SecurityGroupNftCompiler.AttachedDevice retired : retiredDevices.getOrDefault(eniId, Set.of())) {
+        for (SecurityGroupNftCompiler.AttachedDevice retired : retiredDevices.getOrDefault(endpoint.eniId(), Set.of())) {
             if (held.stream().noneMatch(policy -> policy.device().equals(retired))) {
                 compiled.append("flush chain inet floci_sg ").append(retired.ingressChain()).append('\n')
                         .append("flush chain inet floci_sg ").append(retired.egressChain()).append('\n')
@@ -2108,15 +2142,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
                         .append("flush chain inet floci_sg ").append(retired.forwardEgressChain()).append('\n');
             }
         }
-        String rules = compiled.toString();
-        Map<String, PeerView> known = endpoints.values().stream()
-                .filter(peer -> !peer.endpoint().eniId().equals(eniId))
-                .collect(Collectors.toMap(peer -> peer.endpoint().eniId(), this::peerView));
-        Applied current = applied.get(eniId);
-        boolean unchanged = current != null && current.helperId().equals(target.helperId())
-                && current.rules().equals(rules);
-        return new Installation(eniId,
-                new Applied(target.helperId(), rules, Map.copyOf(known), Set.copyOf(admitted)), !unchanged || force);
+        return compiled.toString();
     }
 
     private record Installation(String eniId, Applied state, boolean changed) {}
@@ -2186,7 +2212,9 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
                         ignored -> PeerView.of(endpoint, attachedOf(endpoint.endpoint().eniId())));
     }
 
-    private record Applied(String helperId, String rules, Map<String, PeerView> known, Set<String> admitted) {}
+    /** The installed policy, what it decides, and the peers it is complete toward. */
+    private record Applied(String helperId, String rules, String decisions, Map<String, PeerView> known,
+                           Set<String> admitted) {}
 
     private record DnsOrigin(String eniId, String helperId, ClientVpc vpc, List<String> transportAddresses,
                              String nativeNetwork, String transportAddress, List<String> routeAddresses) {}

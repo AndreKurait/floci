@@ -10,6 +10,8 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -452,6 +454,31 @@ public final class SecurityGroupNftCompiler {
                                   boolean isolatedAddressSpaces, Predicate<Endpoint> admitted,
                                   Collection<EmulatorOrigin> emulatorOrigins, List<String> emulatorAddresses,
                                   Set<String> routedPublicAddresses, List<AttachedDevice> attachedDevices) {
+        return compile(target, peers, prefixLists, vpcResolvers, isolatedAddressSpaces, admitted, emulatorOrigins,
+                emulatorAddresses, routedPublicAddresses, attachedDevices, false);
+    }
+
+    /**
+     * What {@link #compile} decides: its policy without the rules of any managed peer that gets the same verdicts from
+     * the range rules (see {@link #settledByRanges}). Two policies with equal decisions treat every packet alike, so a
+     * namespace that holds one needs no write for the other, whichever peers came or went in between. A target that
+     * accepts nothing in and everything out, as most functions and tasks do, decides the same whoever its peers are.
+     */
+    static String decisions(Endpoint target, Collection<Endpoint> peers,
+                            Map<String, List<String>> prefixLists, List<String> vpcResolvers,
+                            boolean isolatedAddressSpaces, Predicate<Endpoint> admitted,
+                            Collection<EmulatorOrigin> emulatorOrigins, List<String> emulatorAddresses,
+                            Set<String> routedPublicAddresses, List<AttachedDevice> attachedDevices) {
+        return compile(target, peers, prefixLists, vpcResolvers, isolatedAddressSpaces, admitted, emulatorOrigins,
+                emulatorAddresses, routedPublicAddresses, attachedDevices, true);
+    }
+
+    private static String compile(Endpoint target, Collection<Endpoint> peers,
+                                  Map<String, List<String>> prefixLists, List<String> vpcResolvers,
+                                  boolean isolatedAddressSpaces, Predicate<Endpoint> admitted,
+                                  Collection<EmulatorOrigin> emulatorOrigins, List<String> emulatorAddresses,
+                                  Set<String> routedPublicAddresses, List<AttachedDevice> attachedDevices,
+                                  boolean decisionsOnly) {
         if (target == null || target.groups() == null || target.groups().isEmpty()) {
             throw new IllegalArgumentException("Protected endpoint needs at least one security group");
         }
@@ -542,8 +569,10 @@ public final class SecurityGroupNftCompiler {
                 .filter(peer -> !target.eniId().equals(peer.eniId()))
                 .filter(peer -> !peer.transports().isEmpty())
                 .toList();
+        Settled settled = decisionsOnly
+                ? Settled.of(target, managed, prefixLists, isolatedAddressSpaces, admitted) : Settled.NONE;
         appendGroupRules(rules, "ingress", "egress", target, managed, prefixLists, isolatedAddressSpaces, admitted,
-                emulatorOrigins, emulatorAddresses, routedPublicAddresses);
+                emulatorOrigins, emulatorAddresses, routedPublicAddresses, settled);
         if (isolatedAddressSpaces) {
             // Native private addresses can repeat across VPCs. The resolver identifies a
             // namespace by its unique control address, including when a client binds its ENI.
@@ -562,7 +591,7 @@ public final class SecurityGroupNftCompiler {
             }
         }
         appendForwardPolicy(rules, target, managed, prefixLists, isolatedAddressSpaces, admitted, emulatorOrigins,
-                emulatorAddresses, routedPublicAddresses, devices);
+                emulatorAddresses, routedPublicAddresses, devices, settled);
         return rules.toString();
     }
 
@@ -589,7 +618,7 @@ public final class SecurityGroupNftCompiler {
                                             Map<String, List<String>> prefixLists, boolean isolatedAddressSpaces,
                                             Predicate<Endpoint> admitted, Collection<EmulatorOrigin> emulatorOrigins,
                                             List<String> emulatorAddresses, Set<String> routedPublicAddresses,
-                                            List<AttachedDevice> devices) {
+                                            List<AttachedDevice> devices, Settled settled) {
         rules.append(FORWARD_CHAINS)
                 .append("flush chain inet floci_sg forward_in\n")
                 .append("flush chain inet floci_sg forward_out\n")
@@ -627,22 +656,23 @@ public final class SecurityGroupNftCompiler {
         rules.append("add rule inet floci_sg forward_in accept\n")
                 .append("add rule inet floci_sg forward_out accept\n");
         appendGroupRules(rules, "fwd_ingress", "fwd_egress", target, managed, prefixLists, isolatedAddressSpaces,
-                admitted, emulatorOrigins, emulatorAddresses, routedPublicAddresses);
+                admitted, emulatorOrigins, emulatorAddresses, routedPublicAddresses, settled);
     }
 
     /**
      * {@code target}'s security-group rules, its inbound ones in {@code ingressChain} and its outbound ones in
      * {@code egressChain}: managed peers' accepts and drops, then ranges and prefix lists. None of the namespace's own
-     * admissions.
+     * admissions. The addresses in {@code settledPeers} get none of their own.
      */
     private static void appendGroupRules(StringBuilder rules, String ingressChain, String egressChain, Endpoint target,
                                          List<Endpoint> managed, Map<String, List<String>> prefixLists,
                                          boolean isolatedAddressSpaces, Predicate<Endpoint> admitted,
                                          Collection<EmulatorOrigin> emulatorOrigins, List<String> emulatorAddresses,
-                                         Set<String> routedPublicAddresses) {
+                                         Set<String> routedPublicAddresses, Settled settledPeers) {
         for (boolean egress : new boolean[]{false, true}) {
             String chain = egress ? egressChain : ingressChain;
             String addressField = egress ? "daddr" : "saddr";
+            Set<String> settled = egress ? settledPeers.egress() : settledPeers.ingress();
             for (SecurityGroup group : target.groups()) {
                 List<IpPermission> permissions = egress
                         ? group.getIpPermissionsEgress() : group.getIpPermissions();
@@ -658,15 +688,9 @@ public final class SecurityGroupNftCompiler {
                         if (!admitted.test(peer)) {
                             continue;
                         }
-                        boolean sameVpc = target.sameVpc(peer);
-                        List<AddressIdentity> identities = peer.identities(!isolatedAddressSpaces || sameVpc);
-                        for (AddressIdentity identity : identities) {
-                            boolean matches = sameVpc
-                                    ? SecurityGroupPolicy.matchesPeer(group, permission, peer.peer(identity.logical()),
-                                            prefixLists)
-                                    : SecurityGroupPolicy.matchesPeerAddress(permission, peer.peer(identity.logical()),
-                                            prefixLists);
-                            if (matches && protocolFitsFamily(permission, identity.transport())) {
+                        for (AddressIdentity identity : peer.identities(!isolatedAddressSpaces || target.sameVpc(peer))) {
+                            if (!settled.contains(identity.transport())
+                                    && admits(target, group, permission, peer, identity, prefixLists)) {
                                 appendRule(rules, chain, addressField, identity.transport(), protocol);
                             }
                         }
@@ -689,7 +713,9 @@ public final class SecurityGroupNftCompiler {
                         // The native route policy controls its NAT/IGW path; evaluate public egress CIDRs below.
                         continue;
                     }
-                    appendRule(rules, chain, addressField, address, "drop");
+                    if (!settled.contains(address)) {
+                        appendRule(rules, chain, addressField, address, "drop");
+                    }
                 }
             }
             for (SecurityGroup group : target.groups()) {
@@ -703,25 +729,110 @@ public final class SecurityGroupNftCompiler {
                     if (protocol == null) {
                         continue;
                     }
-                    Set<String> cidrs = new LinkedHashSet<>();
-                    if (permission.getIpRanges() != null) {
-                        permission.getIpRanges().forEach(range -> cidrs.add(range.getCidrIp()));
+                    for (String cidr : ranges(permission, prefixLists)) {
+                        appendRule(rules, chain, addressField, cidr, protocol);
                     }
-                    if (permission.getIpv6Ranges() != null) {
-                        permission.getIpv6Ranges().forEach(range -> cidrs.add(range.getCidrIpv6()));
+                }
+            }
+        }
+    }
+
+    /** Whether {@code permission} admits the peer at {@code identity}'s logical address to its transport address. */
+    private static boolean admits(Endpoint target, SecurityGroup group, IpPermission permission, Endpoint peer,
+                                  AddressIdentity identity, Map<String, List<String>> prefixLists) {
+        SecurityGroupPolicy.Peer logical = peer.peer(identity.logical());
+        return protocolFitsFamily(permission, identity.transport()) && (target.sameVpc(peer)
+                ? SecurityGroupPolicy.matchesPeer(group, permission, logical, prefixLists)
+                : SecurityGroupPolicy.matchesPeerAddress(permission, logical, prefixLists));
+    }
+
+    /** The address ranges {@code permission} names itself or by prefix list, of the families its protocol fits. */
+    private static List<String> ranges(IpPermission permission, Map<String, List<String>> prefixLists) {
+        Set<String> cidrs = new LinkedHashSet<>();
+        if (permission.getIpRanges() != null) {
+            permission.getIpRanges().forEach(range -> cidrs.add(range.getCidrIp()));
+        }
+        if (permission.getIpv6Ranges() != null) {
+            permission.getIpv6Ranges().forEach(range -> cidrs.add(range.getCidrIpv6()));
+        }
+        if (permission.getPrefixListIds() != null && prefixLists != null) {
+            permission.getPrefixListIds().forEach(ref ->
+                    cidrs.addAll(prefixLists.getOrDefault(ref.getPrefixListId(), List.of())));
+        }
+        return cidrs.stream().filter(cidr -> SecurityGroupPolicy.validCidr(cidr) && protocolFitsFamily(permission, cidr))
+                .toList();
+    }
+
+    /**
+     * The managed peers' addresses that need no rules of their own in one direction: what the peers there are accepted
+     * for, nothing for a peer not admitted yet, is exactly what the range rules accept for the address. A packet from or
+     * to such an address gets the same verdict from the ranges, and from the drop after them, as from the peer's rules.
+     */
+    private static Set<String> settledByRanges(Endpoint target, boolean egress, List<Endpoint> managed,
+                                               Map<String, List<String>> prefixLists, boolean isolatedAddressSpaces,
+                                               Predicate<Endpoint> admitted) {
+        // By address, since the rules for one address decide together whichever peer they were written for.
+        Map<String, Set<String>> accepted = new HashMap<>();
+        for (Endpoint peer : managed) {
+            peer.visibleTransports(target, isolatedAddressSpaces)
+                    .forEach(address -> accepted.computeIfAbsent(address, ignored -> new HashSet<>()));
+            for (AddressIdentity identity : peer.identities(!isolatedAddressSpaces || target.sameVpc(peer))) {
+                accepted.computeIfAbsent(identity.transport(), ignored -> new HashSet<>());
+            }
+        }
+        if (target.groups().stream().map(group -> egress ? group.getIpPermissionsEgress() : group.getIpPermissions())
+                .allMatch(permissions -> permissions == null || permissions.isEmpty())) {
+            return accepted.keySet();
+        }
+        Map<String, Set<String>> ranged = new HashMap<>();
+        for (SecurityGroup group : target.groups()) {
+            List<IpPermission> permissions = egress ? group.getIpPermissionsEgress() : group.getIpPermissions();
+            for (IpPermission permission : permissions == null ? List.<IpPermission>of() : permissions) {
+                String protocol = protocolExpression(permission);
+                if (protocol == null) {
+                    continue;
+                }
+                for (Endpoint peer : managed) {
+                    if (admitted.test(peer)) {
+                        for (AddressIdentity identity : peer.identities(!isolatedAddressSpaces || target.sameVpc(peer))) {
+                            if (admits(target, group, permission, peer, identity, prefixLists)) {
+                                accepted.get(identity.transport()).add(protocol);
+                            }
+                        }
                     }
-                    if (permission.getPrefixListIds() != null && prefixLists != null) {
-                        permission.getPrefixListIds().forEach(ref ->
-                                cidrs.addAll(prefixLists.getOrDefault(ref.getPrefixListId(), List.of())));
-                    }
-                    for (String cidr : cidrs) {
-                        if (SecurityGroupPolicy.validCidr(cidr) && protocolFitsFamily(permission, cidr)) {
-                            appendRule(rules, chain, addressField, cidr, protocol);
+                }
+                for (String cidr : ranges(permission, prefixLists)) {
+                    for (String address : accepted.keySet()) {
+                        if (SecurityGroupPolicy.inCidr(address, cidr)) {
+                            ranged.computeIfAbsent(address, ignored -> new HashSet<>()).add(protocol);
                         }
                     }
                 }
             }
         }
+        Set<String> settled = new HashSet<>();
+        accepted.forEach((address, protocols) -> {
+            if (verdict(protocols).equals(verdict(ranged.getOrDefault(address, Set.of())))) {
+                settled.add(address);
+            }
+        });
+        return settled;
+    }
+
+    /** {@link #settledByRanges} in each direction, once for the namespace's own chains and its forward ones. */
+    private record Settled(Set<String> ingress, Set<String> egress) {
+        static final Settled NONE = new Settled(Set.of(), Set.of());
+
+        static Settled of(Endpoint target, List<Endpoint> managed, Map<String, List<String>> prefixLists,
+                          boolean isolatedAddressSpaces, Predicate<Endpoint> admitted) {
+            return new Settled(settledByRanges(target, false, managed, prefixLists, isolatedAddressSpaces, admitted),
+                    settledByRanges(target, true, managed, prefixLists, isolatedAddressSpaces, admitted));
+        }
+    }
+
+    /** What a set of protocol expressions accepts: everything as soon as one of them does. */
+    private static Set<String> verdict(Set<String> protocols) {
+        return protocols.contains("accept") ? Set.of("accept") : protocols;
     }
 
     /**
@@ -732,12 +843,24 @@ public final class SecurityGroupNftCompiler {
      */
     public static String compileAttached(Endpoint attached, AttachedDevice device, Collection<Endpoint> peers,
                                          Map<String, List<String>> prefixLists, Predicate<Endpoint> admitted) {
+        return compileAttached(attached, device, peers, prefixLists, admitted, false);
+    }
+
+    /** What {@link #compileAttached} decides, as {@link #decisions} is for a primary interface. */
+    static String attachedDecisions(Endpoint attached, AttachedDevice device, Collection<Endpoint> peers,
+                                    Map<String, List<String>> prefixLists, Predicate<Endpoint> admitted) {
+        return compileAttached(attached, device, peers, prefixLists, admitted, true);
+    }
+
+    private static String compileAttached(Endpoint attached, AttachedDevice device, Collection<Endpoint> peers,
+                                          Map<String, List<String>> prefixLists, Predicate<Endpoint> admitted,
+                                          boolean decisionsOnly) {
         if (attached.instanceMetadataAllowed() || !attached.controlConnections().isEmpty()
                 || !attached.controlListeners().isEmpty() || !attached.eniId().equals(device.eniId())) {
             throw new IllegalArgumentException("An attached interface's policy carries no namespace admissions");
         }
         String compiled = compile(attached, peers, prefixLists, List.of(), true, admitted, List.of(), List.of(),
-                Set.of());
+                Set.of(), List.of(), decisionsOnly);
         StringBuilder rules = new StringBuilder()
                 .append("add chain inet floci_sg ").append(device.ingressChain()).append('\n')
                 .append("add chain inet floci_sg ").append(device.egressChain()).append('\n')

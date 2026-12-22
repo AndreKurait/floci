@@ -149,6 +149,8 @@ class SecurityGroupFirewallHotAttachTest extends SecurityGroupFirewallPeerFixtur
         SecurityGroupFirewallManager manager = manager(config);
         register(manager, config, primary(), "helper-0");
         register(manager, config, client(), "helper-1");
+        // The client changes no verdict of the primary interface, so only a full write names it there.
+        manager.reconcileAll();
         String before = installed.get("helper-0");
         assertFalse(installed.get("helper-1").contains("172.31.5.9"));
 
