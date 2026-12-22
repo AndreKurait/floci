@@ -19,10 +19,13 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.eq;
@@ -51,6 +54,17 @@ class ElbV2FrontendScopeIntegrationTest {
         CompletableFuture<Void> firstWork = fromRequest(first, workersEntered, requestsEnded);
         CompletableFuture<Void> secondWork = fromRequest(second, workersEntered, requestsEnded);
         CompletableFuture.allOf(firstWork, secondWork).get(15, TimeUnit.SECONDS);
+    }
+
+    /** Arc creates a bean with the thread's class loader, and only the application's own knows its classes. */
+    @Test
+    void backgroundFrontendsRunWithTheApplicationsClassLoader() throws Exception {
+        AtomicReference<ClassLoader> loader = new AtomicReference<>();
+        ElbV2DataPlane.frontendTask(() -> loader.set(Thread.currentThread().getContextClassLoader()))
+                .get(15, TimeUnit.SECONDS);
+        assertNotSame(ClassLoader.getSystemClassLoader(), ElbV2DataPlane.class.getClassLoader(),
+                "The application must have a class loader of its own here, as it has when Floci is packaged");
+        assertSame(ElbV2DataPlane.class.getClassLoader(), loader.get());
     }
 
     private CompletableFuture<Void> fromRequest(Owner owner, CountDownLatch workersEntered,
