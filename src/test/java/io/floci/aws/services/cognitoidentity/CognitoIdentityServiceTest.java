@@ -93,6 +93,36 @@ class CognitoIdentityServiceTest {
         return Optional.of(issuer.substring(issuer.lastIndexOf('/') + 1));
     }
 
+    @Test
+    void anIdentityPoolNamesAtMostFiftyCognitoProvidersOnCreateAndUpdate() {
+        IdentityPool fifty = poolWithProviders("fifty", 50);
+        String poolId = service.createIdentityPool(fifty, REGION).getIdentityPoolId();
+
+        AwsException create = assertThrows(AwsException.class,
+                () -> service.createIdentityPool(poolWithProviders("fifty-one", 51), REGION));
+        assertEquals("LimitExceededException", create.getErrorCode());
+        IdentityPool tooMany = poolWithProviders("fifty", 51);
+        tooMany.setIdentityPoolId(poolId);
+        AwsException update = assertThrows(AwsException.class, () -> service.updateIdentityPool(tooMany, REGION));
+        assertEquals("LimitExceededException", update.getErrorCode());
+        assertEquals(50, service.describeIdentityPool(poolId, REGION).getCognitoIdentityProviders().size());
+    }
+
+    private static IdentityPool poolWithProviders(String name, int count) {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName(name);
+        spec.setAllowUnauthenticatedIdentities(false);
+        List<CognitoIdentityProvider> providers = new ArrayList<>();
+        for (int index = 0; index < count; index++) {
+            CognitoIdentityProvider provider = new CognitoIdentityProvider();
+            provider.setProviderName("cognito-idp.us-east-1.amazonaws.com/us-east-1_pool" + index);
+            provider.setClientId("client" + index);
+            providers.add(provider);
+        }
+        spec.setCognitoIdentityProviders(providers);
+        return spec;
+    }
+
     /** Tags are an authorization input: a store that refuses the write leaves the tags the next reader sees. */
     @Test
     void aRefusedTagWriteLeavesTheTagsOfAnIdentityPool() {
