@@ -28,6 +28,9 @@ import java.util.function.Consumer;
  */
 public final class ContainerTeardowns {
 
+    /** How many resources {@link #stopEach} stops at once, so a large shutdown does not flood the Docker daemon. */
+    static final int STOP_WIDTH = 8;
+
     private ContainerTeardowns() {
     }
 
@@ -80,15 +83,24 @@ public final class ContainerTeardowns {
      * failures so another reset can retry the handles that were not removed.
      */
     public static <T> void stopForReset(List<T> resources, Consumer<T> stop) {
+        stopEach(resources, stop, "Could not stop all runtimes during state reset");
+    }
+
+    /**
+     * Runs {@code stop} for every resource, at most {@link #STOP_WIDTH} at once, and returns once every attempt has
+     * ended. A failure never keeps another resource from its attempt; they are thrown together at the end, as the
+     * suppressed failures of one {@link IllegalStateException} with {@code failureMessage}.
+     */
+    public static <T> void stopEach(List<T> resources, Consumer<T> stop, String failureMessage) {
         if (resources.isEmpty()) {
             return;
         }
-        try (ExecutorService executor = Executors.newFixedThreadPool(Math.min(8, resources.size()),
-                Thread.ofVirtual().name("reset-teardown-", 0).factory())) {
+        try (ExecutorService executor = Executors.newFixedThreadPool(Math.min(STOP_WIDTH, resources.size()),
+                Thread.ofVirtual().name("bounded-teardown-", 0).factory())) {
             List<CompletableFuture<Void>> stops = resources.stream()
                     .map(resource -> CompletableFuture.runAsync(() -> stop.accept(resource), executor))
                     .toList();
-            IllegalStateException failure = new IllegalStateException("Could not stop all runtimes during state reset");
+            IllegalStateException failure = new IllegalStateException(failureMessage);
             for (CompletableFuture<Void> task : stops) {
                 try {
                     task.join();

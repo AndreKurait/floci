@@ -167,6 +167,31 @@ class WarmPoolTest {
     }
 
     @Test
+    void anAnnouncedTeardownRefusesNewEnvironmentsUntilTheResetEnds() {
+        WarmPool pool = buildPool();
+        ContainerHandle busy = new ContainerHandle("busy", "fn", null, ContainerState.WARM);
+        ContainerHandle afterReset = new ContainerHandle("after-reset", "fn", null, ContainerState.WARM);
+        LambdaFunction fn = function("fn");
+        when(containerLauncher.launch(any())).thenReturn(busy, afterReset);
+        try {
+            pool.init();
+            assertSame(busy, pool.acquire(fn));
+
+            pool.beginTeardown();
+
+            assertEquals(409, assertThrows(AwsException.class, () -> pool.acquire(fn)).getHttpStatus());
+            verify(containerLauncher, times(1)).launch(any());
+            verify(containerLauncher, never()).stop(busy);
+            pool.stopManagedContainers();
+            verify(containerLauncher).stop(busy);
+            pool.afterReset();
+            assertSame(afterReset, pool.acquire(fn));
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
     void failedRemovalRemainsOwnedAndRetriesWithoutRetiringCompletedHandlesTwice() {
         WarmPool pool = buildPool();
         pool.init();

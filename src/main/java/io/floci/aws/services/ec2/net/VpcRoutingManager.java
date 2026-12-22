@@ -12,6 +12,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.PublicApiProxySources;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CidrCanonicalizer;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -1288,6 +1289,9 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             }
             runtime.applied = null;
             runtime.namespace.requireUnused(docker);
+            if (draining) {
+                NamespaceLinks.delete(docker, runtime.namespace.id());
+            }
             lifecycle.removeIfExistsStrict(runtime.namespace.id());
         }
         // The native owner releases the address only after this retirement succeeds.
@@ -1376,14 +1380,17 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     @Override
     public synchronized void stopManagedContainers() {
         beginTeardown();
-        for (Map.Entry<String, NatRuntime> entry : List.copyOf(nats.entrySet())) {
+        // Each NAT owns its namespace, so only their Docker calls run together; the map stays with this thread.
+        Set<String> retired = ConcurrentHashMap.newKeySet();
+        ContainerTeardowns.stopEach(List.copyOf(nats.entrySet()), entry -> {
             try {
                 retireNat(entry.getValue());
-                nats.remove(entry.getKey(), entry.getValue());
+                retired.add(entry.getKey());
             } catch (RuntimeException failure) {
                 LOG.errorv(failure, "NAT namespace remains reserved during shutdown: {0}", entry.getKey());
             }
-        }
+        }, "Could not retire every NAT namespace");
+        nats.keySet().removeAll(retired);
         try {
             awsApi.retire();
         } catch (RuntimeException failure) {

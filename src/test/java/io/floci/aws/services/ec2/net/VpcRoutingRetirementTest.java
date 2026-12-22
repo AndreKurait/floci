@@ -32,6 +32,9 @@ import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -319,8 +322,55 @@ class VpcRoutingRetirementTest {
         assertDoesNotThrow(((Resettable) manager)::clear);
     }
 
-    @SuppressWarnings("unchecked")
+    /**
+     * NAT namespaces are independent of one another, so the shutdown removes them together, each with its interfaces
+     * already deleted. The one Docker refuses to remove stays reserved, and the next teardown takes it.
+     */
+    @Test
+    void shutdownRetiresNatNamespacesTogetherAndKeepsTheOneThatFails() throws Exception {
+        List<String> helpers = List.of("nat-helper-0", "nat-helper-1", "nat-helper-2");
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class, RETURNS_DEEP_STUBS);
+        when(inspect.exec().getState().getRunning()).thenReturn(true);
+        ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(list.exec()).thenReturn(List.of());
+        when(docker.listContainersCmd()).thenReturn(list);
+        Map<String, List<List<String>>> commands = new ConcurrentHashMap<>();
+        for (int index = 0; index < helpers.size(); index++) {
+            String helper = helpers.get(index);
+            installNat("nat-" + index, new NetworkNamespaceLease(helper, "/" + helper));
+            when(docker.inspectContainerCmd(helper)).thenReturn(inspect);
+            commands.put(helper, ContainerExecStubs.completeEveryExec(docker, helper, 0, "", ""));
+        }
+        CountDownLatch together = new CountDownLatch(helpers.size());
+        AtomicBoolean refuse = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            String helper = invocation.getArgument(0);
+            assertTrue(commands.get(helper).getLast().getLast().contains("ip link del"));
+            together.countDown();
+            assertTrue(together.await(5, TimeUnit.SECONDS), "The namespaces were removed one after another");
+            if (helper.equals("nat-helper-1") && refuse.get()) {
+                throw new IllegalStateException("Docker is busy");
+            }
+            return null;
+        }).when(lifecycle).removeIfExistsStrict(anyString());
+
+        manager.stopManagedContainers();
+
+        helpers.forEach(helper -> verify(lifecycle).removeIfExistsStrict(helper));
+        assertThrows(IllegalStateException.class, ((Resettable) manager)::clear);
+        refuse.set(false);
+        manager.stopManagedContainers();
+        verify(lifecycle, times(2)).removeIfExistsStrict("nat-helper-1");
+        verify(lifecycle).removeIfExistsStrict("nat-helper-0");
+        assertDoesNotThrow(((Resettable) manager)::clear);
+    }
+
     private void installNat(NetworkNamespaceLease namespace) throws Exception {
+        installNat("nat", namespace);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void installNat(String id, NetworkNamespaceLease namespace) throws Exception {
         Class<?> runtimeType = Class.forName(VpcRoutingManager.class.getName() + "$NatRuntime");
         Constructor<?> constructor = runtimeType.getDeclaredConstructor(
                 String.class, String.class, String.class, String.class, String.class, String.class);
@@ -332,7 +382,7 @@ class VpcRoutingRetirementTest {
         Field field = VpcRoutingManager.class.getDeclaredField("nats");
         field.setAccessible(true);
         Map<String, Object> nats = (Map<String, Object>) field.get(manager);
-        nats.put(ACCOUNT + "/" + REGION + "/nat", runtime);
+        nats.put(ACCOUNT + "/" + REGION + "/" + id, runtime);
     }
 
     @Test

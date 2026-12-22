@@ -64,6 +64,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
     private final Map<String, List<Attachment>> attachments = new ConcurrentHashMap<>();
     private final AtomicInteger selection = new AtomicInteger();
     private boolean draining;
+    private volatile boolean shuttingDown;
 
     public ElbV2VpcNetworkManager(EmulatorConfig config, Ec2Service ec2,
                                 SecurityGroupFirewallManager firewall, ContainerLifecycleManager lifecycle,
@@ -154,9 +155,20 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable {
     }
 
     private void retireFrontend(String eni) {
-        if (frontends != null) {
+        if (frontends == null) {
+            return;
+        }
+        if (shuttingDown) {
+            frontends.retireWithHelper(eni);
+        } else {
             frontends.retire(eni);
         }
+    }
+
+    /** Marks the coming teardown as the process shutdown, not a reset. */
+    @Override
+    public void beginShutdown() {
+        shuttingDown = true;
     }
 
     /** The owner persists ENI identities before starting their network processes. */

@@ -17,6 +17,8 @@ import java.nio.file.Path;
 import java.util.ConcurrentModificationException;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.testing.Ec2LifecycleFixtures.ACCOUNT;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.REGION;
@@ -27,8 +29,11 @@ import static io.floci.aws.testing.Ec2LifecycleFixtures.seed;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.seedVolumes;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -71,6 +76,31 @@ class Ec2ShutdownTest {
 
         verify(containers).stopForShutdown(argThat(instance -> "i-node".equals(instance.getInstanceId())));
         assertEquals("stopped", persistedState(dir, "i-node"));
+        assertEquals("stopped", persistedState(dir, "i-plain"));
+    }
+
+    /**
+     * Each instance may take its whole stop timeout, so they stop together; one whose stop fails is logged and doesn't
+     * keep the others running.
+     */
+    @Test
+    void instancesStopTogetherAndOneFailureStopsNoOther() throws Exception {
+        Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
+        Ec2Service service = service(false, containers);
+        CountDownLatch together = new CountDownLatch(2);
+        doAnswer(invocation -> {
+            together.countDown();
+            assertTrue(together.await(5, TimeUnit.SECONDS), "The instances stopped one after another");
+            if ("i-node".equals(invocation.<Instance>getArgument(0).getInstanceId())) {
+                throw new IllegalStateException("Docker is busy");
+            }
+            return null;
+        }).when(containers).stopForShutdown(any());
+
+        service.beginShutdown();
+        assertDoesNotThrow(service::stopManagedContainers);
+
+        assertEquals("running", persistedState(dir, "i-node"));
         assertEquals("stopped", persistedState(dir, "i-plain"));
     }
 

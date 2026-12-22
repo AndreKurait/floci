@@ -10,6 +10,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.ClosedAccountLookup;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
@@ -9144,6 +9145,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * {@code eks.amazonaws.com}) keeps running when EKS keeps its clusters running on shutdown: it is one of a
      * cluster's nodes, and stopping it would leave the cluster, which goes on, with a node NotReady. A restart adopts
      * it as it does any instance still running. A reset or nuke, which deletes the records, stops it with the rest.
+     * The instances stop a few at once, because each may take its whole stop timeout.
      */
     @Override
     public void stopManagedContainers() {
@@ -9151,6 +9153,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return;
         }
         boolean ephemeral = "memory".equals(config.storage().services().ec2().mode().orElse(config.storage().mode()));
+        List<AccountAwareStorageBackend.AccountEntry<Instance>> stopping = new ArrayList<>();
         for (AccountAwareStorageBackend.AccountEntry<Instance> entry : entriesOfEveryAccount(instances)) {
             Instance inst = entry.value();
             if (inst == null || (!ephemeral && (inst.getDockerContainerId() == null
@@ -9162,24 +9165,31 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         inst.getInstanceId());
                 continue;
             }
-            try {
-                if (inst.getState() != null && "running".equals(inst.getState().getName())) {
-                    containerManager.stopForShutdown(inst);
-                }
-                if (ephemeral) {
-                    containerManager.terminateForShutdown(inst);
-                    inst.setState(InstanceState.terminated());
-                } else {
-                    inst.setState(InstanceState.stopped());
-                }
-                putForOwner(instances, entry, inst);
-            } catch (Exception e) {
-                LOG.warnv("Failed to stop EC2 instance container {0} on shutdown: {1}",
-                        inst.getDockerContainerId(), e.getMessage());
-            }
+            stopping.add(entry);
         }
+        ContainerTeardowns.stopEach(stopping, entry -> stopManagedInstance(entry, ephemeral),
+                "Could not stop every EC2 instance");
         if (shuttingDown.get() && volumeBlockDeviceManager != null) {
             reportAttachedVolumesForShutdown();
+        }
+    }
+
+    private void stopManagedInstance(AccountAwareStorageBackend.AccountEntry<Instance> entry, boolean ephemeral) {
+        Instance inst = entry.value();
+        try {
+            if (inst.getState() != null && "running".equals(inst.getState().getName())) {
+                containerManager.stopForShutdown(inst);
+            }
+            if (ephemeral) {
+                containerManager.terminateForShutdown(inst);
+                inst.setState(InstanceState.terminated());
+            } else {
+                inst.setState(InstanceState.stopped());
+            }
+            putForOwner(instances, entry, inst);
+        } catch (Exception e) {
+            LOG.warnv("Failed to stop EC2 instance container {0} on shutdown: {1}",
+                    inst.getDockerContainerId(), e.getMessage());
         }
     }
 

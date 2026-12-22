@@ -33,6 +33,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -96,6 +97,9 @@ class SecurityGroupFirewallPeerFixture {
     /** Every nft script installed, in order, and each helper's currently installed script. */
     final List<String[]> installs = Collections.synchronizedList(new ArrayList<>());
     final Map<String, String> installed = new ConcurrentHashMap<>();
+    /** Each helper's last exec command, and the helpers in which deleting the interfaces fails. */
+    final Map<String, String> lastExec = new ConcurrentHashMap<>();
+    final Set<String> keepInterfaces = ConcurrentHashMap.newKeySet();
     final Set<String> stoppedHelpers = ConcurrentHashMap.newKeySet();
     final Set<String> missingHelpers = ConcurrentHashMap.newKeySet();
     private final Map<String, String> transportByHelper = new ConcurrentHashMap<>();
@@ -179,6 +183,10 @@ class SecurityGroupFirewallPeerFixture {
         });
         when(docker.execCreateCmd(anyString())).thenAnswer(invocation -> {
             ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
+            when(create.withCmd(any(String[].class))).thenAnswer(call -> {
+                lastExec.put(invocation.getArgument(0), Arrays.deepToString(call.getArguments()));
+                return create;
+            });
             ExecCreateCmdResponse response = mock(ExecCreateCmdResponse.class);
             when(response.getId()).thenReturn("exec-" + invocation.<String>getArgument(0));
             when(create.exec()).thenReturn(response);
@@ -198,7 +206,9 @@ class SecurityGroupFirewallPeerFixture {
             InspectExecResponse exited = mock(InspectExecResponse.class);
             when(exited.getId()).thenReturn(execId);
             when(exited.getContainerID()).thenReturn(execId.substring("exec-".length()));
-            when(exited.getExitCodeLong()).thenReturn(0L);
+            String helper = execId.substring("exec-".length());
+            when(exited.getExitCodeLong()).thenAnswer(call ->
+                    keepInterfaces.contains(helper) && deletedInterfaces(helper) ? 1L : 0L);
             when(exited.isRunning()).thenReturn(false);
             when(inspectExec.exec()).thenReturn(exited);
             return inspectExec;
@@ -282,6 +292,11 @@ class SecurityGroupFirewallPeerFixture {
             tar.getNextEntry();
             return new String(tar.readAllBytes(), StandardCharsets.UTF_8);
         }
+    }
+
+    /** Whether the last command in {@code helper} deleted its network interfaces. */
+    boolean deletedInterfaces(String helper) {
+        return lastExec.getOrDefault(helper, "").contains("ip link del");
     }
 
     String helper(int index) {
