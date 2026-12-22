@@ -3,6 +3,7 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -368,7 +369,7 @@ class LambdaCrossAccountInvokeIntegrationTest {
         lambda(account)
                 .body("""
                         {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler",
-                         "Role":"arn:aws:iam::%s:role/lambda-role"}""".formatted(name, account))
+                         "Role":"%s"}""".formatted(name, lambdaRole(account)))
         .when()
                 .post("/2015-03-31/functions")
         .then()
@@ -444,8 +445,10 @@ class LambdaCrossAccountInvokeIntegrationTest {
      * trying to update.
      */
     private static void awaitRotationFinished(String accessKeyId, String secretName) {
-        await().atMost(Duration.ofSeconds(5)).until(() -> secretsManager(accessKeyId, "DescribeSecret",
-                "{\"SecretId\":\"" + secretName + "\"}").statusCode(200).extract().path("LastRotatedDate") != null);
+        await().atMost(Duration.ofSeconds(5))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> secretsManager(accessKeyId, "DescribeSecret",
+                        "{\"SecretId\":\"" + secretName + "\"}").statusCode(200).extract().path("LastRotatedDate") != null);
     }
 
     private String createUser(String account, String userName, String policyDocument) {
@@ -463,6 +466,15 @@ class LambdaCrossAccountInvokeIntegrationTest {
         cleanup.push(() -> iam(account, "DeleteAccessKey",
                 Map.of("UserName", userName, "AccessKeyId", accessKeyId)).statusCode(200));
         return accessKeyId;
+    }
+
+    /** A role Lambda can assume in {@code account}, a function's execution role, deleted after the test. */
+    private String lambdaRole(String account) {
+        String roleName = "lambda-exec-" + suffix();
+        iam(account, "CreateRole", Map.of("RoleName", roleName,
+                "AssumeRolePolicyDocument", IamTestPolicies.LAMBDA_TRUST_POLICY)).statusCode(200);
+        cleanup.push(() -> iam(account, "DeleteRole", Map.of("RoleName", roleName)).statusCode(200));
+        return "arn:aws:iam::" + account + ":role/" + roleName;
     }
 
     private void createRole(String account, String roleName, String policyDocument) {

@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
 import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
@@ -14,8 +15,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
+import static io.floci.aws.testing.IamTestPolicies.LAMBDA_TRUST_POLICY;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
@@ -46,7 +46,7 @@ class LambdaExecutionRoleDockerIntegrationTest {
         String functionName = "execution-role-" + suffix;
         String roleName = "LambdaDockerRole" + suffix;
         String roleArn = "arn:aws:iam::" + ACCOUNT_ID + ":role/" + roleName;
-        iamService.createRole(roleName, "/", EMPTY_POLICY_DOCUMENT, null, 0, null);
+        iamService.createRole(roleName, "/", LAMBDA_TRUST_POLICY, null, 0, null);
         iamService.putRolePolicy(roleName, "RuntimePolicy", """
                 {
                   "Version": "2012-10-17",
@@ -59,7 +59,7 @@ class LambdaExecutionRoleDockerIntegrationTest {
 
         try {
             given()
-                    .header("Authorization", auth("test", "lambda"))
+                    .filter(AwsRequestSigner.signedAs(ACCOUNT_ID, "test", "lambda"))
                     .contentType("application/json")
                     .body("""
                         {
@@ -82,7 +82,7 @@ class LambdaExecutionRoleDockerIntegrationTest {
                     .statusCode(201);
 
             Response response = given()
-                    .header("Authorization", auth("test", "lambda"))
+                    .filter(AwsRequestSigner.signedAs(ACCOUNT_ID, "test", "lambda"))
                     .contentType("application/json")
                     .body("{}")
             .when()
@@ -101,8 +101,8 @@ class LambdaExecutionRoleDockerIntegrationTest {
             assertNull(iamService.resolveCallerContext(accessKeyId),
                     "ephemeral container stop should unregister its execution-role session");
         } finally {
-            given().header("Authorization", auth("test", "lambda")).when()
-                    .delete(BASE_PATH + "/functions/" + functionName);
+            given().filter(AwsRequestSigner.signedAs(ACCOUNT_ID, "test", "lambda"))
+                    .when().delete(BASE_PATH + "/functions/" + functionName);
             iamService.deleteRolePolicy(roleName, "RuntimePolicy");
             iamService.deleteRole(roleName);
         }

@@ -244,7 +244,15 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
             client.createPod(namespace, pod);
             LOG.infov("Created pod {0} for function {1}", podName, fn.getFunctionName());
 
-            awaitRunning(namespace, podName, fn.getFunctionName());
+            JsonNode running = awaitRunning(namespace, podName, fn.getFunctionName());
+            // Only the pod's own runtime may poll or answer this server; without its address, nothing may.
+            List<String> podAddresses = podAddresses(running);
+            if (podAddresses.isEmpty()) {
+                LOG.warnv("Pod {0} reports no address; its Runtime API answers loopback alone", podName);
+                runtimeApiServer.pinLoopbackOnly();
+            } else {
+                runtimeApiServer.pinPeers(podAddresses);
+            }
             runtimeApiServer.markContainerStarted();
 
             ContainerHandle handle = new ContainerHandle(podName, fn.getFunctionName(),
@@ -448,7 +456,26 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
                 bucket, key, "GET", 0, region, account);
     }
 
-    private void awaitRunning(String namespace, String podName, String functionName) {
+    /** The addresses a running pod's containers connect from: {@code status.podIPs}, else {@code status.podIP}. */
+    static List<String> podAddresses(JsonNode pod) {
+        List<String> addresses = new ArrayList<>();
+        JsonNode status = pod == null ? null : pod.path("status");
+        if (status != null) {
+            for (JsonNode entry : status.path("podIPs")) {
+                String ip = JsonNodes.asText(entry.path("ip"), null);
+                if (ip != null && !ip.isBlank() && !addresses.contains(ip)) {
+                    addresses.add(ip);
+                }
+            }
+            String ip = JsonNodes.asText(status.path("podIP"), null);
+            if (ip != null && !ip.isBlank() && !addresses.contains(ip)) {
+                addresses.add(ip);
+            }
+        }
+        return addresses;
+    }
+
+    private JsonNode awaitRunning(String namespace, String podName, String functionName) {
         int timeoutSeconds = POD_STARTUP_TIMEOUT_SECONDS;
         JsonNode pod;
         try {
@@ -466,6 +493,7 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
             throw new RuntimeException("Pod " + podName + " for function '" + functionName
                     + "' failed to start: " + describeFailure(pod));
         }
+        return pod;
     }
 
     private static boolean isRunning(JsonNode pod) {

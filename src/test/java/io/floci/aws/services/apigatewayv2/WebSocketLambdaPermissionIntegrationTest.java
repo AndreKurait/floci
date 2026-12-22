@@ -454,7 +454,7 @@ class WebSocketLambdaPermissionIntegrationTest {
     private String createFunction(String account, String region, String name) {
         lambda(account, region).body("""
                 {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler",
-                 "Role":"arn:aws:iam::%s:role/lambda-role"}""".formatted(name, account))
+                 "Role":"%s"}""".formatted(name, EnforcementFixtures.createLambdaRole(cleanup, baseUri.getPort(), account)))
                 .when().post("/2015-03-31/functions")
                 .then().statusCode(201);
         deletions.push(() -> lambda(account, region)

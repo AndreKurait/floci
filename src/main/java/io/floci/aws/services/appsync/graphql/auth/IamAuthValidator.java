@@ -3,10 +3,12 @@ package io.floci.aws.services.appsync.graphql.auth;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.auth.SessionTokenCheck;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
+import io.floci.aws.services.appsync.AppSyncResourceType;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
@@ -95,7 +97,7 @@ public class IamAuthValidator {
         }
         String userArn = iamService.resolveCallerArn(accessKeyId).orElseGet(
                 () -> isEmulatorAllow(accessKeyId)
-                        ? AwsArnUtils.Arn.global(AwsRegions.partitionFor(info.region()), "iam", nullToEmpty(info.accountId()), "root").toString()
+                        ? AwsArnUtils.Arn.global(AwsRegions.partitionFor(info.region()), "iam", nullToEmpty(info.accountId()), IamResourceType.ROOT.prefix()).toString()
                         : null);
         if (userArn == null) {
             // resolveSecretKey already proved the key is registered, so this is unreachable for any
@@ -322,11 +324,11 @@ public class IamAuthValidator {
     }
 
     static String requestArn(String region, String accountId, String apiId) {
-        return appsyncArn(region, accountId, "apis/" + apiId + "/*");
+        return appsyncArn(region, accountId, AppSyncResourceType.API_RESOURCES.resource(apiId));
     }
 
     public static String fieldArn(String region, String accountId, String apiId, String typeName, String fieldName) {
-        return appsyncArn(region, accountId, "apis/" + apiId + "/types/" + typeName + "/fields/" + fieldName);
+        return appsyncArn(region, accountId, AppSyncResourceType.FIELD.resource(apiId, typeName, fieldName));
     }
 
     /**
@@ -343,11 +345,8 @@ public class IamAuthValidator {
         if (userArn == null) {
             return accessKeyId;
         }
-        int slash = userArn.lastIndexOf('/');
-        if (slash >= 0 && slash < userArn.length() - 1) {
-            return userArn.substring(slash + 1);
-        }
-        return accessKeyId;
+        String name = AwsArnUtils.afterLastSlash(userArn);
+        return userArn.contains("/") && !name.isEmpty() ? name : accessKeyId;
     }
 
     private static String nullToEmpty(String value) {

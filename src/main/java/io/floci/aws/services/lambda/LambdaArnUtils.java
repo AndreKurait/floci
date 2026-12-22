@@ -3,6 +3,7 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.apigateway.ApiGatewayIntegrationResourceType;
 
 import java.util.Arrays;
 import java.util.regex.Matcher;
@@ -25,24 +26,35 @@ public final class LambdaArnUtils {
     private static final Pattern NAME_PATTERN = Pattern.compile("[a-zA-Z0-9-_]+");
     private static final int MAX_NAME_LENGTH = 64;
     private static final int MAX_TOTAL_LENGTH = 140;
+    private static final String MODEL_ARN_START = "arn:(aws[a-zA-Z-]*)?:lambda:"; // partition-literal[arn-regex]: accepts every partition id (aws plus any suffix)
+    private static final String FUNCTION_NAMESPACE = "(" + LambdaResourceType.FUNCTION.prefix() + ")?";
     /** The NamespacedFunctionName shape used by Lambda's attachment and mapping APIs. */
     public static final Pattern NAMESPACED_FUNCTION_NAME_PATTERN = Pattern.compile(
-            "^(arn:(aws[a-zA-Z-]*)?:lambda:)?(?<region>(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:)?"
-                    + "(?<account>\\d{12}:)?(function:)?(?<name>[a-zA-Z0-9-_\\.]+)"
+            "^(" + MODEL_ARN_START + ")?(?<region>(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:)?"
+                    + "(?<account>\\d{12}:)?" + FUNCTION_NAMESPACE + "(?<name>[a-zA-Z0-9-_\\.]+)"
                     + "(?::(?<qualifier>\\$LATEST(\\.PUBLISHED)?|[a-zA-Z0-9-_]+))?$");
+    private static final Pattern UNQUALIFIED_FUNCTION_NAME_PATTERN = Pattern.compile(
+            "^(" + MODEL_ARN_START + ")?(?<region>(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:)?"
+                    + "(?<account>\\d{12}:)?" + FUNCTION_NAMESPACE + "(?<name>[a-zA-Z0-9-_]+)$");
     /** The model's {@code FunctionName} pattern, quoted in the ValidationException a bad name gets. */
-    private static final String NAME_REGEX = "(arn:(aws[a-zA-Z-]*)?:lambda:)?"
+    private static final String NAME_REGEX = "(" + MODEL_ARN_START + ")?"
             + "((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:)?"
-            + "(\\d{12}:)?(function:)?([a-zA-Z0-9-_]+)(:(\\$LATEST|[a-zA-Z0-9-_]+))?";
+            + "(\\d{12}:)?" + FUNCTION_NAMESPACE + "([a-zA-Z0-9-_]+)(:(\\$LATEST|[a-zA-Z0-9-_]+))?";
     private static final Pattern ACCOUNT_PATTERN = Pattern.compile("\\d{12}");
     private static final Pattern QUALIFIER_PATTERN = Pattern.compile("\\$LATEST|[a-zA-Z0-9-_]+");
 
-    private static final String EVENT_SOURCE_MAPPING_PREFIX = "event-source-mapping:";
+    private static final String EVENT_SOURCE_MAPPING_PREFIX = LambdaResourceType.EVENT_SOURCE_MAPPING.prefix();
 
     /** The pattern AWS validates a durable execution ARN with, and quotes in its ValidationException. */
     public static final Pattern DURABLE_EXECUTION_ARN = Pattern.compile(
-            "arn:([a-zA-Z0-9-]+):lambda:([a-zA-Z0-9-]+):(\\d{12}):function:([a-zA-Z0-9_-]+):"
-                    + "(\\$LATEST(?:\\.PUBLISHED)?|[0-9]+)/durable-execution/([a-zA-Z0-9_-]+)/([a-zA-Z0-9_-]+)");
+            "arn:([a-zA-Z0-9-]+):lambda:([a-zA-Z0-9-]+):(\\d{12}):" + LambdaResourceType.FUNCTION.prefix() + "([a-zA-Z0-9_-]+):" // partition-literal[arn-regex]: accepts any partition id
+                    + "(\\$LATEST(?:\\.PUBLISHED)?|[0-9]+)" + LambdaResourceType.DURABLE_EXECUTION.prefix() + "([a-zA-Z0-9_-]+)/([a-zA-Z0-9_-]+)");
+
+    /** The live Lambda validation pattern, including the AWS-managed layer ARN form. */
+    static final String LAYER_VERSION_ARN_PATTERN =
+            "((" + MODEL_ARN_START + "(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}"
+                    + ":\\d{12}:" + LambdaResourceType.LAYER.prefix() + "[a-zA-Z0-9-_]+:[0-9]+)"
+                    + "|(arn:[a-zA-Z0-9-]+:lambda:::" + LambdaResourceType.AWS_LAYER.prefix() + "[a-zA-Z0-9-_]+))"; // partition-literal[arn-regex]: accepts any partition id
 
     private LambdaArnUtils() {}
 
@@ -61,12 +73,14 @@ public final class LambdaArnUtils {
         if (reference == null) {
             return null;
         }
+        String prefix = LambdaResourceType.FUNCTION.prefix();
         // In function:$LATEST, $LATEST is a qualifier and cannot be the name.
-        if (reference.startsWith("function:")) {
-            return reference.equals("function:$LATEST") ? reference : reference.substring("function:".length());
+        if (reference.startsWith(prefix)) {
+            return reference.equals(prefix + "$LATEST") ? reference : reference.substring(prefix.length());
         }
-        int at = reference.indexOf(":function:"); // partition-literal[arn-contains]: a partial function ARN has no arn: prefix to parse
-        return at >= 0 ? reference.substring(at + ":function:".length()) : reference;
+        String marker = ":" + prefix;
+        int at = reference.indexOf(marker);
+        return at >= 0 ? reference.substring(at + marker.length()) : reference;
     }
 
     /** A function ARN without its version or alias: {@code ...:function:name} of {@code ...:function:name:7}. */
@@ -110,8 +124,8 @@ public final class LambdaArnUtils {
             return reference;
         }
         String resource = ref.qualifier() == null
-                ? "function:" + ref.name()
-                : "function:" + ref.name() + ":" + ref.qualifier();
+                ? LambdaResourceType.FUNCTION.prefix() + ref.name()
+                : LambdaResourceType.FUNCTION.prefix() + ref.name() + ":" + ref.qualifier();
         String account = ref.account() != null ? ref.account() : defaultAccount;
         return new AwsArnUtils.Arn(partition, "lambda", region, account, resource).toString();
     }
@@ -136,6 +150,34 @@ public final class LambdaArnUtils {
      * @param account   account named by a full or partial ARN, or null for a bare name
      */
     public record ResolvedFunctionRef(String name, String qualifier, String region, String account) {}
+
+    /** The recursion settings APIs accept the model's unqualified, non-dotted function names. */
+    public static ResolvedFunctionRef resolveUnqualifiedFunctionName(String input) {
+        if (input == null || input.isEmpty() || input.length() > MAX_TOTAL_LENGTH
+                || (!input.contains(":") && input.length() > MAX_NAME_LENGTH)) {
+            throw unqualifiedValidationFailure(input);
+        }
+        Matcher matcher = UNQUALIFIED_FUNCTION_NAME_PATTERN.matcher(input);
+        if (!matcher.matches()) {
+            throw unqualifiedValidationFailure(input);
+        }
+        if (matcher.group(1) != null) {
+            if (!AwsArnUtils.isArn(input)) {
+                throw unqualifiedValidationFailure(input);
+            }
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(input);
+            return new ResolvedFunctionRef(matcher.group("name"), null, arn.region(), arn.accountId());
+        }
+        return new ResolvedFunctionRef(matcher.group("name"), null,
+                stripTrailingColon(matcher.group("region")), stripTrailingColon(matcher.group("account")));
+    }
+
+    private static AwsException unqualifiedValidationFailure(String input) {
+        return SmithyValidationErrors.validationException(
+                "Value '" + input + "' at 'functionName' failed to satisfy constraint: "
+                        + "Member must satisfy unqualified function name pattern: "
+                        + UNQUALIFIED_FUNCTION_NAME_PATTERN.pattern());
+    }
 
     /**
      * Parses Lambda's broader {@code NamespacedFunctionName} shape. Unlike {@link #resolve}, this
@@ -198,10 +240,10 @@ public final class LambdaArnUtils {
         if (AwsArnUtils.looksLikeArn(input)) {
             return parseFullArn(input);
         }
-        if (input.startsWith("function:")) {
+        if (input.startsWith(LambdaResourceType.FUNCTION.prefix())) {
             return parseNameWithOptionalQualifier(invokeReference(input));
         }
-        if (input.contains(":function:")) { // partition-literal[arn-contains]: a partial function ARN has no arn: prefix to parse
+        if (input.contains(":" + LambdaResourceType.FUNCTION.prefix())) { // partition-literal[arn-contains]: a partial function ARN has no arn: prefix to parse
             return parsePartialArn(input);
         }
         return parseNameWithOptionalQualifier(input);
@@ -263,7 +305,7 @@ public final class LambdaArnUtils {
         if (resParts.length < 2 || resParts.length > 3) {
             throw invalid("Invalid ARN: " + input);
         }
-        if (!"function".equals(resParts[0])) {
+        if (!LambdaResourceType.FUNCTION.stem().equals(resParts[0])) {
             throw invalid("ARN resource type must be 'function': " + input);
         }
         String name = resParts[1];
@@ -281,7 +323,7 @@ public final class LambdaArnUtils {
         if (parts.length < 3 || parts.length > 4) {
             throw invalid("Invalid partial ARN: " + input);
         }
-        if (!"function".equals(parts[1])) {
+        if (!LambdaResourceType.FUNCTION.stem().equals(parts[1])) {
             throw invalid("Partial ARN resource type must be 'function': " + input);
         }
         String account = parts[0];
@@ -355,7 +397,7 @@ public final class LambdaArnUtils {
         try {
             String resource = AwsArnUtils.parse(uri).resource();
             String[] parts = resource.split("/");
-            if (parts.length >= 4 && "path".equals(parts[0]) && "functions".equals(parts[2])) {
+            if (parts.length >= 4 && ApiGatewayIntegrationResourceType.PATH.stem().equals(parts[0]) && "functions".equals(parts[2])) {
                 return extractFunctionReferenceFromUri(String.join("/", Arrays.copyOfRange(parts, 3, parts.length)));
             }
             return uri.split("/", 2)[0];
