@@ -70,7 +70,10 @@ public class BridgeGatewayRelay {
     private final ContainerLifecycleManager lifecycleManager;
     private final TrustedNetworkDrivers trustedDrivers;
 
-    private final List<NetServer> servers = new CopyOnWriteArrayList<>();
+    /** A server relaying on {@code gateway}. */
+    private record GatewayServer(String gateway, NetServer server) {}
+
+    private final List<GatewayServer> servers = new CopyOnWriteArrayList<>();
     /** Made by the first listener; guarded by this object's monitor. */
     private NetClient client;
     private volatile boolean stopped;
@@ -147,38 +150,76 @@ public class BridgeGatewayRelay {
             return;
         }
         List<Integer> ports = relayPorts();
-        for (int port : ports) {
-            listen(gateway, port, port == ports.getFirst());
-        }
+        int primary = ports.getFirst();
+        listen(gateway, primary).onFailure(e -> {
+            if (!stopped) {
+                LOG.warnv("Could not listen on the Docker bridge gateway {0}:{1} ({2}); containers will not"
+                                + " reach Floci on loopback. Set QUARKUS_HTTP_HOST to an address they can reach"
+                                + " (with FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE=true) instead.",
+                        gateway, String.valueOf(primary), e.getMessage());
+            }
+        });
+        listenOnOtherPorts(gateway, ports);
     }
 
     /**
      * Relays on {@code gateway} too, exactly that address, with the same ports and admission: the gateway of a network
      * whose containers have no route to the default bridge's, as the EC2 control network's. Whether or not the relay
-     * has started on the default bridge, and once per gateway: a call after a failed bind tries again.
+     * has started on the default bridge, and once per gateway: a call after a failed bind tries again. The network's
+     * {@code subnets} are admitted from the start, so its containers' first connections wait for no read of Docker.
      *
-     * @return completes when the API's port is open there, or fails with why it is not; complete already when this
-     *     relay does not run, as with an API that listens on every address
+     * @return completes when Floci's API answers there: once its port is open, or already with an API that listens on
+     *     every address. Fails with why it does not, which is left to the caller to report: the port cannot be opened,
+     *     or the API is on one address outside loopback, which this relay does not serve
      */
-    public CompletableFuture<Void> relayOn(String gateway) {
-        if (!shouldRun()) {
+    public CompletableFuture<Void> relayOn(String gateway, Collection<String> subnets) {
+        String apiHost = NetworkExposureGuard.publicHost(mpConfig);
+        if (NetworkExposureGuard.isWildcard(apiHost)) {
             return CompletableFuture.completedFuture(null);
         }
+        if (!shouldRun()) {
+            return CompletableFuture.failedFuture(new IllegalStateException("it relays only to an API on loopback, by"
+                    + " Floci running natively on Linux, and quarkus.http.host (QUARKUS_HTTP_HOST) puts the API on "
+                    + apiHost + " alone"));
+        }
+        dockerSubnets.addAll(subnets);
         synchronized (extraGateways) {
             CompletableFuture<Void> known = extraGateways.get(gateway);
             if (known != null && !known.isCompletedExceptionally()) {
                 return known;
             }
             List<Integer> ports = relayPorts();
-            CompletableFuture<Void> opening = listen(gateway, ports.getFirst(), true)
-                    .onSuccess(open -> ports.stream().skip(1).forEach(port -> listen(gateway, port, false)))
-                    .toCompletionStage().toCompletableFuture();
+            CompletableFuture<Void> opening = listen(gateway, ports.getFirst())
+                    .onSuccess(open -> listenOnOtherPorts(gateway, ports)).toCompletionStage().toCompletableFuture();
             extraGateways.put(gateway, opening);
             return opening;
         }
     }
 
-    private Future<Void> listen(String gateway, int port, boolean primary) {
+    /** Stops relaying on {@code gateway}, one {@link #relayOn} was given, once its network is gone. */
+    public void leave(String gateway) {
+        synchronized (extraGateways) {
+            if (extraGateways.remove(gateway) == null) {
+                return;
+            }
+        }
+        for (GatewayServer listening : servers) {
+            // A bind still under way sees that it is no longer listed, and closes.
+            if (listening.gateway().equals(gateway) && servers.remove(listening)) {
+                listening.server().close();
+            }
+        }
+    }
+
+    private void listenOnOtherPorts(String gateway, List<Integer> ports) {
+        for (int port : ports.subList(1, ports.size())) {
+            // The AWS-HTTPS port (443 by default) is privileged, like the TLS proxy's own bind.
+            listen(gateway, port).onFailure(e -> LOG.debugv("Bridge gateway relay: could not listen on {0}:{1} ({2})",
+                    gateway, String.valueOf(port), e.getMessage()));
+        }
+    }
+
+    private Future<Void> listen(String gateway, int port) {
         String target = NetworkExposureGuard.publicHost(mpConfig);
         NetClient netClient = client();
         if (netClient == null) {
@@ -186,25 +227,16 @@ public class BridgeGatewayRelay {
         }
         NetServer netServer = vertx.createNetServer();
         netServer.connectHandler(front -> admit(front, netClient, target, port));
-        servers.add(netServer);
+        GatewayServer listening = new GatewayServer(gateway, netServer);
+        servers.add(listening);
         return netServer.listen(port, gateway).onComplete(ar -> {
             if (ar.failed()) {
-                servers.remove(netServer);
-            }
-            if (stopped) {
+                servers.remove(listening);
+            } else if (stopped || !servers.contains(listening)) {
                 netServer.close();
-            } else if (ar.succeeded()) {
+            } else {
                 LOG.infov("Containers reach Floci through {0}:{1}, relayed to {2}:{1}", gateway,
                         String.valueOf(port), target);
-            } else if (primary) {
-                LOG.warnv("Could not listen on the Docker bridge gateway {0}:{1} ({2}); containers will not"
-                                + " reach Floci on loopback. Set QUARKUS_HTTP_HOST to an address they can reach"
-                                + " (with FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE=true) instead.",
-                        gateway, String.valueOf(port), ar.cause().getMessage());
-            } else {
-                // The AWS-HTTPS port (443 by default) is privileged, like the TLS proxy's own bind.
-                LOG.debugv("Bridge gateway relay: could not listen on {0}:{1} ({2})", gateway,
-                        String.valueOf(port), ar.cause().getMessage());
             }
         }).mapEmpty();
     }
@@ -385,8 +417,8 @@ public class BridgeGatewayRelay {
     synchronized void onStop(@Observes ShutdownEvent ignored) {
         // A startup still inspecting the network or binding checks this flag and closes what it opens.
         stopped = true;
-        for (NetServer server : servers) {
-            server.close();
+        for (GatewayServer listening : servers) {
+            listening.server().close();
         }
         if (client != null) {
             client.close();

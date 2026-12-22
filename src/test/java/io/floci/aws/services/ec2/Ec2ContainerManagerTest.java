@@ -8208,6 +8208,50 @@ class Ec2ContainerManagerTest {
                 "the workload may repair sshd, but must never host the helper's IMDS setup");
     }
 
+    /**
+     * An instance on the EC2 control network starts again only while Floci listens there, as a new one does. Asked only
+     * where it reaches Floci, as while Floci restores its instances before IMDS starts, no listener is needed.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRestartOnTheControlNetworkNeedsFlociListeningThere(boolean listening) throws Exception {
+        DockerClient docker = mock(DockerClient.class);
+        recordExecs(docker, TEST_CONTAINER_ID);
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "helper-1", 0, "", "");
+        Ec2ControlNetwork.Placement placement = new Ec2ControlNetwork.Placement(CONTROL_NETWORK, CONTROL_GATEWAY);
+        Ec2ControlNetwork control = mock(Ec2ControlNetwork.class);
+        when(control.applies()).thenReturn(true);
+        when(control.networkName()).thenReturn(CONTROL_NETWORK);
+        when(control.locate()).thenReturn(placement);
+        if (listening) {
+            when(control.require()).thenReturn(placement);
+        } else {
+            when(control.require()).thenThrow(new IllegalStateException("IMDS could not listen"));
+        }
+        AtomicReference<Ec2ContainerManager> manager = new AtomicReference<>();
+        Instance instance = startProtectedInstance(mock(Ec2MetadataServer.class), metadataHelperLabels(), docker,
+                () -> { }, existing -> { }, (hostResolver, networks) -> {
+                    InspectContainerResponse helper = docker.inspectContainerCmd("helper-1").exec();
+                    NetworkSettings settings = helper.getNetworkSettings();
+                    when(settings.getNetworks()).thenReturn(Map.of(
+                            CONTROL_NETWORK, new ContainerNetwork().withIpv4Address("172.31.0.12")));
+                    HostConfig onControlNetwork = mock(HostConfig.class);
+                    when(onControlNetwork.getNetworkMode()).thenReturn(CONTROL_NETWORK);
+                    when(helper.getHostConfig()).thenReturn(onControlNetwork);
+                }, made -> {
+                    made.controlNetwork(control);
+                    manager.set(made);
+                });
+
+        String state = listening ? "running" : "stopped";
+        awaitUntil(() -> state.equals(instance.getState().getName()), Duration.ofSeconds(5));
+        assertEquals(listening, commands.contains(
+                List.of(Ec2MetadataProxy.ec2NamespaceStartCommand(CONTROL_GATEWAY, 9169, true))), commands.toString());
+        verify(control).require();
+        assertEquals(CONTROL_GATEWAY, manager.get().flociHostFor(instance));
+        verify(control).require();
+    }
+
     @ParameterizedTest
     @CsvSource({"enabled", "disabled"})
     void metadataNamespaceRoutingCompletesBeforeRestart(String endpoint) throws Exception {
@@ -8429,6 +8473,14 @@ class Ec2ContainerManagerTest {
     private Instance startProtectedInstance(Ec2MetadataServer metadataServer, Map<String, String> helperLabels,
                                             DockerClient dockerClient, Runnable onStart, Consumer<Instance> beforeStart,
                                             BiConsumer<DockerHostResolver, VpcNetworkManager> networkSetup) {
+        return startProtectedInstance(metadataServer, helperLabels, dockerClient, onStart, beforeStart, networkSetup,
+                manager -> { });
+    }
+
+    private Instance startProtectedInstance(Ec2MetadataServer metadataServer, Map<String, String> helperLabels,
+                                            DockerClient dockerClient, Runnable onStart, Consumer<Instance> beforeStart,
+                                            BiConsumer<DockerHostResolver, VpcNetworkManager> networkSetup,
+                                            Consumer<Ec2ContainerManager> managerSetup) {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.isContainerRunning(TEST_CONTAINER_ID)).thenReturn(true);
 
@@ -8491,6 +8543,7 @@ class Ec2ContainerManagerTest {
                 networks,
                 mock(ContainerReachableEndpoint.class),
                 mock(SecurityGroupFirewallManager.class));
+        managerSetup.accept(manager);
 
         Instance instance = new Instance();
         instance.setInstanceId("i-protected");
