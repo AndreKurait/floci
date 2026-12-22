@@ -1798,14 +1798,14 @@ class RedshiftServiceTest {
         Secret secret = new Secret();
         secret.setArn("arn:aws:secretsmanager:us-east-1:111111111111:secret:event-managed");
         secret.setCurrentVersionId("version-1");
-        when(secretsManagerService.createSecret(eq("redshift/event-managed"), anyString(), isNull(),
+        when(secretsManagerService.createSecret(eq("redshift!event-managed"), anyString(), isNull(),
                 anyString(), isNull(), anyList(), eq("redshift"), eq("us-east-1"))).thenReturn(secret);
 
         service.createClusterWithManagedMasterPassword("event-managed", "dc2.large", "admin", null,
                 List.of(), List.of(), null, "us-east-1");
 
         InOrder recorded = inOrder(secretsManagerService, events);
-        recorded.verify(secretsManagerService).createSecret(eq("redshift/event-managed"), anyString(), isNull(),
+        recorded.verify(secretsManagerService).createSecret(eq("redshift!event-managed"), anyString(), isNull(),
                 anyString(), isNull(), anyList(), eq("redshift"), eq("us-east-1"));
         recorded.verify(events).record(eq(RedshiftEventCatalog.CLUSTER_CREATED), eq("event-managed"), anyString());
         recorded.verifyNoMoreInteractions();
@@ -1815,7 +1815,7 @@ class RedshiftServiceTest {
     void managedPasswordClusterRolledBackAfterSecretFailureRecordsNoEvents() {
         when(cm.start(eq("111111111111"), eq("event-failed"), eq("admin"), anyString()))
                 .thenReturn(new RedshiftContainerHandle("container", "event-failed", "localhost", 5432));
-        when(secretsManagerService.createSecret(eq("redshift/event-failed"), anyString(), isNull(),
+        when(secretsManagerService.createSecret(eq("redshift!event-failed"), anyString(), isNull(),
                 anyString(), isNull(), anyList(), eq("redshift"), eq("us-east-1")))
                 .thenThrow(new AwsException("InternalFailure", "secret store unavailable", 500));
 
@@ -1997,7 +1997,7 @@ class RedshiftServiceTest {
         Secret secret = new Secret();
         secret.setArn("arn:aws:secretsmanager:us-east-1:111111111111:secret:redshift-managed");
         secret.setCurrentVersionId("version-1");
-        when(secretsManagerService.createSecret(eq("redshift/managed-cluster"), anyString(), isNull(),
+        when(secretsManagerService.createSecret(eq("redshift!managed-cluster"), anyString(), isNull(),
                 anyString(), eq("arn:aws:kms:us-east-1:111111111111:key/key-1"), anyList(),
                 eq("redshift"), eq("us-east-1"))).thenReturn(secret);
 
@@ -2007,7 +2007,7 @@ class RedshiftServiceTest {
 
         assertEquals(secret.getArn(), cluster.getMasterPasswordSecretArn());
         assertEquals("arn:aws:kms:us-east-1:111111111111:key/key-1", cluster.getMasterPasswordSecretKmsKeyId());
-        verify(secretsManagerService).createSecret(eq("redshift/managed-cluster"),
+        verify(secretsManagerService).createSecret(eq("redshift!managed-cluster"),
                 contains("\"username\":\"admin\""), isNull(), anyString(),
                 eq("arn:aws:kms:us-east-1:111111111111:key/key-1"), anyList(), eq("redshift"), eq("us-east-1"));
     }
@@ -2061,7 +2061,7 @@ class RedshiftServiceTest {
     void managedMasterPasswordRollsBackClusterWhenSecretCreationFails() {
         when(cm.start(eq("111111111111"), eq("failed-managed-cluster"), eq("admin"), anyString()))
                 .thenReturn(new RedshiftContainerHandle("container", "failed-managed-cluster", "localhost", 5432));
-        when(secretsManagerService.createSecret(eq("redshift/failed-managed-cluster"), anyString(), isNull(),
+        when(secretsManagerService.createSecret(eq("redshift!failed-managed-cluster"), anyString(), isNull(),
                 anyString(), isNull(), anyList(), eq("redshift"), eq("us-east-1")))
                 .thenThrow(new AwsException("InternalFailure", "secret store unavailable", 500));
 
@@ -3669,7 +3669,7 @@ class RedshiftServiceTest {
                 .thenReturn(new RedshiftContainerHandle("restored", "restored-managed", "localhost", 5432));
         Secret secret = new Secret();
         secret.setArn("arn:aws:secretsmanager:us-east-1:111111111111:secret:restored-managed");
-        when(secretsManagerService.createSecret(eq("redshift/restored-managed"), anyString(), isNull(),
+        when(secretsManagerService.createSecret(eq("redshift!restored-managed"), anyString(), isNull(),
                 anyString(), eq("alias/restore-key"), anyList(), eq("redshift"), eq("us-east-1"))).thenReturn(secret);
 
         when(subnetGroupBackend.get(regionalKey("restore-subnets"))).thenReturn(Optional.of(
@@ -3682,7 +3682,7 @@ class RedshiftServiceTest {
         assertEquals(secret.getArn(), cluster.getMasterPasswordSecretArn());
         assertFalse("Original123".equals(cluster.getMasterPassword()));
         ArgumentCaptor<String> secretValue = ArgumentCaptor.forClass(String.class);
-        verify(secretsManagerService).createSecret(eq("redshift/restored-managed"), secretValue.capture(), isNull(),
+        verify(secretsManagerService).createSecret(eq("redshift!restored-managed"), secretValue.capture(), isNull(),
                 anyString(), eq("alias/restore-key"), anyList(), eq("redshift"), eq("us-east-1"));
         assertEquals(cluster.getMasterPassword(), JacksonConfig.jsonMapper().readTree(secretValue.getValue()).path("password").asString());
         verify(cm).alterUserPassword("111111111111", "restored-managed", "admin", cluster.getMasterPassword());
@@ -3714,7 +3714,7 @@ class RedshiftServiceTest {
         when(snapshotBackend.get("managed-backup")).thenReturn(Optional.of(snapshot));
         when(cm.start("111111111111", "restored-managed", "admin", "Original123"))
                 .thenReturn(new RedshiftContainerHandle("restored", "restored-managed", "localhost", 5432));
-        when(secretsManagerService.createSecret(eq("redshift/restored-managed"), anyString(), isNull(),
+        when(secretsManagerService.createSecret(eq("redshift!restored-managed"), anyString(), isNull(),
                 anyString(), isNull(), anyList(), eq("redshift"), eq("us-east-1")))
                 .thenThrow(new AwsException("InternalFailure", "secret storage failed", 500));
 

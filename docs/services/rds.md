@@ -1212,6 +1212,10 @@ A missing Secrets Manager permission is refused with `AccessDenied` (403), and a
 `KMSKeyNotAccessibleFault` (400). A refused request creates and changes nothing. The checks do not cover databases
 CloudFormation creates.
 
+The secret is named `rds!` and the resource ID of the instance (`db-...`) or cluster (`cluster-...`), so a policy for
+`rds!*`, `rds!db-*` or `rds!cluster-*` matches it. AWS's examples have those prefixes; what follows them isn't
+documented.
+
 ## Aurora managed password rotation
 
 `ModifyDBCluster` supports `RotateMasterUserPassword=true` for an existing

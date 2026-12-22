@@ -629,7 +629,7 @@ public class RedshiftService implements ManagedSecretRotator {
         if (checks(caller)) {
             refusedAs("DependentServiceAccessDenied", 403, () -> {
                 secretAccess.requireCallerMayCreate(caller, RedshiftManagedSecretAccess.REDSHIFT,
-                        managedSecretName(identifier), kmsKeyId, region);
+                        RedshiftManagedSecretAccess.secretName(identifier), kmsKeyId, region);
                 return null;
             });
         }
@@ -679,13 +679,9 @@ public class RedshiftService implements ManagedSecretRotator {
         });
     }
 
-    private static String managedSecretName(String clusterIdentifier) {
-        return "redshift/" + clusterIdentifier;
-    }
-
     private Cluster createManagedMasterSecret(Cluster cluster, String kmsKeyId, String region, Caller caller) {
         String identifier = cluster.getClusterIdentifier();
-        String secretName = managedSecretName(identifier);
+        String secretName = RedshiftManagedSecretAccess.secretName(identifier);
         String secretString = managedMasterSecret(cluster, cluster.getMasterPassword());
         String description = "Managed master user secret for Redshift cluster " + identifier;
         Secret secret = checks(caller)

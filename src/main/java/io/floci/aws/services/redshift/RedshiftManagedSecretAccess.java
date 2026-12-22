@@ -49,6 +49,16 @@ public class RedshiftManagedSecretAccess {
         this.secrets = secrets;
     }
 
+    /**
+     * The name of a secret Redshift manages, {@code redshift!...}, as its service-linked role's policy names them
+     * (Redshift Management Guide, "Using service-linked roles for Amazon Redshift"). No page says what the rest is:
+     * {@code owner}, a cluster's identifier or a serverless namespace's ID, is Floci's own. Earlier versions named them
+     * {@code redshift/...} and {@code redshift-serverless/...}; the ARN their cluster or namespace has finds those.
+     */
+    public static String secretName(String owner) {
+        return SecretsManagerService.managedSecretName(REDSHIFT, owner);
+    }
+
     /** Whether {@code caller} is checked: with enforcement on, and null for a request made for none. */
     public boolean checks(Caller caller) {
         return caller != null && callerAccess.enforces();

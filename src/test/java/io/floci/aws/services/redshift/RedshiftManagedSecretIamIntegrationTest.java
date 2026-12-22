@@ -68,7 +68,7 @@ class RedshiftManagedSecretIamIntegrationTest {
             UPDATE_SECRET, "secretsmanager:DeleteSecret");
     private static final List<String> KEY_ACTIONS =
             List.of("kms:CreateGrant", "kms:RetireGrant", "kms:GenerateDataKey", "kms:Decrypt");
-    private static final String REDSHIFT_SECRETS = "arn:aws:secretsmanager:us-east-1:" + ACCOUNT + ":secret:redshift*";
+    private static final String REDSHIFT_SECRETS = "arn:aws:secretsmanager:us-east-1:" + ACCOUNT + ":secret:redshift!*";
     private static final String GENERATE = statement("Allow", GET_RANDOM_PASSWORD, "*");
     private static final String STORE = allowEach(SECRET_ACTIONS, REDSHIFT_SECRETS) + "," + GENERATE;
 
@@ -143,7 +143,9 @@ class RedshiftManagedSecretIamIntegrationTest {
         verify(containers, never()).start(anyString(), eq(id), anyString(), anyString(), any(), any());
 
         allow(STORE);
-        assertTrue(value(createCluster(caller, null).masterPasswordSecretArn()).contains("\"password\""));
+        String secret = createCluster(caller, null).masterPasswordSecretArn();
+        assertTrue(value(secret).contains("\"password\""));
+        assertEquals("redshift!" + id, secrets.describeSecret(request -> request.secretId(secret)).name());
     }
 
     @Test
@@ -172,7 +174,10 @@ class RedshiftManagedSecretIamIntegrationTest {
         assertRefused("DependentServiceAccessDenied", 403, "kms:CreateGrant", () -> createCluster(caller, key));
         assertNothingCreated();
 
-        assertEquals(key, createNamespace(serverlessCaller, key).adminPasswordSecretKmsKeyId());
+        Namespace namespace = createNamespace(serverlessCaller, key);
+        assertEquals(key, namespace.adminPasswordSecretKmsKeyId());
+        assertEquals("redshift!" + namespace.namespaceId(), secrets.describeSecret(request ->
+                request.secretId(namespace.adminPasswordSecretArn())).name());
         allow(STORE, use, grantsThrough("redshift", key));
         assertEquals(key, createCluster(caller, key).masterPasswordSecretKmsKeyId());
     }

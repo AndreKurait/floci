@@ -49,7 +49,8 @@ public class RedshiftServerlessAdminSecrets {
             return;
         }
         if (namespace.getAdminPasswordSecretArn() == null) {
-            access.requireCallerMayCreate(caller, SERVICE, secretName(namespace), kmsKeyId, region);
+            access.requireCallerMayCreate(caller, SERVICE,
+                    RedshiftManagedSecretAccess.secretName(namespace.getNamespaceId()), kmsKeyId, region);
         } else {
             boolean keepsKey = Objects.equals(namespace.getAdminPasswordSecretKmsKeyId(), kmsKeyId);
             access.requireCallerMayUpdate(caller, SERVICE, namespace.getAdminPasswordSecretArn(),
@@ -57,12 +58,8 @@ public class RedshiftServerlessAdminSecrets {
         }
     }
 
-    private static String secretName(Namespace namespace) {
-        return "redshift-serverless/" + namespace.getNamespaceId();
-    }
-
     void create(Namespace namespace, String kmsKeyId, String region, Caller caller) {
-        String name = secretName(namespace);
+        String name = RedshiftManagedSecretAccess.secretName(namespace.getNamespaceId());
         String description = "Managed admin credentials for Redshift Serverless namespace "
                 + namespace.getNamespaceName();
         Secret secret;

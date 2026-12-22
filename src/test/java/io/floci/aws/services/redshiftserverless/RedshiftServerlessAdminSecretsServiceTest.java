@@ -168,6 +168,22 @@ class RedshiftServerlessAdminSecretsServiceTest {
     }
 
     @Test
+    void aSecretAnEarlierVersionNamedIsStillUpdatedAndDeleted() {
+        Namespace stored = createManaged();
+        String earlier = "arn:aws:secretsmanager:us-east-1:123456789012:secret:redshift-serverless/"
+                + stored.getNamespaceId() + "-abcdef";
+        stored.setAdminPasswordSecretArn(earlier);
+        namespaces.put(STORAGE_KEY, stored);
+        clearInvocations(secrets);
+
+        assertEquals(earlier, update("renamed_admin", null, null).getAdminPasswordSecretArn());
+        verify(secrets).putSecretValue(eq(earlier), any(), isNull(), isNull(), eq(REGION), any());
+        assertNull(update(null, ORIGINAL_PASSWORD, false).getAdminPasswordSecretArn());
+        verify(secrets).deleteSecret(earlier, null, true, REGION);
+        verify(secrets, never()).createSecret(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
     void continuingManagementStorageFailureRestoresTheOriginalSecretValue() throws Exception {
         Namespace previous = createManaged();
         clearInvocations(secrets);

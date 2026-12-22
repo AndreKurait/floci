@@ -720,8 +720,11 @@ sets the password of a cluster whose password is managed needs `secretsmanager:U
 `kms:GenerateDataKey` on its key, and is refused with `UnauthorizedOperation` (400) without them. The checks do not
 cover clusters CloudFormation creates.
 
-Floci names the secret `redshift/` and the cluster identifier, or `redshift-serverless/` and the namespace ID, so a
-policy on the secret has to match that name.
+The secret's name starts with `redshift!`, as
+[AWS's own policy for these secrets](https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html)
+has it, so a policy for `redshift!*` matches it, for Redshift Serverless too. AWS doesn't document the rest of the name;
+in Floci it is the cluster identifier or the namespace ID. A secret from an earlier version of Floci keeps the name it
+had, `redshift/` and the cluster identifier or `redshift-serverless/` and the namespace ID, and stays in use.
 
 ### Table restore
 

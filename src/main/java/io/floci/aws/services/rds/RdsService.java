@@ -4516,8 +4516,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 : kmsService.describeKey(KmsResourceType.ALIAS.resource("aws/secretsmanager"), region).getArn();
     }
 
+    /**
+     * {@code rds!db-...} for an instance and {@code rds!cluster-...} for a cluster, as the secrets of the RDS User
+     * Guide's examples are named ("Password management with Amazon RDS and AWS Secrets Manager"). No page says what the
+     * rest is: that it is the resource ID is Floci's own.
+     */
     private static String managedSecretName(String resourceId) {
-        return "rds!" + resourceId;
+        return SecretsManagerService.managedSecretName(MANAGED_SECRET_OWNING_SERVICE, resourceId);
     }
 
     /**

@@ -2551,6 +2551,16 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * already does correctly - the other call sites threw ResourceNotFoundException instead.
      */
     /**
+     * The name of a secret the service {@code serviceId} manages: "Managed secrets use a naming convention that
+     * includes the managing service ID", {@code ServiceID!MySecret} (Secrets Manager User Guide, "AWS Secrets Manager
+     * secrets managed by other AWS services"). Policies name these secrets by it, as {@code rds!*}, and no request
+     * creates one, for its {@code !} ({@link #validateSecretName}).
+     */
+    public static String managedSecretName(String serviceId, String secret) {
+        return serviceId + "!" + secret;
+    }
+
+    /**
      * AWS accepts ASCII letters, numbers and {@code /_+=.@-} in a secret name, up to 512 chars.
      *
      * <p>Enforced at the wire layer rather than here on purpose. The service API is also floci's
