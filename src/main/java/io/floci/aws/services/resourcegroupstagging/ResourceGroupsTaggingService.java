@@ -209,11 +209,6 @@ public class ResourceGroupsTaggingService implements Resettable {
         Optional<AwsException> refusal(String arn);
     }
 
-    /** {@link #applyTags(List, Map, String, ArnAuthorizer)} with no per-resource IAM check. */
-    Map<String, AwsException> applyTags(List<String> resourceArns, Map<String, String> tags, String region) {
-        return applyTags(resourceArns, tags, region, ArnAuthorizer.NONE);
-    }
-
     /**
      * TagResources from the tagging API. An ARN that a {@link ResourceProvider} currently lists,
      * visible to the request's region and account as on the read path, goes to its owning
@@ -254,11 +249,6 @@ public class ResourceGroupsTaggingService implements Resettable {
             }
         }
         return failures;
-    }
-
-    /** {@link #removeTags(List, List, String, ArnAuthorizer)} with no per-resource IAM check. */
-    Map<String, AwsException> removeTags(List<String> resourceArns, List<String> tagKeys, String region) {
-        return removeTags(resourceArns, tagKeys, region, ArnAuthorizer.NONE);
     }
 
     /**
