@@ -214,11 +214,12 @@ public class KarapaceManager implements ContainerTeardown {
         int hostPort = 0;
         if (!containerDetector.isRunningInContainer()) {
             hostPort = portAllocator.allocate(bridgeConfig.hostPortBase(), bridgeConfig.hostPortMax());
-            if (target.msk() && !lifecycleManager.loopbackPortsOutOfReach()) {
-                // Only Floci calls it, so its port never leaves the host's loopback address.
-                specBuilder.withLoopbackPortBinding(REST_PORT, hostPort);
-            } else {
+            if (lifecycleManager.loopbackPortsOutOfReach()) {
                 specBuilder.withPortBinding(REST_PORT, hostPort);
+            } else {
+                // It asks for no credentials and only Floci calls it, so its port never leaves the
+                // host's loopback address.
+                specBuilder.withLoopbackPortBinding(REST_PORT, hostPort);
             }
         } else {
             specBuilder.withExposedPort(REST_PORT);

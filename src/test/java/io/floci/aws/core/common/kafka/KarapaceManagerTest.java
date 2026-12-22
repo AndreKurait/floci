@@ -231,6 +231,29 @@ class KarapaceManagerTest {
         assertEquals("compose_default", specCaptor.getValue().networkMode());
     }
 
+    // Catches: the bridge of a self-managed source, which asks its callers for no credentials, published where other
+    // machines reach it because Floci's own port is; and one a Floci whose Docker is on another host cannot reach.
+    @Test
+    void aSelfManagedTargetsBridgeIsPublishedOnLoopbackWhereverFlociReachesIt() throws Exception {
+        int hostPort = startFakeRestServer();
+        when(portAllocator.allocate(9500, 9599)).thenReturn(hostPort);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-1",
+                Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+
+        manager.ensureStarted("broker-1:9092");
+        when(lifecycleManager.loopbackPortsOutOfReach()).thenReturn(true);
+        manager.ensureStarted("broker-2:9092");
+
+        ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager, times(2)).createAndStart(specCaptor.capture());
+        ContainerSpec local = specCaptor.getAllValues().getFirst();
+        assertEquals(Map.of(REST_PORT, hostPort), local.portBindings());
+        assertEquals(List.of(REST_PORT), local.loopbackPortBindings());
+        ContainerSpec overSsh = specCaptor.getAllValues().getLast();
+        assertEquals(Map.of(REST_PORT, hostPort), overSsh.portBindings());
+        assertEquals(List.of(), overSsh.loopbackPortBindings());
+    }
+
     // Catches: a pipe that names an MSK broker's address as a self-managed source given the cluster's own bridge.
     @Test
     void aSelfManagedTargetNeverSharesAnMskClustersBridge() throws Exception {
