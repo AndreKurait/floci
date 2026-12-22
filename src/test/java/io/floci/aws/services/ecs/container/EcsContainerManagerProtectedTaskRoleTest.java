@@ -59,6 +59,7 @@ import static org.mockito.Mockito.when;
 class EcsContainerManagerProtectedTaskRoleTest {
 
     private static final String NETWORK = "floci-net";
+    private static final String PROXY_ADDRESS = "172.18.0.3";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/task-role";
     private static final String RELATIVE_URI = "/v2/credentials/abc";
     private static final String OTHER_TASK = "arn:aws:ecs:us-east-1:000000000000:task/test-cluster/next";
@@ -115,6 +116,7 @@ class EcsContainerManagerProtectedTaskRoleTest {
         taskRoleCredentials = mock(EcsTaskRoleCredentials.class);
         when(taskRoleCredentials.issue(any(), any(), any(), any())).thenReturn(Optional.of(RELATIVE_URI));
         credentialsProxy = mock(EcsCredentialsProxy.class);
+        when(credentialsProxy.addressOn(NETWORK)).thenReturn(Optional.of(PROXY_ADDRESS));
         linkLocalAddresses = new EcsTaskLinkLocalAddresses();
 
         manager = new EcsContainerManager(
@@ -142,6 +144,33 @@ class EcsContainerManagerProtectedTaskRoleTest {
             assertTrue(containerEnv.contains("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=" + RELATIVE_URI),
                     containerEnv.toString());
         }
+    }
+
+    @Test
+    void theProtectedHelperRoutesTheEndpointToTheProxysAddressOnTheNetwork() {
+        manager.startTask(awsvpcTask(), taskDef(ROLE_ARN, container("app", 0)), List.of(), "us-east-1");
+
+        // Before any workload joins: an internal network drops link-local traffic on its bridge.
+        verify(firewallManager).runNamespaceSetup("helper-id", EcsCredentialsEndpointRouting.commands(PROXY_ADDRESS),
+                "route the ECS credentials endpoint");
+    }
+
+    @Test
+    void aTaskWhoseEndpointCannotBeRoutedDoesNotStart() {
+        doThrow(new IllegalStateException("nft failed")).when(firewallManager)
+                .runNamespaceSetup(any(), any(), any());
+
+        assertThrows(IllegalStateException.class, () -> manager.startTask(awsvpcTask(),
+                taskDef(ROLE_ARN, container("app", 0)), List.of(), "us-east-1"));
+
+        verify(lifecycleManager).removeIfExists("helper-id");
+    }
+
+    @Test
+    void aProtectedTaskWithNoRoleRoutesNoEndpoint() {
+        manager.startTask(awsvpcTask(), taskDef(null, container("app", 0)), List.of(), "us-east-1");
+
+        verify(firewallManager, never()).runNamespaceSetup(any(), any(), any());
     }
 
     @Test

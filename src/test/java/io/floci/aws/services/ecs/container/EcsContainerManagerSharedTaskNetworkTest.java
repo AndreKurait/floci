@@ -142,7 +142,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
                 mock(ContainerDetector.class), config, regionResolver, awsEnv,
                 mock(SsmService.class), mock(SecretsManagerService.class), mock(S3Service.class),
                 ecrRegistryManager, mock(HostVolumePolicy.class),
-                ec2Service, firewallManager, taskRoleCredentials, mock(EcsCredentialsProxy.class),
+                ec2Service, firewallManager, taskRoleCredentials, credentialsProxyOnNetwork(),
                 linkLocalAddresses);
     }
 
@@ -243,6 +243,22 @@ class EcsContainerManagerSharedTaskNetworkTest {
         verify(firewallManager, never()).register(any(), any(), any());
         verify(ec2Service, never()).createNetworkInterface(any(), any(), any(), any(), any(), any(), any());
         assertEquals("eni-1", handle.getNetworkInterfaceId());
+    }
+
+    private static EcsCredentialsProxy credentialsProxyOnNetwork() {
+        EcsCredentialsProxy proxy = mock(EcsCredentialsProxy.class);
+        when(proxy.addressOn(NETWORK)).thenReturn(Optional.of("172.18.0.3"));
+        return proxy;
+    }
+
+    @Test
+    void theHelperRoutesTheCredentialEndpointToTheProxyOnTheNetwork() {
+        when(config.services().ecs().taskRoleCredentials().enabled()).thenReturn(true);
+
+        manager.startTask(awsvpcTask(), taskDef(ROLE_ARN, container("app", 80)), List.of(), "us-east-1");
+
+        verify(firewallManager).runNamespaceSetup(eq("helper-id"),
+                eq(EcsCredentialsEndpointRouting.commands("172.18.0.3")), anyString());
     }
 
     @Test
@@ -664,7 +680,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
                 mock(ContainerDetector.class), config, regionResolver, awsEnv,
                 mock(SsmService.class), mock(SecretsManagerService.class), mock(S3Service.class),
                 ecrRegistryManager, mock(HostVolumePolicy.class),
-                ec2Service, firewallManager, taskRoleCredentials, mock(EcsCredentialsProxy.class),
+                ec2Service, firewallManager, taskRoleCredentials, credentialsProxyOnNetwork(),
                 linkLocalAddresses, null, proxy);
     }
 
