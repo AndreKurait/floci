@@ -2934,6 +2934,15 @@ class Ec2ContainerManagerTest {
                 || value.startsWith("AWS_SECRET_ACCESS_KEY=") || value.startsWith("AWS_SESSION_TOKEN=")));
     }
 
+    @Test
+    void spoofedAwsNamesLeaveAGuestWithoutAnEndpointVariableWhateverItsNamespace() throws Exception {
+        ContainerSpec spec = launchConfiguredGuest(ResolvedAmiImage.minimal("ubuntu:24.04"),
+                Map.of("FLOCI_DNS_SPOOF_AWS_ENDPOINTS", "true"), false, true, false);
+
+        assertFalse(spec.env().stream().anyMatch(value -> value.startsWith("AWS_ENDPOINT_URL=")), spec.env().toString());
+        assertTrue(spec.env().contains("AWS_REGION=us-west-2"));
+    }
+
     @ParameterizedTest
     @CsvSource({
             "true, true, true, false",
@@ -5715,6 +5724,7 @@ class Ec2ContainerManagerTest {
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
         when(config.services()).thenReturn(services);
+        lenient().when(config.dns()).thenReturn(mock(EmulatorConfig.DnsConfig.class));
         when(services.ec2()).thenReturn(ec2);
         when(ec2.sshPortRangeStart()).thenReturn(2200);
         when(ec2.sshPortRangeEnd()).thenReturn(2299);
@@ -7244,6 +7254,7 @@ class Ec2ContainerManagerTest {
                 .getConfigMapping(EmulatorConfig.class);
         EmulatorConfig.Ec2ServiceConfig ec2 = mappedConfig.services().ec2();
         lenient().when(config.network()).thenReturn(mappedConfig.network());
+        lenient().when(config.dns()).thenReturn(mappedConfig.dns());
         when(config.services()).thenReturn(services);
         when(services.ec2()).thenReturn(ec2);
 

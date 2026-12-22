@@ -37,6 +37,7 @@ import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.SharedMounts;
 import io.floci.aws.core.common.docker.UserDataPipeline;
+import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2MetadataServer.DnsSuspension;
 import io.floci.aws.services.ec2.Ec2VolumeBlockDeviceManager.PreparedMount;
@@ -1405,9 +1406,8 @@ public class Ec2ContainerManager {
             throw new IllegalStateException("A legacy systemd guest needs floci.services.ec2.allow-privileged-instances");
         }
         List<String> environment = localAwsEnvironment(region, serviceEndpoint, hasInstanceProfile);
-        if (enforceSecurityGroups && config.network().vpcRouting().enabled()
-                && config.network().vpcRouting().publicAwsApi()) {
-            environment.removeIf(value -> value.startsWith("AWS_ENDPOINT_URL="));
+        if (WorkloadEndpointEnvironment.reachesAwsByName(config, enforceSecurityGroups)) {
+            WorkloadEndpointEnvironment.strip(environment);
         }
         // Image runtime keeps the image's startup contract; minimal and systemd retain their commands.
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image.dockerImage())
