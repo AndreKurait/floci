@@ -2002,10 +2002,12 @@ public class ElbV2DataPlane implements Resettable {
                 balancer.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList());
     }
 
-    /** {@code next}, for a request of a shared port whose client reaches the listener's load balancer. */
-    private Handler<HttpServerRequest> admittedTo(RoutedListener listener, Handler<HttpServerRequest> next) {
+    /** {@code next}, for a request of a shared port whose client, as {@code peer} tells, reaches the load balancer. */
+    private Handler<HttpServerRequest> admittedTo(RoutedListener listener,
+                                                  Function<HttpServerRequest, SocketAddress> peer,
+                                                  Handler<HttpServerRequest> next) {
         ConnectionAdmission admission = loadBalancerAdmission(listener.arn(), true);
-        return admission == null ? next : ConnectionAdmission.requests(vertx, admission, this::transportPeer, next);
+        return admission == null ? next : ConnectionAdmission.requests(vertx, admission, peer, next);
     }
 
     /**
@@ -2016,6 +2018,16 @@ public class ElbV2DataPlane implements Resettable {
         HttpConnection connection = request.connection();
         SocketAddress peer = peerAddresses.resolve(connection.remoteAddress(), connection.localAddress());
         return bridgeGatewayRelay == null ? peer : bridgeGatewayRelay.clientOf(peer);
+    }
+
+    /**
+     * {@link #transportPeer}, on a server only the TLS proxy connects to. Null, which is refused, once the proxy has
+     * no record of the client: the connection's own peer is then the proxy, not a client on this host.
+     */
+    private SocketAddress proxiedPeer(HttpServerRequest request) {
+        HttpConnection connection = request.connection();
+        SocketAddress peer = peerAddresses.peerOf(connection.remoteAddress(), connection.localAddress());
+        return peer == null || bridgeGatewayRelay == null ? peer : bridgeGatewayRelay.clientOf(peer);
     }
 
     /** A server for one more address of a port, not yet listening, and how to start and close it. */
@@ -2272,7 +2284,7 @@ public class ElbV2DataPlane implements Resettable {
         }
         RoutedListener chosen = listener;
         SocketAddress from = client;
-        admittedTo(chosen, admitted -> {
+        admittedTo(chosen, behindProxy ? this::proxiedPeer : this::transportPeer, admitted -> {
             if (behindProxy && proxyConfig != null) {
                 // Check forwarding headers against the peer accepted by the TLS proxy, while
                 // retaining the listener selected by SNI for this connection.
@@ -2374,7 +2386,8 @@ public class ElbV2DataPlane implements Resettable {
             return;
         }
         RoutedListener chosen = listener;
-        admittedTo(chosen, request -> handleListener(request, chosen)).handle(context.request());
+        admittedTo(chosen, this::transportPeer, request -> handleListener(request, chosen))
+                .handle(context.request());
     }
 
     private Route53Service.PublicAlias publicAlias(String host) {

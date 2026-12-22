@@ -3,6 +3,9 @@ package io.floci.aws.services.elbv2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.TlsProxyServer;
+import io.floci.aws.config.TlsProxyServer.PinnedRoute;
+import io.floci.aws.config.TlsProxyServer.ServerNameRoute;
+import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
 import io.floci.aws.core.common.Pem;
@@ -35,6 +38,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
@@ -56,6 +60,7 @@ import java.security.KeyStore;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -74,9 +79,11 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -419,6 +426,55 @@ class ElbV2DedicatedListenerSocketTest {
 
         assertEquals("", unanswered(sharedPort));
         assertEquals(List.of("172.17.0.9"), admission.peers);
+    }
+
+    // Catches: a client whose record the TLS proxy already dropped taken for the proxy itself, on this host.
+    @Test
+    void behindTheTlsProxyAClientItHasNoRecordOfIsRefused() throws Exception {
+        when(plane.tlsProxyServer.reservesPort(sharedPort)).thenReturn(true);
+        when(plane.tlsProxyServer.registerTlsRoute(anyInt(), any(), any(), any())).thenReturn(true);
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), anyString()))
+                .thenReturn(material("proxied", certificate("proxied.example.test")));
+        RecordingVpcAdmission admission = guard();
+        Listener selected = listener("proxied", "HTTPS");
+        when(plane.tlsProxyServer.pinnedRoute(anyInt(), any()))
+                .thenReturn(new PinnedRoute(selected.getListenerArn()));
+        selected.setDefaultCertificate("arn:aws:acm:us-east-1:000000000000:certificate/proxied");
+        placed(selected, "internal");
+        publishRuntime(plane, selected, REGION, null, List.of(fixedResponse(selected, "secure")));
+        int backend = await().atMost(10, TimeUnit.SECONDS).until(this::proxiedBackend, Objects::nonNull).port();
+
+        doReturn(SocketAddress.inetSocketAddress(4000, "172.17.0.9")).when(peerAddresses).peerOf(any(), any());
+        assertEquals("", secureAnswer(backend));
+        assertEquals(List.of("172.17.0.9"), admission.peers);
+
+        doReturn(null).when(peerAddresses).peerOf(any(), any());
+        assertEquals("", secureAnswer(backend));
+        assertEquals(List.of("172.17.0.9"), admission.peers, "nothing tells whose connection the second is");
+    }
+
+    /** Where the TLS proxy sends a connection for the listener's load balancer; null until its server listens. */
+    private ServerNameTarget proxiedBackend() {
+        ArgumentCaptor<ServerNameRoute> routes = ArgumentCaptor.forClass(ServerNameRoute.class);
+        verify(plane.tlsProxyServer, atLeastOnce()).routeServerNames(any(), routes.capture());
+        return routes.getAllValues().stream()
+                .map(route -> route.resolve(sharedPort, "proxied-1.elb.localhost.floci.io", false))
+                .filter(Objects::nonNull).findFirst().orElse(null);
+    }
+
+    /** What the port answers a request over TLS; empty when it closes unanswered. */
+    private static String secureAnswer(int port) throws Exception {
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, new TrustManager[] {new TrustingManager()}, null);
+        try (Socket socket = context.getSocketFactory().createSocket()) {
+            socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000);
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write("GET / HTTP/1.1\r\nHost: proxied\r\nConnection: close\r\n\r\n"
+                    .getBytes(StandardCharsets.US_ASCII));
+            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        } catch (SocketException closed) {
+            return "";
+        }
     }
 
     private static final VpcResource PLACE = NamedVpcs.named(ACCOUNT, REGION, "vpc-1", "subnet-1", "subnet-2");
