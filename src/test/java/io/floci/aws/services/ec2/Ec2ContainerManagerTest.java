@@ -8210,7 +8210,8 @@ class Ec2ContainerManagerTest {
 
     /**
      * An instance on the EC2 control network starts again only while Floci listens there, as a new one does. Asked only
-     * where it reaches Floci, as while Floci restores its instances before IMDS starts, no listener is needed.
+     * where it reaches Floci, as while Floci restores its instances, no listener is needed. Its firewall or metadata
+     * helper is the container on the network, so it is the one asked about.
      */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
@@ -8249,6 +8250,8 @@ class Ec2ContainerManagerTest {
                 List.of(Ec2MetadataProxy.ec2NamespaceStartCommand(CONTROL_GATEWAY, 9169, true))), commands.toString());
         verify(control).require();
         assertEquals(CONTROL_GATEWAY, manager.get().flociHostFor(instance));
+        assertTrue(manager.get().flociHosts(instance).contains(CONTROL_GATEWAY),
+                "a VPC route covering the gateway is left out, or it would cut the instance off from Floci");
         verify(control).require();
     }
 
