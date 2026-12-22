@@ -535,16 +535,12 @@ discovery other than `kubernetes_sd_configs`, `dns_sd_configs` included, fails t
 reason naming the job, though AWS describes VPC sources as "VPC-based sources that support
 DNS-based service discovery".
 
-**A managed Kafka exporter is refused for now.** The exporter would share its collector's network
-namespace and reach the MSK cluster's broker only over the network Floci shares with the containers
-it runs workloads in, and the collector runs on its VPC's network alone. So `CreateScraper` and
-`UpdateScraper` answer `ValidationException` (reason `OTHER`) with "Floci runs a scraper with a
-managed Kafka exporter only once Amazon MSK brokers are on their cluster's VPC network; collectors
-run on their VPC network alone." The checks below run first, so a request AWS refuses too is told
-AWS's reason. A scraper an earlier Floci stored with an exporter fails its next start with the same
-reason, before anything is minted or started, and an update with `exporters` `[]` removes the
-exporter. The rest of this section describes the exporter as Floci runs it once the brokers are on
-their cluster's VPC network.
+**A managed Kafka exporter is refused for now.** `CreateScraper` and `UpdateScraper` answer
+`ValidationException` (reason `OTHER`) with "Floci does not run the managed Kafka exporter." The
+checks below run first, so a request AWS refuses too is told AWS's reason. A scraper an earlier Floci
+stored with an exporter fails its next start with the same reason, before anything is minted or
+started, and an update with `exporters` `[]` removes the exporter. The rest of this section describes
+the exporter as Floci is to run it.
 
 The collector resolves names through Floci's DNS server, so the guide's Open Monitoring scrape works
 for the node exporter: an MSK cluster whose open monitoring enables it serves each broker at an
@@ -589,9 +585,9 @@ rest) reach the destination under the same names and labels.
 
 ### The managed OpenSearch exporter
 
-**A managed OpenSearch exporter is refused for now**, as the managed Kafka exporter is and for the
-same reason: it would reach the domain's node only over the network Floci shares with the containers
-it runs workloads in. `CreateScraper` and `UpdateScraper` answer `ValidationException` (reason
+**A managed OpenSearch exporter is refused for now**, as the managed Kafka exporter is: it would reach
+the domain's node only over the network Floci shares with the containers it runs workloads in, and
+its collector runs on the VPC's network alone. `CreateScraper` and `UpdateScraper` answer `ValidationException` (reason
 `OTHER`) with "Floci runs a scraper with a managed OpenSearch exporter only once Amazon OpenSearch
 Service domains are on their VPC's network; collectors run on their VPC network alone.", after the
 job check below. A scraper stored with one fails its next start with the same reason, and an update

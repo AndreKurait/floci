@@ -550,8 +550,8 @@ class ScraperCollectorManagerTest {
     }
 
     // Catches: a scraper with a managed exporter started while collectors run on their VPC network alone, where the
-    // exporter, in its collector's network namespace, would reach its broker or its domain's node only over Floci's
-    // shared network.
+    // exporter, in its collector's network namespace, would reach neither its broker, on MSK's own network, nor its
+    // domain's node.
     @Test
     void aVpcSourceScraperWithAManagedExporterIsRefusedBeforeAnythingIsLookedUpMintedOrMade() {
         Map<Start, String> refusals = Map.of(

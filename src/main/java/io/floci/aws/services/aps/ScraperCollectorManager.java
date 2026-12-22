@@ -132,12 +132,14 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     static final String EXPORTER_SUFFIX = "-exporter";
     /**
      * Why a scraper with a managed Kafka exporter is refused, at CreateScraper and UpdateScraper and by {@link #start}:
-     * the exporter shares its collector's network namespace and reaches the broker only over Floci's shared network,
-     * which no collector is on, as the brokers are not on their cluster's VPC network.
+     * the exporter shares its collector's network namespace, on the VPC's network alone, and {@link #exporterRun}
+     * points it at the broker's listener on MSK's own network, not at the brokers' addresses in their VPC.
      */
-    static final String KAFKA_EXPORTER_REFUSED = "Floci runs a scraper with a managed Kafka exporter only once Amazon"
-            + " MSK brokers are on their cluster's VPC network; collectors run on their VPC network alone.";
-    /** {@link #KAFKA_EXPORTER_REFUSED} for a managed OpenSearch exporter: a domain's node is on that network too. */
+    static final String KAFKA_EXPORTER_REFUSED = "Floci does not run the managed Kafka exporter.";
+    /**
+     * Why one with a managed OpenSearch exporter is refused too: the exporter reaches its domain's node only over
+     * Floci's shared network, which no collector is on.
+     */
     static final String OPENSEARCH_EXPORTER_REFUSED = "Floci runs a scraper with a managed OpenSearch exporter only"
             + " once Amazon OpenSearch Service domains are on their VPC's network; collectors run on their VPC network"
             + " alone.";
