@@ -20,6 +20,8 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -373,6 +375,17 @@ class Ec2InstanceRoutesTest {
                 """, VpcRoutes.script(List.of(
                 new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5", "i-router"),
                 new VpcRoutes.Entry("10.95.0.0/16", null, "i-stopped")), List.of("floci.test; reboot")));
+    }
+
+    // Catches: a container whose name has an underscore, as Floci's resource namespace may put there, taken for no
+    // host name, which leaves the namespace without its routes.
+    @Test
+    void aContainerNameWithAnUnderscoreIsResolvedLikeAnyHostName() {
+        String script = VpcRoutes.script(List.of(new VpcRoutes.Entry("10.99.0.0/16", "10.0.1.5", "i-router")),
+                List.of("my_team-floci-msk-orders"));
+
+        assertTrue(script.contains("getent ahostsv4 'my_team-floci-msk-orders'"), script);
+        assertFalse(script.contains("is not a host name"), script);
     }
 
     /** A firewall helper's namespace outlives the workload: a route deleted meanwhile must still go. */
