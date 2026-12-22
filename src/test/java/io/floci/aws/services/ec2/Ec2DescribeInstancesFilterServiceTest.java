@@ -5,6 +5,7 @@ import io.floci.aws.services.ec2.model.CapacityReservation;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.SpotInstanceRequest;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
@@ -98,6 +99,44 @@ class Ec2DescribeInstancesFilterServiceTest {
         assertEquals(Set.of(first.getInstanceId()), described("reservation-id", reservationId));
         assertEquals(Set.of(), described("reservation-id", "r-00000000000000000"));
         assertEquals(Set.of(first.getInstanceId(), second.getInstanceId()), described("reservation-id", "r-*"));
+    }
+
+    @Test
+    void aSpotRequestIdKeepsTheInstanceThatRequestLaunched() {
+        launch("t3.micro");
+        List<SpotInstanceRequest> requests = requestSpotInstances(2);
+        SpotInstanceRequest first = requests.get(0);
+        SpotInstanceRequest second = requests.get(1);
+        Set<String> spotInstances = Set.of(first.getInstanceId(), second.getInstanceId());
+
+        assertEquals(Set.of(first.getInstanceId()), described("spot-instance-request-id",
+                first.getSpotInstanceRequestId()));
+        assertEquals(spotInstances, described("spot-instance-request-id",
+                first.getSpotInstanceRequestId(), second.getSpotInstanceRequestId()));
+        assertEquals(spotInstances, described("spot-instance-request-id", "sir-*"));
+        assertEquals(spotInstances, described("spot-instance-request-id", "*"));
+        assertEquals(Set.of(), described("spot-instance-request-id", NO_SUCH_VALUE));
+    }
+
+    @Test
+    void aSpotRequestLaunchedInstanceHasTheSpotLifecycleAndAnOnDemandOneHasNone() {
+        Instance onDemand = launch("t3.micro");
+        List<SpotInstanceRequest> requests = requestSpotInstances(2);
+        Set<String> spotInstances = Set.of(requests.get(0).getInstanceId(), requests.get(1).getInstanceId());
+
+        assertEquals(spotInstances, described("instance-lifecycle", "spot"));
+        assertEquals(spotInstances, described("instance-lifecycle", "*"));
+        assertTrue(described().contains(onDemand.getInstanceId()));
+    }
+
+    @Test
+    void cancellingASpotRequestLeavesItsIdOnTheInstanceItLaunched() {
+        SpotInstanceRequest request = requestSpotInstances(1).getFirst();
+
+        service.cancelSpotInstanceRequests(REGION, List.of(request.getSpotInstanceRequestId()));
+
+        assertEquals(Set.of(request.getInstanceId()), described("spot-instance-request-id",
+                request.getSpotInstanceRequestId()));
     }
 
     @Test
@@ -273,6 +312,11 @@ class Ec2DescribeInstancesFilterServiceTest {
         String instanceId = service.runInstances(REGION, IMAGE, instanceType, 1, 1, null, List.of(), subnetId,
                 clientToken, tags, null, null).getInstances().getFirst().getInstanceId();
         return settled(instanceId);
+    }
+
+    private List<SpotInstanceRequest> requestSpotInstances(int count) {
+        return service.requestSpotInstances(REGION, null, count, null, null, IMAGE, "t3.micro", null, null,
+                List.of(), null, null, List.of(), List.of(), null);
     }
 
     private Instance launchInto(String capacityReservationId) {

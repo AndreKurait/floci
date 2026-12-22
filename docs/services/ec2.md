@@ -1306,11 +1306,11 @@ empty answer can be traced to it:
 `network-interface.ipv6-native`, `network-interface.ipv6-prefixes.ipv6-prefix`, `network-interface.operator.managed`,
 `network-interface.operator.principal`, `network-interface.outpost-arn`,
 `network-performance-options.bandwidth-weighting`, `outpost-arn`, `placement-partition-number`, `product-code`,
-`product-code.type`, `ramdisk-id`, `requester-id`, `spot-instance-request-id`, `tpm-support`, `usage-operation` and
+`product-code.type`, `ramdisk-id`, `requester-id`, `tpm-support`, `usage-operation` and
 `usage-operation-update-time`.
 
-`spot-instance-request-id` is in that list because the instance response does not report the request id, although
-Floci stores the spot request, so it is not answered yet.
+An instance that a spot request launched reports `instanceLifecycle` `spot` and the id of that request as
+`spotInstanceRequestId`, and the `instance-lifecycle` and `spot-instance-request-id` filters answer from them.
 
 ### VPCs
 

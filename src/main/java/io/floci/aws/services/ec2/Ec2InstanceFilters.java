@@ -55,12 +55,14 @@ final class Ec2InstanceFilters {
 
         /** The standalone record of an attached interface, or null for one that has none. */
         NetworkInterface interfaceRecord(Instance instance, InstanceNetworkInterface eni);
+
+        /** The spot request that launched the instance, or null for an instance no spot request launched. */
+        String spotInstanceRequestId(Instance instance);
     }
 
     /**
      * The names DescribeInstances accepts that the instance response reports no value for, so no instance has one
-     * and a filter on them matches nothing. Floci stores nothing under most of them. {@code spot-instance-request-id}
-     * is the exception: a spot request records its instance, but the response does not report the request id.
+     * and a filter on them matches nothing. Floci stores nothing under them.
      */
     static final Set<String> NAMES_WITHOUT_VALUES = Set.of(
             "affinity",
@@ -86,7 +88,6 @@ final class Ec2InstanceFilters {
             "product-code.type",
             "ramdisk-id",
             "requester-id",
-            "spot-instance-request-id",
             "tpm-support",
             "usage-operation",
             "usage-operation-update-time");
@@ -118,6 +119,7 @@ final class Ec2InstanceFilters {
         Supplier<Map<String, List<VolumeAttachment>>> volumes = once(() ->
                 service.instanceVolumeAttachments(candidates));
         Supplier<Ec2Service.ElasticAddresses> elastic = once(() -> service.elasticAddresses(region));
+        Supplier<Map<String, String>> spotRequests = once(() -> service.spotInstanceRequestIds(region));
         return new Lookups() {
             @Override
             public String accountId() {
@@ -147,6 +149,11 @@ final class Ec2InstanceFilters {
             @Override
             public NetworkInterface interfaceRecord(Instance instance, InstanceNetworkInterface eni) {
                 return service.getNetworkInterface(instance.getRegion(), eni.getNetworkInterfaceId());
+            }
+
+            @Override
+            public String spotInstanceRequestId(Instance instance) {
+                return spotRequests.get().get(instance.getInstanceId());
             }
         };
     }
@@ -253,6 +260,12 @@ final class Ec2InstanceFilters {
         Stream<String> reservationId() {
             return one(Ec2Service.reservationIdOf(instance));
         }
+
+        /** Spot for an instance launched as one or by a spot request, nothing for the rest. */
+        Stream<String> lifecycle() {
+            boolean spot = instance.isSpot() || lookups.spotInstanceRequestId(instance) != null;
+            return spot ? Stream.of("spot") : Stream.empty();
+        }
     }
 
     private static Map<String, Function<Subject, Stream<String>>> values() {
@@ -267,7 +280,7 @@ final class Ec2InstanceFilters {
         v.put("hypervisor", s -> Subject.one(s.instance().getHypervisor()));
         v.put("image-id", s -> Subject.one(s.instance().getImageId()));
         v.put("instance-id", s -> Subject.one(s.instance().getInstanceId()));
-        v.put("instance-lifecycle", s -> s.instance().isSpot() ? Stream.of("spot") : Stream.empty());
+        v.put("instance-lifecycle", Subject::lifecycle);
         v.put("instance-state-code", s -> s.instance().getState() == null
                 ? Stream.empty() : Stream.of(String.valueOf(s.instance().getState().getCode())));
         v.put("instance-state-name", s -> s.instance().getState() == null
@@ -289,6 +302,7 @@ final class Ec2InstanceFilters {
         v.put("root-device-name", s -> Subject.one(s.instance().getRootDeviceName()));
         v.put("root-device-type", s -> Subject.one(s.instance().getRootDeviceType()));
         v.put("source-dest-check", s -> Subject.flag(s.instance().isSourceDestCheck()));
+        v.put("spot-instance-request-id", s -> Subject.one(s.lookups().spotInstanceRequestId(s.instance())));
         v.put("state-reason-code", s -> Subject.one(s.instance().getStateReasonCode()));
         v.put("state-reason-message", s -> Subject.one(s.instance().getStateReasonMessage()));
         v.put("subnet-id", s -> Subject.one(s.instance().getSubnetId()));

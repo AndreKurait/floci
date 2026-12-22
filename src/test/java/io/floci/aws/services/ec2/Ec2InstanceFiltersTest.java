@@ -86,6 +86,7 @@ class Ec2InstanceFiltersTest {
         values.put("root-device-name", "/dev/sda1");
         values.put("root-device-type", "ebs");
         values.put("source-dest-check", "false");
+        values.put("spot-instance-request-id", "sir-0123456789abcdef0");
         values.put("state-reason-code", "Client.UserInitiatedShutdown");
         values.put("state-reason-message", "Client.UserInitiatedShutdown: User initiated shutdown");
         values.put("subnet-id", "subnet-0123456789abcdef0");
@@ -324,10 +325,28 @@ class Ec2InstanceFiltersTest {
     @Test
     void instanceLifecycleIsSpotOnlyForASpotInstance() {
         instance.setSpot(false);
+        lookups.spotInstanceRequestId = null;
 
         assertFalse(matches("instance-lifecycle", "spot"));
         assertFalse(matches("instance-lifecycle", "*"));
         assertFalse(matches("instance-lifecycle", "scheduled"));
+    }
+
+    @Test
+    void anInstanceASpotRequestLaunchedIsSpotWhateverItsFlag() {
+        instance.setSpot(false);
+
+        assertTrue(matches("instance-lifecycle", "spot"));
+        assertTrue(matches("spot-instance-request-id", "sir-0123456789abcdef0"));
+    }
+
+    @Test
+    void anInstanceNoSpotRequestLaunchedHasNoSpotRequestId() {
+        lookups.spotInstanceRequestId = null;
+
+        assertFalse(matches("spot-instance-request-id", "*"));
+        assertFalse(matches("spot-instance-request-id", ""));
+        assertTrue(matches("instance-lifecycle", "spot"), "the instance's own flag still makes it spot");
     }
 
     @Test
@@ -503,6 +522,7 @@ class Ec2InstanceFiltersTest {
     private static final class StubLookups implements Ec2InstanceFilters.Lookups {
 
         private String platformDetails = "Windows";
+        private String spotInstanceRequestId = "sir-0123456789abcdef0";
         private NetworkInterfaceAssociation association = sampleAssociation();
         private NetworkInterface standalone = sampleStandaloneRecord();
 
@@ -540,6 +560,11 @@ class Ec2InstanceFiltersTest {
         @Override
         public NetworkInterface interfaceRecord(Instance instance, InstanceNetworkInterface eni) {
             return standalone;
+        }
+
+        @Override
+        public String spotInstanceRequestId(Instance instance) {
+            return spotInstanceRequestId;
         }
 
         private static NetworkInterfaceAssociation sampleAssociation() {
@@ -594,6 +619,11 @@ class Ec2InstanceFiltersTest {
 
         @Override
         public NetworkInterface interfaceRecord(Instance instance, InstanceNetworkInterface eni) {
+            return null;
+        }
+
+        @Override
+        public String spotInstanceRequestId(Instance instance) {
             return null;
         }
     }

@@ -7,8 +7,12 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.Instance;
+import software.amazon.awssdk.services.ec2.model.InstanceLifecycleType;
+import software.amazon.awssdk.services.ec2.model.InstanceType;
+import software.amazon.awssdk.services.ec2.model.RequestSpotInstancesResponse;
 import software.amazon.awssdk.services.ec2.model.Reservation;
 import software.amazon.awssdk.services.ec2.model.RunInstancesResponse;
+import software.amazon.awssdk.services.ec2.model.SpotInstanceRequest;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -16,6 +20,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * DescribeInstances keeps the instances that have the value of a filter and drops the others, for the filters
@@ -80,6 +85,40 @@ class Ec2DescribeInstancesFilterIntegrationTest {
                 }
             } finally {
                 client.terminateInstances(request -> request.instanceIds(instanceId));
+            }
+        }
+    }
+
+    @Test
+    void anInstanceASpotRequestLaunchedReportsTheRequestAndAnswersItsFilters() {
+        try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
+            RunInstancesResponse run = client.runInstances(request -> request.imageId("ami-0abcdef1234567890")
+                    .instanceType("t3.micro").minCount(1).maxCount(1));
+            String onDemandId = run.instances().getFirst().instanceId();
+            RequestSpotInstancesResponse requested = client.requestSpotInstances(request -> request.instanceCount(1)
+                    .launchSpecification(spec -> spec.imageId("ami-0abcdef1234567890")
+                            .instanceType(InstanceType.T3_MICRO)));
+            SpotInstanceRequest spotRequest = requested.spotInstanceRequests().getFirst();
+            String spotId = spotRequest.instanceId();
+            try {
+                Instance described = describe(client, instanceFilter(spotId)).getFirst();
+                assertEquals(spotRequest.spotInstanceRequestId(), described.spotInstanceRequestId());
+                assertEquals(InstanceLifecycleType.SPOT, described.instanceLifecycle());
+                assertNull(describe(client, instanceFilter(onDemandId)).getFirst().spotInstanceRequestId());
+
+                Filter byRequest = Filter.builder().name("spot-instance-request-id")
+                        .values(spotRequest.spotInstanceRequestId()).build();
+                Filter spot = Filter.builder().name("instance-lifecycle").values("spot").build();
+                Filter other = Filter.builder().name("spot-instance-request-id").values(NO_SUCH_VALUE).build();
+                Filter ours = Filter.builder().name("instance-id").values(spotId, onDemandId).build();
+
+                assertEquals(List.of(spotId), ids(describe(client, byRequest, ours)));
+                assertEquals(List.of(spotId), ids(describe(client, spot, ours)));
+                assertEquals(List.of(), ids(describe(client, other, ours)));
+            } finally {
+                client.cancelSpotInstanceRequests(request -> request.spotInstanceRequestIds(
+                        spotRequest.spotInstanceRequestId()));
+                client.terminateInstances(request -> request.instanceIds(onDemandId, spotId));
             }
         }
     }

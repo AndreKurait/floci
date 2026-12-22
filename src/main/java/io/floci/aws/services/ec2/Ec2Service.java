@@ -9597,6 +9597,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .map(SpotInstanceRequest::getInstanceId).filter(Objects::nonNull).collect(Collectors.toSet());
     }
 
+    /** The spot request that launched each instance, by instance id: the id the instance response reports. */
+    Map<String, String> spotInstanceRequestIds(String region) {
+        return spotInstanceRequests.scan(k -> k.startsWith(region + "::")).stream()
+                .filter(sir -> sir.getInstanceId() != null && sir.getSpotInstanceRequestId() != null)
+                .collect(Collectors.toMap(SpotInstanceRequest::getInstanceId,
+                        SpotInstanceRequest::getSpotInstanceRequestId, (first, second) -> first));
+    }
+
     private static boolean isSpot(Instance instance, Set<String> legacySpot) {
         return instance.isSpot() || legacySpot.contains(instance.getInstanceId());
     }

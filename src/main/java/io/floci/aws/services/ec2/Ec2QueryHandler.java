@@ -1184,11 +1184,13 @@ public class Ec2QueryHandler {
         Map<String, String> capacityAssociations = service.capacityReservationAssociations(region);
         Map<String, List<VolumeAttachment>> volumeAttachments = service.instanceVolumeAttachments(res.getInstances());
         Ec2Service.ElasticAddresses elasticAddresses = service.elasticAddresses(region);
+        Map<String, String> spotRequestIds = service.spotInstanceRequestIds(region);
         for (Instance inst : res.getInstances()) {
             // An instance refused a volume's key has ended already, which AWS shows only after answering.
             InstanceState state = res.getRefusedInstanceIds().contains(inst.getInstanceId())
                     ? InstanceState.pending() : inst.getState();
-            xml.start("item").raw(instanceXml(inst, state, capacityAssociations, volumeAttachments, elasticAddresses))
+            xml.start("item").raw(instanceXml(inst, state, capacityAssociations, volumeAttachments, elasticAddresses,
+                            spotRequestIds))
                     .end("item");
         }
         xml.end("instancesSet")
@@ -1880,6 +1882,7 @@ public class Ec2QueryHandler {
         Map<String, List<VolumeAttachment>> volumeAttachments = service.instanceVolumeAttachments(
                 reservations.stream().flatMap(res -> res.getInstances().stream()).toList());
         Ec2Service.ElasticAddresses elasticAddresses = service.elasticAddresses(region);
+        Map<String, String> spotRequestIds = service.spotInstanceRequestIds(region);
         for (Reservation res : reservations) {
             xml.start("item")
                     .elem("reservationId", res.getReservationId())
@@ -1888,7 +1891,7 @@ public class Ec2QueryHandler {
                     .start("instancesSet");
             for (Instance inst : res.getInstances()) {
                 xml.start("item").raw(instanceXml(inst, inst.getState(), capacityAssociations, volumeAttachments,
-                        elasticAddresses))
+                        elasticAddresses, spotRequestIds))
                         .end("item");
             }
             xml.end("instancesSet").end("item");
@@ -6887,7 +6890,7 @@ public class Ec2QueryHandler {
 
     private String instanceXml(Instance inst, InstanceState state, Map<String, String> capacityAssociations,
                                Map<String, List<VolumeAttachment>> volumeAttachments,
-                               Ec2Service.ElasticAddresses elasticAddresses) {
+                               Ec2Service.ElasticAddresses elasticAddresses, Map<String, String> spotRequestIds) {
         XmlBuilder xml = new XmlBuilder()
                 .elem("instanceId", inst.getInstanceId())
                 .elem("imageId", inst.getImageId())
@@ -6903,8 +6906,12 @@ public class Ec2QueryHandler {
                 .elem("instanceType", inst.getInstanceType())
                 .elem("launchTime", inst.getLaunchTime() != null ? ISO_FMT.format(inst.getLaunchTime()) : "");
 
-        if (inst.isSpot()) {
+        String spotRequestId = spotRequestIds.get(inst.getInstanceId());
+        if (inst.isSpot() || spotRequestId != null) {
             xml.elem("instanceLifecycle", "spot");
+        }
+        if (spotRequestId != null) {
+            xml.elem("spotInstanceRequestId", spotRequestId);
         }
         operatorXml(xml, inst);
 
