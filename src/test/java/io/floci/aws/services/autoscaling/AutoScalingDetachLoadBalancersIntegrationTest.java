@@ -3,7 +3,7 @@ package io.floci.aws.services.autoscaling;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.RepeatedTest;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.autoscaling.AutoScalingClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
@@ -22,7 +22,7 @@ class AutoScalingDetachLoadBalancersIntegrationTest {
     @Inject
     AutoScalingReconciler reconciler;
 
-    @Test
+    @RepeatedTest(3)
     void sdkDetachPreservesOtherGroupAndManualClassicRegistrations() throws Exception {
         String name = "detach-" + UUID.randomUUID().toString().substring(0, 12);
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "000000000000", Region.US_EAST_1);
@@ -30,7 +30,8 @@ class AutoScalingDetachLoadBalancersIntegrationTest {
              ElasticLoadBalancingClient classic = AwsTestClients.create(
                      ElasticLoadBalancingClient.builder(), "000000000000", Region.US_EAST_1)) {
             List<String> instanceIds = ec2.runInstances(request -> request.imageId("ami-12345678")
-                    .instanceType("t3.micro").minCount(3).maxCount(3)).instances().stream()
+                    .instanceType("t3.micro").minCount(3).maxCount(3)
+                    .placement(placement -> placement.availabilityZone("us-east-1a"))).instances().stream()
                     .map(instance -> instance.instanceId()).toList();
             try (AutoCloseable instances = () -> ec2.terminateInstances(request -> request.instanceIds(instanceIds))) {
                 verifyDetach(scaling, classic, name, instanceIds);
