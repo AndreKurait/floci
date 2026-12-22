@@ -363,7 +363,8 @@ of the target can do what EventBridge does with it:
   target, or `redshift:GetClusterCredentials` on the database user and the database for `DbUser`.
 
 The role's identity policies, permissions boundary and the account's service control policies all apply. A
-secret's own resource policy and the policy of its KMS key apply too, as the Data API reads the secret.
+secret is checked when the Data API reads it as the role, so its tags, its own resource policy and the policy of its
+KMS key apply too.
 A refused delivery fails with `AccessDeniedException`, which the dispatcher records as `NO_PERMISSIONS`
 and sends to the dead-letter queue without retrying. A target with no role is refused as well. The role is
 checked before a bad JSONPath in `Sql`, `Sqls` or `StatementName` is reported, but after the paths in

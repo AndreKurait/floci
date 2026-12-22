@@ -932,8 +932,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 continue;
             }
             List<String> companionOn = !sets ? checkedOn
-                    : !companion.on().isEmpty() ? RequestResources.namedIn(resolvedOperation.operation(),
-                            companion.action(), companion.types(), companion.on(), credentialScope, ctx)
+                    : !companion.on().isEmpty() ? resolveResourceArns(credentialScope,
+                            RequestResources.namedIn(resolvedOperation.operation(), companion.action(),
+                                    companion.types(), companion.on(), credentialScope, ctx))
                     : companion.types().isEmpty() ? checkedOn
                     : RequestResources.ofTypes(resolvedOperation.operation(), companion.types(), checkedOn, ctx,
                             requestPartition(), region, accountId, IamActionRegistry.pathLabels(credentialScope, ctx));

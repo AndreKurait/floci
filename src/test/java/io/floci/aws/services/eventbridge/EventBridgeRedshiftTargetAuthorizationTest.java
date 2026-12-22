@@ -90,9 +90,7 @@ class EventBridgeRedshiftTargetAuthorizationTest {
 
         invoker.invokeTarget(target(CLUSTER_ARN, parameters), EVENT, "us-east-1");
 
-        assertEquals(List.of(
-                new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN),
-                new Permission("secretsmanager:GetSecretValue", SECRET_ARN)), permissions());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN)), permissions());
     }
 
     @Test
@@ -152,17 +150,16 @@ class EventBridgeRedshiftTargetAuthorizationTest {
         assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN)), permissions());
     }
 
+    /** The secret itself is decided where the Data API reads it as the role. */
     @Test
-    void serverlessTargetWithASecretNeedsTheSecretAndNotTheWorkgroupCredentials() {
+    void serverlessTargetWithASecretNeedsNoWorkgroupCredentials() {
         RedshiftDataParameters parameters = parameters("dev");
         parameters.setSecretManagerArn(SECRET_ARN);
         parameters.setSql("select 1");
 
         invoker.invokeTarget(target(WORKGROUP_ARN, parameters), EVENT, "us-west-2");
 
-        assertEquals(List.of(
-                new Permission("redshift-data:ExecuteStatement", WORKGROUP_ARN),
-                new Permission("secretsmanager:GetSecretValue", SECRET_ARN)), permissions());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", WORKGROUP_ARN)), permissions());
     }
 
     @Test

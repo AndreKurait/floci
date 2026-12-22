@@ -23,7 +23,6 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -158,6 +157,7 @@ public class AppSyncDataSourceAuthorizer {
         return functionArn == null ? List.of() : List.of(new Permission("lambda:InvokeFunction", functionArn));
     }
 
+    /** The secret is decided where the Data API reads it as the role ({@code SecretKeyAuthorizer.getSecretValue}). */
     private List<Permission> relationalPermissions(DataSource dataSource, String region) {
         Map<String, Object> config = dataSource.getRelationalDatabaseConfig();
         Object rawEndpoint = config == null ? null : config.get("rdsHttpEndpointConfig");
@@ -173,10 +173,7 @@ public class AppSyncDataSourceAuthorizer {
         String clusterArn = AwsArnUtils.looksLikeArn(cluster) ? cluster
                 : AwsArnUtils.Arn.of("rds", endpointRegion == null ? region : endpointRegion,
                         regionResolver.getAccountId(), RdsResourceType.DB_CLUSTER.prefix() + cluster).toString();
-        List<Permission> permissions = new ArrayList<>();
-        permissions.add(new Permission("rds-data:ExecuteStatement", clusterArn));
-        permissions.add(new Permission("secretsmanager:GetSecretValue", secret));
-        return permissions;
+        return List.of(new Permission("rds-data:ExecuteStatement", clusterArn));
     }
 
     private static String text(Map<?, ?> values, String key) {

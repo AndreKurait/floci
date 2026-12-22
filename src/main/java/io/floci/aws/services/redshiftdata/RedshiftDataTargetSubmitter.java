@@ -31,6 +31,7 @@ import java.util.function.UnaryOperator;
 public class RedshiftDataTargetSubmitter {
 
     private static final Logger LOG = Logger.getLogger(RedshiftDataTargetSubmitter.class);
+    private static final String GET_SECRET_VALUE = "secretsmanager:GetSecretValue";
 
     /** The Data API fields of a target, as the service stored them, before any dynamic path is resolved. */
     public record Statement(String database, String dbUser, String secretArn, String sql, List<String> sqls,
@@ -105,7 +106,9 @@ public class RedshiftDataTargetSubmitter {
     /**
      * The service assumes the target's role to call the Data API, so the role has to be allowed the Data
      * API action and whatever authenticates it: a secret, temporary credentials for the database user,
-     * or the Serverless workgroup's credentials. A refusal is an {@code AccessDeniedException}.
+     * or the Serverless workgroup's credentials. A refusal is an {@code AccessDeniedException}. The secret is
+     * decided where the Data API reads it as the role, on the secret found, with its tags and its resource policy
+     * ({@code SecretKeyAuthorizer.getSecretValue}).
      */
     private void authorize(String targetArn, ObjectNode request, boolean batch, String account, String region,
                            RoleCheck roleCheck) {
@@ -117,7 +120,9 @@ public class RedshiftDataTargetSubmitter {
                 : targetArn;
         List<Permission> permissions = permissions(
                 batch ? "redshift-data:BatchExecuteStatement" : "redshift-data:ExecuteStatement",
-                statementTarget, request, account, region);
+                statementTarget, request, account, region).stream()
+                .filter(permission -> !GET_SECRET_VALUE.equals(permission.action()))
+                .toList();
         Optional<String> refusal = roleCheck.refusal(permissions);
         if (refusal.isPresent()) {
             throw new AwsException("AccessDeniedException", refusal.get(), 403);
@@ -139,7 +144,7 @@ public class RedshiftDataTargetSubmitter {
             // A secret named without its ARN has no resource to authorize against, and the Data API
             // rejects it as an invalid SecretArn before reading it, so no permission is checked for it.
             if (AwsArnUtils.isArn(secret)) {
-                permissions.add(new Permission("secretsmanager:GetSecretValue", secret));
+                permissions.add(new Permission(GET_SECRET_VALUE, secret));
             }
         } else if (request.has("WorkgroupName")) {
             permissions.add(new Permission("redshift-serverless:GetCredentials", target));

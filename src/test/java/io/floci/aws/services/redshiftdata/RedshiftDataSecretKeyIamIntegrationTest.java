@@ -20,6 +20,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.redshiftserverless.RedshiftServerlessClient;
@@ -67,6 +68,12 @@ class RedshiftDataSecretKeyIamIntegrationTest {
     RedshiftDataService service;
 
     @Inject
+    RedshiftDataTargetSubmitter submitter;
+
+    @Inject
+    RedshiftTargetAuthorizer roles;
+
+    @Inject
     ObjectMapper mapper;
 
     @RegisterExtension
@@ -75,6 +82,7 @@ class RedshiftDataSecretKeyIamIntegrationTest {
     private String key;
     private String secret;
     private String target;
+    private String workgroup;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -100,7 +108,7 @@ class RedshiftDataSecretKeyIamIntegrationTest {
         redshift.createNamespace(r -> r.namespaceName(name).adminUsername("warehouse_admin")
                 .adminUserPassword("AdminPassword123").dbName("analytics"));
         cleanup.register(() -> redshift.deleteNamespace(r -> r.namespaceName(name)));
-        redshift.createWorkgroup(r -> r.workgroupName(name).namespaceName(name));
+        workgroup = redshift.createWorkgroup(r -> r.workgroupName(name).namespaceName(name)).workgroup().workgroupArn();
         cleanup.register(() -> redshift.deleteWorkgroup(r -> r.workgroupName(name)));
         try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1, endpoint)) {
             key = kms.createKey().keyMetadata().arn();
@@ -163,7 +171,11 @@ class RedshiftDataSecretKeyIamIntegrationTest {
     }
 
     private void assertSecretRefused(String role) {
-        AwsException refused = assertThrows(AwsException.class, () -> deliver(role));
+        assertSecretRefused(() -> deliver(role));
+    }
+
+    private static void assertSecretRefused(Executable delivery) {
+        AwsException refused = assertThrows(AwsException.class, delivery);
         assertEquals("AccessDeniedException", refused.getErrorCode());
         assertTrue(refused.getMessage().contains("secretsmanager:GetSecretValue"), refused.getMessage());
     }
@@ -178,6 +190,47 @@ class RedshiftDataSecretKeyIamIntegrationTest {
 
         deliver(role(statement("Allow", "secretsmanager:GetSecretValue", secret) + ","
                 + statement("Allow", "kms:Decrypt", key)));
+    }
+
+    /** As the managed policy AmazonRedshiftDataFullAccess grants the secret, and as a secret's own policy does. */
+    @Test
+    void aDeliverysRoleMayReadASecretItsTagsOrItsPolicyAllow() {
+        String statements = statement("Allow", "redshift-data:*", "*") + "," + statement("Allow", "kms:Decrypt", key);
+        String tagged = delivering(statements + """
+                ,{"Effect":"Allow","Action":"secretsmanager:GetSecretValue","Resource":"*",
+                  "Condition":{"StringLike":{"aws:ResourceTag/RedshiftDataFullAccess":"*"}}}""");
+        String named = delivering(statements);
+        for (String role : List.of(tagged, named)) {
+            assertSecretRefused(() -> submit(role));
+        }
+
+        try (SecretsManagerClient secrets = AwsTestClients.create(SecretsManagerClient.builder(), "test",
+                Region.US_EAST_1, endpoint)) {
+            secrets.tagResource(r -> r.secretId(secret).tags(t -> t.key("RedshiftDataFullAccess").value("yes")));
+            submit(tagged);
+            assertSecretRefused(() -> submit(named));
+
+            secrets.putResourcePolicy(r -> r.secretId(secret).resourcePolicy("""
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
+                      "Action":"secretsmanager:GetSecretValue","Resource":"*"}]}""".formatted(named)));
+            submit(named);
+        }
+    }
+
+    private String delivering(String statements) {
+        return EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/", "data-key-"
+                + UUID.randomUUID(), """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"Service":"events.amazonaws.com"},"Action":"sts:AssumeRole"}]}""",
+                policyOf(statements));
+    }
+
+    /** Delivers to the workgroup as an EventBridge rule does. */
+    private void submit(String role) {
+        submitter.submit(workgroup, new RedshiftDataTargetSubmitter.Statement("analytics", null, secret, "SELECT 1",
+                null, null, null), role, ACCOUNT, "us-east-1", value -> value, permissions -> roles.refusal(
+                "events.amazonaws.com", role, ACCOUNT, "arn:aws:events:us-east-1:" + ACCOUNT + ":rule/r",
+                permissions));
     }
 
     private static String target(String workgroup, String secret) {

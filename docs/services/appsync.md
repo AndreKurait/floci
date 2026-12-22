@@ -321,8 +321,9 @@ configured `serviceRoleArn` before invoking a backing resource. A valid same-acc
 not present in Floci's IAM store remains permissive, as with STS AssumeRole. A known role must
 belong to the data source's account and partition, trust
 the AppSync service principal (`appsync.amazonaws.com`, the same in every partition), and have identity-policy permission for the requested operation and
-resource. An indexed DynamoDB Query or Scan checks the index ARN. RDS execution checks both
-`rds-data:ExecuteStatement` on the cluster and `secretsmanager:GetSecretValue` on the secret.
+resource. An indexed DynamoDB Query or Scan checks the index ARN. RDS execution checks
+`rds-data:ExecuteStatement` on the cluster, and the Data API then checks the role for `secretsmanager:GetSecretValue`
+on the secret and for [its KMS key](secrets-manager.md#the-secrets-kms-key), answering `SecretsErrorException`.
 Missing roles, missing trust, and insufficient permissions fail the field instead of calling
 the underlying service. IAM condition support here is limited to what Floci's trust and policy
 evaluators implement. `aws:SourceArn` and `aws:SourceAccount` trust conditions are checked for

@@ -129,7 +129,7 @@ class RedshiftDataTargetSubmitterServiceTest {
         String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:db-AbCdEf";
         submitter.submit(CLUSTER, new RedshiftDataTargetSubmitter.Statement(
                 "dev", null, secret, null, List.of("SELECT 1"), null, null), ROLE, ACCOUNT, REGION, AS_IS, roleCheck);
-        assertEquals(List.of("redshift-data:BatchExecuteStatement", "secretsmanager:GetSecretValue"),
+        assertEquals(List.of("redshift-data:BatchExecuteStatement"),
                 asked.get().stream().map(Permission::action).toList());
 
         submitter.submit(WORKGROUP, new RedshiftDataTargetSubmitter.Statement(

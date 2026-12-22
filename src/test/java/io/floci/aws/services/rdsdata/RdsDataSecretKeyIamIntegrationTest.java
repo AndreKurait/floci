@@ -113,9 +113,9 @@ class RdsDataSecretKeyIamIntegrationTest {
     @Test
     void aSecretIsCheckedOnItsFullArnHoweverTheRequestNamesIt() {
         String decrypt = statement("Allow", "kms:Decrypt", key);
-        String read = statement("Allow", "secretsmanager:GetSecretValue", "*");
         String denied = statement("Deny", "secretsmanager:GetSecretValue", secret);
         String partial = secret.substring(0, secret.length() - "-AbCdEf".length());
+        String read = statement("Allow", "secretsmanager:GetSecretValue", partial + "-??????");
 
         for (String named : List.of(secret, partial, partial.substring(partial.lastIndexOf(':') + 1))) {
             request = request(named);
@@ -150,11 +150,16 @@ class RdsDataSecretKeyIamIntegrationTest {
                       "Action":"secretsmanager:GetSecretValue","Resource":"*"}]}"""));
         }
 
-        send(user, "Execute").statusCode(400).body("__type", equalTo("SecretsErrorException"))
-                .body("message", containsString("secretsmanager:GetSecretValue"));
+        send(user, "Execute").statusCode(403).body(containsString("secretsmanager:GetSecretValue"))
+                .body(containsString(secret));
         String refused = execute(role);
         assertTrue(refused.startsWith("SecretsErrorException")
                 && refused.contains("secretsmanager:GetSecretValue"), refused);
+
+        // A name is no ARN to check before the request runs: the read alone decides it.
+        request = request(partial.substring(partial.lastIndexOf(':') + 1));
+        send(user, "Execute").statusCode(400).body("__type", equalTo("SecretsErrorException"))
+                .body("message", containsString("secretsmanager:GetSecretValue"));
     }
 
     /** A service acting on its own behalf has no policies of its own. */

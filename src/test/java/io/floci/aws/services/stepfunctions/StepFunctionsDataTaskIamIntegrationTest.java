@@ -1,9 +1,11 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
+import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -13,6 +15,7 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -82,6 +85,9 @@ class StepFunctionsDataTaskIamIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @Inject
+    SecretsManagerService secrets;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -607,6 +613,31 @@ class StepFunctionsDataTaskIamIntegrationTest {
         assertTrue(cause.contains("secretsmanager:GetSecretValue"), cause);
         assertTrue(cause.contains(SECRET), cause);
         target.notReached().check();
+    }
+
+    /** A task naming a stored secret without its random suffix is checked on the secret's full ARN. */
+    @ParameterizedTest
+    @CsvSource({"aws-sdk:rdsdata:executeStatement,ResourceArn,RdsData.AccessDeniedException",
+            "aws-sdk:redshiftdata:executeStatement,ClusterIdentifier,RedshiftData.AccessDeniedException"})
+    void aSecretNamedByAPartialArnIsCheckedOnItsFullArn(String integration, String member, String error)
+            throws Exception {
+        String name = "data-task-" + UUID.randomUUID();
+        String secret = RequestScopes.callAs(ACCOUNT,
+                () -> secrets.createSecret(name, "{}", null, null, null, null, REGION).getArn());
+        cleanup.register(() -> RequestScopes.runAs(ACCOUNT, () -> secrets.deleteSecret(secret, null, true, REGION)));
+        String partial = secret.substring(0, secret.length() - "-AbCdEf".length());
+        boolean rds = "ResourceArn".equals(member);
+        Map<String, Object> task = Map.of("Type", "Task", "Resource", "arn:aws:states:::" + integration,
+                "Parameters", Map.of(member, rds ? CLUSTER : "orders", "SecretArn", partial, "Database", "dev",
+                        "Sql", "select 1"), "End", true);
+        String action = rds ? "rds-data:ExecuteStatement" : "redshift-data:ExecuteStatement";
+        String cluster = rds ? CLUSTER : REDSHIFT_CLUSTER;
+
+        assertFailed(terminal(start(machine(task, role(STATES_TRUST, allowEachAction(Map.of(action, cluster,
+                "secretsmanager:GetSecretValue", partial)))), "{}")), error);
+        Response completed = terminal(start(machine(task, role(STATES_TRUST, allowEachAction(Map.of(action, cluster,
+                "secretsmanager:GetSecretValue", partial + "-??????")))), "{}"));
+        assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
     }
 
     @ParameterizedTest

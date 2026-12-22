@@ -30,4 +30,14 @@ public class SecretsManagerResourcePolicyProvider implements ResourcePolicyProvi
                 : ResourcePolicyProvider.attached(objectMapper, resourceArn,
                         secrets.storedResourcePolicy(resourceArn).orElse(null));
     }
+
+    /**
+     * The full ARN of the secret an ARN without its random suffix finds, which a request of any service naming the
+     * secret is decided on; an ARN finding none is kept.
+     */
+    @Override
+    public String resolveResourceArn(String credentialScope, String resourceArn) {
+        return ResourcePolicyProvider.regionalArn(resourceArn, "secretsmanager").isEmpty() ? resourceArn
+                : secrets.resolveStoredArn(resourceArn).orElse(resourceArn);
+    }
 }

@@ -313,20 +313,16 @@ class AppSyncDataSourceAuthorizerTest {
         denied(authorizer, source, new DynamoDbRequest("Query", "byCategory"));
     }
 
+    /** The secret is decided where the Data API reads it as the role. */
     @Test
-    void rdsRequiresBothClusterAndSecretPermissions() {
+    void rdsRequiresTheClusterPermission() {
         DataSource source = dataSource(DataSourceType.RELATIONAL_DATABASE);
         when(regionResolver.getAccountId()).thenReturn("000000000000");
         String cluster = "arn:aws:rds:us-east-1:000000000000:cluster:products";
         String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:products";
-        role(TRUST, allow("rds-data:ExecuteStatement", cluster));
+        role(TRUST, allow("secretsmanager:GetSecretValue", secret));
         denied(authorizer, source, "select 1");
-        role(TRUST, """
-                {"Statement":[
-                  {"Effect":"Allow","Action":"rds-data:ExecuteStatement","Resource":"%s"},
-                  {"Effect":"Allow","Action":"secretsmanager:GetSecretValue","Resource":"%s"}
-                ]}
-                """.formatted(cluster, secret));
+        role(TRUST, allow("rds-data:ExecuteStatement", cluster));
         authorizer.authorize(source, "select 1", "us-east-1");
     }
 
