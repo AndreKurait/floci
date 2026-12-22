@@ -23,6 +23,67 @@ class RequestChecksTest {
     }
 
     @Test
+    void transactionWritesKeepEachItemsActionTableAndEnclosingOperation() throws Exception {
+        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactWriteItems"));
+        JsonNode body = MAPPER.readTree("""
+                {"TransactItems":[{"Put":{"TableName":"aaa"}},{"Delete":{"TableName":"bbb"}},
+                 {"Update":{"TableName":"aaa"}},{"ConditionCheck":{"TableName":"ccc"}}]}""");
+        JsonNode items = body.path("TransactItems");
+        assertEquals(List.of(
+                        new RequestChecks.Check("dynamodb:ConditionCheckItem", table("ccc"), enclosing,
+                                items.at("/3/ConditionCheck")),
+                        new RequestChecks.Check("dynamodb:PutItem", table("aaa"), enclosing, items.at("/0/Put")),
+                        new RequestChecks.Check("dynamodb:DeleteItem", table("bbb"), enclosing, items.at("/1/Delete")),
+                        new RequestChecks.Check("dynamodb:UpdateItem", table("aaa"), enclosing, items.at("/2/Update"))),
+                RequestChecks.of("dynamodb:TransactWriteItems", body, "aws", "us-east-1", "000000000000", null));
+    }
+
+    @Test
+    void transactionReadsNeedGetItemOnEachTable() throws Exception {
+        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactGetItems"),
+                "dynamodb:Select", List.of("ALL_ATTRIBUTES"));
+        JsonNode body = MAPPER.readTree("""
+                {"TransactItems":[{"Get":{"TableName":"aaa"}},{"Get":{"TableName":"bbb"}}]}""");
+        JsonNode items = body.path("TransactItems");
+        assertEquals(List.of(new RequestChecks.Check("dynamodb:GetItem", table("aaa"), enclosing, items.at("/0/Get")),
+                        new RequestChecks.Check("dynamodb:GetItem", table("bbb"), enclosing, items.at("/1/Get"))),
+                RequestChecks.of("dynamodb:TransactGetItems", body, "aws", "us-east-1", "000000000000", null));
+    }
+
+    @Test
+    void repeatedTransactionItemsKeepTheirOwnReturnFailureConditions() throws Exception {
+        List<RequestChecks.Check> found = checks("dynamodb:TransactWriteItems", """
+                {"TransactItems":[
+                  {"Delete":{"TableName":"aaa","ReturnValuesOnConditionCheckFailure":"ALL_OLD"}},
+                  {"Delete":{"TableName":"aaa","ReturnValuesOnConditionCheckFailure":"NONE"}}]}""");
+        assertEquals(List.of("dynamodb:DeleteItem", "dynamodb:DeleteItem"),
+                found.stream().map(RequestChecks.Check::action).toList());
+        assertEquals(List.of(List.of("ALL_OLD"), List.of("NONE")),
+                found.stream().map(check -> check.context().get("dynamodb:ReturnValues")).toList());
+    }
+
+    @Test
+    void reEncryptChecksSourceAndDestinationUnderTheirOwnActions() throws Exception {
+        String source = "arn:aws:kms:us-east-1:000000000000:key/source";
+        String destination = "arn:aws:kms:us-east-1:000000000000:key/destination";
+        Map<String, List<String>> differentKeys = Map.of("kms:ReEncryptOnSameKey", List.of("false"));
+        assertEquals(List.of(new RequestChecks.Check("kms:ReEncryptFrom", source, differentKeys),
+                        new RequestChecks.Check("kms:ReEncryptTo", destination, differentKeys)),
+                checks("kms:ReEncrypt", """
+                        {"SourceKeyId":"%s","DestinationKeyId":"%s"}""".formatted(source, destination)));
+    }
+
+    @Test
+    void aTransactionNamingNoTargetRetainsTheDirectFiltersFallback() throws Exception {
+        assertEquals(List.of(new RequestChecks.Check("dynamodb:TransactWriteItems", "*", Map.of())),
+                checks("dynamodb:TransactWriteItems", "{\"TransactItems\":[]}"));
+    }
+
+    private static String table(String name) {
+        return "arn:aws:dynamodb:us-east-1:000000000000:table/" + name;
+    }
+
+    @Test
     void anOperationIsCheckedOnTheResourcesItsRequestNames() throws Exception {
         assertEquals(List.of(new RequestChecks.Check("emr-serverless:StartApplication", APPLICATION, Map.of())),
                 checks("emr-serverless:StartApplication", "{\"applicationId\":\"a\"}"));
@@ -127,10 +188,12 @@ class RequestChecksTest {
         JsonNode body = MAPPER.readTree("{\"TransactItems\":[{\"Put\":{\"TableName\":\"a\",\"Item\":{}}},"
                 + "{\"Delete\":{\"TableName\":\"b\",\"Key\":{}}}]}");
         String tables = "arn:aws:dynamodb:us-east-1:000000000000:table/";
+        // The keys an item gives without its table are on the check already.
+        Map<String, List<String>> enclosing = Map.of("dynamodb:EnclosingOperation", List.of("TransactWriteItems"));
         assertEquals(List.of(
-                        new RequestChecks.Check("dynamodb:PutItem", tables + "a", Map.of(),
+                        new RequestChecks.Check("dynamodb:PutItem", tables + "a", enclosing,
                                 body.at("/TransactItems/0/Put")),
-                        new RequestChecks.Check("dynamodb:DeleteItem", tables + "b", Map.of(),
+                        new RequestChecks.Check("dynamodb:DeleteItem", tables + "b", enclosing,
                                 body.at("/TransactItems/1/Delete"))),
                 RequestChecks.of("dynamodb:TransactWriteItems", body, "aws", "us-east-1", "000000000000", null));
     }
@@ -150,6 +213,37 @@ class RequestChecksTest {
                         + "\",\"DestinationKeyId\":\"" + to + "\"}"));
     }
 
+    /** A ReEncrypt under the key its ciphertext was encrypted with says so on both of its parts. */
+    @Test
+    void aReEncryptUnderTheSameKeySaysSoOnBothParts() throws Exception {
+        String key = "arn:aws:kms:us-east-1:000000000000:key/1111";
+        Map<String, List<String>> sameKey = Map.of("kms:ReEncryptOnSameKey", List.of("true"));
+        assertEquals(List.of(new RequestChecks.Check("kms:ReEncryptFrom", key, sameKey),
+                        new RequestChecks.Check("kms:ReEncryptTo", key, sameKey)),
+                checks("kms:ReEncrypt", "{\"CiphertextBlob\":\"AAAA\",\"SourceKeyId\":\"" + key
+                        + "\",\"DestinationKeyId\":\"" + key + "\"}"));
+    }
+
+    /**
+     * The request's tags go to the operation's own action, as a direct request's do, and not to another action a
+     * part of it is checked as: a tagged CreateFunction with a layer is checked for
+     * {@code lambda:GetLayerVersion} without them.
+     */
+    @Test
+    void aPartCheckedAsAnotherActionDoesNotCarryTheRequestsTags() throws Exception {
+        String layer = "arn:aws:lambda:us-east-1:000000000000:layer:l:1";
+        List<RequestChecks.Check> found = checks("lambda:CreateFunction", "{\"FunctionName\":\"f\",\"Layers\":[\""
+                + layer + "\"],\"Tags\":{\"team\":\"data\"}}");
+        RequestChecks.Check own = found.stream()
+                .filter(check -> check.action().equals("lambda:CreateFunction")).findFirst().orElseThrow();
+        RequestChecks.Check layerVersion = found.stream()
+                .filter(check -> check.action().equals("lambda:GetLayerVersion")).findFirst().orElseThrow();
+        assertEquals(List.of("data"), own.context().get("aws:RequestTag/team"));
+        assertEquals(List.of("team"), own.context().get("aws:TagKeys"));
+        assertEquals(layer, layerVersion.resource());
+        assertEquals(Map.of("lambda:Layer", List.of(layer)), layerVersion.context());
+    }
+
     /**
      * An operation checked as its own action and another's on the same resources is checked as both, the other on what
      * the request names too: a Secrets Manager ValidateResourcePolicy needs {@code secretsmanager:PutResourcePolicy}.
@@ -157,8 +251,10 @@ class RequestChecksTest {
     @Test
     void anOperationCheckedAsItsOwnActionAndAnotherIsCheckedAsBoth() throws Exception {
         String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:s-AbCdEf";
-        assertEquals(List.of(new RequestChecks.Check("secretsmanager:ValidateResourcePolicy", secret, Map.of()),
-                        new RequestChecks.Check("secretsmanager:PutResourcePolicy", secret, Map.of())),
+        // Each carries the key the request's own member gives it.
+        Map<String, List<String>> named = Map.of("secretsmanager:SecretId", List.of(secret));
+        assertEquals(List.of(new RequestChecks.Check("secretsmanager:ValidateResourcePolicy", secret, named),
+                        new RequestChecks.Check("secretsmanager:PutResourcePolicy", secret, named)),
                 checks("secretsmanager:ValidateResourcePolicy", "{\"SecretId\":\"" + secret
                         + "\",\"ResourcePolicy\":\"{}\"}"));
     }
@@ -204,6 +300,39 @@ class RequestChecksTest {
                 .stream().map(RequestChecks.Check::action).distinct().toList());
     }
 
+    /**
+     * That action takes the keys the request gives the operation's own action, as the filter gives it them, with the
+     * request's tags: a CreateSecret's {@code secretsmanager:Name} goes to
+     * {@code secretsmanager:ReplicateSecretToRegions} too.
+     */
+    @Test
+    void anActionAMemberCallsForTakesTheKeysOfTheOperationsOwnAction() throws Exception {
+        List<RequestChecks.Check> checks = checks("secretsmanager:CreateSecret", "{\"Name\":\"s\","
+                + "\"AddReplicaRegions\":[{\"Region\":\"us-west-2\"}],"
+                + "\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}");
+        RequestChecks.Check own = checks.stream()
+                .filter(check -> check.action().equals("secretsmanager:CreateSecret")).findFirst().orElseThrow();
+        RequestChecks.Check beside = checks.stream()
+                .filter(check -> check.action().equals("secretsmanager:ReplicateSecretToRegions"))
+                .findFirst().orElseThrow();
+        assertEquals(List.of("s"), beside.context().get("secretsmanager:Name"));
+        assertEquals(List.of("data"), beside.context().get("aws:RequestTag/team"));
+        assertEquals(own.context(), beside.context());
+    }
+
+    /** A CreateTable given a resource policy is checked as PutResourcePolicy too, on the table it makes. */
+    @Test
+    void aCreateTableGivenAResourcePolicyIsCheckedAsPutResourcePolicyOnTheTable() throws Exception {
+        List<RequestChecks.Check> checks = checks("dynamodb:CreateTable",
+                "{\"TableName\":\"made\",\"ResourcePolicy\":\"{}\"}");
+        assertEquals(List.of("dynamodb:CreateTable", "dynamodb:PutResourcePolicy"),
+                checks.stream().map(RequestChecks.Check::action).toList());
+        assertEquals(List.of(table("made"), table("made")),
+                checks.stream().map(RequestChecks.Check::resource).toList());
+        assertEquals(List.of("dynamodb:CreateTable"), checks("dynamodb:CreateTable", "{\"TableName\":\"made\"}")
+                .stream().map(RequestChecks.Check::action).toList());
+    }
+
     /** One the table checks on what a member names is checked on the ARN the body gives there: a Rerank's model. */
     @Test
     void anActionCheckedOnWhatAMemberNamesIsCheckedOnTheArnTheBodyGives() throws Exception {
@@ -226,6 +355,69 @@ class RequestChecksTest {
                         Map.of("sts:AWSServiceName", List.of("codeartifact.amazonaws.com")))),
                 checks("codeartifact:GetAuthorizationToken", "{\"domain\":\"d\"}").stream()
                         .filter(check -> check.action().equals("sts:GetServiceBearerToken")).toList());
+    }
+
+    /**
+     * A member a direct request sends in a header calls for its action only at one of the companion's values, as the
+     * filter reads the header: a CreateBucket needs {@code s3:PutBucketAcl} for a public canned ACL and none for
+     * {@code private}, and the Object Lock actions only for {@code ObjectLockEnabledForBucket} true.
+     */
+    @Test
+    void aMemberADirectRequestSendsInAHeaderCallsForItsActionOnlyAtTheCompanionsValues() throws Exception {
+        assertEquals(List.of("s3:CreateBucket"), actions(checks("s3:CreateBucket",
+                "{\"Bucket\":\"b\",\"ACL\":\"private\",\"ObjectLockEnabledForBucket\":false}")));
+        assertEquals(List.of("s3:CreateBucket", "s3:PutBucketAcl", "s3:PutBucketObjectLockConfiguration",
+                "s3:PutBucketVersioning"), actions(checks("s3:CreateBucket",
+                "{\"Bucket\":\"b\",\"ACL\":\"public-read\",\"ObjectLockEnabledForBucket\":true}")));
+    }
+
+    /** One whose companion names no values calls for its action at any value, as a direct request's header does. */
+    @Test
+    void aHeaderMemberWhoseCompanionNamesNoValuesCallsForItsActionAtAnyValue() throws Exception {
+        assertEquals(List.of("s3:PutObject", "s3:PutObjectAcl"), actions(checks("s3:PutObject",
+                "{\"Bucket\":\"b\",\"Key\":\"k\",\"ACL\":\"private\"}")));
+        assertEquals(List.of("s3:PutObject"), actions(checks("s3:PutObject", "{\"Bucket\":\"b\",\"Key\":\"k\"}")));
+    }
+
+    /**
+     * A grant member sets the ACL a direct request's {@code x-amz-grant-*} header would, so it calls for the action of
+     * the operation's canned ACL, as the filter's {@code S3ObjectActions.settingActionsNamingNoMember} does: with a
+     * {@code private} canned ACL beside it, or alone.
+     */
+    @Test
+    void aGrantMemberCallsForTheCannedAclsActionAsItsHeaderWould() throws Exception {
+        assertEquals(List.of("s3:CreateBucket", "s3:PutBucketAcl"), actions(checks("s3:CreateBucket",
+                "{\"Bucket\":\"b\",\"ACL\":\"private\",\"GrantFullControl\":\"id=owner\"}")));
+        assertEquals(List.of("s3:CreateBucket", "s3:PutBucketAcl"), actions(checks("s3:CreateBucket",
+                "{\"Bucket\":\"b\",\"GrantRead\":\"id=reader\"}")));
+        assertEquals(List.of("s3:PutObject", "s3:PutObjectAcl"), actions(checks("s3:PutObject",
+                "{\"Bucket\":\"b\",\"Key\":\"k\",\"GrantWriteACP\":\"id=writer\"}")));
+    }
+
+    /**
+     * An Object Lock member sets the retention or legal hold its direct request's header would, so a PutObject naming
+     * one calls for {@code s3:PutObjectRetention} or {@code s3:PutObjectLegalHold}.
+     */
+    @Test
+    void anObjectLockMemberCallsForItsActionAsItsHeaderWould() throws Exception {
+        assertEquals(List.of("s3:PutObject", "s3:PutObjectRetention"), actions(checks("s3:PutObject",
+                "{\"Bucket\":\"b\",\"Key\":\"k\",\"ObjectLockMode\":\"GOVERNANCE\","
+                        + "\"ObjectLockRetainUntilDate\":\"2030-01-01T00:00:00Z\"}")));
+        assertEquals(List.of("s3:PutObject", "s3:PutObjectLegalHold"), actions(checks("s3:PutObject",
+                "{\"Bucket\":\"b\",\"Key\":\"k\",\"ObjectLockLegalHoldStatus\":\"ON\"}")));
+        assertEquals(List.of("s3:PutObject"), actions(checks("s3:PutObject", "{\"Bucket\":\"b\",\"Key\":\"k\"}")));
+    }
+
+    /** An Object Lock event hold, which the generated table gives s3:PutObjectRetention, is read from its member too. */
+    @Test
+    void anObjectLockEventHoldMemberCallsForRetentionAsItsHeaderWould() throws Exception {
+        assertEquals(List.of("s3:PutObject", "s3:PutObjectRetention"), actions(checks("s3:PutObject",
+                "{\"Bucket\":\"b\",\"Key\":\"k\",\"ObjectLockEventHold\":\"ON\","
+                        + "\"ObjectLockEventHoldDurationDays\":30}")));
+    }
+
+    private static List<String> actions(List<RequestChecks.Check> checks) {
+        return checks.stream().map(RequestChecks.Check::action).distinct().toList();
     }
 
     /**
@@ -256,6 +448,27 @@ class RequestChecksTest {
     }
 
     /**
+     * A Converse sent as a role naming its guardrail, by its ID or its ARN, needs {@code bedrock:ApplyGuardrail} on
+     * that guardrail, an ID naming the one of the request's partition, Region and account, as the Amazon Bedrock user
+     * guide's statement "to allow for model inference and to invoke guardrails" grants it; one naming none needs
+     * nothing more.
+     */
+    @Test
+    void aConverseNamingAGuardrailNeedsApplyingThatGuardrail() throws Exception {
+        String guardrail = "arn:aws:bedrock:us-east-1:000000000000:guardrail/gr1";
+        String foreign = "arn:aws:bedrock:us-east-1:111111111111:guardrail/gr1";
+        for (String named : List.of("gr1", guardrail, foreign)) {
+            assertEquals(List.of(named.equals(foreign) ? foreign : guardrail), checks("bedrock:Converse",
+                    "{\"messages\":[],\"guardrailConfig\":{\"guardrailIdentifier\":\"" + named
+                            + "\",\"guardrailVersion\":\"1\"}}").stream()
+                    .filter(check -> check.action().equals("bedrock:ApplyGuardrail"))
+                    .map(RequestChecks.Check::resource).toList(), named);
+        }
+        assertEquals(List.of(), checks("bedrock:Converse", "{\"messages\":[]}").stream()
+                .filter(check -> check.action().equals("bedrock:ApplyGuardrail")).toList());
+    }
+
+    /**
      * A Query request's form is read as the filter reads the same request made directly: a CreateTopic's numbered
      * tags need {@code sns:TagResource} with them as {@code aws:RequestTag}, and the role an entry of its
      * {@code Attributes} map names needs {@code iam:PassRole}.
@@ -272,6 +485,88 @@ class RequestChecksTest {
                 .map(check -> check.context().get("aws:RequestTag/team")).toList());
         assertEquals(List.of(role), checks.stream().filter(check -> check.action().equals("iam:PassRole"))
                 .map(RequestChecks.Check::resource).toList());
+    }
+
+    /**
+     * What an object's creation sets is checked with the keys the request gives the creation's own action, as the
+     * filter checks it: {@code s3:PutObjectRetention} and {@code s3:PutObjectLegalHold}, which the user guide marks
+     * conditionally required for a PutObject, with the {@code s3:object-lock-mode} the PutObject carries. The tagging
+     * action its tags need, conditionally required too, has the tags alone.
+     */
+    @Test
+    void whatAnObjectsCreationSetsIsCheckedWithTheCreationsKeys() throws Exception {
+        List<RequestChecks.Check> checks = checks("s3:PutObject", "{\"Bucket\":\"b\",\"Key\":\"k\","
+                + "\"ObjectLockMode\":\"GOVERNANCE\",\"ObjectLockRetainUntilDate\":\"2030-01-01T00:00:00Z\","
+                + "\"ObjectLockLegalHoldStatus\":\"ON\"}");
+        Map<String, Optional<String>> keysOf = new TreeMap<>();
+        checks.forEach(check -> keysOf.put(check.action(), RequestChecks.requestKeysOf("s3:PutObject", check)));
+
+        assertEquals(Map.of("s3:PutObject", Optional.of("s3:PutObject"),
+                "s3:PutObjectLegalHold", Optional.of("s3:PutObject"),
+                "s3:PutObjectRetention", Optional.of("s3:PutObject")), keysOf);
+        assertEquals(Optional.empty(), RequestChecks.requestKeysOf("s3:PutObject",
+                new RequestChecks.Check("s3:PutObjectTagging", "arn:aws:s3:::b/k", Map.of())));
+    }
+
+    /**
+     * A Resource Groups Tagging API write needs, beside its own action on {@code *}, the tagging permission of the
+     * service owning each resource it names, as its handler checks it ("you must also have the tagging permission
+     * defined by the service that created the resource"): any one of the type's candidates, each with the request-tag
+     * keys it takes, and every action the type also needs.
+     */
+    @Test
+    void aTaggingApiWriteIsCheckedOnEachResourceForItsOwningServicesTaggingAction() throws Exception {
+        String queue = "arn:aws:sqs:us-east-1:000000000000:q1";
+        String bucket = "arn:aws:s3:::b1";
+        Map<String, List<String>> tagged = Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team"));
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
+                        new RequestChecks.Check("sqs:TagQueue", queue, tagged, null, "tag " + queue, null),
+                        new RequestChecks.Check("s3:PutBucketTagging", bucket, Map.of(), null, "tag " + bucket, null),
+                        new RequestChecks.Check("s3:TagResource", bucket, tagged, null, "tag " + bucket, null),
+                        new RequestChecks.Check("s3:GetBucketTagging", bucket, Map.of())),
+                checks("tag:TagResources", "{\"ResourceARNList\":[\"" + queue + "\",\"" + bucket + "\"],"
+                        + "\"Tags\":{\"team\":\"a\"}}"));
+    }
+
+    /** An untag gives the owning service's action the keys it removes as {@code aws:TagKeys}, and nothing else. */
+    @Test
+    void aTaggingApiUntagGivesTheOwningServicesActionTheKeysItRemoves() throws Exception {
+        String queue = "arn:aws:sqs:us-east-1:000000000000:q1";
+        assertEquals(List.of(new RequestChecks.Check("tag:UntagResources", "*", Map.of()),
+                        new RequestChecks.Check("sqs:UntagQueue", queue, Map.of("aws:TagKeys", List.of("team")),
+                                null, "untag " + queue, null)),
+                checks("tag:UntagResources", "{\"ResourceARNList\":[\"" + queue + "\"],\"TagKeys\":[\"team\"]}"));
+    }
+
+    /**
+     * An API Gateway resource is tagged by method on its tags resource and also needs {@code apigateway:PATCH} on the
+     * resource itself, so the role path checks the PATCH where the resource's own tags decide it.
+     */
+    @Test
+    void aTaggingApiWriteOnAnApiGatewayResourceAlsoChecksPatchOnTheResource() throws Exception {
+        String api = "arn:aws:apigateway:us-east-1::/apis/d4e5f6";
+        String tags = "arn:aws:apigateway:us-east-1::/tags/"
+                + "arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Fapis%2Fd4e5f6";
+        Map<String, List<String>> tagged = Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team"));
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
+                        new RequestChecks.Check("apigateway:POST", tags, tagged, null, "tag " + api, null),
+                        new RequestChecks.Check("apigateway:PATCH", api, tagged)),
+                checks("tag:TagResources", "{\"ResourceARNList\":[\"" + api + "\"],\"Tags\":{\"team\":\"a\"}}"));
+    }
+
+    /**
+     * A resource whose tagging permission the tables do not give, or that the tagging API does not tag, is a check
+     * the tables cannot resolve, so the call is refused rather than allowed on the write's own action alone.
+     */
+    @Test
+    void aTaggingApiWriteOnAResourceTheTablesCannotMapIsUnresolved() throws Exception {
+        String unmapped = "arn:aws:nosuchservice:us-east-1:000000000000:thing/t1";
+        String object = "arn:aws:s3:::b1/key.txt";
+        List<String> reasons = checks("tag:TagResources", "{\"ResourceARNList\":[\"" + unmapped + "\",\"" + object
+                + "\"],\"Tags\":{\"k\":\"v\"}}").stream().map(RequestChecks.Check::unresolved)
+                .filter(reason -> reason != null).toList();
+        assertEquals(List.of("the generated IAM tables give no tagging action for " + unmapped,
+                "the Resource Groups Tagging API does not tag the resource type of " + object), reasons);
     }
 
     /** An operation the request-resource table does not read needs nothing here. */

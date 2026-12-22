@@ -120,6 +120,13 @@ public final class AccessDeniedMessages {
                 + (reason == null ? "" : " " + reason);
     }
 
+    /** Explains a policy-only request once, retaining the existing caller-facing helper. */
+    public static String firstRefusal(IamPolicyEvaluator evaluator, CallerContext caller,
+                                      HeldPolicies held, String action, String resource,
+                                      Map<String, List<String>> context) {
+        return reason(evaluator.explain(caller, action, resource, context).refusal(), caller, held, action);
+    }
+
     /** {@code message}, a {@link #notAuthorized} message, naming {@code callerArn} as its caller instead. */
     public static String withCaller(String message, String callerArn) {
         int end = message.indexOf(NOT_AUTHORIZED);

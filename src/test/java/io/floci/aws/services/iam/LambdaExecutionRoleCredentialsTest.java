@@ -1,7 +1,9 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -16,7 +18,15 @@ import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class LambdaExecutionRoleCredentialsTest {
 
@@ -138,6 +148,28 @@ class LambdaExecutionRoleCredentialsTest {
         for (String role : new String[]{null, "", "   ", "not-an-arn", "arn:aws:s3:::bucket"}) {
             assertEquals(Optional.empty(), credentials.forFunction(function(role)), role);
         }
+    }
+
+    @Test
+    void anotherAccountsRoleIsRefusedUnderEnforcementOnly() {
+        String otherAccountsRole = "arn:aws:iam::444455556666:role/" + ROLE_NAME;
+        IamService iam = mock(IamService.class);
+        when(iam.findRole("444455556666", ROLE_NAME)).thenReturn(Optional.of(
+                new IamRole("AROAOTHER", ROLE_NAME, "/", otherAccountsRole, EMPTY_POLICY_DOCUMENT)));
+        when(iam.findRole(ACCOUNT_ID, ROLE_NAME)).thenReturn(Optional.of(
+                new IamRole("AROAOWN", ROLE_NAME, "/", ROLE_ARN, EMPTY_POLICY_DOCUMENT)));
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        LambdaExecutionRoleCredentials shared = new LambdaExecutionRoleCredentials(iam, null, config);
+
+        assertTrue(shared.forRole(otherAccountsRole, ACCOUNT_ID, "workload").isPresent());
+
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> shared.forRole(otherAccountsRole, ACCOUNT_ID, "workload", "{}"));
+        assertEquals("The role " + otherAccountsRole + " belongs to another account.", refused.getMessage());
+        verify(iam, times(1)).registerLambdaExecutionRoleSession(any(), any(), any(), any(), eq(otherAccountsRole),
+                any(), any(), any());
+        assertTrue(shared.forRole(ROLE_ARN, ACCOUNT_ID, "workload").isPresent());
     }
 
     @Test

@@ -43,8 +43,10 @@ OUTPUT = REPO_ROOT / "src/test/resources/cloudformation/schema-surface.tsv"
 INVENTORY = REPO_ROOT / "src/test/resources/cloudformation/supported-resource-types.tsv"
 ARCHIVE_URL = "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip"
 FETCH_TIMEOUT_SECONDS = 60
-# Inventory types that have no schema in the archive; the same set as TYPES_WITHOUT_SCHEMA in
-# CfnSchemaCoverageTest. Any other type without a schema fails the run by name.
+# Inventory types that are not registry resources, so they take no schema from the archive even when it carries
+# one; the same set as TYPES_WITHOUT_SCHEMA in CfnSchemaCoverageTest. Any other type without a schema fails the
+# run by name. AWS::CDK::Metadata is the CDK toolchain's analytics marker: the archive published a schema for it
+# on 2026-12-16 and dropped it again on 2026-12-17.
 SCHEMALESS = frozenset({"AWS::CDK::Metadata", "Custom::DynamoDBReplica"})
 
 
@@ -134,6 +136,9 @@ def main(argv: list[str] | None = None) -> int:
         # The gate could not run, which CI has to tell apart from having found a difference.
         print(f"error: could not read the CloudFormation resource schemas ({e})", file=sys.stderr)
         return 2
+    # A declared schemaless type is skipped even when the archive carries a schema for it, so the output does not
+    # depend on whether AWS publishes one that day (it did for AWS::CDK::Metadata on 2026-12-16 only).
+    schemas = {t: schema for t, schema in schemas.items() if t not in SCHEMALESS}
     schemaless = [t for t in resource_types if t not in schemas]
     undeclared = [t for t in schemaless if t not in SCHEMALESS]
     if undeclared:

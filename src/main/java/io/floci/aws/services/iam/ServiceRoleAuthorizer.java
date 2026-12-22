@@ -10,7 +10,6 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
 import java.util.List;
@@ -37,18 +36,15 @@ public class ServiceRoleAuthorizer {
     private final IamService iamService;
     private final IamPolicyEvaluator evaluator;
     private final AssumeRolePolicyEvaluator trustEvaluator;
-    private final Instance<ScpProvider> scpProvider;
 
     @Inject
     public ServiceRoleAuthorizer(EmulatorConfig config, IamService iamService,
                                  IamPolicyEvaluator evaluator,
-                                 AssumeRolePolicyEvaluator trustEvaluator,
-                                 Instance<ScpProvider> scpProvider) {
+                                 AssumeRolePolicyEvaluator trustEvaluator) {
         this.config = config;
         this.iamService = iamService;
         this.evaluator = evaluator;
         this.trustEvaluator = trustEvaluator;
-        this.scpProvider = scpProvider;
     }
 
     /**
@@ -62,6 +58,12 @@ public class ServiceRoleAuthorizer {
      */
     public Optional<String> refusal(String roleArn, String accountId, String servicePrincipal,
                                     String sourceArn, List<Permission> permissions) {
+        return refusal(roleArn, accountId, servicePrincipal, sourceArn, accountId, permissions);
+    }
+
+    /** As above, with the source account independent of the account that owns the service role. */
+    public Optional<String> refusal(String roleArn, String accountId, String servicePrincipal,
+                                    String sourceArn, String sourceAccountId, List<Permission> permissions) {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
@@ -84,12 +86,11 @@ public class ServiceRoleAuthorizer {
             return Optional.of("The role " + roleArn + " does not exist.");
         }
         if (!trustEvaluator.allowsService(role.get(), servicePrincipal,
-                sourceArn, accountId)) {
+                sourceArn, sourceAccountId)) {
             return Optional.of("The role " + roleArn + " does not trust " + servicePrincipal + ".");
         }
         CallerContext caller = iamService.resolvePrincipalContext(role.get().getArn());
-        List<List<String>> scpLevels = scpProvider.isResolvable()
-                ? scpProvider.get().effectiveScpLevels(accountId) : null;
+        List<List<String>> scpLevels = iamService.effectiveScpLevels(accountId);
         if (scpLevels != null) {
             caller = caller.withScpLevels(scpLevels);
         }

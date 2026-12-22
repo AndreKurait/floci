@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.TaggingApiActions;
 import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
@@ -20,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -69,6 +71,9 @@ import java.util.regex.Pattern;
 public final class IamAuthorizedActions {
 
     static final String RESOURCE_NAME = "aws/iam-authorized-actions.json";
+
+    /** The sides of the tagging API action table an action on each entry can be chosen from. */
+    private static final Set<String> BY_RESOURCE_TYPE_SIDES = Set.of("tag", "untag");
 
     /** What an S3 request's encryption context pair holds the ARN of: an object, or its bucket. */
     private static final Set<String> CONTEXT_ARNS = Set.of("object", "bucket");
@@ -457,12 +462,26 @@ public final class IamAuthorizedActions {
      * must have secretsmanager:GetSecretValue for each secret"). An entry naming {@code versionMember}, where the file
      * gives one, needs {@code versionAction} instead, as the S3 user guide's version choice says: a DeleteObjects entry
      * naming a {@code VersionId} is checked as {@code s3:DeleteObjectVersion}, one naming none as
-     * {@code s3:DeleteObject}.
+     * {@code s3:DeleteObject}. An action that varies with the entry's resource names none: {@code byResourceType}
+     * names the side of the tagging API action table ({@code io.floci.aws.core.common.TaggingApiActions}) its handler
+     * reads for each entry's type, as each resource a Resource Groups Tagging API write names needs the tagging
+     * permission of the service that owns it ("you must also have the tagging permission defined by the service that
+     * created the resource").
      */
-    public record PerEntry(String action, String type, String versionMember, String versionAction) {
+    public record PerEntry(String action, String type, String versionMember, String versionAction,
+                           String byResourceType) {
 
         public PerEntry(String action, String type) {
-            this(action, type, null, null);
+            this(action, type, null, null, null);
+        }
+
+        public PerEntry(String action, String type, String versionMember, String versionAction) {
+            this(action, type, versionMember, versionAction, null);
+        }
+
+        /** An action chosen by each entry's resource type from {@code side} of the tagging API action table. */
+        public static PerEntry byResourceType(String side) {
+            return new PerEntry(null, null, null, null, side);
         }
 
         /** The action an entry needs, by whether it names {@link #versionMember}. */
@@ -572,9 +591,15 @@ public final class IamAuthorizedActions {
      * generating its response, as the Amazon Bedrock user guide's reranking permissions say ("bedrock:InvokeModel,
      * optionally scoped to the reranking models and to the models to use for generating responses"), and a Converse
      * whose {@code /modelId} names a prompt needs {@code bedrock:RenderPrompt} on it ("Required to invoke a prompt
-     * from Prompt management"). A step of a path may take the elements of a list whose field holds a path at or under
-     * the one given ({@code patchOperations[path=/policy].op}): an API Gateway UpdateRestApi whose patch operation
-     * changes the API's {@code policy} needs {@code apigateway:UpdateRestApiPolicy}. A member named as the OpenAPI
+     * from Prompt management"). A member may also be a header, {@code ^} and its name, as the request condition key
+     * table spells one. With {@code byId}, a value at those paths that is no ARN is the ID of a resource of the one
+     * type the companion names, which is checked on the ARN of that ID in the request's partition, Region and account:
+     * an InvokeModel naming a guardrail by its ID in {@code X-Amzn-Bedrock-GuardrailIdentifier} needs
+     * {@code bedrock:ApplyGuardrail} on that guardrail, as the Amazon Bedrock user guide's guardrail permissions say
+     * ("to allow for model inference and to invoke guardrails"). A step of a path may take the elements of a list whose
+     * field holds a path at or under the one given ({@code patchOperations[path=/policy].op}): an API Gateway
+     * UpdateRestApi whose patch operation changes the API's {@code policy} needs
+     * {@code apigateway:UpdateRestApiPolicy}. A member named as the OpenAPI
      * specification names an extension ({@code x-amazon-apigateway-policy}, {@link #readsDefinition}) is one of the
      * OpenAPI definition the request imports, set when the definition holds it: an ImportRestApi whose definition
      * gives a resource policy needs {@code apigateway:UpdateRestApiPolicy} too.
@@ -592,7 +617,7 @@ public final class IamAuthorizedActions {
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
                             String header, List<String> values, boolean source, String defaultValue,
                             boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
-                            String held) {
+                            String held, boolean byId) {
 
         /**
          * A companion every request of an operation needs, whatever it sets, of no one's carried value, on resources of
@@ -600,7 +625,7 @@ public final class IamAuthorizedActions {
          */
         public static Companion onEveryRequest(String action, List<String> types) {
             return new Companion(action, null, null, null, null, null, false, true, List.copyOf(types), null,
-                    List.of(), false, null, false, false, Map.of(), List.of(), null);
+                    List.of(), false, null, false, false, Map.of(), List.of(), null, false);
         }
 
         /**
@@ -609,7 +634,7 @@ public final class IamAuthorizedActions {
          */
         public static Companion onEveryRequestAnywhere(String action, Map<String, CompanionKey> keys) {
             return new Companion(action, null, null, null, null, null, false, true, List.of(), null, List.of(), false,
-                    null, false, true, Map.copyOf(keys), List.of(), null);
+                    null, false, true, Map.copyOf(keys), List.of(), null, false);
         }
 
         /**
@@ -629,12 +654,13 @@ public final class IamAuthorizedActions {
         }
 
         /**
-         * Whether the companion's member is a label of the request's URI ({@code /modelProvider}) or a path into its
-         * body ({@code a.b.*.c}), whose values {@link #givenIn} reads, rather than a member of the request named on its
-         * own.
+         * Whether the companion's member is a label of the request's URI ({@code /modelProvider}), a path into its
+         * body ({@code a.b.*.c}) or a header ({@code ^X-Amzn-Bedrock-GuardrailIdentifier}), whose values
+         * {@link #givenIn} reads, rather than a member of the request named on its own.
          */
         public boolean readsPath() {
-            return member != null && header == null && (member.startsWith("/") || member.indexOf('.') >= 0);
+            return member != null && header == null
+                    && (member.startsWith("/") || member.startsWith("^") || member.indexOf('.') >= 0);
         }
 
         /**
@@ -994,6 +1020,19 @@ public final class IamAuthorizedActions {
      */
     public static List<PerEntry> perEntry(String operation) {
         return Holder.TABLE.perEntry().getOrDefault(operation, List.of());
+    }
+
+    /**
+     * The sides of the tagging API action table a Resource Groups Tagging API write {@code operation} checks on each
+     * resource, the ones its per-entry rows name ({@link PerEntry#byResourceType}); none for an operation the file
+     * gives no such row. The write's handler and the role path both read them here, so they cannot drift apart.
+     */
+    public static List<TaggingApiActions.Side> taggingSides(String operation) {
+        return perEntry(operation).stream()
+                .map(PerEntry::byResourceType)
+                .map(TaggingApiActions.Side::of)
+                .filter(Objects::nonNull)
+                .toList();
     }
 
     /**
@@ -1966,6 +2005,16 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<PerEntry> needed = new ArrayList<>();
             for (JsonNode each : operation.getValue()) {
+                if (each.has("byResourceType")) {
+                    String side = JsonNodes.asText(each.path("byResourceType"), "");
+                    if (each.size() != 1 || !BY_RESOURCE_TYPE_SIDES.contains(side)) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                                + operation.getKey() + " an action on each entry chosen from no side of the tagging"
+                                + " API action table");
+                    }
+                    needed.add(PerEntry.byResourceType(side));
+                    continue;
+                }
                 String type = JsonNodes.asText(each.path("type"), "");
                 if (type.isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
@@ -2034,6 +2083,14 @@ public final class IamAuthorizedActions {
                 boolean always = JsonNodes.asBoolean(companion.path("always"), false);
                 boolean anyResource = JsonNodes.asBoolean(companion.path("anyResource"), false);
                 String held = JsonNodes.asText(companion.path("held"), null);
+                // One naming its resources by ID is checked on what members name, of the one type an ID is that of.
+                boolean byId = JsonNodes.asBoolean(companion.path("byId"), false);
+                if (companion.has("byId") && (!companion.path("byId").isBoolean() || held != null || always
+                        || anyResource || !companion.has("on") || texts(companion.path("types")).size() != 1)) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a companion naming its resources by ID that is checked on no one "
+                            + "type members name");
+                }
                 if (held != null) {
                     // One the resource's record calls for, with nothing of the request beside it but a flag a member
                     // named on its own sets to one of its values.
@@ -2052,7 +2109,7 @@ public final class IamAuthorizedActions {
                             member, null, null, null, null,
                             JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
                             texts(companion.path("types")), null, values, false, null, false, false, Map.of(),
-                            List.of(), held));
+                            List.of(), held, false));
                     continue;
                 }
                 if (always) {
@@ -2085,7 +2142,7 @@ public final class IamAuthorizedActions {
                     needed.add(new Companion(anyAction(namespace.getKey(), operation.getKey(),
                             companion.path("action")), member, null, null, null, null, false, false, List.of(), null,
                             List.copyOf(values), false, null, false, true, companionKeys(namespace.getKey() + ":"
-                            + operation.getKey(), companion.path("keys")), List.of(), null));
+                            + operation.getKey(), companion.path("keys")), List.of(), null, false));
                     continue;
                 }
                 if (companion.has("keys")) {
@@ -2123,7 +2180,7 @@ public final class IamAuthorizedActions {
                         texts(companion.path("types")),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
                         defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of(), on,
-                        null));
+                        null, byId));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));

@@ -77,14 +77,23 @@ does with an ETag (If-Match:* needing s3:DeleteObject alone) and DeleteObjects f
 element, each on a request carrying what botocore says the operation's request requires (CompleteMultipartUpload
 its uploadId). DeleteObjects names its versions in its entries, not its query, so the guide's choice for it is made
 entry by entry: s3:DeleteObject, or s3:DeleteObjectVersion for an entry naming a VersionId (`perEntry`).
+The Resource Groups Tagging API's writes need, on each resource they name, the tagging permission of the service that
+owns it, as their API reference's minimum permissions say, copied unchanged into
+tools/aws/sources/tagging-api-permissions.json by tools/aws/fetch_tagging_api_permissions.py: "In addition to the
+tag:TagResources permission required by this operation, you must also have the tagging permission defined by the
+service that created the resource". That action varies with the resource, so the `perEntry` row of each write names
+no action: it names the side of src/main/resources/aws/iam-tagging-api-actions.json its handler reads for each
+resource's type (`byResourceType`).
 
 Where the reference lists several actions for an operation of the Bedrock Runtime and none of its own name, the
 operation's page in the Amazon Bedrock API reference says which one it is checked as, copied unchanged into
 tools/aws/sources/bedrock-runtime-required-actions.json by tools/aws/fetch_bedrock_runtime_required_actions.py
 (`required_actions`): Converse "requires permission for the bedrock:InvokeModel action on both the inference target
 and the project", ConverseStream for `bedrock:InvokeModelWithResponseStream`, StartAsyncInvoke for
-`bedrock:InvokeModel`. The others the reference lists beside it (`bedrock:ApplyGuardrail`, `bedrock:InvokeTool`,
-`bedrock:CallWithBearerToken`) stay unchecked: neither source says when a request needs them. Where the reference
+`bedrock:InvokeModel`. The others the reference lists beside it are not what it is checked as:
+`bedrock:ApplyGuardrail` is needed where the request names a guardrail, as the guide's guardrail permissions say
+(below), and `bedrock:InvokeTool` and `bedrock:CallWithBearerToken` stay unchecked here, as neither source says when a
+request needs them. Where the reference
 lists a Verified Permissions operation with no authorized action and no action of its own name, the operation's page
 in the Verified Permissions API reference says which one authorizes it, copied unchanged into
 tools/aws/sources/verifiedpermissions-required-actions.json by
@@ -234,6 +243,17 @@ names at those paths (`on`, the label `/modelId` of its URI), of the types the r
 and `prompt-version`), and nothing more when they name no prompt. Each path is checked against botocore's request
 shapes.
 
+Its guardrail permissions give the statement a role needs "to allow for model inference and to invoke guardrails":
+bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream, and bedrock:ApplyGuardrail on
+`arn:aws:bedrock:us-east-1:123456789012:guardrail/guardrail-id`, copied into
+tools/aws/sources/bedrock-guardrail-permissions.json by tools/aws/fetch_bedrock_guardrail_permissions.py. Each operation
+the reference authorizes with bedrock:ApplyGuardrail and an inference action (Converse, ConverseStream, InvokeModel,
+InvokeModelWithResponseStream), the inference APIs the request condition key table's source names a guardrail in
+(tools/aws/sources/bedrock-guardrail-condition-keys.json), then needs bedrock:ApplyGuardrail on the guardrail its
+request names, by its ID or its ARN (`byId`), in its `guardrailConfig` or its `X-Amzn-Bedrock-GuardrailIdentifier`
+header as botocore places that source's `guardrailIdentifier`, of the one type the guide's resource is (`guardrail`),
+and nothing more when it names none.
+
 A package manager reads from an AWS CodeArtifact repository through the repository's endpoint, with a token
 GetAuthorizationToken gave, in requests that are no operation of botocore's. The guide's permissions reference says
 which action those reads need: "codeartifact:ReadFromRepository  Required to read from a repository using a package
@@ -357,6 +377,11 @@ SESSION_CLAIM_RE = re.compile(r"^https://aws\.amazon\.com/[a-z][a-z0-9_]*$")
 # The AWS Secrets Manager API reference's required permissions of each operation the Service Reference lists as
 # authorized by another of its actions, as tools/aws/fetch_secretsmanager_required_permissions.py copies them.
 REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json"
+# The Resource Groups Tagging API reference's sentences saying each of its writes also needs the tagging permission of the
+# service that owns each resource, as tools/aws/fetch_tagging_api_permissions.py copies them.
+TAGGING_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/tagging-api-permissions.json"
+# The sides of src/main/resources/aws/iam-tagging-api-actions.json an action on each entry can be chosen from.
+BY_RESOURCE_TYPE_SIDES = ("tag", "untag")
 # The permissions bullets from the S3 Tables CreateTable and CreateTableBucket API reference pages.
 S3TABLES_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-required-permissions.json"
 # The notes of the DynamoDB API reference naming the IAM actions a request member needs.
@@ -446,6 +471,13 @@ BEDROCK_SCOPE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-scope-permiss
 # it renders prompts for, and the member of each Amazon Bedrock Runtime request naming the prompt, as
 # tools/aws/fetch_bedrock_prompt_permissions.py copies them.
 BEDROCK_PROMPT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-prompt-permissions.json"
+# The statement the Amazon Bedrock user guide's guardrail permissions give a role "to allow for model inference and to
+# invoke guardrails": its inference actions and the action it allows on a guardrail, as
+# tools/aws/fetch_bedrock_guardrail_permissions.py copies them.
+BEDROCK_GUARDRAIL_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-guardrail-permissions.json"
+# The member an Amazon Bedrock Runtime inference request names its guardrail in, and the inference APIs naming one, as
+# tools/aws/fetch_bedrock_guardrail_conditions.py copies them for the request condition key table.
+BEDROCK_GUARDRAIL_CONDITIONS = REPO_ROOT / "tools/aws/sources/bedrock-guardrail-condition-keys.json"
 # The requests the Instance Scheduler on AWS implementation guide says were refused for a permission, each with the
 # operation and the action missing, as tools/aws/fetch_instance_scheduler_permissions.py copies them.
 INSTANCE_SCHEDULER_PERMISSIONS = REPO_ROOT / "tools/aws/sources/instance-scheduler-permissions.json"
@@ -494,6 +526,8 @@ COMPANION_MEMBER_RE = re.compile(rf"^(?:/[A-Za-z][A-Za-z0-9_-]*|{_MEMBER_STEP}(?
 URI_LABEL_RE = re.compile(r"^/[A-Za-z][A-Za-z0-9_-]*$")
 # A member of a request's URI query, spelled as the request condition key table spells it (`?accessSystemProfileLogs`).
 QUERY_MEMBER_RE = re.compile(r"^\?[A-Za-z][A-Za-z0-9_-]*$")
+# A header of a request, spelled as the request condition key table spells it (`^X-Amzn-Bedrock-GuardrailIdentifier`).
+HEADER_MEMBER_RE = re.compile(r"^\^[A-Za-z0-9][A-Za-z0-9-]*$")
 # A key of an OpenAPI definition its specification reserves for extensions (`x-amazon-apigateway-policy`).
 OPENAPI_EXTENSION_RE = re.compile(r"^x-[a-z][a-z0-9-]*$")
 # A resource type of the Service Reference's.
@@ -1172,6 +1206,11 @@ def service_grants(documents: list[dict], source: dict | None) -> dict[str, dict
                 f"{namespace}:{each}" for each in matched)
     return {service: {namespace: sorted(actions) for namespace, actions in sorted(namespaces.items())}
             for service, namespaces in sorted(found.items())}
+
+
+def load_tagging_api_permissions(source: Path = TAGGING_API_PERMISSIONS) -> dict | None:
+    """The vendored Resource Groups Tagging API reference's minimum permissions, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
 
 
 def load_response_permissions(source: Path = RESPONSE_PERMISSIONS) -> dict | None:
@@ -1908,9 +1947,10 @@ def required_together(documents: list[dict], source: dict | None,
 
 def load_bedrock_permissions(source: Path) -> dict:
     """A vendored Amazon Bedrock permissions source: its reranking permissions (`BEDROCK_RERANKING_PERMISSIONS`), its
-    organization and project scope permissions (`BEDROCK_SCOPE_PERMISSIONS`) or its prompt permissions
-    (`BEDROCK_PROMPT_PERMISSIONS`). A missing file fails the generation rather than leaving out the actions it
-    gives."""
+    organization and project scope permissions (`BEDROCK_SCOPE_PERMISSIONS`), its prompt permissions
+    (`BEDROCK_PROMPT_PERMISSIONS`), its guardrail permissions (`BEDROCK_GUARDRAIL_PERMISSIONS`) or the members naming
+    an inference request's guardrail (`BEDROCK_GUARDRAIL_CONDITIONS`). A missing file fails the generation rather than
+    leaving out the actions it gives."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -2184,6 +2224,83 @@ def bedrock_prompt_companions(documents: list[dict], source: dict | None,
             _companion_entry(found, namespace, name, {"action": action, "member": trigger, "on": on, "types": types,
                                                       "callerPolicyWhenChained": False})
     return found
+
+
+def bedrock_guardrail_companions(documents: list[dict], source: dict | None, conditions: dict | None,
+                                 models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The action a model inference request applying a guardrail needs beside its own, from the Amazon Bedrock user
+    guide's guardrail permissions (`source`, `BEDROCK_GUARDRAIL_PERMISSIONS`): the statement it gives a role "to allow
+    for model inference and to invoke guardrails" allows `bedrock:InvokeModel` and
+    `bedrock:InvokeModelWithResponseStream`, and `bedrock:ApplyGuardrail` on
+    `arn:aws:bedrock:us-east-1:123456789012:guardrail/guardrail-id`. Each operation the reference authorizes with both
+    that action and one of those inference actions needs it on the guardrail its request names, of the one type the
+    action acts on whose ARN format the guide's resource fits (`types`), in the member the request condition key
+    table's source names the guardrail in (`conditions`, `BEDROCK_GUARDRAIL_CONDITIONS`, its `guardrailIdentifier`),
+    placed as botocore's model of the operation's client carries it (`models` by client, botocore's own unless given):
+    a header, `^` and its name, or a string member of a structure of the body, `structure.member`. The member names
+    the guardrail by its ID or its ARN, so the companion names its resource by ID (`byId`), and a request naming no
+    guardrail needs nothing more. An action the reference does not list, a resource of no one type of it, operations
+    other than the inference APIs that source names, or an operation whose request carries the member in no one
+    place, fails the generation."""
+    if not source:
+        return {}
+    named = source["guardrail"]["action"]
+    namespace = named.split(":", 1)[0]
+    document = next((each for each in documents if each.get("Name") == namespace), None)
+    if document is None:
+        raise ValueError(f"the Amazon Bedrock user guide names {named}, but the reference gives no document for its "
+                         f"namespace")
+    page = "the Amazon Bedrock user guide's guardrail permissions"
+    listed = _listed_action(document, namespace, named, page)
+    inference = {_listed_action(document, namespace, action, page)["Name"] for action in source["inference"]}
+    action = f"{namespace}:{listed['Name']}"
+    kinds = {resource["Name"] for resource in listed.get("Resources") or []}
+    types = sorted({resource["Name"] for resource in document.get("Resources") or [] if resource.get("Name") in kinds
+                    for arn_format in resource.get("ARNFormats") or []
+                    if all(_fits(arn, arn_format) for arn in source["guardrail"]["resources"])})
+    if len(types) != 1:
+        raise ValueError(f"{page} allow {action} on {source['guardrail']['resources']}, which the ARN format of "
+                         f"{len(types)} resource types the reference gives it fits, not one")
+    authorizing = sorted(operation["Name"] for operation in document.get("Operations") or []
+                         if {(each.get("Service"), each.get("Name")) for each in operation.get("AuthorizedActions")
+                             or []} >= {(namespace, listed["Name"])}
+                         and inference & {each.get("Name") for each in operation.get("AuthorizedActions") or []
+                                          if each.get("Service") == namespace})
+    keys = [key for key in (conditions or {}).get("keys") or [] if key.get("type") == types[0]]
+    if len(keys) != 1 or sorted(keys[0]["operations"]) != authorizing:
+        raise ValueError(f"the reference authorizes {authorizing} with {action} and an inference action, which the "
+                         f"request condition key table's source does not name as the inference APIs naming a "
+                         f"{types[0]} in one member")
+    operations = {operation["Name"]: operation for operation in document.get("Operations") or []}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for name in authorizing:
+        clients = _sdk_clients(namespace, operations[name])
+        places = _member_places(_client_model(clients.pop(), models), name, keys[0]["member"]) \
+            if len(clients) == 1 else []
+        if len(places) != 1:
+            raise ValueError(f"{name} is listed for no one client, or its request in botocore carries "
+                             f"{keys[0]['member']} in {len(places)} places, not one")
+        _companion_entry(found, namespace, name, {"action": action, "member": places[0], "on": places,
+                                                  "types": types, "byId": True, "callerPolicyWhenChained": False})
+    return found
+
+
+def _member_places(model: dict, operation: str, member: str) -> list[str]:
+    """Each place the operation's request in `model` carries a string member named `member`: `^` and the header's name
+    for one in a header of the request, and `structure.member` for one of a structure of its body."""
+    shapes = model["shapes"]
+    request = shapes.get((model["operations"].get(operation) or {}).get("input", {}).get("shape", ""), {})
+    places = []
+    for name, held in (request.get("members") or {}).items():
+        shape = shapes.get(held["shape"], {})
+        if name == member and shape.get("type") == "string" and held.get("location") == "header":
+            places.append("^" + held.get("locationName", name))
+        elif shape.get("type") == "structure" and not held.get("location"):
+            inner = (shape.get("members") or {}).get(member)
+            if inner is not None and not inner.get("location") \
+                    and shapes.get(inner["shape"], {}).get("type") == "string":
+                places.append(f"{name}.{member}")
+    return places
 
 
 def _name_words(name: str) -> list[str]:
@@ -3611,6 +3728,7 @@ def companions(documents: list[dict], page: dict | None,
                endpoints: dict | None = None, s3_page: dict | None = None, together: dict | None = None,
                placements: dict[str, dict[str, dict[str, str]]] | None = None, reranking: dict | None = None,
                scopes: dict | None = None, prompts: dict | None = None,
+               guardrails: dict | None = None, guardrail_conditions: dict | None = None,
                models: dict[str, dict] | None = None, apigateway: dict | None = None,
                apigateway_roles: dict | None = None,
                renamed: dict[str, dict[str, str]] | None = None,
@@ -3634,8 +3752,10 @@ def companions(documents: list[dict], page: dict | None,
     `load_required_together_permissions`), each of another namespace (`required_together`, with `placements`). And
     from the Amazon Bedrock user guide, what a request naming a reranker model needs (`reranking`,
     `BEDROCK_RERANKING_PERMISSIONS`, `bedrock_reranking_companions`), what a caller needs at the organization and
-    project scopes (`scopes`, `BEDROCK_SCOPE_PERMISSIONS`, `bedrock_scope_companions`) and what a request invoking a
-    prompt from Prompt management needs (`prompts`, `BEDROCK_PROMPT_PERMISSIONS`, `bedrock_prompt_companions`). And
+    project scopes (`scopes`, `BEDROCK_SCOPE_PERMISSIONS`, `bedrock_scope_companions`), what a request invoking a
+    prompt from Prompt management needs (`prompts`, `BEDROCK_PROMPT_PERMISSIONS`, `bedrock_prompt_companions`) and what
+    a model inference request applying a guardrail needs (`guardrails`, `BEDROCK_GUARDRAIL_PERMISSIONS`, with
+    `guardrail_conditions`, `BEDROCK_GUARDRAIL_CONDITIONS`: `bedrock_guardrail_companions`). And
     the actions an API Gateway operation needs beside the one its route's method names, each with the member it guards
     (`apigateway`, `APIGATEWAY_AUTHORIZATION`, with `apigateway_roles`, `APIGATEWAY_ROLES`, and the authorized actions
     `renamed`: `apigateway_companions`). And the actions a guide's troubleshooting says a request was refused for not
@@ -3657,6 +3777,8 @@ def companions(documents: list[dict], page: dict | None,
     for namespace, operations in [*bedrock_reranking_companions(documents, reranking, models).items(),
                                   *bedrock_scope_companions(documents, scopes, models).items(),
                                   *bedrock_prompt_companions(documents, prompts, models).items(),
+                                  *bedrock_guardrail_companions(documents, guardrails, guardrail_conditions,
+                                                                models).items(),
                                   *apigateway_companions(documents, apigateway, apigateway_roles, renamed,
                                                          models)[0].items(),
                                   *refused_companions(documents, refusals, models).items(),
@@ -4049,6 +4171,8 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         reranking=load_bedrock_permissions(BEDROCK_RERANKING_PERMISSIONS),
         scopes=load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS),
         prompts=load_bedrock_permissions(BEDROCK_PROMPT_PERMISSIONS),
+        guardrails=load_bedrock_permissions(BEDROCK_GUARDRAIL_PERMISSIONS),
+        guardrail_conditions=load_bedrock_permissions(BEDROCK_GUARDRAIL_CONDITIONS),
         apigateway=load_apigateway_source(APIGATEWAY_AUTHORIZATION),
         apigateway_roles=load_apigateway_source(APIGATEWAY_ROLES), renamed=renamed,
         refusals=load_refusals(INSTANCE_SCHEDULER_PERMISSIONS),
@@ -4187,6 +4311,30 @@ def per_entry_actions(documents: list[dict], required: dict | None) -> dict[str,
                     continue
                 found.setdefault(namespace, {}).setdefault(entry["operation"], []).append(
                     {"action": permission["action"], "type": kinds[0]})
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
+
+
+def tagging_api_per_entry(documents: list[dict], permissions: dict | None) -> dict[str, dict[str, list[dict]]]:
+    """The action each Resource Groups Tagging API write needs on each resource it names, beside its own: the tagging
+    permission of the service that owns the resource, as the vendored minimum permissions say ("In addition to the
+    tag:TagResources permission required by this operation, you must also have the tagging permission defined by the
+    service that created the resource", `permissions`, `load_tagging_api_permissions`). The action varies with the
+    resource, so the entry names none: it names the side of src/main/resources/aws/iam-tagging-api-actions.json the
+    handler reads for each resource's type (`byResourceType`), the tag side for TagResources and the untag side for
+    UntagResources, and the handler answers a denial in that resource's entry of `FailedResourcesMap`. Given where the
+    reference lists the operation in the `tag` namespace and its sentence names the operation's own action."""
+    if not permissions:
+        return {}
+    listed = {operation.get("Name") for document in documents if document.get("Name") == "tag"
+              for operation in document.get("Operations") or []}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for entry in permissions.get("operations") or []:
+        operation = entry.get("operation")
+        if operation not in listed or entry.get("action") != f"tag:{operation}" \
+                or f"the tag:{operation} permission" not in entry.get("sentence", "") \
+                or entry.get("side") not in BY_RESOURCE_TYPE_SIDES:
+            continue
+        found.setdefault("tag", {})[operation] = [{"byResourceType": entry["side"]}]
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
 
 
@@ -4412,7 +4560,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         **sections,
         "companions": vendored_companions(documents, source_identity, requests, session_tags, page, renamed),
         "perEntry": _merged_namespaces(per_entry_actions(documents, load_required_permissions()),
-                                       s3_per_entry(documents, page, sections["versioned"])),
+                                       s3_per_entry(documents, page, sections["versioned"]),
+                                       tagging_api_per_entry(documents, load_tagging_api_permissions())),
         "preconditions": preconditions(documents, load_s3_conditional_requests(), page, renamed),
         "returnedOnlyIf": returned_only_if(documents, merged_sources(
             "returnedOnlyIf", load_response_permissions(), load_s3_api_permissions()), page=page),
@@ -4601,6 +4750,11 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     for namespace, operations in (document.get("perEntry") or {}).items():
         for operation, needed in (operations.items() if isinstance(operations, dict) else []):
             for each in (needed if isinstance(needed, list) else [None]):
+                if isinstance(each, dict) and "byResourceType" in each:
+                    if set(each) != {"byResourceType"} or each["byResourceType"] not in BY_RESOURCE_TYPE_SIDES:
+                        problems.append(f"perEntry {namespace}:{operation} chooses its action by resource type from "
+                                        f"no side of the tagging API actions table")
+                    continue
                 version = each.get("versioned") if isinstance(each, dict) else None
                 if not isinstance(each, dict) or set(each) - {"versioned"} != {"action", "type"} \
                         or not action_of(namespace, each.get("action")) or not NAME_RE.match(str(each.get("type"))) \
@@ -5004,13 +5158,18 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
                  or "values" in companion and bool(NAME_RE.match(member))) \
             and _anywhere_holds(companion) \
             and isinstance(values, list) and bool(values) and all(isinstance(value, str) for value in values)
-    if fields == {"member", "on", "types"}:
+    # One naming its resources by ID as well (`byId`) is of one type: an InvokeModel naming its guardrail by its ID in
+    # a header needs bedrock:ApplyGuardrail on that guardrail.
+    if fields in ({"member", "on", "types"}, {"member", "on", "types", "byId"}):
         on, types = companion["on"], companion["types"]
-        return bool(COMPANION_MEMBER_RE.match(str(companion["member"]))) \
+        member = str(companion["member"])
+        return bool(COMPANION_MEMBER_RE.match(member) or HEADER_MEMBER_RE.match(member)) \
             and isinstance(on, list) and bool(on) and on == sorted(set(on)) \
-            and all(isinstance(path, str) and COMPANION_MEMBER_RE.match(path) for path in on) \
+            and all(isinstance(path, str) and (COMPANION_MEMBER_RE.match(path) or HEADER_MEMBER_RE.match(path))
+                    for path in on) \
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
-            and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types)
+            and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types) \
+            and ("byId" not in fields or companion["byId"] is True and len(types) == 1)
     # One the resource the request names holds a value of, a member of its record (API Gateway's DeleteDomainName needs
     # apigateway:RemoveCertificateFromDomain where the domain name holds a truststore), checked on the resource, or
     # with `types` on what the member names of those types (a PublishPortal needs apigateway:GetPortalProduct on the
@@ -5470,18 +5629,31 @@ def main(argv: list[str] | None = None) -> int:
             reranking_permissions = load_bedrock_permissions(BEDROCK_RERANKING_PERMISSIONS)
             scope_permissions = load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS)
             prompt_permissions = load_bedrock_permissions(BEDROCK_PROMPT_PERMISSIONS)
+            guardrail_permissions = load_bedrock_permissions(BEDROCK_GUARDRAIL_PERMISSIONS)
             if args.source_dir is None:
+                import fetch_bedrock_guardrail_permissions
                 import fetch_bedrock_prompt_permissions
                 import fetch_bedrock_reranking_permissions
                 import fetch_bedrock_scope_permissions
                 for vendored_source, fetcher, path in (
                         (reranking_permissions, fetch_bedrock_reranking_permissions, BEDROCK_RERANKING_PERMISSIONS),
                         (scope_permissions, fetch_bedrock_scope_permissions, BEDROCK_SCOPE_PERMISSIONS),
-                        (prompt_permissions, fetch_bedrock_prompt_permissions, BEDROCK_PROMPT_PERMISSIONS)):
+                        (prompt_permissions, fetch_bedrock_prompt_permissions, BEDROCK_PROMPT_PERMISSIONS),
+                        (guardrail_permissions, fetch_bedrock_guardrail_permissions,
+                         BEDROCK_GUARDRAIL_PERMISSIONS)):
                     if fetcher.stale(vendored_source, fetcher.fetch_all()):
                         print(f"error: {path.relative_to(REPO_ROOT)} no longer says what the Amazon Bedrock user "
                               f"guide and API reference do (run tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
                         return 1
+            tagging_api_permissions = load_tagging_api_permissions()
+            if args.source_dir is None and tagging_api_permissions is not None:
+                import fetch_tagging_api_permissions
+                if fetch_tagging_api_permissions.stale(tagging_api_permissions,
+                                                       *fetch_tagging_api_permissions.fetch_all()):
+                    print(f"error: {TAGGING_API_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Resource "
+                          f"Groups Tagging API reference does (run tools/aws/fetch_tagging_api_permissions.py)",
+                          file=sys.stderr)
+                    return 1
             if args.source_dir is None:
                 import fetch_instance_scheduler_permissions
                 refusals = load_refusals(INSTANCE_SCHEDULER_PERMISSIONS)
@@ -5520,7 +5692,8 @@ def main(argv: list[str] | None = None) -> int:
                     "companions": vendored_companions(documents, source_identity, None, session_tags, page,
                                                       upstream),
                     "perEntry": _merged_namespaces(per_entry_actions(documents, load_required_permissions()),
-                                                   s3_per_entry(documents, page, named["versioned"])),
+                                                   s3_per_entry(documents, page, named["versioned"]),
+                                                   tagging_api_per_entry(documents, tagging_api_permissions)),
                     "preconditions": preconditions(documents, conditional_requests, page, upstream),
                     "returnedOnlyIf": returned_only_if(documents, merged_sources(
                         "returnedOnlyIf", load_response_permissions(), s3_api_permissions), page=page),
