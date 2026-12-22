@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.mock;
 
-/** {@link VpcResources} over a real {@link Ec2Service}: the VPC of a resource, by what its request named. */
+/** {@link VpcResources} over a real {@link Ec2Service}: the VPC of a resource or a workload, by what named it. */
 class VpcResourcesTest {
 
     private static final String ACCOUNT = Ec2ServiceFixtures.ACCOUNT;
@@ -79,8 +79,21 @@ class VpcResourcesTest {
     // which no workload of the VPC would then reach.
     @Test
     void aSharedVpcIsItsOwnersWhicheverAccountsResourceIsInIt() {
-        assertEquals(owner(vpc), resources.vpcOf(OTHER_ACCOUNT, REGION, vpc, List.of()));
-        assertEquals(owner(vpc), resources.vpcOf(OTHER_ACCOUNT, REGION, null, List.of(subnet)));
+        assertEquals(VpcResource.in(owner(vpc), List.of()), resources.in(OTHER_ACCOUNT, REGION, vpc, List.of()));
+        assertEquals(VpcResource.in(owner(vpc), List.of(subnet)),
+                resources.in(OTHER_ACCOUNT, REGION, null, List.of(subnet)));
+    }
+
+    // Catches: a workload let into another account's VPC because its request named that VPC or a subnet of it.
+    @Test
+    void aWorkloadIsInNoVpcOfAnotherAccountByNamingIt() {
+        assertEquals(owner(vpc), resources.vpcOf(ACCOUNT, REGION, vpc, List.of()));
+        assertEquals(owner(vpc), resources.vpcOf(ACCOUNT, REGION, null, List.of(subnet)));
+
+        assertSame(VpcNetworkOwner.UNKNOWN, resources.vpcOf(OTHER_ACCOUNT, REGION, vpc, List.of()));
+        assertSame(VpcNetworkOwner.UNKNOWN, resources.vpcOf(OTHER_ACCOUNT, REGION, vpc, List.of(subnet)));
+        assertSame(VpcNetworkOwner.UNKNOWN, resources.vpcOf(OTHER_ACCOUNT, REGION, null, List.of(subnet)));
+        assertSame(VpcNetworkOwner.UNKNOWN, resources.vpcOf(ACCOUNT, REGION, "vpc-gone", List.of()));
     }
 
     // Catches: a warning for each connection to a resource whose subnet group is gone.

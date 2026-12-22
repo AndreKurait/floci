@@ -8,10 +8,13 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class ContainerInstance {
+
+    private static final String GENERATED_EC2_INSTANCE_ID_PREFIX = "i-floci-";
 
     private String containerInstanceArn;
     private String ec2InstanceId;
@@ -32,6 +35,16 @@ public class ContainerInstance {
 
     public String getContainerInstanceArn() { return containerInstanceArn; }
     public void setContainerInstanceArn(String containerInstanceArn) { this.containerInstanceArn = containerInstanceArn; }
+
+    /** An {@code ec2InstanceId} for one registered without an identity document, which is no EC2 instance. */
+    public static String generatedEc2InstanceId() {
+        return GENERATED_EC2_INSTANCE_ID_PREFIX + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    /** Whether {@code ec2InstanceId} is an EC2 instance's, not null and not {@link #generatedEc2InstanceId}'s. */
+    public static boolean namesEc2Instance(String ec2InstanceId) {
+        return ec2InstanceId != null && !ec2InstanceId.startsWith(GENERATED_EC2_INSTANCE_ID_PREFIX);
+    }
 
     public String getEc2InstanceId() { return ec2InstanceId; }
     public void setEc2InstanceId(String ec2InstanceId) { this.ec2InstanceId = ec2InstanceId; }

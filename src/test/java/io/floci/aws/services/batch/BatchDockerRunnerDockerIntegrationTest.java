@@ -61,7 +61,7 @@ class BatchDockerRunnerDockerIntegrationTest {
                 test "$FLOCI_HOSTNAME" = "%s"
                 """.formatted(expectedEndpoint, expectedEndpoint, expectedHostname)));
 
-        BatchRunResult result = runner.run(job, 1, null);
+        BatchRunResult result = runner.run(job, 1, JobSubnet.NONE);
 
         assertEquals(0, result.exitCode(), result.reason());
     }

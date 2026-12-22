@@ -55,6 +55,7 @@ import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerDependency;
+import io.floci.aws.services.ecs.model.ContainerInstance;
 import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.EfsVolumeConfiguration;
@@ -741,10 +742,12 @@ public class EcsContainerManager implements DnsClientVpcSource {
                         .withLabels(ownerLabels());
                 if (dnsVpc != null) {
                     specBuilder.inVpc(new VpcNetworkOwner(dnsVpc.accountId(), dnsVpc.region(), dnsVpc.vpcId()));
-                } else if (taskDef.getNetworkMode() == NetworkMode.awsvpc) {
+                } else if (taskDef.getNetworkMode() == NetworkMode.awsvpc
+                        || ContainerInstance.namesEc2Instance(task.getEc2InstanceId())) {
+                    // In the VPC of an interface or an EC2 instance that is not there, or not running, to tell it.
                     specBuilder.inVpc(VpcNetworkOwner.UNKNOWN);
                 } else {
-                    // On a container instance that is no EC2 instance here, or on none.
+                    // On a container instance registered without an EC2 instance, or on none.
                     specBuilder.inNoVpc();
                 }
                 if (namespace != null) {

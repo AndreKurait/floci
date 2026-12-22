@@ -39,29 +39,39 @@ public class VpcResources implements SubnetVpcs, ContainerVpcSource {
     }
 
     /**
-     * A resource of {@code accountId} in {@code region}, in the VPC {@link #vpcOf} finds, where it has addresses in
-     * {@code subnetIds}.
+     * A resource of {@code accountId} in {@code region}, in the VPC {@code vpcId}, or without one in that of
+     * {@code subnetIds}, or with neither in the default VPC, where it has addresses in {@code subnetIds}. The VPC may
+     * be another account's: naming it there lets that account's workloads in, and none of the namer's.
      */
     public VpcResource in(String accountId, String region, String vpcId, Collection<String> subnetIds) {
         List<String> subnets = named(subnetIds);
-        VpcNetworkOwner owner = vpcOf(accountId, region, vpcId, subnets);
+        VpcNetworkOwner owner = find(accountId, region, vpcId, subnets, true);
         return VpcNetworkOwner.UNKNOWN.equals(owner) ? VpcResource.UNKNOWN : VpcResource.in(owner, subnets);
     }
 
     @Override
     public VpcNetworkOwner vpcOf(String accountId, String region, String vpcId, Collection<String> subnetIds) {
+        return find(accountId, region, vpcId, named(subnetIds), false);
+    }
+
+    private VpcNetworkOwner find(String accountId, String region, String vpcId, List<String> subnets,
+                                 boolean inAnyAccount) {
         if (!isSet(accountId) || !isSet(region)) {
             return VpcNetworkOwner.UNKNOWN;
         }
-        List<String> subnets = named(subnetIds);
         String vpc = isSet(vpcId) || !subnets.isEmpty() ? vpcId : ec2.defaultVpcIdOf(accountId, region);
         if (!isSet(vpc)) {
-            Set<String> vpcs = ec2.subnetsNamed(accountId, region, subnets).stream().map(Subnet::getVpcId)
+            Set<String> vpcs = (inAnyAccount ? ec2.subnetsNamedInAnyAccount(accountId, region, subnets)
+                    : ec2.subnetsNamed(accountId, region, subnets)).stream().map(Subnet::getVpcId)
                     .filter(VpcResources::isSet).collect(Collectors.toSet());
             if (vpcs.size() != 1) {
                 return VpcNetworkOwner.UNKNOWN;
             }
             vpc = vpcs.iterator().next();
+        }
+        if (!inAnyAccount) {
+            return ec2.holdsVpc(accountId, region, vpc) ? new VpcNetworkOwner(accountId, region, vpc)
+                    : VpcNetworkOwner.UNKNOWN;
         }
         return new VpcNetworkOwner(ec2.accountHoldingVpc(accountId, region, vpc).orElse(accountId), region, vpc);
     }

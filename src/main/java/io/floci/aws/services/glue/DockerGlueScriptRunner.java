@@ -19,6 +19,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.glue.model.PhysicalConnectionRequirements;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.SessionCreds;
@@ -161,7 +162,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
             }
             S3Uri script = S3Uri.parse(run.scriptLocation());
             requireReadable(run, script);
-            requireConnectionsExist(run);
+            List<String> subnetIds = subnetsOfConnections(run);
             credentials = resolveCredentials(run);
             if (connectionResolver != null) {
                 credentials.ifPresent(session -> connectionResolver.registerSession(session.accessKeyId()));
@@ -189,6 +190,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
                     .withLogRotation()
                     .withLabels(labels(run))
                     .withJavaTrustStore()
+                    .inVpcOf(run.accountId(), run.region(), null, subnetIds)
                     .build();
             String containerId = lifecycleManager.create(spec);
             launch.started(containerId);
@@ -419,19 +421,29 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
         }
     }
 
-    private void requireConnectionsExist(Run run) {
+    /**
+     * The subnets of the connections the run declares, all of which must exist. Glue runs it there to its end,
+     * whatever becomes of its job or of the connections meanwhile, so they are read once.
+     */
+    private List<String> subnetsOfConnections(Run run) {
         if (glueService == null || run.connections().isEmpty()) {
-            return;
+            return List.of();
         }
-        RequestScopes.runAs(run.accountId(), run.region(), () -> {
+        return RequestScopes.callAs(run.accountId(), run.region(), () -> {
+            List<String> subnetIds = new ArrayList<>();
             for (String connectionName : run.connections()) {
                 try {
-                    glueService.getConnection(connectionName, true);
+                    PhysicalConnectionRequirements placement = glueService.getConnection(connectionName, true)
+                            .getPhysicalConnectionRequirements();
+                    if (placement != null && placement.getSubnetId() != null && !placement.getSubnetId().isBlank()) {
+                        subnetIds.add(placement.getSubnetId());
+                    }
                 } catch (AwsException e) {
                     throw new IllegalArgumentException(
                             "Could not resolve Glue connection " + connectionName + ": " + e.getMessage(), e);
                 }
             }
+            return subnetIds;
         });
     }
 

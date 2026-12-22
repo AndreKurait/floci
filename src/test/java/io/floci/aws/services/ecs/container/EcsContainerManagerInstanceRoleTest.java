@@ -15,6 +15,7 @@ import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
+import io.floci.aws.services.ecs.model.ContainerInstance;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.iam.IamService;
@@ -321,9 +322,16 @@ class EcsContainerManagerInstanceRoleTest {
                 new ClientVpc(ACCOUNT, "eu-west-1", "vpc-1"));
         verify(builder).inVpc(new VpcNetworkOwner(ACCOUNT, "eu-west-1", "vpc-1"));
 
-        // A stated limit: on a container instance that is no EC2 instance here, it counts as in none.
+        // Its instance is not there, or not running, to tell the VPC.
         manager.startTask(task("0123456789abcdef0123456789abcde1", PROFILE), taskDefinition(null), null, "eu-west-1",
                 (ClientVpc) null);
+        verify(builder).inVpc(VpcNetworkOwner.UNKNOWN);
+        verify(builder, never()).inNoVpc();
+
+        // A stated limit: on a container instance registered without an EC2 instance, it counts as in none.
+        EcsTask elsewhere = task("0123456789abcdef0123456789abcde2", null);
+        elsewhere.setEc2InstanceId(ContainerInstance.generatedEc2InstanceId());
+        manager.startTask(elsewhere, taskDefinition(null), null, "eu-west-1", (ClientVpc) null);
         verify(builder).inNoVpc();
     }
 

@@ -11,6 +11,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RunLabelledContainers;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchKeyValue;
 import io.floci.aws.services.batch.model.BatchNodeExecution;
@@ -141,10 +142,10 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
     }
 
     /**
-     * Runs one attempt of {@code job} in a container; with a {@code subnetId}, from the job's compute environment,
+     * Runs one attempt of {@code job} in a container; with a {@code subnet}, from the job's compute environment,
      * the container joins that subnet's VPC network first.
      */
-    public BatchRunResult run(BatchJob job, int attemptNumber, String subnetId) {
+    public BatchRunResult run(BatchJob job, int attemptNumber, JobSubnet subnet) {
         String logStreamName = logStreamer.generateLogStreamName(
                 job.getJobDefinitionName() + "/default/" + job.getJobId());
         String containerName = ContainerStorageHelper.dockerName(config, "batch-" + job.getJobId() + "-" + attemptNumber);
@@ -152,11 +153,11 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                 "batch:" + job.getJobName() + ":" + job.getJobId(),
                 job.getContainerImage(), "Job definition container image is missing",
                 job.getResolvedCommand(), buildEnvironment(job, attemptNumber), job.getResourceRequirements(),
-                subnetId, null);
+                subnet, null);
     }
 
     // A distinct inFlightContainers key per node, since nodes of one job run concurrently.
-    public BatchRunResult run(BatchJob job, int attemptNumber, BatchNodeExecution node, String subnetId) {
+    public BatchRunResult run(BatchJob job, int attemptNumber, BatchNodeExecution node, JobSubnet subnet) {
         String logStreamName = logStreamer.generateLogStreamName(
                 job.getJobDefinitionName() + "/default/" + job.getJobId() + "/" + node.getNodeIndex());
         String containerName = ContainerStorageHelper.dockerName(config,
@@ -166,13 +167,13 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                 "batch:" + job.getJobName() + ":" + job.getJobId() + ":node" + node.getNodeIndex(),
                 node.getContainerImage(), "Node " + node.getNodeIndex() + " container image is missing",
                 node.getResolvedCommand(), buildNodeEnvironment(job, attemptNumber, node), node.getResourceRequirements(),
-                subnetId, node.getExecutionRoleArn());
+                subnet, node.getExecutionRoleArn());
     }
 
     private BatchRunResult runContainer(BatchJob job, String inFlightKey, String containerName, String logStreamName,
                                         String logSourceLabel, String image, String missingImageMessage,
                                         List<String> command, List<String> env,
-                                        List<BatchResourceRequirement> resourceRequirements, String subnetId,
+                                        List<BatchResourceRequirement> resourceRequirements, JobSubnet subnet,
                                         String executionRoleArn) {
         long startedAt = timer.currentTimeMillis();
         Closeable logHandle = null;
@@ -194,8 +195,12 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                     .withEmbeddedDns()
                     .withLogRotation()
                     .withJavaTrustStore()
-                    .withLabels(jobLabels(job))
-                    .inVpcOf(job.getAccountId(), job.getRegion(), null, subnetId == null ? null : List.of(subnetId));
+                    .withLabels(jobLabels(job));
+            if (subnet.told()) {
+                builder.inVpcOf(job.getAccountId(), job.getRegion(), null, subnet.ids());
+            } else {
+                builder.inVpc(VpcNetworkOwner.UNKNOWN);
+            }
 
             if (command != null && !command.isEmpty()) {
                 builder.withCmd(command);
@@ -209,7 +214,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
             inFlightContainers.put(inFlightKey, containerId);
             // AWS Batch runs the job on an instance or Fargate task in its compute environment's subnets; the
             // command is the entrypoint, so the container joins that network before it starts.
-            vpcLeases.join(job.getAccountId(), job.getRegion(), null, subnetId, containerId, job.getJobId());
+            vpcLeases.join(job.getAccountId(), job.getRegion(), null, subnet.id(), containerId, job.getJobId());
             lifecycleManager.startCreated(containerId, spec);
             if (stopRequestedJobs.contains(job.getJobId())) {
                 releaseAndStop(inFlightKey, containerId, null);

@@ -20942,11 +20942,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(subnet -> vpc.vpcId().equals(subnet.getVpcId())).toList();
     }
 
-    /** The subnets of {@code subnetIds} in {@code region}, {@code accountId}'s own or else another account's. */
+    /** The subnets of {@code subnetIds} that {@code accountId} holds in {@code region}. */
     List<Subnet> subnetsNamed(String accountId, String region, Collection<String> subnetIds) {
+        return subnetIds.stream().distinct().flatMap(id -> AccountAwareStorageBackend.readInAccount(subnets, accountId,
+                key(region, id)).stream()).toList();
+    }
+
+    /** The subnets of {@code subnetIds} in {@code region}, {@code accountId}'s own or else another account's. */
+    List<Subnet> subnetsNamedInAnyAccount(String accountId, String region, Collection<String> subnetIds) {
         return subnetIds.stream().distinct().flatMap(id -> AccountAwareStorageBackend.readInAccount(subnets, accountId,
                         key(region, id)).or(() -> subnets instanceof AccountAwareStorageBackend<Subnet> aware
                         ? aware.findAnyAccount(key(region, id)) : Optional.empty()).stream()).toList();
+    }
+
+    /** Whether {@code accountId} itself holds the VPC {@code vpcId} in {@code region}. */
+    boolean holdsVpc(String accountId, String region, String vpcId) {
+        return AccountAwareStorageBackend.readInAccount(vpcs, accountId, key(region, vpcId)).isPresent();
     }
 
     /** The route tables of {@code vpc} on file, their routes' states as {@link #describeRouteTables} gives them. */
@@ -20964,8 +20975,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * the default VPCs of two accounts can share one, else whichever account does; empty when none does.
      */
     Optional<String> accountHoldingVpc(String accountId, String region, String vpcId) {
-        return AccountAwareStorageBackend.readInAccount(vpcs, accountId, key(region, vpcId)).isPresent()
-                ? Optional.of(accountId) : findVpcOwnerAccount(region, vpcId);
+        return holdsVpc(accountId, region, vpcId) ? Optional.of(accountId) : findVpcOwnerAccount(region, vpcId);
     }
 
     /** The default VPC's id in {@code accountId}'s {@code region}, as {@link #resolveDefaultVpcId} finds it. */

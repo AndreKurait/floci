@@ -56,7 +56,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -177,7 +176,7 @@ class BatchServiceTest {
     @Test
     void aJobRunsInTheFirstSubnetOfTheFirstComputeEnvironmentOfItsQueueThatNamesAny() throws Exception {
         BatchDockerRunner runner = mock(BatchDockerRunner.class);
-        when(runner.run(any(BatchJob.class), anyInt(), nullable(String.class)))
+        when(runner.run(any(BatchJob.class), anyInt(), any(JobSubnet.class)))
                 .thenReturn(new BatchRunResult(0, null, "log-stream", 1L, 2L, false));
         BatchService service = dockerService(runner);
         String unmanaged = service.createComputeEnvironment(json("""
@@ -202,7 +201,42 @@ class BatchServiceTest {
                 """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
 
         assertNotNull(waitForJobStatus(service, jobId, "SUCCEEDED"));
-        verify(runner).run(any(BatchJob.class), eq(1), eq("subnet-a"));
+        verify(runner).run(any(BatchJob.class), eq(1), eq(JobSubnet.in("subnet-a")));
+    }
+
+    // Catches: a retry after the queue was deleted taken for a job in no VPC, which every VPC's listeners admit.
+    @Test
+    void aJobWhoseQueueIsGoneRunsInASubnetThatCannotBeTold() throws Exception {
+        BatchDockerRunner runner = mock(BatchDockerRunner.class);
+        BatchService service = dockerService(runner);
+        String environment = service.createComputeEnvironment(json("""
+                {"computeEnvironmentName":"gone-ce","type":"MANAGED",
+                 "computeResources":{"type":"FARGATE","maxvCpus":4,"subnets":["subnet-a"],
+                  "securityGroupIds":["sg-1"]}}
+                """), REGION).path("computeEnvironmentArn").asString();
+        String queueArn = service.createJobQueue(json("""
+                {"jobQueueName":"gone-queue","priority":1,"computeEnvironmentOrder":[
+                  {"order":1,"computeEnvironment":"%s"}]}
+                """.formatted(environment)), REGION).path("jobQueueArn").asString();
+        String definitionArn = service.registerJobDefinition(json("""
+                {"jobDefinitionName":"gone-job","type":"container","retryStrategy":{"attempts":2},
+                 "containerProperties":{"image":"public.ecr.aws/example/job:latest"}}
+                """), REGION).path("jobDefinitionArn").asString();
+        when(runner.run(any(BatchJob.class), eq(1), any(JobSubnet.class))).thenAnswer(attempt -> {
+            service.updateJobQueue(json("{\"jobQueue\":\"%s\",\"state\":\"DISABLED\"}".formatted(queueArn)));
+            service.deleteJobQueue(json("{\"jobQueue\":\"%s\"}".formatted(queueArn)));
+            return new BatchRunResult(1, "failed", "log-1", 1L, 2L, false);
+        });
+        when(runner.run(any(BatchJob.class), eq(2), any(JobSubnet.class)))
+                .thenReturn(new BatchRunResult(0, null, "log-2", 3L, 4L, false));
+
+        String jobId = service.submitJob(json("""
+                {"jobName":"gone-submit","jobQueue":"%s","jobDefinition":"%s"}
+                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
+
+        assertNotNull(waitForJobStatus(service, jobId, "SUCCEEDED"));
+        verify(runner).run(any(BatchJob.class), eq(1), eq(JobSubnet.in("subnet-a")));
+        verify(runner).run(any(BatchJob.class), eq(2), eq(JobSubnet.UNKNOWN));
     }
 
     @Test
@@ -283,7 +317,7 @@ class BatchServiceTest {
     @Test
     void dockerTimeoutFailsWithoutRetryingRemainingAttempts() throws Exception {
         BatchDockerRunner runner = mock(BatchDockerRunner.class);
-        when(runner.run(any(BatchJob.class), anyInt(), nullable(String.class)))
+        when(runner.run(any(BatchJob.class), anyInt(), any(JobSubnet.class)))
                 .thenReturn(new BatchRunResult(137, "Job timed out", "log-stream", 1L, 2L, true));
         BatchService service = dockerService(runner);
 
@@ -319,14 +353,14 @@ class BatchServiceTest {
         assertNotNull(job);
         assertEquals("Job timed out", job.path("statusReason").asString());
         assertEquals(1, job.path("attempts").size());
-        verify(runner, times(1)).run(any(BatchJob.class), anyInt(), nullable(String.class));
+        verify(runner, times(1)).run(any(BatchJob.class), anyInt(), any(JobSubnet.class));
     }
 
     @Test
     void aJobMovesOneStateEveryTenMillisecondsAndARetryStartsOverFromPending() throws Exception {
         List<Instant> runs = new CopyOnWriteArrayList<>();
         BatchDockerRunner runner = mock(BatchDockerRunner.class);
-        when(runner.run(any(BatchJob.class), anyInt(), nullable(String.class))).thenAnswer(invocation -> {
+        when(runner.run(any(BatchJob.class), anyInt(), any(JobSubnet.class))).thenAnswer(invocation -> {
             runs.add(time.now());
             return runs.size() == 1
                     ? new BatchRunResult(1, "first failed", "log-1", 1L, 2L, false)
@@ -384,7 +418,7 @@ class BatchServiceTest {
     @Test
     void dockerRetriesFailedAttemptAndCanSucceed() throws Exception {
         BatchDockerRunner runner = mock(BatchDockerRunner.class);
-        when(runner.run(any(BatchJob.class), anyInt(), nullable(String.class)))
+        when(runner.run(any(BatchJob.class), anyInt(), any(JobSubnet.class)))
                 .thenReturn(new BatchRunResult(1, "first failed", "log-1", 1L, 2L, false))
                 .thenReturn(new BatchRunResult(0, null, "log-2", 3L, 4L, false));
         BatchService service = dockerService(runner);
@@ -416,13 +450,13 @@ class BatchServiceTest {
         assertNotNull(job);
         assertEquals(2, job.path("attempts").size());
         assertEquals(0, job.path("attempts").get(1).path("container").path("exitCode").asInt());
-        verify(runner, times(2)).run(any(BatchJob.class), anyInt(), nullable(String.class));
+        verify(runner, times(2)).run(any(BatchJob.class), anyInt(), any(JobSubnet.class));
     }
 
     @Test
     void dockerRetryExhaustionFailsJobAndKeepsAttempts() throws Exception {
         BatchDockerRunner runner = mock(BatchDockerRunner.class);
-        when(runner.run(any(BatchJob.class), anyInt(), nullable(String.class)))
+        when(runner.run(any(BatchJob.class), anyInt(), any(JobSubnet.class)))
                 .thenReturn(new BatchRunResult(1, "failed once", "log-1", 1L, 2L, false))
                 .thenReturn(new BatchRunResult(2, "failed twice", "log-2", 3L, 4L, false));
         BatchService service = dockerService(runner);
@@ -455,7 +489,7 @@ class BatchServiceTest {
         assertEquals("failed twice", job.path("statusReason").asString());
         assertEquals(2, job.path("attempts").size());
         assertEquals(2, job.path("attempts").get(1).path("container").path("exitCode").asInt());
-        verify(runner, times(2)).run(any(BatchJob.class), anyInt(), nullable(String.class));
+        verify(runner, times(2)).run(any(BatchJob.class), anyInt(), any(JobSubnet.class));
     }
 
     @ParameterizedTest
@@ -1059,7 +1093,7 @@ class BatchServiceTest {
     void submitMultiNodeJobSucceedsWhenOnlyAChildNodeFails() throws Exception {
         // AWS determines the job's outcome solely from the main node, per the MNP user guide.
         BatchDockerRunner runner = mock(BatchDockerRunner.class);
-        when(runner.run(any(BatchJob.class), anyInt(), any(BatchNodeExecution.class), nullable(String.class)))
+        when(runner.run(any(BatchJob.class), anyInt(), any(BatchNodeExecution.class), any(JobSubnet.class)))
                 .thenAnswer(invocation -> {
                     BatchNodeExecution node = invocation.getArgument(2);
                     return node.getNodeIndex() == 1
@@ -1086,7 +1120,8 @@ class BatchServiceTest {
 
         JsonNode job = waitForJobStatus(service, jobId, "SUCCEEDED");
         assertNotNull(job);
-        verify(runner, times(2)).run(any(BatchJob.class), anyInt(), any(BatchNodeExecution.class), nullable(String.class));
+        verify(runner, times(2)).run(any(BatchJob.class), anyInt(), any(BatchNodeExecution.class),
+                any(JobSubnet.class));
 
         JsonNode nodes = service.listJobs(json("""
                 {"multiNodeJobId":"%s"}
@@ -1097,7 +1132,7 @@ class BatchServiceTest {
     @Test
     void submitMultiNodeJobFailsWhenTheMainNodeFails() throws Exception {
         BatchDockerRunner runner = mock(BatchDockerRunner.class);
-        when(runner.run(any(BatchJob.class), anyInt(), any(BatchNodeExecution.class), nullable(String.class)))
+        when(runner.run(any(BatchJob.class), anyInt(), any(BatchNodeExecution.class), any(JobSubnet.class)))
                 .thenAnswer(invocation -> {
                     BatchNodeExecution node = invocation.getArgument(2);
                     return node.isMainNode()
@@ -1125,7 +1160,8 @@ class BatchServiceTest {
         JsonNode job = waitForJobStatus(service, jobId, "FAILED");
         assertNotNull(job);
         assertEquals("main crashed", job.path("statusReason").asString());
-        verify(runner, times(2)).run(any(BatchJob.class), anyInt(), any(BatchNodeExecution.class), nullable(String.class));
+        verify(runner, times(2)).run(any(BatchJob.class), anyInt(), any(BatchNodeExecution.class),
+                any(JobSubnet.class));
     }
 
     @Test
@@ -1224,7 +1260,7 @@ class BatchServiceTest {
         BatchDockerRunner runner = mock(BatchDockerRunner.class);
         CountDownLatch runStarted = new CountDownLatch(1);
         CountDownLatch releaseRun = new CountDownLatch(1);
-        when(runner.run(any(BatchJob.class), anyInt(), nullable(String.class))).thenAnswer(invocation -> {
+        when(runner.run(any(BatchJob.class), anyInt(), any(JobSubnet.class))).thenAnswer(invocation -> {
             runStarted.countDown();
             assertTrue(releaseRun.await(2, TimeUnit.SECONDS));
             return new BatchRunResult(0, null, "log-stream", 1L, 2L, false);
@@ -1264,7 +1300,7 @@ class BatchServiceTest {
         BatchDockerRunner runner = mock(BatchDockerRunner.class);
         CountDownLatch runStarted = new CountDownLatch(1);
         CountDownLatch stopRequested = new CountDownLatch(1);
-        when(runner.run(any(BatchJob.class), anyInt(), nullable(String.class))).thenAnswer(invocation -> {
+        when(runner.run(any(BatchJob.class), anyInt(), any(JobSubnet.class))).thenAnswer(invocation -> {
             runStarted.countDown();
             assertTrue(stopRequested.await(2, TimeUnit.SECONDS));
             return new BatchRunResult(137, "Job terminated", "log-stream", 1L, 2L, false);
@@ -1379,7 +1415,7 @@ class BatchServiceTest {
         BatchDockerRunner runner = mock(BatchDockerRunner.class);
         CountDownLatch nodesStarted = new CountDownLatch(2);
         CountDownLatch stopRequested = new CountDownLatch(1);
-        when(runner.run(any(BatchJob.class), anyInt(), any(BatchNodeExecution.class), nullable(String.class)))
+        when(runner.run(any(BatchJob.class), anyInt(), any(BatchNodeExecution.class), any(JobSubnet.class)))
                 .thenAnswer(invocation -> {
                     BatchNodeExecution node = invocation.getArgument(2);
                     nodesStarted.countDown();

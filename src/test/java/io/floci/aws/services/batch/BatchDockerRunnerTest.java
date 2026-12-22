@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchNodeExecution;
 import io.floci.aws.services.batch.model.BatchRunResult;
@@ -117,7 +118,7 @@ class BatchDockerRunnerTest {
         job.setRegion("us-east-1");
         job.setAccountId("000000000000");
 
-        runner.run(job, 1, null);
+        runner.run(job, 1, JobSubnet.NONE);
 
         ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.captor();
         verify(builder).withLabels(labels.capture());
@@ -132,7 +133,7 @@ class BatchDockerRunnerTest {
         assertTrue(labels.getValue().containsKey(BatchDockerRunner.RUN_LABEL));
         // A job's JVMs trust Floci's CA as well.
         verify(builder).withJavaTrustStore();
-        verify(builder).inVpcOf("000000000000", "us-east-1", null, null);
+        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of());
     }
 
     @ParameterizedTest
@@ -164,7 +165,7 @@ class BatchDockerRunnerTest {
         job.setRegion("us-east-1");
         job.setAccountId("000000000000");
 
-        runner.run(job, 1, null);
+        runner.run(job, 1, JobSubnet.NONE);
 
         ArgumentCaptor<List<String>> env = ArgumentCaptor.captor();
         verify(builder).withEnv(env.capture());
@@ -208,7 +209,7 @@ class BatchDockerRunnerTest {
         BatchJob job = job();
         AtomicReference<BatchRunResult> result = new AtomicReference<>();
 
-        Thread runThread = Thread.startVirtualThread(() -> result.set(runner.run(job, 1, null)));
+        Thread runThread = Thread.startVirtualThread(() -> result.set(runner.run(job, 1, JobSubnet.NONE)));
         assertTrue(containerStarted.await(2, TimeUnit.SECONDS));
         runner.requestStop(job.getJobId());
         runner.stopJob(job.getJobId());
@@ -245,7 +246,7 @@ class BatchDockerRunnerTest {
         runner.requestStop("job-1");
         runner.clearStopRequest("job-1");
         runner.stopJob("job-1");
-        BatchRunResult result = runner.run(job(), 1, null);
+        BatchRunResult result = runner.run(job(), 1, JobSubnet.NONE);
 
         assertEquals(0, result.exitCode());
         verify(lifecycleManager).create(any());
@@ -296,8 +297,10 @@ class BatchDockerRunnerTest {
         AtomicReference<BatchRunResult> firstResult = new AtomicReference<>();
         AtomicReference<BatchRunResult> secondResult = new AtomicReference<>();
 
-        Thread firstThread = Thread.startVirtualThread(() -> firstResult.set(runner.run(job, 1, firstNode, null)));
-        Thread secondThread = Thread.startVirtualThread(() -> secondResult.set(runner.run(job, 1, secondNode, null)));
+        Thread firstThread = Thread.startVirtualThread(() -> 
+                firstResult.set(runner.run(job, 1, firstNode, JobSubnet.NONE)));
+        Thread secondThread = Thread.startVirtualThread(() -> 
+                secondResult.set(runner.run(job, 1, secondNode, JobSubnet.NONE)));
         assertTrue(containersStarted.await(2, TimeUnit.SECONDS));
         runner.requestStop(job.getJobId());
         runner.stopJob(job.getJobId());
@@ -324,7 +327,7 @@ class BatchDockerRunnerTest {
             return true;
         });
 
-        BatchRunResult result = runner.run(jobWithTimeout(60), 1, null);
+        BatchRunResult result = runner.run(jobWithTimeout(60), 1, JobSubnet.NONE);
 
         assertTrue(result.timedOut());
         assertEquals(137, result.exitCode());
@@ -342,7 +345,7 @@ class BatchDockerRunnerTest {
         Instant limit = time.now().plusSeconds(60);
         BatchDockerRunner runner = timedRunner(new TimelineRunTimer(time), () -> time.now().isBefore(limit));
 
-        BatchRunResult result = runner.run(jobWithTimeout(60), 1, null);
+        BatchRunResult result = runner.run(jobWithTimeout(60), 1, JobSubnet.NONE);
 
         assertFalse(result.timedOut());
         assertEquals(0, result.exitCode());
@@ -362,7 +365,7 @@ class BatchDockerRunnerTest {
             return time.now().isBefore(started.plusSeconds(30));
         });
 
-        BatchRunResult result = runner.run(jobWithTimeout(60), 1, null);
+        BatchRunResult result = runner.run(jobWithTimeout(60), 1, JobSubnet.NONE);
 
         assertFalse(result.timedOut());
         assertEquals(0, result.exitCode());
@@ -445,7 +448,7 @@ class BatchDockerRunnerTest {
             return create.apply(source);
         });
 
-        BatchRunResult result = pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, null);
+        BatchRunResult result = pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, JobSubnet.NONE);
 
         assertEquals(0, result.exitCode());
         verify(lifecycleManager).createWithCredentials(spec, null, source);
@@ -464,7 +467,7 @@ class BatchDockerRunnerTest {
             return create.apply(null);
         });
 
-        BatchRunResult result = pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, null);
+        BatchRunResult result = pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, JobSubnet.NONE);
 
         assertEquals(0, result.exitCode());
         verify(lifecycleManager).create(spec);
@@ -480,7 +483,7 @@ class BatchDockerRunnerTest {
         when(imagePulls.pull(eq(job), isNull(), eq("test-image"), any())).thenThrow(new AwsException(
                 "AccessDeniedException", "Unable to pull job image: The job's execution role is unavailable", 403));
 
-        BatchRunResult result = pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, null);
+        BatchRunResult result = pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, JobSubnet.NONE);
 
         assertEquals(1, result.exitCode());
         assertTrue(result.reason().contains("execution role is unavailable"), result.reason());
@@ -504,7 +507,7 @@ class BatchDockerRunnerTest {
                     return create.apply(null);
                 });
 
-        pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, node, null);
+        pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, node, JobSubnet.NONE);
 
         verify(imagePulls).pull(eq(job), eq("arn:aws:iam::000000000000:role/node-one"), eq("test-image"), any());
     }
@@ -596,7 +599,7 @@ class BatchDockerRunnerTest {
                 mock(ContainerLogStreamer.class), batchConfig(), mock(ContainerDetector.class), regionResolver, ec2);
         runnerRef[0] = runner;
 
-        BatchRunResult result = runner.run(job(), 1, "subnet-a");
+        BatchRunResult result = runner.run(job(), 1, JobSubnet.in("subnet-a"));
 
         assertEquals(0, result.exitCode());
         verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-a"));
@@ -607,6 +610,24 @@ class BatchDockerRunnerTest {
         assertTrue(heldWhileRunning.get(), "the job's address holds its subnet while it runs");
         verify(ec2).releaseVpcPrivateIp("000000000000", "us-east-1", "subnet-a", "10.0.1.30");
         assertFalse(runner.hasSubnetDependency("us-east-1", "subnet-a"));
+    }
+
+    @Test
+    void aJobsContainerSaysWhenItsVpcCannotBeTold() {
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenThrow(new IllegalStateException("told"));
+        BatchDockerRunner runner = new BatchDockerRunner(containerBuilder, mock(ContainerLifecycleManager.class),
+                mock(ContainerLogStreamer.class), batchConfig(), mock(ContainerDetector.class),
+                new RegionResolver("us-east-1", "000000000000"), mock(Ec2Service.class));
+
+        runner.run(job(), 1, JobSubnet.UNKNOWN);
+
+        verify(builder).inVpc(VpcNetworkOwner.UNKNOWN);
+        verify(builder, never()).inVpcOf(any(), any(), any(), any());
+        runner.run(job(), 1, JobSubnet.NONE);
+        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of());
     }
 
     private static Map<String, String> withoutRunLabel(Map<String, String> labels) {

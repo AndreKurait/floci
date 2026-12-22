@@ -4737,7 +4737,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                                                         String region) {
         Map<String, Object> identity = parseInstanceIdentityDocument(request.getInstanceIdentityDocument());
         String instanceId = identityDocumentInstanceId(request.getInstanceIdentityDocument())
-                .orElseGet(() -> "i-floci-" + UUID.randomUUID().toString().substring(0, 8));
+                .orElseGet(ContainerInstance::generatedEc2InstanceId);
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         String instanceArn = request.getContainerInstanceArn() != null
                 ? request.getContainerInstanceArn()

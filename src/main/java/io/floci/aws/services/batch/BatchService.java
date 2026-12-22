@@ -1595,26 +1595,32 @@ public class BatchService {
 
     /**
      * The subnet a job runs in: AWS Batch places it in a subnet of a compute environment of its queue, here the first
-     * subnet of the first, in the queue's order, that names any. Null for a queue of unmanaged compute environments.
-     * Read as the job's account, since jobs run outside the SubmitJob request.
+     * subnet of the first, in the queue's order, that names any. {@link JobSubnet#NONE} for a queue of unmanaged
+     * compute environments, and {@link JobSubnet#UNKNOWN} when the queue, or an environment ahead of any that names
+     * one, was deleted since. Read as the job's account, since jobs run outside the SubmitJob request.
      */
-    private String subnetFor(BatchJob job) {
+    private JobSubnet subnetFor(BatchJob job) {
         return RequestScopes.callAs(job.getAccountId(), job.getRegion(), () -> {
             BatchJobQueue queue = resolveJobQueueOptional(job.getJobQueue()).orElse(null);
-            if (queue == null || queue.getComputeEnvironmentOrder() == null) {
-                return null;
+            if (queue == null) {
+                return JobSubnet.UNKNOWN;
+            }
+            if (queue.getComputeEnvironmentOrder() == null) {
+                return JobSubnet.NONE;
             }
             return queue.getComputeEnvironmentOrder().stream()
                     .sorted(Comparator.comparingInt(BatchComputeEnvironmentOrder::getOrder))
-                    .map(order -> resolveComputeEnvironmentOptional(order.getComputeEnvironment()))
-                    .flatMap(Optional::stream)
-                    .map(environment -> environment.getComputeResources().get("subnets"))
-                    .filter(subnets -> subnets instanceof List<?> list && !list.isEmpty()
-                            && list.getFirst() instanceof String)
-                    .map(subnets -> (String) ((List<?>) subnets).getFirst())
+                    .map(order -> resolveComputeEnvironmentOptional(order.getComputeEnvironment())
+                            .map(BatchService::firstSubnetOf).orElse(JobSubnet.UNKNOWN))
+                    .filter(subnet -> !JobSubnet.NONE.equals(subnet))
                     .findFirst()
-                    .orElse(null);
+                    .orElse(JobSubnet.NONE);
         });
+    }
+
+    private static JobSubnet firstSubnetOf(BatchComputeEnvironment environment) {
+        return environment.getComputeResources().get("subnets") instanceof List<?> subnets && !subnets.isEmpty()
+                && subnets.getFirst() instanceof String first ? JobSubnet.in(first) : JobSubnet.NONE;
     }
 
     private boolean shouldRunDocker() {
@@ -1729,11 +1735,11 @@ public class BatchService {
             results.add(null);
         }
         List<Thread> threads = new ArrayList<>(executions.size());
-        String subnetId = subnetFor(job);
+        JobSubnet subnet = subnetFor(job);
         for (int i = 0; i < executions.size(); i++) {
             int nodeIndex = i;
             threads.add(Thread.startVirtualThread(() -> {
-                BatchRunResult result = dockerRunner.run(job, attemptNumber, executions.get(nodeIndex), subnetId);
+                BatchRunResult result = dockerRunner.run(job, attemptNumber, executions.get(nodeIndex), subnet);
                 synchronized (results) {
                     results.set(nodeIndex, result);
                 }
