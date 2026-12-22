@@ -21,6 +21,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.XmlParser;
@@ -55,6 +56,7 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.services.redshiftdata.RedshiftDataJsonHandler;
+import io.floci.aws.services.s3.JsonPutObject;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.scheduler.SchedulerController;
@@ -2254,7 +2256,7 @@ public class AslExecutor {
             data = body.toString().getBytes(StandardCharsets.UTF_8);
         }
         try {
-            S3Object stored = s3Service.putObject(bucket, key, data, "application/octet-stream", new HashMap<>());
+            S3Object stored = JsonPutObject.put(s3Service, SentRequest.json(input), bucket, key, data);
             ObjectNode result = objectMapper.createObjectNode();
             if (stored != null && stored.getETag() != null) {
                 result.put("ETag", stored.getETag());
