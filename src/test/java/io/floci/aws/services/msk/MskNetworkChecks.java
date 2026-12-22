@@ -15,6 +15,8 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -29,8 +31,11 @@ import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.empty;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * One-broker MSK clusters, each in a VPC of its own, and what a container on a Docker network reaches of them, for the
@@ -54,6 +59,14 @@ final class MskNetworkChecks {
     record Cluster(String account, String name, String arn, String brokerName, String brokerAddress) {
     }
 
+    /** A SCRAM user, as a Kafka client signs in. */
+    record Credentials(String username, String password) {
+    }
+
+    /** How a client's container ended, and what it printed. */
+    private record Finished(int exit, String log) {
+    }
+
     /** A listener on a container's own address, by what it is. */
     record Target(String what, String address, int port) {
     }
@@ -72,6 +85,15 @@ final class MskNetworkChecks {
 
     /** Creates a cluster of {@code account} in a new VPC of {@code prefix}{@code .0.0/16}, and waits for it. */
     Cluster cluster(String account, String prefix) {
+        return cluster(account, prefix, "");
+    }
+
+    /** As {@link #cluster(String, String)}, for one whose clients sign in with SCRAM and in no other way. */
+    Cluster scramCluster(String account, String prefix) {
+        return cluster(account, prefix, ", \"clientAuthentication\": {\"sasl\": {\"scram\": {\"enabled\": true}}}");
+    }
+
+    private Cluster cluster(String account, String prefix, String moreMembers) {
         String subnetId;
         try (Ec2Client ec2 = ec2(account)) {
             String vpcId = ec2.createVpc(r -> r.cidrBlock(prefix + ".0.0/16")).vpc().vpcId();
@@ -88,20 +110,21 @@ final class MskNetworkChecks {
             });
             subnetId = created;
         }
-        return clusterIn(account, subnetId);
+        return clusterIn(account, subnetId, moreMembers);
     }
 
     /** Creates a cluster of {@code account} in a subnet EC2 does not have, so served in no VPC, and waits for it. */
     Cluster clusterOutsideVpcs(String account) {
-        return clusterIn(account, "subnet-0123456789abcdef0");
+        return clusterIn(account, "subnet-0123456789abcdef0", "");
     }
 
-    private Cluster clusterIn(String account, String subnetId) {
+    private Cluster clusterIn(String account, String subnetId, String moreMembers) {
         String name = "it-msk-" + UUID.randomUUID().toString().substring(0, 8);
         String arn = msk(account).contentType("application/json")
                 .body("{\"clusterName\": \"" + name + "\", \"kafkaVersion\": \"3.6.0\", "
                         + "\"numberOfBrokerNodes\": 1, \"brokerNodeGroupInfo\": {"
-                        + "\"instanceType\": \"kafka.m5.large\", \"clientSubnets\": [\"" + subnetId + "\"]}}")
+                        + "\"instanceType\": \"kafka.m5.large\", \"clientSubnets\": [\"" + subnetId + "\"]}"
+                        + moreMembers + "}")
                 .when().post("/v1/clusters")
                 .then().statusCode(200)
                 .extract().path("clusterArn");
@@ -128,6 +151,22 @@ final class MskNetworkChecks {
                 .pollInterval(Duration.ofSeconds(2))
                 .until(() -> "ACTIVE".equals(msk(account).get("/v1/clusters/{clusterArn}", clusterArn)
                         .then().extract().path("clusterInfo.state")));
+    }
+
+    /** Associates a new secret holding {@code credentials} with the cluster, whose broker has the user then. */
+    void addScramUser(Cluster cluster, Credentials credentials) {
+        String secretArn;
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), cluster.account(), REGION, endpoint);
+             SecretsManagerClient secrets = AwsTestClients.create(SecretsManagerClient.builder(), cluster.account(),
+                     REGION, endpoint)) {
+            String keyId = kms.createKey().keyMetadata().keyId();
+            secretArn = secrets.createSecret(r -> r.name("AmazonMSK_" + cluster.name()).kmsKeyId(keyId)
+                    .secretString("{\"username\": \"" + credentials.username() + "\", \"password\": \""
+                            + credentials.password() + "\"}")).arn();
+        }
+        msk(cluster.account()).contentType("application/json").body(Map.of("secretArnList", List.of(secretArn)))
+                .when().post("/v1/clusters/{clusterArn}/scram-secrets", cluster.arn())
+                .then().statusCode(200).body("unprocessedScramSecrets", empty());
     }
 
     String bootstrapBrokers(Cluster cluster) {
@@ -259,26 +298,52 @@ final class MskNetworkChecks {
      */
     void assertProducesAndConsumes(String network, List<String> hosts, String bootstrap, String topic, String value)
             throws InterruptedException {
-        String brokers = " -X brokers=" + bootstrap;
+        assertProducesAndConsumes(network, hosts, bootstrap, null, topic, value);
+    }
+
+    /** As the other, for a client that signs in with {@code credentials}, or with none when they are null. */
+    void assertProducesAndConsumes(String network, List<String> hosts, String bootstrap, Credentials credentials,
+                                   String topic, String value) throws InterruptedException {
+        String options = options(bootstrap, credentials);
+        Finished client = kafkaClient(network, hosts, "rpk topic create " + topic + " -p 1" + options
+                + " && echo " + value + " | rpk topic produce " + topic + options
+                + " && rpk topic consume " + topic + " -n 1 -f 'read %v\\n'" + options);
+        assertEquals(0, client.exit(), client.log());
+        assertEquals(1, client.log().lines().filter(("read " + value)::equals).count(), client.log());
+    }
+
+    /**
+     * Asserts that a Kafka client that signs in with {@code credentials}, or with none when they are null, is told
+     * nothing of the cluster: listing its topics fails and names no {@code topic}, one the cluster has.
+     */
+    void assertRefused(String network, List<String> hosts, String bootstrap, Credentials credentials, String topic)
+            throws InterruptedException {
+        Finished client = kafkaClient(network, hosts, "rpk topic list" + options(bootstrap, credentials));
+        assertNotEquals(0, client.exit(), client.log());
+        assertFalse(client.log().contains(topic), client.log());
+    }
+
+    private static String options(String bootstrap, Credentials credentials) {
+        return " -X brokers=" + bootstrap + (credentials == null ? "" : " -X sasl.mechanism=SCRAM-SHA-512 -X user="
+                + credentials.username() + " -X pass=" + credentials.password());
+    }
+
+    private Finished kafkaClient(String network, List<String> hosts, String command) throws InterruptedException {
         String image = docker.listContainersCmd()
                 .withLabelFilter(Map.of(ContainerStorageHelper.SERVICE_LABEL, RedpandaManager.SERVICE)).exec().stream()
                 .filter(container -> container.getLabels().get(ContainerStorageHelper.COMPONENT_LABEL) == null)
                 .findFirst().orElseThrow().getImage();
         CreateContainerResponse client = docker.createContainerCmd(image)
                 .withEntrypoint("sh", "-c")
-                .withCmd("rpk topic create " + topic + " -p 1" + brokers
-                        + " && echo " + value + " | rpk topic produce " + topic + brokers
-                        + " && rpk topic consume " + topic + " -n 1 -f 'read %v\\n'" + brokers)
+                .withCmd(command)
                 .withHostConfig(HostConfig.newHostConfig().withNetworkMode(network)
                         .withExtraHosts(hosts.toArray(String[]::new)))
                 .exec();
         try {
             docker.startContainerCmd(client.getId()).exec();
             int exit = docker.waitContainerCmd(client.getId()).exec(new WaitContainerResultCallback())
-                    .awaitStatusCode(60, TimeUnit.SECONDS);
-            String log = log(client.getId());
-            assertEquals(0, exit, log);
-            assertEquals(1, log.lines().filter(("read " + value)::equals).count(), log);
+                    .awaitStatusCode(90, TimeUnit.SECONDS);
+            return new Finished(exit, log(client.getId()));
         } finally {
             docker.removeContainerCmd(client.getId()).withForce(true).exec();
         }
