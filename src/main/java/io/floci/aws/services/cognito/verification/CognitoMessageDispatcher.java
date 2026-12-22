@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cognito.CognitoHtml;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.UserPool;
+import io.floci.aws.services.ses.SesResourceType;
 import io.floci.aws.services.ses.SesService;
 import io.floci.aws.services.ses.model.EmailContent;
 import io.floci.aws.services.ses.model.SendEmailRequest;
@@ -59,7 +60,7 @@ public final class CognitoMessageDispatcher {
     private static final String DEFAULT_FROM = "no-reply@verificationemail.com";
     private static final Sender DEFAULT_SENDER = new Sender(DEFAULT_FROM, DEFAULT_FROM);
     private static final String DEVELOPER_SENDING_ACCOUNT = "DEVELOPER";
-    private static final String SES_IDENTITY_RESOURCE_PREFIX = "identity/";
+    private static final String SES_IDENTITY_RESOURCE_PREFIX = SesResourceType.IDENTITY.prefix();
     private static final String CODE_PLACEHOLDER = "{####}";
     private static final String USERNAME_PLACEHOLDER = "{username}";
     private static final Pattern INVITE_PLACEHOLDERS = Pattern.compile("\\{username}|\\{####}");
