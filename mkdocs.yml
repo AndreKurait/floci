@@ -82,6 +82,7 @@ nav:
     - Migrate from LocalStack: getting-started/migrate-from-localstack.md
   - Configuration:
     - Shared Core Settings: configuration/shared-core.md
+    - Fidelity Profile: configuration/fidelity.md
     - Environment Variables: configuration/environment-variables.md
     - Docker Images: configuration/docker-images.md
     - Docker Compose: configuration/docker-compose.md

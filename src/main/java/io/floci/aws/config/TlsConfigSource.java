@@ -252,6 +252,12 @@ public class TlsConfigSource implements ConfigSource {
         if (localStack != null && !localStack.isBlank())
             return localStack;
 
+        // 3. The fidelity profile's value, as FidelityConfigSource gives it to the rest of the configuration
+        String fidelity = FidelityConfigSource.settingsFor(FidelityConfigSource.activeProfile()).get(key);
+        if (fidelity != null) {
+            return fidelity;
+        }
+
         return defaultValue;
     }
 
