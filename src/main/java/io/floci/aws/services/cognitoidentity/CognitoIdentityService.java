@@ -1006,11 +1006,20 @@ public class CognitoIdentityService implements StoredResourceArns {
         }
     }
 
+    /** The most user-pool providers one identity pool can name. */
+    static final int MAX_COGNITO_IDENTITY_PROVIDERS = 50;
+
     private void validatePoolConfiguration(IdentityPool spec) {
         String name = spec.getIdentityPoolName();
         if (name == null || name.isBlank() || name.length() > 128 || !IDENTITY_POOL_NAME.matcher(name).matches()) {
             throw new AwsException("InvalidParameterException",
                     "IdentityPoolName must be 1-128 characters matching [\\w\\s+=,.@-]+.", 400);
+        }
+        if (spec.getCognitoIdentityProviders() != null
+                && spec.getCognitoIdentityProviders().size() > MAX_COGNITO_IDENTITY_PROVIDERS) {
+            throw new AwsException("LimitExceededException",
+                    "An identity pool may name at most " + MAX_COGNITO_IDENTITY_PROVIDERS
+                            + " Cognito identity providers.", 400);
         }
         String developerProviderName = spec.getDeveloperProviderName();
         if (developerProviderName != null
