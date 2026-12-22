@@ -13,7 +13,8 @@ import java.util.concurrent.TimeUnit;
  * {@link Ec2OwnVpcNetworkDockerNightlyIntegrationTest} on internal VPC networks. With Floci in a container, which joins
  * the network, the instance is on its VPC network alone, reaches Floci there, its only way out, and has no SSH host
  * port, as Docker publishes none from an internal network. With Floci running natively, as in CI, which is not on the
- * network, the instance keeps the shared attachment, its way to Floci, and its SSH host port on loopback.
+ * network, the instance is on it and the EC2 control network alone, reaches Floci at the control network's gateway,
+ * and has no SSH host port either. {@link Ec2ControlNetworkDockerNightlyIntegrationTest} checks what it cannot reach.
  */
 @QuarkusTest
 @TestProfile(Ec2OwnInternalVpcNetworkDockerNightlyIntegrationTest.InternalProfile.class)

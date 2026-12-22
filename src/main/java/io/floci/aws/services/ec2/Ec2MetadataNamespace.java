@@ -43,9 +43,10 @@ final class Ec2MetadataNamespace {
     }
 
     /**
-     * As above, created on {@code network} at {@code address}, with {@code resolver} as its DNS server, when all are
-     * given: an instance's own VPC network, which it is then on alone from the start. Otherwise on the network Floci's
-     * containers share, with Floci's resolver there.
+     * As above, created on {@code network}, when given, at {@code address} when given, with {@code resolver} as its
+     * DNS server when given: an instance's own VPC network at its leased address, which it is then on alone from the
+     * start, or the EC2 control network, at the address Docker picks, with its gateway as resolver. Otherwise on the
+     * network Floci's containers share, with Floci's resolver there.
      */
     String create(String instanceId, String accountId, String region, int sshHostPort, boolean ipv6,
                   String network, String address, String resolver) {
@@ -58,8 +59,11 @@ final class Ec2MetadataNamespace {
                     .withNetworkSysctl("net.ipv6.conf.default.disable_ipv6", "0");
         }
         builder.withName(ContainerStorageHelper.resourceName(config, "ec2-imds", null, instanceId));
-        if (network != null && address != null) {
-            builder.withDockerNetwork(Optional.of(network)).withEndpointIpv4Address(address).withDnsServer(resolver);
+        if (network != null) {
+            builder.withDockerNetwork(Optional.of(network)).withDnsServer(resolver);
+            if (address != null) {
+                builder.withEndpointIpv4Address(address);
+            }
         } else {
             builder.withDockerNetwork(Optional.empty());
         }

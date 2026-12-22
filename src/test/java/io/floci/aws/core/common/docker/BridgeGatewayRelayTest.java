@@ -1,20 +1,89 @@
 package io.floci.aws.core.common.docker;
 
+import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.Network;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
+import io.smallrye.config.PropertiesConfigSource;
+import io.smallrye.config.SmallRyeConfigBuilder;
+import io.vertx.core.Vertx;
+import org.eclipse.microprofile.config.Config;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+// The relay listens on a port this class picks and releases first.
+@ResourceLock(ParallelLocks.PORTS)
 class BridgeGatewayRelayTest {
+
+    /**
+     * A gateway it is told of, as the EC2 control network's, is listened on as well, exactly that address: before the
+     * relay starts it waits for the start, after it it opens at once, and twice it opens once.
+     */
+    @Test
+    void itAlsoListensOnExactlyEachGatewayItIsToldOf() throws Exception {
+        int port;
+        try (ServerSocket probe = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            port = probe.getLocalPort();
+        }
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.tls().enabled()).thenReturn(false);
+        Config mpConfig = new SmallRyeConfigBuilder().withSources(new PropertiesConfigSource(Map.of(
+                "quarkus.http.host", "127.0.0.1", "quarkus.http.port", String.valueOf(port)), "test", 400)).build();
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        Network bridge = network(subnet("127.0.2.0/24"));
+        when(bridge.getIpam().getConfig().getFirst().getGateway()).thenReturn("127.0.2.1");
+        when(docker.inspectNetworkCmd().withNetworkId("bridge").exec()).thenReturn(bridge);
+        when(docker.listNetworksCmd().exec()).thenReturn(List.of());
+        Vertx vertx = Vertx.vertx();
+        BridgeGatewayRelay relay = new BridgeGatewayRelay(vertx, config, mpConfig, mock(ContainerDetector.class),
+                lifecycle, mock(TrustedNetworkDrivers.class));
+        try {
+            relay.relayOn("127.0.2.2");
+            relay.start();
+            relay.relayOn("127.0.2.3");
+            relay.relayOn("127.0.2.3");
+
+            for (String gateway : List.of("127.0.2.1", "127.0.2.2", "127.0.2.3")) {
+                await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                    try (Socket socket = new Socket()) {
+                        socket.connect(new InetSocketAddress(gateway, port), 1000);
+                    }
+                });
+            }
+            assertThrows(IOException.class, () -> {
+                try (Socket socket = new Socket()) {
+                    socket.connect(new InetSocketAddress("127.0.2.4", port), 1000);
+                }
+            });
+        } finally {
+            relay.onStop(null);
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
 
     @Test
     void runsOnlyOnALinuxHostListeningOnLoopback() {
