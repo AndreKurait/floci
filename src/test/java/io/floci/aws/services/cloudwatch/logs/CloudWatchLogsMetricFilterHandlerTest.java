@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -62,8 +63,8 @@ class CloudWatchLogsMetricFilterHandlerTest {
         assertEquals("errors", filter.path("filterName").asString());
         assertEquals("/app/api", filter.path("logGroupName").asString());
         assertEquals("[..., status_code, size]", filter.path("filterPattern").asString());
-        assertTrue(filter.path("creationTime").asLong() > 0);
-        assertFalse(filter.path("applyOnTransformedLogs").asBoolean());
+        assertTrue(JsonNodes.asLong(filter.path("creationTime"), 0L) > 0);
+        assertFalse(JsonNodes.asBoolean(filter.path("applyOnTransformedLogs"), false));
         assertEquals("@aws.region", filter.path("emitSystemFieldDimensions").get(0).asString());
         JsonNode t = filter.path("metricTransformations").get(0);
         assertEquals("Volume", t.path("metricName").asString());
@@ -86,7 +87,7 @@ class CloudWatchLogsMetricFilterHandlerTest {
         JsonNode t = call("DescribeMetricFilters", "{\"logGroupName\": \"/app/api\"}")
                 .path("metricFilters").get(0).path("metricTransformations").get(0);
         assertTrue(t.path("defaultValue").isNumber());
-        assertEquals(0.0, t.path("defaultValue").asDouble());
+        assertEquals(0.0, JsonNodes.asDouble(t.path("defaultValue"), 0.0));
 
         AwsException e = assertThrows(AwsException.class, () -> call("PutMetricFilter", """
                 {"logGroupName": "/app/api", "filterName": "bad", "filterPattern": "ERROR",
@@ -153,11 +154,11 @@ class CloudWatchLogsMetricFilterHandlerTest {
 
     @Test
     void describeLogGroupsCountsTheFilters() {
-        assertEquals(0, call("DescribeLogGroups", "{}").path("logGroups").get(0).path("metricFilterCount").asInt());
+        assertEquals(0, JsonNodes.asInt(call("DescribeLogGroups", "{}").path("logGroups").get(0).path("metricFilterCount"), 0));
         call("PutMetricFilter", PUT);
         call("PutMetricFilter", PUT.replace("\"errors\"", "\"more\""));
 
-        assertEquals(2, call("DescribeLogGroups", "{}").path("logGroups").get(0).path("metricFilterCount").asInt());
+        assertEquals(2, JsonNodes.asInt(call("DescribeLogGroups", "{}").path("logGroups").get(0).path("metricFilterCount"), 0));
     }
 
     @Test
@@ -184,7 +185,7 @@ class CloudWatchLogsMetricFilterHandlerTest {
 
         assertEquals(1, response.path("matches").size());
         JsonNode match = response.path("matches").get(0);
-        assertEquals(1, match.path("eventNumber").asLong());
+        assertEquals(1, JsonNodes.asLong(match.path("eventNumber"), 0L));
         assertTrue(match.path("eventMessage").asString().endsWith("200 1534"));
         assertEquals("1534", match.path("extractedValues").path("$size").asString());
         assertEquals("200", match.path("extractedValues").path("$status_code").asString());
@@ -192,7 +193,7 @@ class CloudWatchLogsMetricFilterHandlerTest {
 
         JsonNode terms = call("TestMetricFilter",
                 "{\"filterPattern\": \"\\\"[ERROR]\\\"\", \"logEventMessages\": [\"[INFO] up\", \"[ERROR] down\"]}");
-        assertEquals(2, terms.path("matches").get(0).path("eventNumber").asLong());
+        assertEquals(2, JsonNodes.asLong(terms.path("matches").get(0).path("eventNumber"), 0L));
         assertTrue(terms.path("matches").get(0).path("extractedValues").isObject());
         assertTrue(terms.path("matches").get(0).path("extractedValues").isEmpty());
     }
