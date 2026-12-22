@@ -18,7 +18,7 @@ public class DeliverySource {
     private String service;
     private String logType;
     private Map<String, String> deliverySourceConfiguration = new LinkedHashMap<>();
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }

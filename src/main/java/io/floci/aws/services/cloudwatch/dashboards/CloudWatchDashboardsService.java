@@ -10,6 +10,8 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
 import io.floci.aws.services.cloudwatch.dashboards.model.Dashboard;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -182,8 +184,8 @@ public class CloudWatchDashboardsService {
      * keeps the tags that dashboard already had rather than taking the ones on this request, so
      * an update cannot quietly retag a resource through an operation that is not a tag operation.
      */
-    public Dashboard putDashboard(String dashboardName, String dashboardBody,
-                                  Map<String, String> tags, String region) {
+    public synchronized Dashboard putDashboard(String dashboardName, String dashboardBody,
+                                               Map<String, String> tags, String region) {
         if (dashboardName == null || dashboardName.isBlank()) {
             throw new AwsException("InvalidParameterValue", "DashboardName is required.", 400);
         }
@@ -295,7 +297,7 @@ public class CloudWatchDashboardsService {
      * and the others in the batch are still deleted, which is what the evaluation suite records
      * from real CloudWatch (DeleteDashboards on a missing name succeeds as a no-op).
      */
-    public void deleteDashboards(List<String> dashboardNames, String region) {
+    public synchronized void deleteDashboards(List<String> dashboardNames, String region) {
         if (dashboardNames == null || dashboardNames.isEmpty()) {
             throw new AwsException("InvalidParameterValue", "Field DashboardNames is required and has to contain at least 1 element.\n", 400);
         }
@@ -314,7 +316,7 @@ public class CloudWatchDashboardsService {
         // The resource part the ARN starts with, not a match anywhere in it: another kind's name may hold this word
         // (an alarm named x:dashboard/y).
         return AwsArnUtils.resourceIfArnFor(resourceArn, "cloudwatch")
-                .filter(resource -> resource.startsWith("dashboard/")).isPresent();
+                .filter(resource -> resource.startsWith(CloudWatchResourceType.DASHBOARD.prefix())).isPresent();
     }
 
     /**
@@ -327,14 +329,16 @@ public class CloudWatchDashboardsService {
 
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
         Dashboard dashboard = requireDashboard(resourceArn);
-        dashboard.getTags().putAll(tags);
-        dashboardStore.put(dashboard.getDashboardName(), dashboard);
+        Map<String, String> previous = dashboard.getTags();
+        dashboard.setTags(TagCommits.with(previous, tags));
+        TagCommits.put(dashboardStore, dashboard.getDashboardName(), dashboard, previous, dashboard::setTags);
     }
 
     public synchronized void untagResource(String resourceArn, List<String> tagKeys, String region) {
         Dashboard dashboard = requireDashboard(resourceArn);
-        tagKeys.forEach(dashboard.getTags()::remove);
-        dashboardStore.put(dashboard.getDashboardName(), dashboard);
+        Map<String, String> previous = dashboard.getTags();
+        dashboard.setTags(TagCommits.without(previous, tagKeys));
+        TagCommits.put(dashboardStore, dashboard.getDashboardName(), dashboard, previous, dashboard::setTags);
     }
 
     /**
@@ -372,7 +376,7 @@ public class CloudWatchDashboardsService {
     /** The dashboard's ARN: regionless, in the partition of the Region it was put through. */
     private String dashboardArn(String region, String dashboardName) {
         return AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "cloudwatch",
-                regionResolver.getAccountId(), "dashboard/" + dashboardName).toString();
+                regionResolver.getAccountId(), CloudWatchResourceType.DASHBOARD.prefix() + dashboardName).toString();
     }
 
     /** A dashboard stored before the ARN lost its Region reads back with the regionless one. */
@@ -394,7 +398,7 @@ public class CloudWatchDashboardsService {
             return arn;
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        return new AwsArnUtils.Arn(parsed.partition(), parsed.service(), "", parsed.accountId(), parsed.resource())
+        return AwsArnUtils.Arn.global(parsed.partition(), parsed.service(), parsed.accountId(), parsed.resource())
                 .toString();
     }
 }

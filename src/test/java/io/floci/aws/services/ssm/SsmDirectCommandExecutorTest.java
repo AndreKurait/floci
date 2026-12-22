@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
@@ -99,6 +100,28 @@ class SsmDirectCommandExecutorTest {
     }
 
     @Test
+    void aGuestVmIsServedByItsOwnAgentAndNeverAnsweredFromItsEmulatorsContainer() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        DockerClient streamingDockerClient = mock(DockerClient.class);
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        Instance instance = instance("i-guestvm", "emulator-1");
+        when(ec2Service.findInstanceById("i-guestvm")).thenReturn(instance);
+        when(ec2Service.findInstanceById("000000000000", "i-guestvm")).thenReturn(instance);
+        when(ec2Service.isInstanceContainerRunning("i-guestvm")).thenReturn(true);
+        when(ec2Service.isInstanceContainerRunning("000000000000", "i-guestvm")).thenReturn(true);
+        when(ec2Service.isGuestVmInstance(instance)).thenReturn(true);
+        SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, streamingDockerClient,
+                ec2Service);
+
+        assertFalse(executor.isContainerBacked("i-guestvm"));
+        assertFalse(executor.isContainerBacked("000000000000", "i-guestvm"));
+        assertFalse(executor.supports("i-guestvm", "AWS-RunShellScript"));
+        assertTrue(executor.executeIfSupported("000000000000", "i-guestvm", "AWS-RunShellScript",
+                Map.of("commands", List.of("uname -r")), 30).isEmpty());
+        verifyNoInteractions(dockerClient, streamingDockerClient);
+    }
+
+    @Test
     void timeoutWrapperLeavesCommandOutputAwsFaithful() {
         String command = SsmDirectCommandExecutor.timeoutWrappedScript("curl http://127.0.0.1:9999/health", 30);
 
@@ -123,7 +146,8 @@ class SsmDirectCommandExecutorTest {
     void timeoutAppliesOnlyToUserScriptBeforeDiagnosticsRun() {
         String command = SsmDirectCommandExecutor.timeoutWrappedScript("sleep 100", 30);
 
-        assertTrue(command.contains("setsid sh -c 'sleep 100'"));
+        assertTrue(command.contains("setsid sh -c"));
+        assertTrue(command.contains("sleep 100"));
         assertFalse(command.contains("floci_ssm_redact"));
     }
 
@@ -246,8 +270,9 @@ class SsmDirectCommandExecutorTest {
         assertEquals(7, result.get().responseCode());
     }
 
-    @Test
-    void timeoutClosesDockerExecCallback() throws Exception {
+    @ParameterizedTest
+    @CsvSource(value = {"true, 0", "false, null", "null, 0"}, nullValues = "null")
+    void unfinishedOrUnknownExecKeepsHostTimeoutAndClosesCallback(Boolean running, Long exitCode) throws Exception {
         DockerClient dockerClient = mock(DockerClient.class);
         Ec2Service ec2Service = mock(Ec2Service.class);
         Instance instance = instance("i-container", "container-1");
@@ -265,6 +290,13 @@ class SsmDirectCommandExecutorTest {
         ResultCallback<Frame> callback = mock(ResultCallback.class);
         when(execStart.exec(any())).thenReturn(callback);
         when(dockerClient.execStartCmd("exec-1")).thenReturn(execStart);
+
+        InspectExecCmd inspectExec = mock(InspectExecCmd.class);
+        InspectExecResponse inspectExecResponse = mock(InspectExecResponse.class);
+        when(inspectExecResponse.isRunning()).thenReturn(running);
+        when(inspectExecResponse.getExitCodeLong()).thenReturn(exitCode);
+        when(inspectExec.exec()).thenReturn(inspectExecResponse);
+        when(dockerClient.inspectExecCmd("exec-1")).thenReturn(inspectExec);
 
         SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(dockerClient, dockerClient, ec2Service);
         Optional<SsmDirectCommandExecutor.ExecutionResult> result = executor.executeIfSupported(

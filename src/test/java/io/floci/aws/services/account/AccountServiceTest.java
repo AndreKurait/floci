@@ -247,6 +247,31 @@ class AccountServiceTest {
     }
 
     @Test
+    void organizationMemberAccessUsesOnlyTheCanonicalArnOfTheCallersOrganization() {
+        Organization organization = new Organization();
+        organization.setId("o-abcdefghij");
+        organization.setArn("arn:aws:organizations::" + MANAGEMENT_ACCOUNT_ID + ":organization/o-abcdefghij");
+        organization.setMasterAccountId(MANAGEMENT_ACCOUNT_ID);
+        when(organizations.describeOrganization(ACCOUNT_ID)).thenReturn(organization);
+        when(organizations.describeAccount(ACCOUNT_ID, "999988887777"))
+                .thenThrow(new AwsException("AccountNotFoundException", "not a member", 400));
+        String member = "arn:aws:account::" + MANAGEMENT_ACCOUNT_ID + ":account/o-abcdefghij/111122223333";
+
+        assertTrue(service.reachedInItsAccount(member, ACCOUNT_ID));
+        for (String other : List.of(
+                member.replace("arn:aws:", "arn:aws-cn:"),
+                member.replace(":account:", ":organizations:"),
+                member.replace("::", ":us-east-1:"),
+                member.replace(MANAGEMENT_ACCOUNT_ID, "555566667777"),
+                member.replace("o-abcdefghij", "o-otherorg"),
+                member.replace("111122223333", "999988887777"),
+                member + "/extra",
+                "not-an-arn")) {
+            assertEquals(false, service.reachedInItsAccount(other, ACCOUNT_ID), other);
+        }
+    }
+
+    @Test
     void contactInformationPutAndGetRoundTrip() {
         ObjectNode request = contactInformationRequest();
         ObjectNode contact = contactOf(request);

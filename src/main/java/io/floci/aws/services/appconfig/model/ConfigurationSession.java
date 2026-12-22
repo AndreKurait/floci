@@ -13,6 +13,8 @@ public class ConfigurationSession {
     private int requiredMinimumPollIntervalInSeconds = 15;
     private String currentToken;
     private String lastConfigurationVersion;
+    private boolean pollIntervalRequired;
+    private long currentTokenNotBeforeEpochMillis;
 
     public ConfigurationSession() {}
 
@@ -36,4 +38,14 @@ public class ConfigurationSession {
 
     public String getLastConfigurationVersion() { return lastConfigurationVersion; }
     public void setLastConfigurationVersion(String lastConfigurationVersion) { this.lastConfigurationVersion = lastConfigurationVersion; }
+
+    /** Whether StartConfigurationSession named RequiredMinimumPollIntervalInSeconds, which only then floors polls. */
+    public boolean isPollIntervalRequired() { return pollIntervalRequired; }
+    public void setPollIntervalRequired(boolean pollIntervalRequired) { this.pollIntervalRequired = pollIntervalRequired; }
+
+    /** When the current token may first be polled: a served poll's time plus the required interval, or 0. */
+    public long getCurrentTokenNotBeforeEpochMillis() { return currentTokenNotBeforeEpochMillis; }
+    public void setCurrentTokenNotBeforeEpochMillis(long currentTokenNotBeforeEpochMillis) {
+        this.currentTokenNotBeforeEpochMillis = currentTokenNotBeforeEpochMillis;
+    }
 }

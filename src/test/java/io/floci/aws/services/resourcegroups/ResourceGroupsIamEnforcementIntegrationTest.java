@@ -153,6 +153,24 @@ class ResourceGroupsIamEnforcementIntegrationTest {
         }
     }
 
+    @Test
+    void listingRequiresAnAccountWideGrantAndIgnoresGroupSelectors() {
+        String user = "rg-list-scope-" + UUID.randomUUID();
+        String key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
+                .accessKeyId();
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "allow", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"resource-groups:ListGroups",
+                   "Resource":"arn:aws:resource-groups:us-east-1:%s:group/allowed"}]}
+                """.formatted(ACCOUNT));
+        call(key, "/groups-list", Map.of("Group", "allowed")).statusCode(403);
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "allow", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"resource-groups:ListGroups","Resource":"*"}]}
+                """);
+        call(key, "/groups-list", Map.of("Group", "ignored")).statusCode(200);
+    }
+
     @ParameterizedTest
     @CsvSource({"Group,false", "Group,true"})
     void aGroupScopedGrantAllowsOnlyThatGroup(String selector, boolean useArn) {
@@ -173,6 +191,51 @@ class ResourceGroupsIamEnforcementIntegrationTest {
             call(key, "/delete-group", Map.of("Group", name)).statusCode(403);
         } finally {
             call(ACCOUNT, "/delete-group", Map.of("Group", name)).statusCode(200);
+        }
+    }
+
+    /**
+     * A tag query is answered with the caller's own permission to read tagged resources: the API reference lists
+     * tag:GetResources among the minimum permissions of ListGroupResources, and Resource Groups has no service role.
+     * A capacity pool's stored members need the group's action alone.
+     */
+    @Test
+    void aTagQueryGroupsResourcesNeedTheCallersTagReadAndAPoolsDoNot() {
+        String user = "rg-tag-read-" + UUID.randomUUID();
+        String key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
+                .accessKeyId();
+        String queried = "rg-queried-" + UUID.randomUUID();
+        String pool = "rg-pool-" + UUID.randomUUID();
+        call(ACCOUNT, "/groups", Map.of("Name", queried, "ResourceQuery", Map.of("Type", "TAG_FILTERS_1_0",
+                "Query", "{\"TagFilters\":[{\"Key\":\"rg-tag-read\"}]}"))).statusCode(200);
+        call(ACCOUNT, "/groups", "{\"Name\":\"" + pool + "\",\"Configuration\":"
+                + ResourceGroupsServiceTest.CONFIGURATION + "}").statusCode(200);
+        try {
+            EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "allow", """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":"resource-groups:*","Resource":"*"}]}
+                    """);
+            call(key, "/list-group-resources", Map.of("Group", queried)).statusCode(403)
+                    .body("__type", equalTo("AccessDeniedException"));
+            call(key, "/list-group-resources", Map.of("Group", pool)).statusCode(200);
+
+            EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "allow", """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":["resource-groups:*","tag:GetResources"],"Resource":"*"}]}
+                    """);
+            call(key, "/list-group-resources", Map.of("Group", queried)).statusCode(200);
+
+            EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "allow", """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":"*","Resource":"*"},
+                      {"Effect":"Deny","Action":"tag:GetResources","Resource":"*"}]}
+                    """);
+            call(key, "/list-group-resources", Map.of("Group", queried)).statusCode(403)
+                    .body("__type", equalTo("AccessDeniedException"));
+            call(key, "/list-group-resources", Map.of("Group", pool)).statusCode(200);
+        } finally {
+            call(ACCOUNT, "/delete-group", Map.of("Group", queried)).statusCode(200);
+            call(ACCOUNT, "/delete-group", Map.of("Group", pool)).statusCode(200);
         }
     }
 

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -69,11 +70,11 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
         String resource = parsed.resource();
         try {
             Map<String, String> tags;
-            if (resource.startsWith("alarm:") && !parsed.region().isBlank()) {
+            if (resource.startsWith(CloudWatchResourceType.ALARM.prefix()) && !parsed.region().isBlank()) {
                 tags = metrics.listTagsForResource(arn, parsed.region());
-            } else if (resource.startsWith("dashboard/")) {
+            } else if (resource.startsWith(CloudWatchResourceType.DASHBOARD.prefix())) {
                 tags = dashboards.listTagsForResource(arn, parsed.region());
-            } else if (resource.startsWith("metric-stream/") && !parsed.region().isBlank()) {
+            } else if (resource.startsWith(CloudWatchResourceType.METRIC_STREAM.prefix()) && !parsed.region().isBlank()) {
                 tags = streams.listTagsForResource(arn, parsed.region());
             } else {
                 return Map.of();

@@ -4,16 +4,21 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.RegionScopedStorage;
+import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationSession;
+import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.TestTime;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -31,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class AppConfigDataServiceTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -59,13 +65,18 @@ class AppConfigDataServiceTest {
         CountDownLatch firstReadToken = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
         AtomicBoolean first = new AtomicBoolean(true);
+        // A poll reads the IDs its session stored as IDs: the application, then the environment, which the first
+        // poll holds here while the second comes in.
+        when(appConfig.findApplication("app")).thenReturn(Optional.of(new Application()));
+        Environment environment = new Environment();
+        environment.setApplicationId("app");
         doAnswer(invocation -> {
             if (first.compareAndSet(true, false)) {
                 firstReadToken.countDown();
                 assertTrue(releaseFirst.await(5, TimeUnit.SECONDS));
             }
-            return null;
-        }).when(appConfig).requireEnvironment("app", "env");
+            return Optional.of(environment);
+        }).when(appConfig).findEnvironment("env");
 
         ExecutorService pool = Executors.newFixedThreadPool(3);
         try {
@@ -178,6 +189,64 @@ class AppConfigDataServiceTest {
             byte[] content = document.getBytes(StandardCharsets.UTF_8);
             assertArrayEquals(content, AppConfigDataService.transformFeatureFlags(content, MAPPER));
         }
+    }
+
+    /**
+     * A session that requires a poll interval refuses the token a served poll handed back until that interval has
+     * passed, as AWS refuses it ("Request too early", Reason InvalidParameters, Problem PollIntervalNotSatisfied), and
+     * the refusal does not spend the token.
+     */
+    @Test
+    void aSessionRequiringAPollIntervalRefusesItsNextTokenUntilTheIntervalHasPassed() {
+        TestTime time = TestTime.create();
+        AppConfigDataService service = pollingService(time, true);
+
+        String next = service.getLatestConfiguration("initial").nextPollConfigurationToken();
+        time.advance(Duration.ofSeconds(59));
+        AwsException early = assertThrows(AwsException.class, () -> service.getLatestConfiguration(next));
+
+        assertEquals("BadRequestException", early.getErrorCode());
+        assertEquals("Request too early", early.getMessage());
+        assertEquals(400, early.getHttpStatus());
+        assertEquals(Map.of("Reason", "InvalidParameters", "Details", Map.of("InvalidParameters",
+                Map.of("ConfigurationToken", Map.of("Problem", "PollIntervalNotSatisfied")))), early.getExtendedData());
+        time.advance(Duration.ofSeconds(1));
+        assertEquals(60, service.getLatestConfiguration(next).nextPollIntervalInSeconds());
+    }
+
+    /** A session started without RequiredMinimumPollIntervalInSeconds is not floored, as on AWS. */
+    @Test
+    void aSessionWithoutARequiredPollIntervalIsPolledAgainAtOnce() {
+        AppConfigDataService service = pollingService(TestTime.create(), false);
+
+        String next = service.getLatestConfiguration("initial").nextPollConfigurationToken();
+
+        assertEquals(15, service.getLatestConfiguration(next).nextPollIntervalInSeconds());
+    }
+
+    /** A service holding one session on token {@code initial}, requiring a 60 s interval when {@code required}. */
+    private static AppConfigDataService pollingService(TestTime time, boolean required) {
+        InMemoryStorageFactory factory = new InMemoryStorageFactory("000000000000");
+        AppConfigService appConfig = mock(AppConfigService.class);
+        RegionResolver regions = new RegionResolver("us-east-1", "000000000000");
+        AppConfigDataService service = new AppConfigDataService(factory, appConfig, MAPPER, regions, time.clock());
+        StorageBackend<String, ConfigurationSession> sessions = new RegionScopedStorage<>(factory, regions, "appconfigdata",
+                "appconfigdata-sessions.json", new TypeReference<Map<String, ConfigurationSession>>() {});
+        ConfigurationSession session = new ConfigurationSession();
+        session.setApplicationId("app");
+        session.setEnvironmentId("env");
+        session.setConfigurationProfileId("profile");
+        session.setCurrentToken("initial");
+        if (required) {
+            session.setRequiredMinimumPollIntervalInSeconds(60);
+            session.setPollIntervalRequired(true);
+        }
+        sessions.put("initial", session);
+        when(appConfig.findApplication("app")).thenReturn(Optional.of(new Application()));
+        Environment environment = new Environment();
+        environment.setApplicationId("app");
+        when(appConfig.findEnvironment("env")).thenReturn(Optional.of(environment));
+        return service;
     }
 
     @Test

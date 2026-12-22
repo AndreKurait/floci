@@ -26,6 +26,7 @@ public class DeploymentStrategy {
     private String growthType; // LINEAR, EXPONENTIAL
     @JsonProperty("ReplicateTo")
     private String replicateTo; // NONE, SSM_DOCUMENT
+
     private Map<String, String> tags = new HashMap<>();
 
     public DeploymentStrategy() {}
@@ -55,5 +56,7 @@ public class DeploymentStrategy {
     public void setReplicateTo(String replicateTo) { this.replicateTo = replicateTo; }
 
     public Map<String, String> getTags() { return tags; }
-    public void setTags(Map<String, String> tags) { this.tags = tags != null ? tags : new HashMap<>(); }
+    public void setTags(Map<String, String> tags) {
+        this.tags = tags == null ? new HashMap<>() : new HashMap<>(tags);
+    }
 }

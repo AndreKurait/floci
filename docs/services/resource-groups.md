@@ -22,7 +22,7 @@ Floci supports tag-query groups and service-configured EC2 capacity reservation 
 
 The standard REST routes are `POST /groups`, `/groups-list`, `/get-group`, `/get-group-query`, `/delete-group`, `/group-resources`, and `/list-group-resources`. Get, get-query, delete and list-resources also accept the deprecated `GroupName` selector. Supplying both `Group` and `GroupName` is rejected.
 
-With IAM enforcement enabled, signed management operations are checked against their `resource-groups:` actions and the selected group ARN. Signed S3 requests to buckets with the same names retain S3 routing.
+With IAM enforcement enabled, signed management operations are checked against their `resource-groups:` actions and the selected group ARN. `ListGroups` requires an account-wide grant on `*`; group selectors in its body cannot change that scope. `ListGroupResources` of a tag-query group reads tagged resources with the caller's own permissions, so it also needs `tag:GetResources` on `*`, which the AWS API reference lists among its minimum permissions; a capacity pool's stored members need the group's action alone. Signed S3 requests to buckets with the same names retain S3 routing.
 
 ## Tag-query groups
 
@@ -37,7 +37,7 @@ The query is stored as sent and returned by `CreateGroup` and `GetGroupQuery`. A
 
 `ListGroupResources` answers the query when it is called: it returns the resources of the caller's account and Region that the Resource Groups Tagging API reports with matching tags. Every tag filter must match; a filter without `Values` matches any value of its key. Membership is never stored, so tagging or untagging a resource changes the next listing.
 
-`ListGroups` returns the groups of the caller's account and Region in name order, as both `GroupIdentifiers` and the deprecated `Groups`. `maxResults` (one to fifty) and `nextToken` travel in the query string, as in the AWS model. A token is bound to the filters it was issued for; using it with other filters returns `BadRequestException`. The `resource-type` filter matches tag-query groups whose `ResourceTypeFilters` include a value, and `configuration-type` matches groups carrying that configuration type. The `owner`, `display-name` and `criticality` filters are accepted and match nothing, because no stored group carries those properties.
+`ListGroups` returns the groups of the caller's account and Region in name order, as both `GroupIdentifiers` and the deprecated `Groups`. `maxResults` (one to fifty) and `nextToken` travel in the query string, as in the AWS model. A token is bound to the account, the Region and the filters it was issued for; using it from another account or Region, or with other filters, returns `BadRequestException`. A `MaxResults` or `NextToken` in the body is not read. The `resource-type` filter matches tag-query groups whose `ResourceTypeFilters` include a value, and `configuration-type` matches groups carrying that configuration type. The `owner`, `display-name` and `criticality` filters are accepted and match nothing, because no stored group carries those properties.
 
 Limits of the tag-query support:
 

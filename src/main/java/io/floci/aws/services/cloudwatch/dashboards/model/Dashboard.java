@@ -20,7 +20,7 @@ public class Dashboard {
     private String dashboardArn;
     private String dashboardBody;
     private long lastModified;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public Dashboard() {
         this.lastModified = Instant.now().getEpochSecond();

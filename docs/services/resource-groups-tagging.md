@@ -1,7 +1,8 @@
 # Resource Groups Tagging API
 
-**Protocol:** JSON 1.1
-**Header:** `X-Amz-Target: ResourceGroupsTaggingAPI_20170126.<Action>`
+**Protocol:** JSON 1.1, and Smithy RPC v2 CBOR, the first protocol the service model lists
+**Header:** `X-Amz-Target: ResourceGroupsTaggingAPI_20170126.<Action>` (JSON 1.1), or
+`POST /service/ResourceGroupsTaggingAPI_20170126/operation/<Action>` with `smithy-protocol: rpc-v2-cbor` (CBOR)
 **Endpoint prefix:** `tagging`
 
 Floci emulates the AWS Resource Groups Tagging API for local tests that need
@@ -49,6 +50,69 @@ without echoing their values. Nothing is tagged or untagged.
 violation on `key`, and an empty or longer one the length violation. A tag
 really named `null` stays reachable through the string `"null"`.
 
+## IAM enforcement
+
+With [IAM enforcement](iam.md#iam-enforcement-mode) on, `TagResources` and
+`UntagResources` need two things, as the AWS API reference says ("In addition
+to the `tag:TagResources` permission required by this operation, you must also
+have the tagging permission defined by the service that created the
+resource"):
+
+- `tag:TagResources` (or `tag:UntagResources`) on `*`, checked for the whole
+  call. A caller without it is refused with `AccessDeniedException` and nothing
+  is written.
+- For each ARN, the tagging permission of the service that owns it, such as
+  `sqs:TagQueue` for a queue or `ec2:CreateTags` for an instance, checked on
+  that ARN. An ARN the caller may not tag is reported in `FailedResourcesMap`
+  with `AccessDeniedException`, status 403 and IAM's own message, and nothing
+  is written for it, while the other ARNs of the call are written and the call
+  returns HTTP 200. A refused `UntagResources` leaves the tagging store's copy
+  of the tags as well, which is where Glue reads its resources' tags from.
+
+The permission each resource type needs comes from
+`src/main/resources/aws/iam-tagging-api-actions.json`, generated from AWS's
+Service Authorization Reference by `make iam-tagging-api-actions-sync`. A type
+whose service lists several tagging actions, such as a CloudWatch Logs log
+group (`logs:TagLogGroup`, `logs:TagResource`), takes any one of them, and a
+few types need an action on top: an S3 bucket takes `s3:PutBucketTagging` or
+`s3:TagResource` and also needs `s3:GetBucketTagging`, and untagging a Glue
+connection also needs `glue:GetConnection`. Untagging an S3 bucket also needs
+`s3:GetBucketTagging` here: AWS documents it for tagging a bucket, not for
+untagging one, so Floci keeps the stricter reading until it is measured.
+API Gateway is checked as its own
+`TagResource` is, by method on `arn:aws:apigateway:<region>::/tags/<URL-encoded
+ARN>`: `apigateway:PUT` for a REST API resource, `apigateway:POST` for an HTTP
+or WebSocket API (`/apis/<id>`), and `apigateway:DELETE` to untag. Both also
+need `apigateway:PATCH` on the resource itself, with that resource's own tags as
+`aws:ResourceTag/<key>`, as the API Gateway guide says: "To update the tags for
+a resource, the user must have PATCH permissions for that resource."
+
+Each check carries the condition keys a direct request to the owning service
+would: the resource's own tags as `aws:ResourceTag/<key>`, and, where the
+Service Authorization Reference lists them for the action or the resource
+type, the tags being written as `aws:RequestTag/<key>` and their keys, or the
+keys being removed, as `aws:TagKeys`. Tagging through this API creates
+nothing, so `ec2:CreateAction` is not set, and a grant of `ec2:CreateTags`
+conditioned on it does not apply. Identity policies, resource policies,
+permissions boundaries, session policies and service control policies all
+apply to each check, as they do to the owning service's own request.
+
+An ARN is checked whether or not an emulated service holds it, and before the
+owning service sees it, so an unauthorized caller gets `AccessDeniedException`
+rather than that service's validation error. An ARN whose resource type has no
+known tagging permission is refused with `AccessDeniedException`, "Floci
+cannot determine the permission the owning service requires to tag this
+resource, so it was not tagged.", rather than allowed on `tag:TagResources`
+alone; that includes every ARN of a service the generated IAM tables give no
+ARN formats, such as Auto Scaling. An S3 object or an EventBridge Scheduler
+schedule, which the tagging API does not tag, is reported with
+`InternalServiceException`, status 500. With IAM enforcement off, or for a
+caller IAM does not evaluate (the default `test` credentials, or an account's
+root without service control policies), none of this is checked.
+
+A service that calls the tagging API as a role is checked the same way, but a
+refused ARN refuses the whole call rather than being reported on its own.
+
 ## Resource discovery
 
 Reads merge two sources for the request's region and account:
@@ -83,8 +147,8 @@ one the owning service does not list such as an API Gateway deployment ARN,
 goes to the tagging store and the owning service is not called.
 `UntagResources` routes the same way, and also removes the keys from the
 tagging store for every ARN, including one the owning service rejects but not
-one reported as unresolved or from another account, so a copy stored earlier
-can always be cleared. When the service owning an ARN cannot be read while
+one reported as unresolved, from another account or refused by IAM, so a copy
+stored earlier can always be cleared by a caller allowed to. When the service owning an ARN cannot be read while
 routing and no service lists the ARN, it is reported in `FailedResourcesMap`
 with `InternalServiceException` (status 500) and left unchanged, while ARNs a
 service lists, and ARNs of services that were read, still go through. An ARN
@@ -181,8 +245,19 @@ resources = tagging.get_resources(
 print(resources["ResourceTagMappingList"])
 ```
 
+## IAM authorization
+
+Resource Groups Tagging SDK requests sign with `tagging`, while their IAM
+permissions use `tag`, such as `tag:GetResources`. Floci resolves permissions
+from the serving service without changing the SDK's signature or routing.
+An explicit `tag:GetResources` deny overrides a wildcard allow; a policy
+naming `tagging:GetResources` does not grant the operation.
+
 ## Out of Scope
 
 - Validation that a `TagResources` ARN names an existing resource: an ARN that
   no emulated service lists is accepted and kept in the tagging store.
+- Restricting `TagResources` and `UntagResources` to the resource types AWS
+  lists as supported by the tagging API, beyond refusing, under IAM
+  enforcement, the types whose tagging permission is not known.
 - AWS Organizations tag policy enforcement.

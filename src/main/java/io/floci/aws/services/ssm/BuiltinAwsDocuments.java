@@ -20,7 +20,7 @@ final class BuiltinAwsDocuments {
     private static final String SESSION_TYPE = "Session";
     private static final String COMMAND_TYPE = "Command";
 
-    private record Managed(String documentType, String content) {}
+    private record Managed(String documentType, String schemaVersion, String content) {}
 
     private static final Map<String, Managed> MANAGED = Map.of(
             "AWS-StartSSHSession", session("AWS-StartSSHSession"),
@@ -32,6 +32,11 @@ final class BuiltinAwsDocuments {
 
     static boolean contains(String name) {
         return name != null && MANAGED.containsKey(name);
+    }
+
+    static boolean isSession(String name) {
+        Managed document = name == null ? null : MANAGED.get(name);
+        return document != null && SESSION_TYPE.equals(document.documentType());
     }
 
     static Optional<SsmDocument> find(String name) {
@@ -51,16 +56,17 @@ final class BuiltinAwsDocuments {
     }
 
     private static Managed session(String name) {
-        return new Managed(SESSION_TYPE, load(name));
+        return new Managed(SESSION_TYPE, "1.0", load(name));
     }
 
     private static Managed command(String name) {
-        return new Managed(COMMAND_TYPE, load(name));
+        return new Managed(COMMAND_TYPE, "2.2", load(name));
     }
 
     private static SsmDocument document(String name, Managed managed) {
         SsmDocument document = new SsmDocument(name, managed.content(), managed.documentType());
         document.setOwner(OWNER);
+        document.setSchemaVersion(managed.schemaVersion());
         document.setCreatedDate(null);
         return document;
     }

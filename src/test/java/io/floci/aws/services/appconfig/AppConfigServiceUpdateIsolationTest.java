@@ -14,6 +14,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.mock;
 
 /**
  * The update methods CloudFormation uses write a new copy of the entity rather than change the
@@ -24,9 +25,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 class AppConfigServiceUpdateIsolationTest {
 
     private static final String ALARM = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:configuration-errors";
+    private static final String ALARM_ROLE = "arn:aws:iam::000000000000:role/appconfig-alarm-monitor";
 
     private final AppConfigService service = new AppConfigService(new InMemoryStorageFactory("000000000000"),
-            new RegionResolver("us-east-1", "000000000000"));
+            new RegionResolver("us-east-1", "000000000000"), mock(AppConfigAlarmMonitor.class),
+            mock(AppConfigS3Source.class));
 
     @Test
     void aStrategyReadBeforeAnUpdateKeepsItsPriorSettings() {
@@ -70,13 +73,13 @@ class AppConfigServiceUpdateIsolationTest {
     void anEnvironmentReadBeforeAnUpdateKeepsItsPriorMonitors() {
         String appId = service.createApplication(Map.of("Name", "orders")).getId();
         Environment created = service.createEnvironment(appId, Map.of("Name", "beta",
-                "Monitors", List.of(Map.of("AlarmArn", ALARM))));
+                "Monitors", List.of(Map.of("AlarmArn", ALARM, "AlarmRoleArn", ALARM_ROLE))));
         Environment before = service.getEnvironment(appId, created.getId());
 
         service.updateEnvironment(appId, created.getId(), "gamma", "Second", null);
 
         assertEquals("beta", before.getName());
-        assertEquals(List.of(new Monitor(ALARM, null)), before.getMonitors());
+        assertEquals(List.of(new Monitor(ALARM, ALARM_ROLE)), before.getMonitors());
         Environment after = service.getEnvironment(appId, created.getId());
         assertEquals("gamma", after.getName());
         assertNull(after.getMonitors());
@@ -90,7 +93,8 @@ class AppConfigServiceUpdateIsolationTest {
                 Map.of("Name", "settings", "LocationUri", "hosted", "Type", "AWS.Freeform"));
         ConfigurationProfile before = service.getConfigurationProfile(appId, created.getId());
 
-        service.updateConfigurationProfile(appId, created.getId(), "renamed", "Now described");
+        service.updateConfigurationProfile(appId, created.getId(),
+                Map.of("Name", "renamed", "Description", "Now described"));
 
         assertEquals("settings", before.getName());
         assertNull(before.getDescription());

@@ -33,6 +33,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -45,13 +46,15 @@ public class AppConfigController {
     private final AppConfigService service;
     private final AppConfigDataService dataService;
     private final ObjectMapper objectMapper;
+    private final AppConfigRequestTargets targets;
 
     @Inject
     public AppConfigController(AppConfigService service, AppConfigDataService dataService,
-                               ObjectMapper objectMapper) {
+                               ObjectMapper objectMapper, AppConfigRequestTargets targets) {
         this.service = service;
         this.dataService = dataService;
         this.objectMapper = objectMapper;
+        this.targets = targets;
     }
 
     // ──────────────────────────── Application ────────────────────────────
@@ -62,13 +65,13 @@ public class AppConfigController {
         @SuppressWarnings("unchecked")
         Map<String, Object> request = objectMapper.readValue(body, Map.class);
         Application app = service.createApplication(request);
-        return Response.status(201).entity(withoutTags(app)).build();
+        return Response.status(201).entity(resourceResponse(app)).build();
     }
 
     @GET
     @Path("/applications/{id}")
     public Response getApplication(@PathParam("id") String id) {
-        return Response.ok(withoutTags(service.getApplication(id))).build();
+        return Response.ok(resourceResponse(service.getApplicationPinned(id, targets))).build();
     }
 
     @PATCH
@@ -76,7 +79,7 @@ public class AppConfigController {
     public Response updateApplication(@PathParam("id") String id, String body) throws IOException {
         @SuppressWarnings("unchecked")
         Map<String, Object> request = objectMapper.readValue(body, Map.class);
-        return Response.ok(withoutTags(service.updateApplication(id, request))).build();
+        return Response.ok(resourceResponse(service.updateApplicationPinned(id, request, targets))).build();
     }
 
     @GET
@@ -86,13 +89,13 @@ public class AppConfigController {
                                      @Context UriInfo uriInfo) {
         PaginatedResult<Application> page = service.listApplicationsPage(
                 Pagination.parseMaxResults(maxResults, "BadRequestException"), rawNextToken(nextToken, uriInfo));
-        return listResponse(page.items().stream().map(this::withoutTags).toList(), page.nextToken());
+        return listResponse(page.items().stream().map(this::resourceResponse).toList(), page.nextToken());
     }
 
     @DELETE
     @Path("/applications/{id}")
     public Response deleteApplication(@PathParam("id") String id) {
-        service.deleteApplication(id);
+        service.deleteApplicationPinned(id, targets);
         return Response.noContent().build();
     }
 
@@ -103,20 +106,28 @@ public class AppConfigController {
     public Response createEnvironment(@PathParam("appId") String appId, String body) throws IOException {
         @SuppressWarnings("unchecked")
         Map<String, Object> request = objectMapper.readValue(body, Map.class);
-        Environment env = service.createEnvironment(appId, request);
-        return Response.status(201).entity(withoutTags(env)).build();
+        Environment env = service.createEnvironmentPinned(appId, request, targets);
+        return Response.status(201).entity(resourceResponse(env)).build();
     }
 
     @GET
     @Path("/applications/{appId}/environments/{envId}")
     public Response getEnvironment(@PathParam("appId") String appId, @PathParam("envId") String envId) {
-        return Response.ok(withoutTags(service.getEnvironment(appId, envId))).build();
+        return Response.ok(resourceResponse(targets.getEnvironment(appId, envId))).build();
+    }
+
+    @PATCH
+    @Path("/applications/{appId}/environments/{envId}")
+    public Response updateEnvironment(@PathParam("appId") String appId, @PathParam("envId") String envId,
+                                      String body) {
+        return Response.ok(resourceResponse(service.updateEnvironment(appId, envId,
+                AppConfigUpdateRequest.read(objectMapper, body)))).build();
     }
 
     @DELETE
     @Path("/applications/{appId}/environments/{envId}")
     public Response deleteEnvironment(@PathParam("appId") String appId, @PathParam("envId") String envId) {
-        service.deleteEnvironment(appId, envId);
+        service.deleteEnvironmentPinned(appId, envId, targets);
         return Response.noContent().build();
     }
 
@@ -126,9 +137,9 @@ public class AppConfigController {
                                      @QueryParam("max_results") String maxResults,
                                      @QueryParam("next_token") String nextToken,
                                      @Context UriInfo uriInfo) {
-        PaginatedResult<Environment> page = service.listEnvironmentsPage(appId,
-                parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo));
-        return listResponse(page.items().stream().map(this::withoutTags).toList(), page.nextToken());
+        PaginatedResult<Environment> page = service.listEnvironmentsPagePinned(appId,
+                parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo), targets);
+        return listResponse(page.items().stream().map(this::resourceResponse).toList(), page.nextToken());
     }
 
     // ──────────────────────────── Configuration Profile ────────────────────────────
@@ -138,14 +149,41 @@ public class AppConfigController {
     public Response createConfigurationProfile(@PathParam("appId") String appId, String body) throws IOException {
         @SuppressWarnings("unchecked")
         Map<String, Object> request = objectMapper.readValue(body, Map.class);
-        ConfigurationProfile profile = service.createConfigurationProfile(appId, request);
-        return Response.status(201).entity(withoutTags(profile)).build();
+        ConfigurationProfile profile = service.createConfigurationProfilePinned(appId, request, targets);
+        return Response.status(201).entity(resourceResponse(profile)).build();
     }
 
     @GET
     @Path("/applications/{appId}/configurationprofiles/{profileId}")
     public Response getConfigurationProfile(@PathParam("appId") String appId, @PathParam("profileId") String profileId) {
-        return Response.ok(withoutTags(service.getConfigurationProfile(appId, profileId))).build();
+        ConfigurationProfile profile = service.getConfigurationProfilePinned(appId, profileId, targets);
+        ObjectNode response = resourceResponse(profile);
+        if ("".equals(profile.getDescription())) {
+            response.remove("Description");
+        }
+        return Response.ok(response).build();
+    }
+
+    @PATCH
+    @Path("/applications/{appId}/configurationprofiles/{profileId}")
+    public Response updateConfigurationProfile(@PathParam("appId") String appId,
+                                                @PathParam("profileId") String profileId,
+                                                String body) throws IOException {
+        @SuppressWarnings("unchecked")
+        Map<String, Object> request = objectMapper.readValue(body, Map.class);
+        return Response.ok(resourceResponse(service.updateConfigurationProfilePinned(appId, profileId, request,
+                targets))).build();
+    }
+
+    @POST
+    @Path("/applications/{appId}/configurationprofiles/{profileId}/validators")
+    @Consumes(MediaType.WILDCARD)
+    public Response validateConfiguration(@PathParam("appId") String appId,
+                                          @PathParam("profileId") String profileId,
+                                          @QueryParam("configuration_version") String version) {
+        AppConfigRequestTargets.ProfileTarget profile = targets.profile(appId, profileId);
+        service.validateConfigurationById(profile.applicationId(), profile.profileId(), version);
+        return Response.noContent().build();
     }
 
     @GET
@@ -154,15 +192,15 @@ public class AppConfigController {
                                               @QueryParam("max_results") String maxResults,
                                               @QueryParam("next_token") String nextToken,
                                               @Context UriInfo uriInfo) {
-        PaginatedResult<ConfigurationProfile> page = service.listConfigurationProfilesPage(appId,
-                parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo));
-        return listResponse(page.items().stream().map(this::withoutTags).toList(), page.nextToken());
+        PaginatedResult<ConfigurationProfile> page = service.listConfigurationProfilesPagePinned(appId,
+                parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo), targets);
+        return listResponse(page.items().stream().map(this::resourceResponse).toList(), page.nextToken());
     }
 
     @DELETE
     @Path("/applications/{appId}/configurationprofiles/{profileId}")
     public Response deleteConfigurationProfile(@PathParam("appId") String appId, @PathParam("profileId") String profileId) {
-        service.deleteConfigurationProfile(appId, profileId);
+        service.deleteConfigurationProfilePinned(appId, profileId, targets);
         return Response.noContent().build();
     }
 
@@ -175,8 +213,9 @@ public class AppConfigController {
                                                     @QueryParam("max_results") String maxResults,
                                                     @QueryParam("next_token") String nextToken,
                                                     @Context UriInfo uriInfo) {
-        PaginatedResult<HostedConfigurationVersionSummary> page = service.listHostedConfigurationVersionsPage(
-                appId, profileId, parseListMaxResults(maxResults, uriInfo),
+        AppConfigRequestTargets.ProfileTarget profile = targets.profile(appId, profileId);
+        PaginatedResult<HostedConfigurationVersionSummary> page = service.listHostedConfigurationVersionsPageById(
+                profile.applicationId(), profile.profileId(), parseListMaxResults(maxResults, uriInfo),
                 rawNextToken(nextToken, uriInfo), uriInfo.getQueryParameters().getFirst("version_label"));
         return listResponse(page.items(), page.nextToken());
     }
@@ -188,12 +227,21 @@ public class AppConfigController {
                                                      @PathParam("profileId") String profileId,
                                                      @HeaderParam("Content-Type") String contentType,
                                                      @HeaderParam("Description") String description,
-                                                     @HeaderParam("Latest-Version-Number") String latestVersionNumber,
                                                      @Context HttpHeaders headers,
                                                      byte[] content) {
+        AppConfigRequestTargets.ProfileTarget profile = targets.profile(appId, profileId);
+        HostedConfigurationVersion version = service.createHostedConfigurationVersionById(
+                profile.applicationId(), profile.profileId(), content, contentType, description,
+                headers.getHeaderString("VersionLabel"),
+                parseLatestVersionNumber(headers.getHeaderString("Latest-Version-Number")));
+        return versionResponse(version, 201);
+    }
+
+    /** Compatibility entry point for callers supplying only the concurrency header. */
+    public Response createHostedConfigurationVersion(String appId, String profileId, String contentType,
+                                                     String description, String latestVersionNumber, byte[] content) {
         HostedConfigurationVersion version = service.createHostedConfigurationVersion(
-                appId, profileId, content, contentType, description, parseLatestVersionNumber(latestVersionNumber),
-                headers.getHeaderString("VersionLabel"));
+                appId, profileId, content, contentType, description, parseLatestVersionNumber(latestVersionNumber));
         return versionResponse(version, 201);
     }
 
@@ -202,7 +250,9 @@ public class AppConfigController {
     public Response getHostedConfigurationVersion(@PathParam("appId") String appId,
                                                   @PathParam("profileId") String profileId,
                                                   @PathParam("versionNumber") int versionNumber) {
-        HostedConfigurationVersion version = service.getHostedConfigurationVersion(appId, profileId, versionNumber);
+        AppConfigRequestTargets.ProfileTarget profile = targets.profile(appId, profileId);
+        HostedConfigurationVersion version = service.getHostedConfigurationVersionById(
+                profile.applicationId(), profile.profileId(), versionNumber);
         return versionResponse(version, 200);
     }
 
@@ -211,7 +261,8 @@ public class AppConfigController {
     public Response deleteHostedConfigurationVersion(@PathParam("appId") String appId,
                                                      @PathParam("profileId") String profileId,
                                                      @PathParam("versionNumber") int versionNumber) {
-        service.deleteHostedConfigurationVersion(appId, profileId, versionNumber);
+        AppConfigRequestTargets.ProfileTarget profile = targets.profile(appId, profileId);
+        service.deleteHostedConfigurationVersionById(profile.applicationId(), profile.profileId(), versionNumber);
         return Response.noContent().build();
     }
 
@@ -238,13 +289,20 @@ public class AppConfigController {
         @SuppressWarnings("unchecked")
         Map<String, Object> request = objectMapper.readValue(body, Map.class);
         DeploymentStrategy strategy = service.createDeploymentStrategy(request);
-        return Response.status(201).entity(withoutTags(strategy)).build();
+        return Response.status(201).entity(resourceResponse(strategy)).build();
     }
 
     @GET
     @Path("/deploymentstrategies/{id}")
     public Response getDeploymentStrategy(@PathParam("id") String id) {
-        return Response.ok(withoutTags(service.getDeploymentStrategy(id))).build();
+        return Response.ok(resourceResponse(service.getDeploymentStrategy(id))).build();
+    }
+
+    @PATCH
+    @Path("/deploymentstrategies/{id}")
+    public Response updateDeploymentStrategy(@PathParam("id") String id, String body) {
+        return Response.ok(resourceResponse(service.updateDeploymentStrategy(id,
+                AppConfigUpdateRequest.read(objectMapper, body)))).build();
     }
 
     @GET
@@ -254,7 +312,7 @@ public class AppConfigController {
                                              @Context UriInfo uriInfo) {
         PaginatedResult<DeploymentStrategy> page = service.listDeploymentStrategiesPage(
                 parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo));
-        return listResponse(page.items().stream().map(this::withoutTags).toList(), page.nextToken());
+        return listResponse(page.items().stream().map(this::resourceResponse).toList(), page.nextToken());
     }
 
     // AWS's own API model spells this path "deployementstrategies" (extra "e") - every other
@@ -276,7 +334,17 @@ public class AppConfigController {
     public Response startDeployment(@PathParam("appId") String appId, @PathParam("envId") String envId, String body) throws IOException {
         @SuppressWarnings("unchecked")
         Map<String, Object> request = objectMapper.readValue(body, Map.class);
-        Deployment deployment = service.startDeployment(appId, envId, request);
+        Deployment deployment;
+        if (request.get("ConfigurationProfileId") instanceof String profileIdentifier) {
+            // The environment and the profile in the body, as IAM resolved them.
+            AppConfigRequestTargets.EnvironmentTarget environment = targets.environment(appId, envId);
+            AppConfigRequestTargets.ProfileTarget profile = targets.profile(appId, profileIdentifier);
+            Map<String, Object> pinned = new HashMap<>(request);
+            pinned.put("ConfigurationProfileId", profile.profileId());
+            deployment = service.startDeploymentById(environment.applicationId(), environment.environmentId(), pinned);
+        } else {
+            deployment = service.startDeployment(appId, envId, request);
+        }
         return Response.status(201).entity(deployment).build();
     }
 
@@ -286,8 +354,9 @@ public class AppConfigController {
                                      @PathParam("envId") String envId,
                                      @QueryParam("max_results") String maxResults,
                                      @QueryParam("next_token") String nextToken) {
-        AppConfigService.DeploymentPage page = service.listDeployments(appId, envId,
-                Pagination.parseMaxResults(maxResults, "BadRequestException"), nextToken);
+        AppConfigRequestTargets.EnvironmentTarget environment = targets.environment(appId, envId);
+        AppConfigService.DeploymentPage page = service.listDeploymentsById(environment.applicationId(),
+                environment.environmentId(), Pagination.parseMaxResults(maxResults, "BadRequestException"), nextToken);
         return listResponse(page.items(), page.nextToken());
     }
 
@@ -295,7 +364,7 @@ public class AppConfigController {
      * An application or environment as AWS answers it. Their models carry the tags storage keeps, which AWS returns
      * only through ListTagsForResource, so the stored {@code tags} member is left out of the answer.
      */
-    private ObjectNode withoutTags(Object model) {
+    private ObjectNode resourceResponse(Object model) {
         ObjectNode node = objectMapper.valueToTree(model);
         node.remove(STORED_TAGS_MEMBER);
         return node;
@@ -304,7 +373,7 @@ public class AppConfigController {
     private Response listResponse(List<?> items, String nextToken) {
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode itemArray = root.putArray("Items");
-        items.forEach(itemArray::addPOJO);
+        items.forEach(item -> itemArray.add(resourceResponse(item)));
         if (nextToken != null) {
             root.put("NextToken", nextToken);
         }
@@ -314,7 +383,9 @@ public class AppConfigController {
     @GET
     @Path("/applications/{appId}/environments/{envId}/deployments/{deploymentNumber}")
     public Response getDeployment(@PathParam("appId") String appId, @PathParam("envId") String envId, @PathParam("deploymentNumber") int deploymentNumber) {
-        return Response.ok(service.getDeployment(appId, envId, deploymentNumber)).build();
+        AppConfigRequestTargets.EnvironmentTarget environment = targets.environment(appId, envId);
+        return Response.ok(service.getDeploymentById(environment.applicationId(), environment.environmentId(),
+                deploymentNumber)).build();
     }
 
     @DELETE
@@ -322,7 +393,9 @@ public class AppConfigController {
     public Response stopDeployment(@PathParam("appId") String appId, @PathParam("envId") String envId,
                                    @PathParam("deploymentNumber") int deploymentNumber,
                                    @HeaderParam("Allow-Revert") boolean allowRevert) {
-        return Response.status(202).entity(service.stopDeployment(appId, envId, deploymentNumber, allowRevert)).build();
+        AppConfigRequestTargets.EnvironmentTarget environment = targets.environment(appId, envId);
+        return Response.status(202).entity(service.stopDeploymentById(environment.applicationId(),
+                environment.environmentId(), deploymentNumber, allowRevert)).build();
     }
 
     // ──────────────────────────── Configuration ────────────────────────────
@@ -341,9 +414,19 @@ public class AppConfigController {
                                      @Context UriInfo uriInfo) {
         // Read raw: @QueryParam turns an empty value into null, but AWS rejects an empty version.
         String clientVersion = uriInfo.getQueryParameters().getFirst("client_configuration_version");
-        LegacyConfiguration data = dataService.getConfiguration(
-                appId, envId, configuration, clientId, clientVersion, accept);
-        if (data.configurationVersion().equals(clientVersion)) {
+        dataService.requireLegacyRequest(appId, envId, configuration, clientId, clientVersion);
+        // The application, environment and profile IAM resolved, by ID from here on.
+        String applicationId = targets.application(appId);
+        AppConfigRequestTargets.EnvironmentTarget environment;
+        try {
+            environment = targets.environment(appId, envId);
+        } catch (AwsException failure) {
+            throw AppConfigDataService.missingEnvironment(failure);
+        }
+        AppConfigRequestTargets.ProfileTarget profile = targets.profile(appId, configuration);
+        LegacyConfiguration data = dataService.getConfigurationById(applicationId, environment.environmentId(),
+                profile.profileId(), clientVersion, accept);
+        if (data.configurationVersion().equals(clientVersion) && !data.s3Source()) {
             return Response.noContent()
                     .header("Configuration-Version", data.configurationVersion())
                     .build();
@@ -379,4 +462,5 @@ public class AppConfigController {
         }
         return Pagination.parseMaxResults(maxResults, "BadRequestException");
     }
+
 }
