@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.proxy;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.rds.proxy.PasswordValidator;
 import io.floci.aws.services.rds.proxy.RdsProxyTlsCertificates;
@@ -30,6 +31,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public class RedshiftProxyManager {
 
     private static final Logger LOG = Logger.getLogger(RedshiftProxyManager.class);
+    static final HostListenerAddresses.Listener LISTENER = new HostListenerAddresses.Listener("Redshift proxy",
+            "floci.services.redshift.proxy-bind-address", "FLOCI_SERVICES_REDSHIFT_PROXY_BIND_ADDRESS");
 
     private final RdsSigV4Validator sigV4Validator;
     private final RdsProxyTlsCertificates tlsCertificates;
@@ -41,6 +44,7 @@ public class RedshiftProxyManager {
     private final RedshiftAuditLogPublisher auditLogPublisher;
     private final RedshiftCredentialBroker credentialBroker;
     private final RedshiftDbIdentityProvisioner identityProvisioner;
+    private final HostListenerAddresses listenerAddresses;
     private final ConcurrentHashMap<String, RedshiftAuthProxy> proxies = new ConcurrentHashMap<>();
     /**
      * Proxies whose listener could not be closed during a failed start or replace. The
@@ -69,13 +73,27 @@ public class RedshiftProxyManager {
                 auditLogPublisher, parquetWriter, null, null);
     }
 
-    @Inject
+    /** A manager outside CDI, as in tests, whose proxies listen on loopback unless configured otherwise. */
     public RedshiftProxyManager(RdsSigV4Validator sigV4Validator, RdsProxyTlsCertificates tlsCertificates,
                                 S3Service s3Service, IamService iamService, EmulatorConfig config,
                                 SpectrumInterceptor spectrumInterceptor,
                                 RedshiftAuditLogPublisher auditLogPublisher, RedshiftParquetWriter parquetWriter,
                                 RedshiftCredentialBroker credentialBroker,
                                 RedshiftDbIdentityProvisioner identityProvisioner) {
+        this(sigV4Validator, tlsCertificates, s3Service, iamService, config, spectrumInterceptor, auditLogPublisher,
+                parquetWriter, credentialBroker, identityProvisioner,
+                HostListenerAddresses.fixed(HostListenerAddresses.LOOPBACK));
+    }
+
+    @Inject
+    public RedshiftProxyManager(RdsSigV4Validator sigV4Validator, RdsProxyTlsCertificates tlsCertificates,
+                                S3Service s3Service, IamService iamService, EmulatorConfig config,
+                                SpectrumInterceptor spectrumInterceptor,
+                                RedshiftAuditLogPublisher auditLogPublisher, RedshiftParquetWriter parquetWriter,
+                                RedshiftCredentialBroker credentialBroker,
+                                RedshiftDbIdentityProvisioner identityProvisioner,
+                                HostListenerAddresses listenerAddresses) {
+        this.listenerAddresses = listenerAddresses;
         this.sigV4Validator = sigV4Validator;
         this.tlsCertificates = tlsCertificates;
         this.s3Service = s3Service;
@@ -127,7 +145,8 @@ public class RedshiftProxyManager {
                 credentialBroker, identityProvisioner);
         proxy.updateIamRoles(iamRoleArns, defaultIamRoleArn);
         try {
-            proxy.start(proxyPort);
+            proxy.start(proxyPort, listenerAddresses.resolveInet(redshiftConfig.proxyBindAddress(), LISTENER),
+                    listenerAddresses);
         } catch (IOException | RuntimeException e) {
             RuntimeException failure = new RuntimeException(
                     "Failed to start Redshift proxy for cluster " + relayKey + " on port " + proxyPort, e);

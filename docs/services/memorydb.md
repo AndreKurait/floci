@@ -1,6 +1,7 @@
 # MemoryDB
 
 **Protocol:** JSON 1.1 (`X-Amz-Target: AmazonMemoryDB.*`) for management API + Redis RESP protocol for data plane
+**Smithy RPC v2 CBOR:** `POST /service/AmazonMemoryDB/operation/<Action>` with `smithy-protocol: rpc-v2-cbor`, which the service model lists first
 **Management Endpoint:** `POST http://localhost:4566/`
 **Data Endpoint:** `localhost:<proxy-port>` (TCP)
 
@@ -20,7 +21,9 @@ built-in `default` user belong only to the `open-access` ACL. Once the first con
 own `default` account is disabled, so an `AUTH` sent after the proxy has bridged the connection
 cannot reach unrestricted permissions.
 
-The backend user is the same kind ElastiCache uses, so the same commands are denied to every
+An `open-access` cluster's connections run as a private backend user too, with every permission but
+the restricted commands, so its backend's own `default` account is disabled at the first connection as
+well. The backend user is the same kind ElastiCache uses, so the same commands are denied to every
 session, and an access string with an ACL selector is refused. See
 [User access strings](elasticache.md#user-access-strings) on the ElastiCache page.
 Clusters on the `open-access` ACL are relayed without a backend ACL user, as before.
@@ -47,10 +50,18 @@ refused inside `MULTI`/`EXEC`, with the same reply as ElastiCache (see
 | `CreateACL` | - |
 | `DescribeACLs` | - |
 | `DeleteACL` | - |
-| `ListTags` | List tags for a cluster, user or ACL |
-| `TagResource` | Add tags to a cluster, user or ACL |
-| `UntagResource` | Remove tags from a cluster, user or ACL |
+| `ListTags` | List tags for a cluster, user, ACL or parameter group |
+| `TagResource` | Add tags to a cluster, user, ACL or parameter group |
+| `UntagResource` | Remove tags from a cluster, user, ACL or parameter group |
+| `CreateParameterGroup` | Create a standalone parameter group for a supported family |
+| `DeleteParameterGroup` | Delete a custom parameter group, its overrides and tags |
+| `DescribeParameterGroups` | Page through scoped default and custom parameter groups |
+| `DescribeParameters` | Page through effective parameters for one group |
+| `UpdateParameterGroup` | Validate and apply up to twenty parameter overrides atomically |
+| `ResetParameterGroup` | Reset selected overrides or all overrides to family defaults |
 <!-- floci:actions:end -->
+
+
 
 With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
 Reference lists for it, read from the request: a cluster by its `ClusterName`, an ACL by its
@@ -71,6 +82,49 @@ connect, as the MemoryDB guide says: "The IAM identity needs an associated polic
 guide says only that "IAM authentication doesn't support all global condition context keys", naming
 none, so Floci gives the check no `aws:SourceIp`.
 
+## Standalone parameter groups
+
+`CreateParameterGroup`, `DeleteParameterGroup`, `DescribeParameterGroups`,
+`DescribeParameters`, `UpdateParameterGroup` and `ResetParameterGroup` manage
+standalone metadata for `memorydb_redis6`, `memorydb_redis7` and `memorydb_valkey7`.
+The five default groups include the Redis 7 and Valkey 7 search variants.
+`ListTags`, `TagResource` and `UntagResource` also accept parameter group ARNs;
+the latter returns the tags removed.
+
+Names are stored lowercase, with the documented 1-255 ASCII character syntax.
+Custom groups retain descriptions, tags and parameter overrides in the configured
+storage mode, scoped to the caller's account, Region and partition. New
+storage keys include the partition. Existing same-scope records remain readable
+and mutable at their legacy keys without migration during authorization lookups.
+Default group parameters cannot be changed or deleted; their tags use a separate stored overlay.
+Updates and resets validate the complete batch before publishing an immutable
+replacement. Reset drains current group operations and refuses new operations
+until storage reset finishes, including when another reset hook fails.
+
+The versioned catalog contains 56 parameter definitions with family-specific
+availability. Its provenance and corrections are recorded in
+`docs/memorydb-parameter-catalog-provenance.json` and each catalog entry.
+Documented and recorded values override conflicting compatibility-source values.
+This is a bounded metadata catalog, with some source-derived descriptions and
+minimum engine versions; it is not a complete, independently verified AWS catalog.
+An unavailable stored catalog version fails explicitly instead of changing defaults.
+Parameter groups are not attached to clusters and do not configure running engines.
+`maxmemory-clients` is a source-derived local extension. In a November 2026
+`us-east-1` probe, MemoryDB's Redis 7 and Valkey 7 parameter groups rejected that
+parameter as unknown. Its local text domain is not an AWS value-validation claim.
+
+Both describe operations return sorted pages. The local `MaxResults` range is
+20-100, with a default of 100. Authenticated continuation tokens bind the operation,
+caller scope, selector, page size and current snapshot. Changes to that snapshot,
+restart or reset invalidate its tokens. The optional description has a local
+255-character ceiling. Hybrid storage keeps its normal asynchronous durability.
+
+IAM checks named operations on the canonical parameter group ARN and unfiltered
+collection requests on `*`. Create itself uses `*`; a tagged create additionally
+requires `memorydb:TagResource` on the lowercase ARN that will be stored.
+Resource-tag conditions read current scoped tags without creating or migrating
+records. Authorization and the subsequent mutation are separate operations.
+
 ## Request bodies
 
 Every management request body of an operation Floci serves is checked against botocore's MemoryDB
@@ -81,7 +135,9 @@ member given anything but a JSON boolean or the text `true` or `false` in any ca
 while its condition key, `memorydb:TLSEnabled`, carries no value. A structure, list or map of the
 wrong kind is refused the same way. MemoryDB's own wording for this error has not been measured;
 Floci answers as KMS's JSON deserializer was measured to, `NUMBER_VALUE can not be converted to a
-Boolean` for a number.
+Boolean` for a number. The parameter group operations then refuse any member the check passes that
+is not of its modeled JSON type, a boolean given as text included, with
+`InvalidParameterValueException`.
 
 ## Configuration
 
@@ -92,6 +148,7 @@ Boolean` for a number.
 | `FLOCI_SERVICES_MEMORYDB_PROXY_BASE_PORT` | `6400` | First host port in the MemoryDB proxy range |
 | `FLOCI_SERVICES_MEMORYDB_PROXY_MAX_PORT` | `6419` | Last host port in the MemoryDB proxy range |
 | `FLOCI_SERVICES_MEMORYDB_DEFAULT_IMAGE` | `valkey/valkey:8` | Docker image for Redis/Valkey containers |
+| `FLOCI_SERVICES_MEMORYDB_DOCKER_NETWORK` | `floci-aws-backend-memorydb`, made for them | Docker network for the Redis/Valkey containers; see [Docker networks](#docker-networks) |
 
 ### Persistence and restart
 
@@ -121,6 +178,15 @@ Legacy metadata migrates using its stored account and ARN region. Existing scope
 records take precedence. Conflicting legacy records remain in the metadata snapshot
 under the owning account's `legacy-clusters/` keys for manual recovery and are not
 started. Contradictory ownership is reported without allocating a backend.
+
+### Docker networks
+
+A cluster's Redis/Valkey backend runs with protected mode off and answers every connection that reaches it until
+Floci's proxy turns its default user off at the first session. Clients reach it only through that proxy, whose
+endpoint `DescribeClusters` reports. It joins `floci-aws-backend-memorydb`, a
+network only these backends and Floci are on, never the network Lambda functions, ECS tasks or EC2 instances share;
+see [Backend networks](../configuration/docker.md#backend-networks). `FLOCI_SERVICES_MEMORYDB_DOCKER_NETWORK` places
+them on a network of your choice instead.
 
 ### Docker Compose
 

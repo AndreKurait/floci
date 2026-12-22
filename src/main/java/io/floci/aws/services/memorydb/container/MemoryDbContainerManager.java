@@ -2,6 +2,7 @@ package io.floci.aws.services.memorydb.container;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -27,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -35,12 +37,20 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * Manages backend Docker container lifecycle for MemoryDB clusters.
  * In native (dev) mode, binds container port 6379 to a random host port.
  * In Docker mode, uses the container's internal network IP directly.
+ *
+ * <p>The backend runs with protected mode off and answers every connection that reaches it until Floci's proxy turns
+ * its default user off at the first session. The proxy runs each client as a private backend user, and checks its
+ * credentials first where the cluster's ACL requires them. So the backend joins MemoryDB's own backend network
+ * ({@link BackendNetworks}), which only the backends and Floci are on, never the network Lambda functions, ECS tasks
+ * or EC2 instances share. Each cluster is one standalone server; clients only ever get the proxy's endpoint.
+ * {@code floci.services.memorydb.docker-network} puts it on another network instead.
  */
 @ApplicationScoped
 public class MemoryDbContainerManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(MemoryDbContainerManager.class);
     private static final int BACKEND_PORT = 6379;
+    static final String SERVICE = "memorydb";
 
     private static final int BACKEND_READY_DEADLINE_MS = 60_000;
     private static final int BACKEND_READY_RETRY_MS = 100;
@@ -53,6 +63,7 @@ public class MemoryDbContainerManager implements ShutdownHook {
     private final ContainerDetector containerDetector;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
+    private final BackendNetworks backendNetworks;
     private final Map<String, MemoryDbContainerHandle> activeContainers = new ConcurrentHashMap<>();
     private volatile boolean dockerUnavailableLogged;
     private final ReentrantReadWriteLock runtimeAdmission = new ReentrantReadWriteLock();
@@ -64,13 +75,15 @@ public class MemoryDbContainerManager implements ShutdownHook {
                                     ContainerLogStreamer logStreamer,
                                     ContainerDetector containerDetector,
                                     EmulatorConfig config,
-                                    RegionResolver regionResolver) {
+                                    RegionResolver regionResolver,
+                                    BackendNetworks backendNetworks) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
         this.containerDetector = containerDetector;
         this.config = config;
         this.regionResolver = regionResolver;
+        this.backendNetworks = backendNetworks;
     }
 
     /**
@@ -147,21 +160,29 @@ public class MemoryDbContainerManager implements ShutdownHook {
         LOG.infov("Starting MemoryDB backend container for cluster: {0}", clusterName);
 
         String containerName = containerName(accountId, region, logicalName);
+        Optional<Integer> memoryMb = config.services().memorydb().containerMemoryMb();
+        Optional<Integer> cpuUnits = config.services().memorydb().containerCpuUnits();
+        ContainerStorageHelper.requirePositiveLimits("floci.services.memorydb", memoryMb, cpuUnits);
 
-        lifecycleManager.removeIfExistsStrict(containerName, true);
+        // A stale container under the name goes only when this Floci created it, by its ID; a name held by
+        // anything else fails the start and is kept.
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, containerName, true);
 
+        String network = backendNetworks.network(SERVICE, config.services().memorydb().dockerNetwork());
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
-                .withDockerNetwork(config.services().memorydb().dockerNetwork())
+                .withNetworkMode(network)
                 .withLogRotation()
                 .withPushedLogs()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "memorydb", clusterName, accountId, region));
+                .withLabels(ContainerStorageHelper.ownedIdentityLabels(
+                        config, SERVICE, clusterName, accountId, region))
+                .withLabels(BackendNetworks.memberLabels(SERVICE));
+        ContainerStorageHelper.applyLimits(specBuilder, memoryMb, cpuUnits);
 
         if (volumeId != null) {
             String volumeName = ContainerStorageHelper.resourceName(config, "memorydb", volumeId, clusterName);
             if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-                ContainerStorageHelper.applyNamedVolume(specBuilder, lifecycleManager, volumeName, "/data");
+                ContainerStorageHelper.applyOwnedNamedVolume(specBuilder, lifecycleManager, volumeName, "/data");
             } else {
                 String path = ContainerStorageHelper.hostResourcePath(config, "memorydb", volumeId).toString();
                 ContainerStorageHelper.ensureHostDir(containerDetector, path);
@@ -171,7 +192,8 @@ public class MemoryDbContainerManager implements ShutdownHook {
         }
 
         if (!containerDetector.isRunningInContainer()) {
-            specBuilder.withDynamicPort(BACKEND_PORT);
+            // Only Floci's proxy dials the backend: its port never leaves the host's loopback address.
+            specBuilder.withLoopbackPortBinding(BACKEND_PORT, 0);
         } else {
             specBuilder.withExposedPort(BACKEND_PORT);
         }
@@ -208,7 +230,7 @@ public class MemoryDbContainerManager implements ShutdownHook {
 
     public void removeStorage(String clusterName, String volumeId) {
         if (volumeId != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
-            ContainerStorageHelper.removeNamedVolumeStrict(config, lifecycleManager,
+            ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, lifecycleManager,
                     ContainerStorageHelper.resourceName(config, "memorydb", volumeId, clusterName));
         }
     }
@@ -252,12 +274,23 @@ public class MemoryDbContainerManager implements ShutdownHook {
                         + " within " + BACKEND_READY_DEADLINE_MS + "ms");
     }
 
+    /**
+     * Stops and removes a backend. A caller may pass a handle it built from the stored cluster, as DeleteCluster does,
+     * rather than the registered one: the registered handle of the same container is retired with it, its engine-log
+     * poller closed, so the shutdown sweep does not stop the container again. A failed stop leaves it registered.
+     */
     public void stop(MemoryDbContainerHandle handle) {
         if (handle == null) {
             return;
         }
-        lifecycleManager.stopAndRemoveStrict(handle.getContainerId(), handle.getLogStream(), 5, true);
-        activeContainers.remove(handle.getClusterName(), handle);
+        MemoryDbContainerHandle registered = activeContainers.get(handle.getClusterName());
+        boolean sameContainer = registered != null
+                && Objects.equals(registered.getContainerId(), handle.getContainerId());
+        Closeable logStream = handle.getLogStream() != null ? handle.getLogStream()
+                : sameContainer ? registered.getLogStream() : null;
+        lifecycleManager.stopAndRemoveStrict(handle.getContainerId(), logStream, 5, true);
+        activeContainers.computeIfPresent(handle.getClusterName(), (name, current) ->
+                Objects.equals(current.getContainerId(), handle.getContainerId()) ? null : current);
     }
 
     /**
@@ -267,7 +300,8 @@ public class MemoryDbContainerManager implements ShutdownHook {
      * timeout throws without ever returning the handle to the caller. In that case rollback
      * can't go through {@link #stop} (it has no handle), so it cleans up by name instead. Falls
      * back to the deterministic container name to catch a container that failed before it was
-     * registered. Idempotent — a no-op when nothing is running for the name.
+     * registered, removing it only when this Floci created it. Idempotent: a no-op when nothing is
+     * running for the name.
      */
     public void stopByClusterName(String clusterName) {
         stopByClusterName(clusterName, regionResolver.getAccountId(), resolvedRegion(), clusterName);
@@ -279,7 +313,8 @@ public class MemoryDbContainerManager implements ShutdownHook {
             stop(handle);
             return;
         }
-        lifecycleManager.removeIfExistsStrict(containerName(accountId, region, logicalName), true);
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager,
+                containerName(accountId, region, logicalName), true);
     }
 
     private String containerName(String accountId, String region, String logicalName) {

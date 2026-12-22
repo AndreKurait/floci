@@ -55,6 +55,7 @@ class ElastiCacheServerlessServiceTest {
     private Ec2Service ec2;
     private KmsService kms;
     private RequestContext context;
+    private final Map<String, AccountAwareStorageBackend<?>> stores = new ConcurrentHashMap<>();
     @TempDir
     Path directory;
 
@@ -66,9 +67,12 @@ class ElastiCacheServerlessServiceTest {
         context.setRegion("us-east-1");
         Instance<RequestContext> requestInstance = mock(Instance.class);
         when(requestInstance.get()).thenReturn(context);
-        Map<String, AccountAwareStorageBackend<?>> stores = new ConcurrentHashMap<>();
         when(factory.create(anyString(), anyString(), any())).thenAnswer(invocation -> stores.computeIfAbsent(
-                invocation.getArgument(1), file -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), requestInstance, "000000000000")));
+                invocation.getArgument(1), file -> {
+                    AccountAwareStorageBackend<?> store = new AccountAwareStorageBackend<>(new InMemoryStorage<>(),
+                            requestInstance, "000000000000");
+                    return "elasticache-serverless-caches.json".equals(file) ? spy(store) : store;
+                }));
         config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.ElastiCacheServiceConfig settings = mock(EmulatorConfig.ElastiCacheServiceConfig.class);
@@ -528,5 +532,26 @@ class ElastiCacheServerlessServiceTest {
                 service.addTagsToResource(cache.getArn(), Map.of("env", "test"), "us-east-1"));
         assertEquals(Map.of("team", "local"),
                 service.removeTagsFromResource(cache.getArn(), List.of("env"), "us-east-1"));
+    }
+
+    /** Tags are an authorization input: a store that refuses a tag or untag write must leave readers the stored tags. */
+    @Test
+    void aRefusedTagOrUntagWriteLeavesTheStoredTags() {
+        ServerlessCache cache = service.createServerlessCache(create("refused-tags", "valkey", null));
+        @SuppressWarnings("unchecked")
+        AccountAwareStorageBackend<ServerlessCache> store =
+                (AccountAwareStorageBackend<ServerlessCache>) stores.get("elasticache-serverless-caches.json");
+        doThrow(new IllegalStateException("the cache store refused the write")).when(store).put(any(), any());
+
+        assertThrows(IllegalStateException.class,
+                () -> service.addTagsToResource(cache.getArn(), Map.of("env", "dev", "extra", "x"), "us-east-1"));
+        assertEquals(Map.of("team", "local"), service.getServerlessCache("refused-tags").getTags());
+        assertThrows(IllegalStateException.class,
+                () -> service.removeTagsFromResource(cache.getArn(), List.of("team"), "us-east-1"));
+        assertEquals(Map.of("team", "local"), service.getServerlessCache("refused-tags").getTags());
+        assertEquals(Map.of("team", "local"), service.storedTags(cache.getArn()));
+
+        doCallRealMethod().when(store).put(any(), any());
+        assertEquals(Map.of(), service.removeTagsFromResource(cache.getArn(), List.of("team"), "us-east-1"));
     }
 }

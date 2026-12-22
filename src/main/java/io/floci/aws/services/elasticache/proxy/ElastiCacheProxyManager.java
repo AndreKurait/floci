@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache.proxy;
 
 import io.floci.aws.core.common.ContainerTeardowns;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.elasticache.model.AuthMode;
@@ -10,6 +11,7 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -20,15 +22,25 @@ import java.util.concurrent.ConcurrentHashMap;
 public class ElastiCacheProxyManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheProxyManager.class);
+    private static final HostListenerAddresses.Listener LISTENER = HostListenerAddresses.Listener.of(
+            "ElastiCache proxy");
 
     private final SigV4Validator sigV4Validator;
     private final ElastiCacheTlsCertificates tlsCertificates;
+    private final HostListenerAddresses listenerAddresses;
     private final ConcurrentHashMap<String, ElastiCacheAuthProxy> proxies = new ConcurrentHashMap<>();
 
-    @Inject
+    /** A manager outside CDI, as in tests, whose proxies listen on loopback. */
     public ElastiCacheProxyManager(SigV4Validator sigV4Validator, ElastiCacheTlsCertificates tlsCertificates) {
+        this(sigV4Validator, tlsCertificates, HostListenerAddresses.fixed(HostListenerAddresses.LOOPBACK));
+    }
+
+    @Inject
+    public ElastiCacheProxyManager(SigV4Validator sigV4Validator, ElastiCacheTlsCertificates tlsCertificates,
+                                   HostListenerAddresses listenerAddresses) {
         this.sigV4Validator = sigV4Validator;
         this.tlsCertificates = tlsCertificates;
+        this.listenerAddresses = listenerAddresses;
     }
 
     public void startProxy(String groupId, AuthMode authMode, int proxyPort,
@@ -44,9 +56,9 @@ public class ElastiCacheProxyManager implements ShutdownHook {
                 authIdentity, authMode, backendHost, backendPort,
                 passwordValidator, sigV4Validator, tlsCertificates::sslContext);
         try {
-            proxy.start(proxyPort);
+            proxy.start(proxyPort, listenerAddresses.resolveInet(Optional.empty(), LISTENER), listenerAddresses);
             proxies.put(groupId, proxy);
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             throw new RuntimeException("Failed to start proxy for group " + groupId
                     + " on port " + proxyPort, e);
         }

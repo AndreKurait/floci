@@ -28,7 +28,7 @@ public class DbProxyTargetGroup {
     private String initQuery;
     private List<String> sessionPinningFilters = new ArrayList<>();
     private List<DbProxyTarget> targets = new ArrayList<>();
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public DbProxyTargetGroup() {}
 

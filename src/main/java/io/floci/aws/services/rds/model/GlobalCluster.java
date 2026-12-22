@@ -26,7 +26,7 @@ public class GlobalCluster {
     private boolean storageEncrypted;
     private boolean deletionProtection;
     private List<GlobalClusterMember> members = new ArrayList<>();
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private Instant createdAt;
 
     public GlobalCluster() {}

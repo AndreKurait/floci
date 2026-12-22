@@ -17,7 +17,33 @@ Neptune supports multiple query languages. Floci backs each one with a different
 | `gremlin` _(default)_ | [Apache TinkerPop Gremlin Server](https://tinkerpop.apache.org/) | Gremlin | WebSocket |
 | `neo4j` | [Neo4j](https://neo4j.com/) | openCypher | Bolt |
 
-The proxy is a transparent byte relay, so the host-facing proxy port range is unchanged regardless of engine — only the protocol you connect with differs. Connect to a cluster's proxy port (from the `8182`–`8282` range, returned by `DescribeDBClusters`), not the backend's native port. The Neo4j backend runs with `NEO4J_AUTH=none`, matching Neptune's model of authenticating at the AWS edge (IAM) rather than at the graph protocol; connect your Bolt/openCypher driver with no auth.
+The host-facing proxy port range is the same whatever the engine; only the protocol you connect with differs. For Neo4j the proxy relays Bolt as it comes; for Gremlin it reads each request first, as [Gremlin requests](#gremlin-requests) describes. Connect to a cluster's proxy port (from the `8182`–`8282` range, returned by `DescribeDBClusters`), not the backend's native port. The Neo4j backend runs with `NEO4J_AUTH=none`, matching Neptune's model of authenticating at the AWS edge (IAM) rather than at the graph protocol; connect your Bolt/openCypher driver with no auth. Cypher's `LOAD CSV` is refused, from any address and from file URLs, as Neptune's openCypher has no `LOAD CSV`: the backend fetches nothing on a client's behalf, and runs no plugin.
+
+### Gremlin requests
+
+A cluster's Gremlin Server authenticates no one, and would run a `gremlin-groovy` script, or a lambda in a traversal, as code in its container. So the proxy reads every Gremlin request before the server does, with TinkerPop's own serializers and grammar, and passes on only Gremlin: no client's code runs on a backend. Gremlin is served over WebSocket and over HTTP, as Neptune serves it:
+
+- A script (an `eval` request, in a session or not) runs as `gremlin-lang`, Gremlin's own grammar, whatever language it names; Neptune runs no Groovy either. Groovy syntax, such as closures, variables assigned in the script, or Java and Groovy calls, is refused: pass values as bindings instead.
+- A traversal (a `bytecode` request, as a driver's remote connection sends) goes on as it is.
+- Over HTTP, a `GET` with the script in the `gremlin` query parameter, or a `POST` of a JSON body with `gremlin` and, optionally, `bindings` and `aliases`, on `/gremlin` or `/`, is checked as a script is. The server is sent a `POST` the proxy writes itself, naming `gremlin-lang`, with the client's script, bindings and aliases alone. A request whose framing could be read two ways (a body length given twice, a length and a transfer coding, a coding other than chunked, a folded header) is refused, and each connection serves one request.
+- None may hold a lambda, `io()`, `call()`, `program()`, `withComputer()`, `withoutStrategies()`, or a `withStrategies()` other than the options `with()` sets; Neptune supports none of them.
+
+Over WebSocket, a refused request gets an error reply (status 499) on its connection, saying why, and the connection stays open; a message the proxy cannot read closes the connection: one in a format other than GraphBinary 1 or GraphSON 3 (GraphSON 3 alone in a text frame), or a fragmented or compressed message, or one over 10 MiB. Over HTTP, a refused request gets a 4xx status and a JSON body whose `message` says why. Neither repeats the script.
+
+Before the server starts, Floci adds the `gremlin-lang` script engine to the image's own `conf/gremlin-server.yaml`, and has its default WebSocket channelizer serve HTTP too (`WsAndHttpChannelizer`). A server whose image has no such file, or no `scriptEngines: {` map in it, runs no script the proxy passes on.
+
+### IAM database authentication
+
+A cluster created or modified with `EnableIAMDatabaseAuthentication` lets in only signed connections, as Neptune does. A change to the setting applies to the connections opened after it.
+
+- Each Gremlin WebSocket upgrade, and each Gremlin request over HTTP (body included), must be signed with SigV4 for `neptune-db` in the cluster's Region, with a `Host` naming the cluster's endpoint and proxy port (for example `localhost:8182`), by a key of the cluster's account; the local `test` key, every account's to Floci, counts as the cluster's. Neptune data access has no resource policy, so another account reaches it only through a role of this one. The proxy never passes the credentials on to the backend.
+- **Signed requests are required, by any key Floci knows.** With IAM enforcement off (`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=false`, the default), or with the local `test` key, which Floci lets act unchecked, that includes `test`/`test`. That is Floci's behaviour for IAM authentication everywhere, as for RDS. It does not mean "only authorized principals".
+- With IAM enforcement on, the caller's policies are evaluated on `arn:aws:neptune-db:<region>:<account>:<DbClusterResourceId>/*`: the cluster resource ID (`cluster-…`), not its identifier.
+  - Engine 1.2.0.0 and later authorize each query by what it might do. Every query needs `neptune-db:ReadDataViaQuery`. `addV` and `addE` add `neptune-db:WriteDataViaQuery`, and `drop` adds `neptune-db:DeleteDataViaQuery`. `property()`, `mergeV`, `mergeE`, `sideEffect`, and a step Floci does not recognise need all three. `neptune-db:QueryLanguage` is `Gremlin`.
+  - Earlier engines authorize each connection by `neptune-db:connect`, which 1.2.0.0 deprecates: a `connect`-only policy admits no query on a later engine.
+  - A refused query gets Gremlin status 403 (`AccessDeniedException`) on its connection, which stays open. A refused upgrade or HTTP request gets HTTP 403 with Neptune's JSON (`"code":"AccessDeniedException"`). Neither repeats the credentials.
+- Over Bolt (a Neo4j cluster), the sign-in must be Neptune's signed basic token: scheme `basic`, principal `username`, realm `realm`, and as credentials the JSON of a signed `GET /opencypher` (`Authorization`, `HttpMethod`, `X-Amz-Date`, `Host`, and `X-Amz-Security-Token` for temporary credentials). `/openCypher` is taken too; an engine before 1.2.0.0 signs `/`. It is good for five minutes from its `X-Amz-Date`. `AuthTokens.none()` and any other token are refused with `Neo.ClientError.Security.Unauthorized`, and the connection closes. Nothing of the client's reaches Neo4j before the sign-in verifies, and Neo4j sees it without the token. Bolt queries are not checked one by one: a caller signs in only if it is allowed all three query actions (on an engine before 1.2.0.0, `neptune-db:connect`), so a read-only policy cannot use Bolt.
+- Neptune serves only TLS; Floci's proxy listens in plain TCP. So a signed upgrade, HTTP request or Bolt sign-in can be replayed, within its signature's validity, by anyone positioned to observe the connection.
 
 ## Supported Actions
 
@@ -28,6 +54,10 @@ The proxy is a transparent byte relay, so the host-facing proxy port range is un
 | `DescribeDBClusters` | List clusters and their connection details |
 | `DeleteDBCluster` | Stop and remove a cluster |
 | `ModifyDBCluster` | Update cluster settings, including deletion protection, backup retention, log exports and security groups |
+| `CreateDBClusterSnapshot` | Capture a manual snapshot of a Gremlin cluster, including its graph data |
+| `DescribeDBClusterSnapshots` | Read manual snapshot metadata by identifier, ARN or source cluster |
+| `DeleteDBClusterSnapshot` | Delete a snapshot and its stored graph archive |
+| `RestoreDBClusterFromSnapshot` | Restore an independent Gremlin cluster from a stored snapshot |
 | `AddRoleToDBCluster` | Associate an IAM role with a cluster (listed under `AssociatedRoles`) |
 | `RemoveRoleFromDBCluster` | Disassociate an IAM role from a cluster |
 | `DescribeGlobalClusters` | Always an empty list; global clusters are not modelled |
@@ -39,6 +69,36 @@ The proxy is a transparent byte relay, so the host-facing proxy port range is un
 | `AddTagsToResource` | Add or overwrite tags on a cluster or instance |
 | `RemoveTagsFromResource` | Remove tags from a cluster or instance by key |
 <!-- floci:actions:end -->
+
+## Cluster snapshots
+
+Manual snapshots of the default TinkerGraph backend preserve vertices, edges, identifiers, labels
+and properties in a GraphSON archive. The archive and captured settings are stored together in one
+atomic storage record. A restore loads that archive into a new backend before publishing the target
+cluster as available. Deleting or changing the source does not change an existing snapshot.
+
+Pause graph writes while creating a snapshot: this is a graph export, with no transaction spanning
+concurrent native client writes. Snapshots are limited to 64 MiB of GraphSON. Neo4j snapshots,
+automated backups, point-in-time recovery and snapshot sharing are not implemented. Listing returns
+the stored manual snapshots; pagination and additional snapshot filters are not modeled.
+
+Snapshot identifiers and ARNs are scoped to the caller's account and region. RDS-family requests
+select the store that owns the snapshot; ambiguous identifiers in legacy stores are refused.
+The snapshot retains backup, placement, encryption and log settings. Restore request values can
+override supported cluster settings; deletion protection defaults to false and restore tags come
+from the request. Restoring creates no DB instances.
+
+`FLOCI_SERVICES_NEPTUNE_MOCK=true` explicitly enables metadata-only snapshots without Docker.
+Such snapshots can only be restored in mock mode. With mock mode disabled, capture requires a
+working Gremlin backend, and a missing or failed restore backend produces an error and invokes
+target cleanup instead of returning an empty available cluster.
+
+With IAM enforcement enabled, Neptune snapshot calls use `rds` actions and resource ARNs.
+Creation checks the named source cluster and new snapshot; read and delete check the snapshot
+named by the request. Restore checks the named target cluster, source snapshot, and parameter
+or subnet groups explicitly supplied by the request. An unfiltered family listing requires `*`.
+This covers Neptune's snapshot requests; it does not change other RDS-family authorization paths
+or model permissions on unspecified default groups.
 
 ## Terraform and the `aws_neptune_cluster` resource
 
@@ -71,12 +131,13 @@ A requested `Port` is honoured when it is free and inside the proxy port range (
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `FLOCI_SERVICES_NEPTUNE_ENABLED` | `true` | Enable or disable Neptune |
+| `FLOCI_SERVICES_NEPTUNE_MOCK` | `false` | Explicit metadata-only clusters and snapshots without a graph backend |
 | `FLOCI_SERVICES_NEPTUNE_PROXY_BASE_PORT` | `8182` | First host port in the Gremlin proxy range |
 | `FLOCI_SERVICES_NEPTUNE_PROXY_MAX_PORT` | `8282` | Last host port in the proxy range |
 | `FLOCI_SERVICES_NEPTUNE_DB_TYPE` | `gremlin` | Backend engine: `gremlin` (Gremlin/WebSocket) or `neo4j` (openCypher/Bolt) |
 | `FLOCI_SERVICES_NEPTUNE_DEFAULT_IMAGE` | `tinkerpop/gremlin-server:3.7.3` | Image used when `db-type=gremlin` |
 | `FLOCI_SERVICES_NEPTUNE_DEFAULT_NEO4J_IMAGE` | `neo4j:5-community` | Image used when `db-type=neo4j` |
-| `FLOCI_SERVICES_NEPTUNE_DOCKER_NETWORK` | _(host default)_ | Docker network for container connectivity |
+| `FLOCI_SERVICES_NEPTUNE_DOCKER_NETWORK` | `floci-aws-backend-neptune`, made for them | Docker network for the Gremlin Server and Neo4j containers, which authenticate no one: only these and Floci are on it, never the network Lambda functions, ECS tasks or EC2 instances share; see [Backend networks](../configuration/docker.md#backend-networks). Every cluster's backend shares it, so it keeps workloads away from the backends but does not separate one cluster's backend from another's; the proxy runs no client's code on a backend, so no client can use one cluster's backend to reach another's |
 
 ### Graph data
 
@@ -187,11 +248,11 @@ from gremlin_python.driver import client, serializer
 gremlin = client.Client(
     "ws://localhost:8182/gremlin",
     "g",
-    message_serializer=serializer.GraphSONSerializersV2d0(),
+    message_serializer=serializer.GraphBinarySerializersV1(),
 )
 
-# Add a vertex
-gremlin.submit("g.addV('person').property('name', 'Alice')").all().result()
+# Add a vertex; scripts run as gremlin-lang, with values passed as bindings
+gremlin.submit("g.addV('person').property('name', name)", {"name": "Alice"}).all().result()
 
 # Query vertices
 result = gremlin.submit("g.V().valueMap(true)").all().result()
@@ -239,7 +300,6 @@ print(cluster["DBCluster"]["Endpoint"])
 
 ## Out of Scope
 
-- IAM database authentication for Gremlin connections.
 - Neptune Analytics (vector search, graph analytics).
 - Neptune Serverless auto-pause/resume.
 - Snapshot and restore operations.

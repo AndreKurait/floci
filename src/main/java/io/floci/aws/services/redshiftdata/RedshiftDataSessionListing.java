@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.redshiftdata.RedshiftDataSessions.Scope;
 import io.floci.aws.services.redshiftdata.RedshiftDataSessions.SessionInfo;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessResourceType;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -22,7 +23,8 @@ final class RedshiftDataSessionListing {
     private static final Pattern CLUSTER = Pattern.compile("[a-z][a-z0-9]*(-[a-z0-9]+)*");
     private static final Pattern WORKGROUP = Pattern.compile("[a-z0-9-]{3,63}");
     private static final Pattern WORKGROUP_RESOURCE = Pattern.compile(
-            "workgroup/(?:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|[a-z0-9-]{1,63}/[a-z0-9-]{1,63})");
+            RedshiftServerlessResourceType.WORKGROUP.prefix()
+                    + "(?:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|[a-z0-9-]{1,63}/[a-z0-9-]{1,63})");
     private static final Set<String> STATUSES = Set.of("AVAILABLE", "BUSY", "CLOSED");
 
     private final ObjectMapper mapper;

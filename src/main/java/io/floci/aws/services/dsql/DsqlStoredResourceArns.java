@@ -15,7 +15,7 @@ import java.util.Optional;
 public class DsqlStoredResourceArns implements StoredResourceArns {
 
     private static final String NAMESPACE = "dsql";
-    private static final String CLUSTER = "cluster/";
+    private static final String CLUSTER = DsqlResourceType.CLUSTER.prefix();
 
     private final DsqlService dsql;
     private final RegionResolver regionResolver;

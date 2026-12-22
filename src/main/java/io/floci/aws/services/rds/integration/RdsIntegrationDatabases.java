@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.services.rds.model.Integration;
+import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.RedshiftZeroEtlEndpoints;
 import io.floci.aws.services.redshift.spectrum.BackendSql;
@@ -167,7 +168,7 @@ public class RdsIntegrationDatabases implements IntegrationDatabaseCreator {
                 return false;
             }
         }
-        String clusterIdentifier = AwsArnUtils.parse(targetArn).resource().substring("cluster:".length());
+        String clusterIdentifier = AwsArnUtils.parse(targetArn).resource().substring(RedshiftResourceType.CLUSTER.prefix().length());
         return sessionTarget.equals(clusterIdentifier)
                 && redshiftService.clusterRegion(session.accountId(), clusterIdentifier)
                         .map(integration.getRegion()::equals).orElse(false);

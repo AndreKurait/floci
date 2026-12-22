@@ -87,6 +87,41 @@ public class SpectrumQueryPreparation {
                 materializer, parser, glue, metadata, catalogLocks, (accountId, clusterIdentifier) -> null);
     }
 
+    public SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
+                                    MskSchemaRegistry mskSchemas, FederatedSchemaRegistry federatedSchemas,
+                                    ExternalFunctionRegistry functions, LambdaUdfEvaluator udfEvaluator,
+                                    ExternalTableMaterializer materializer,
+                                    FederatedPostgresMaterializer federatedMaterializer,
+                                    ExternalStatementParser parser,
+                                    GlueService glue, ExternalMetadataWriter metadata,
+                                    ExternalCatalogLocks catalogLocks, KinesisStreamingViews views,
+                                    MskStreamingViews mskViews, Instance<RedshiftService> redshift,
+                                    Instance<IntegrationDatabaseCreator> integrationDatabases) {
+        this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions, udfEvaluator, materializer,
+                compatibleFederatedMaterializer(federatedMaterializer), parser, glue, metadata, catalogLocks, views, mskViews, redshift,
+                integrationDatabases);
+    }
+
+    SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
+                             MskSchemaRegistry mskSchemas, FederatedSchemaRegistry federatedSchemas,
+                             ExternalFunctionRegistry functions, LambdaUdfEvaluator udfEvaluator,
+                             ExternalTableMaterializer materializer,
+                             FederatedPostgresMaterializer federatedMaterializer,
+                             ExternalStatementParser parser,
+                             GlueService glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
+                             KinesisStreamingViews views, MskStreamingViews mskViews,
+                             BiFunction<String, String, String> clusterRegion,
+                             IntegrationDatabaseCreator integrationDatabases) {
+        this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions, udfEvaluator, materializer,
+                compatibleFederatedMaterializer(federatedMaterializer), parser, glue, metadata, catalogLocks, views, mskViews, clusterRegion,
+                integrationDatabases);
+    }
+
+    private static FederatedMaterializer compatibleFederatedMaterializer(
+            FederatedPostgresMaterializer materializer) {
+        return Objects.requireNonNullElseGet(materializer, FederatedPostgresMaterializer::unconfigured);
+    }
+
     @Inject
     public SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
                                     MskSchemaRegistry mskSchemas, FederatedSchemaRegistry federatedSchemas,
@@ -283,6 +318,26 @@ public class SpectrumQueryPreparation {
 
     public boolean referencesExternalFunction(String sql, SpectrumSession session) {
         return udfEvaluator.referencesExternalFunction(sql, session);
+    }
+
+    public boolean referencesFederatedPostgres(String sql, SpectrumSession session) {
+        if (!ExternalReferenceScanner.hasNoTransactionControl(sql)) {
+            return false;
+        }
+        Map<String, FederatedSchemaBinding> federated = bindingsOf(federatedSchemas, session);
+        if (federated.isEmpty()) {
+            return false;
+        }
+        Set<String> postgresSchemas = new LinkedHashSet<>();
+        for (Map.Entry<String, FederatedSchemaBinding> entry : federated.entrySet()) {
+            if (entry.getValue().engine() == FederatedEngine.POSTGRES) {
+                postgresSchemas.add(entry.getKey());
+            }
+        }
+        if (postgresSchemas.isEmpty()) {
+            return false;
+        }
+        return !ExternalReferenceScanner.scan(sql, postgresSchemas).isEmpty();
     }
 
     public boolean referencesFederatedTable(String sql, SpectrumSession session) {

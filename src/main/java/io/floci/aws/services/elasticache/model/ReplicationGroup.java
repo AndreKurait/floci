@@ -38,7 +38,7 @@ public class ReplicationGroup {
     private String kmsKeyId;
     private int snapshotRetentionLimit;
     private String snapshotWindow;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private boolean clusterEnabled;
     private int numNodeGroups = 1;
     private int replicasPerNodeGroup;

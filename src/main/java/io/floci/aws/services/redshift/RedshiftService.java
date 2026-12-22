@@ -1,11 +1,13 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -14,11 +16,14 @@ import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.dynamodb.DynamoDbResourceType;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.rds.proxy.PasswordValidator;
 import io.floci.aws.services.redshift.RedshiftEventCatalog.EventInfo;
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
@@ -95,7 +100,7 @@ public class RedshiftService implements ManagedSecretRotator {
     static final String DEFAULT_PARAMETER_GROUP_NAME = "default.redshift-1.0";
     private static final int MAX_RESET_PARAMETERS = 20;
     // The alias of the AWS-managed key a snapshot copy grant gets when it names none.
-    private static final String DEFAULT_SNAPSHOT_COPY_GRANT_KEY = "alias/aws/redshift";
+    private static final String DEFAULT_SNAPSHOT_COPY_GRANT_KEY = KmsResourceType.ALIAS.resource("aws/redshift");
 
     private final AccountAwareStorageBackend<Cluster> clusters;
     private final AccountAwareStorageBackend<Snapshot> snapshots;
@@ -170,7 +175,7 @@ public class RedshiftService implements ManagedSecretRotator {
 
     // Acquire resource locks before the service monitor; snapshot I/O never takes the monitor.
     private <T> T mutateCluster(String identifier, Supplier<T> mutation) {
-        return withResourceLock("cluster", identifier, () -> {
+        return withResourceLock(RedshiftResourceType.CLUSTER.stem(), identifier, () -> {
             ensureNoManagedRotation(clusters.accountId(), identifier);
             return mutate(mutation);
         });
@@ -182,7 +187,7 @@ public class RedshiftService implements ManagedSecretRotator {
      * its rotation is not seen from other Regions.
      */
     private void ensureNoManagedRotation(String accountId, String identifier) {
-        ResourceKey key = new ResourceKey(accountId, "cluster", identifier);
+        ResourceKey key = new ResourceKey(accountId, RedshiftResourceType.CLUSTER.stem(), identifier);
         if (managedRotationReservations.containsValue(key) && regionalCluster(identifier).isPresent()) {
             throw new AwsException("InvalidRequestException",
                     "The cluster's managed master password is being rotated. Try again after rotation completes.", 400);
@@ -710,7 +715,7 @@ public class RedshiftService implements ManagedSecretRotator {
         } else {
             // AWS takes a DynamoDB table as the source. A stream ARN is Floci's original form and is kept.
             AwsArnUtils.Arn source = parseZeroEtlArn(sourceArn, "DynamoDB table");
-            if (!"dynamodb".equals(source.service()) || !source.resource().startsWith("table/")) {
+            if (!"dynamodb".equals(source.service()) || !source.resource().startsWith(DynamoDbResourceType.TABLE.prefix())) {
                 throw new AwsException("InvalidParameterValue",
                         "SourceArn must identify a DynamoDB table or stream.", 400);
             }
@@ -732,8 +737,8 @@ public class RedshiftService implements ManagedSecretRotator {
         String clusterIdentifier = null;
         if (RedshiftZeroEtlEndpoints.isNamespaceArn(targetArn)) {
             requireZeroEtlEndpoints().requireTargetNamespace(targetArn);
-        } else if ("redshift".equals(target.service()) && target.resource().startsWith("cluster:")) {
-            clusterIdentifier = target.resource().substring("cluster:".length());
+        } else if ("redshift".equals(target.service()) && target.resource().startsWith(RedshiftResourceType.CLUSTER.prefix())) {
+            clusterIdentifier = target.resource().substring(RedshiftResourceType.CLUSTER.prefix().length());
             if (clusterIdentifier.isBlank()) {
                 throw new AwsException("InvalidParameterValue", "TargetArn must identify a Redshift cluster.", 400);
             }
@@ -773,7 +778,7 @@ public class RedshiftService implements ManagedSecretRotator {
         Integration integration = new Integration();
         integration.setAccountId(integrations.accountId());
         integration.setIntegrationArn(AwsArnUtils.Arn.of("redshift", region, regionResolver.getAccountId(),
-                "integration:" + integrationId).toString());
+                RedshiftResourceType.INTEGRATION.prefix() + integrationId).toString());
         integration.setIntegrationName(integrationName);
         integration.setSourceArn(sourceArn);
         integration.setTargetArn(targetArn);
@@ -1218,12 +1223,12 @@ public class RedshiftService implements ManagedSecretRotator {
             return Optional.empty();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(clusterArn);
-        if (!"redshift".equals(arn.service()) || !arn.resource().startsWith("cluster:")) {
+        if (!"redshift".equals(arn.service()) || !arn.resource().startsWith(RedshiftResourceType.CLUSTER.prefix())) {
             return Optional.empty();
         }
         String effectiveRegion = region != null && !region.isBlank() ? region : regionResolver.getRegion();
-        String identifier = arn.resource().substring("cluster:".length());
-        String expectedArn = regionResolver.buildArn("redshift", effectiveRegion, "cluster:" + identifier);
+        String identifier = arn.resource().substring(RedshiftResourceType.CLUSTER.prefix().length());
+        String expectedArn = regionResolver.buildArn("redshift", effectiveRegion, RedshiftResourceType.CLUSTER.prefix() + identifier);
         return clusters.get(identifier)
                 .filter(cluster -> clusterRegion(cluster).equals(effectiveRegion))
                 .filter(cluster -> clusterArn.equals(expectedArn));
@@ -1266,12 +1271,12 @@ public class RedshiftService implements ManagedSecretRotator {
 
     public Cluster deleteCluster(String identifier, Boolean skipFinalClusterSnapshot,
                                                String finalSnapshotIdentifier, Integer finalSnapshotRetentionPeriod) {
-        return withResourceLock("cluster", identifier, () -> {
+        return withResourceLock(RedshiftResourceType.CLUSTER.stem(), identifier, () -> {
             ensureNoManagedRotation(clusters.accountId(), identifier);
             Supplier<Cluster> deletion = () -> deleteClusterWithFinalSnapshot(identifier, skipFinalClusterSnapshot,
                     finalSnapshotIdentifier, finalSnapshotRetentionPeriod);
             return Boolean.TRUE.equals(skipFinalClusterSnapshot) ? deletion.get()
-                    : withResourceLock("snapshot", finalSnapshotIdentifier, deletion);
+                    : withResourceLock(RedshiftResourceType.SNAPSHOT.stem(), finalSnapshotIdentifier, deletion);
         });
     }
 
@@ -1380,7 +1385,7 @@ public class RedshiftService implements ManagedSecretRotator {
     public Cluster modifyCluster(String clusterIdentifier, String nodeType, Integer numberOfNodes,
                                  String masterUserPassword, String clusterParameterGroupName,
                                  List<String> vpcSecurityGroupIds, Boolean multiAZ, Integer automatedRetention) {
-        return withResourceLock("cluster", clusterIdentifier, () -> {
+        return withResourceLock(RedshiftResourceType.CLUSTER.stem(), clusterIdentifier, () -> {
             Cluster cluster = mutate(() -> modifyClusterLocked(clusterIdentifier, nodeType,
                     numberOfNodes, masterUserPassword, clusterParameterGroupName, vpcSecurityGroupIds, multiAZ,
                     automatedRetention));
@@ -1517,7 +1522,7 @@ public class RedshiftService implements ManagedSecretRotator {
         } catch (IllegalArgumentException e) {
             throw new AwsException("InvalidParameterValue", "Invalid IAM role ARN: " + arn, 400);
         }
-        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")) {
+        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
             throw new AwsException("InvalidParameterValue", "Not an IAM role ARN: " + arn, 400);
         }
     }
@@ -1562,7 +1567,7 @@ public class RedshiftService implements ManagedSecretRotator {
                 .findFirst()
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "The Redshift cluster for this managed secret no longer exists.", 400));
-        withResourceLock(entry.accountId(), "cluster", entry.key(), () -> mutate(() -> {
+        withResourceLock(entry.accountId(), RedshiftResourceType.CLUSTER.stem(), entry.key(), () -> mutate(() -> {
             Cluster cluster = clusters.getForAccount(entry.accountId(), entry.key())
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                             "The Redshift cluster for this managed secret no longer exists.", 400));
@@ -1606,8 +1611,8 @@ public class RedshiftService implements ManagedSecretRotator {
                 .findFirst()
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "The Redshift cluster for this managed secret no longer exists.", 400));
-        ResourceKey key = new ResourceKey(entry.accountId(), "cluster", entry.key());
-        withResourceLock(entry.accountId(), "cluster", entry.key(), () -> {
+        ResourceKey key = new ResourceKey(entry.accountId(), RedshiftResourceType.CLUSTER.stem(), entry.key());
+        withResourceLock(entry.accountId(), RedshiftResourceType.CLUSTER.stem(), entry.key(), () -> {
             Cluster cluster = clusters.getForAccount(entry.accountId(), entry.key())
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                             "The Redshift cluster for this managed secret no longer exists.", 400));
@@ -1720,7 +1725,7 @@ public class RedshiftService implements ManagedSecretRotator {
             String bucketArn = S3ResourceArns.bucket(partition, bucketName);
             String objectArn = S3ResourceArns.object(partition, bucketName, sampleKey);
             String clusterArn = AwsArnUtils.Arn.of("redshift", region, accountId,
-                    "cluster:" + cluster.getClusterIdentifier()).toString();
+                    RedshiftResourceType.CLUSTER.prefix() + cluster.getClusterIdentifier()).toString();
             Map<String, List<String>> requestKeys = IamConditionContextResolver.regionCalledContext(region);
 
             Decision getAcl = serviceCallAuthorizer.authorize("redshift", "s3:GetBucketAcl", bucketArn, clusterArn, accountId, requestKeys);
@@ -1735,7 +1740,7 @@ public class RedshiftService implements ManagedSecretRotator {
     public void recordAuditDeliveryOutcome(String accountId, String clusterIdentifier, long generation,
                                            Instant timestamp, boolean success, String failureMessage) {
         try {
-            withResourceLock(accountId, "cluster", clusterIdentifier, () -> mutate(() -> {
+            withResourceLock(accountId, RedshiftResourceType.CLUSTER.stem(), clusterIdentifier, () -> mutate(() -> {
                 Optional<Cluster> existing = clusters.getForAccount(accountId, clusterIdentifier);
                 if (existing.isEmpty()) {
                     return null;
@@ -2056,7 +2061,7 @@ public class RedshiftService implements ManagedSecretRotator {
     }
 
     public Snapshot createSnapshot(String snapshotIdentifier, String clusterIdentifier, Map<String, String> tags) {
-        return withResourceLock("cluster", clusterIdentifier, () -> withResourceLock("snapshot", snapshotIdentifier,
+        return withResourceLock(RedshiftResourceType.CLUSTER.stem(), clusterIdentifier, () -> withResourceLock(RedshiftResourceType.SNAPSHOT.stem(), snapshotIdentifier,
                 () -> createSnapshot(snapshotIdentifier, clusterIdentifier, null, tags)));
     }
 
@@ -2088,7 +2093,7 @@ public class RedshiftService implements ManagedSecretRotator {
         snapshot.setMasterPassword(cluster.getMasterPassword());
         snapshot.setSnapshotArn(scheduledTime == null ? snapshotArn(clusterIdentifier, snapshotIdentifier)
                 : AwsArnUtils.Arn.of("redshift", clusterRegion(cluster), accountId,
-                        "snapshot:" + clusterIdentifier + "/" + snapshotIdentifier).toString());
+                        RedshiftResourceType.SNAPSHOT.prefix() + clusterIdentifier + "/" + snapshotIdentifier).toString());
         snapshot.setSnapshotCreateTime(now);
         snapshot.setManualSnapshotRetentionPeriod(retentionPeriod);
         snapshot.setSnapshotType(scheduledTime == null ? "manual" : "automated");
@@ -2390,10 +2395,10 @@ public class RedshiftService implements ManagedSecretRotator {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(snapshotArn);
         String resource = arn.resource();
         int slash = resource.indexOf('/');
-        if (!resource.startsWith("snapshot:") || slash < 0) {
+        if (!resource.startsWith(RedshiftResourceType.SNAPSHOT.prefix()) || slash < 0) {
             return Optional.empty();
         }
-        String cluster = resource.substring("snapshot:".length(), slash);
+        String cluster = resource.substring(RedshiftResourceType.SNAPSHOT.prefix().length(), slash);
         String identifier = resource.substring(slash + 1);
         Predicate<Snapshot> ofCluster = snapshot -> "*".equals(cluster) || cluster.equals(snapshot.getClusterIdentifier());
         if (!arn.accountId().equals(clusters.accountId())) {
@@ -2425,7 +2430,7 @@ public class RedshiftService implements ManagedSecretRotator {
     public Snapshot authorizeSnapshotAccess(String snapshotIdentifier, String snapshotClusterIdentifier,
                                             String accountId) {
         requireAccountId(accountId);
-        return withResourceLock("snapshot", snapshotIdentifier, () -> {
+        return withResourceLock(RedshiftResourceType.SNAPSHOT.stem(), snapshotIdentifier, () -> {
             Snapshot snapshot = shareableSnapshot(snapshotIdentifier, snapshotClusterIdentifier);
             if (!snapshot.getAccountsWithRestoreAccess().add(accountId)) {
                 throw new AwsException("AuthorizationAlreadyExists",
@@ -2440,7 +2445,7 @@ public class RedshiftService implements ManagedSecretRotator {
     public Snapshot revokeSnapshotAccess(String snapshotIdentifier, String snapshotClusterIdentifier,
                                          String accountId) {
         requireAccountId(accountId);
-        return withResourceLock("snapshot", snapshotIdentifier, () -> {
+        return withResourceLock(RedshiftResourceType.SNAPSHOT.stem(), snapshotIdentifier, () -> {
             Snapshot snapshot = shareableSnapshot(snapshotIdentifier, snapshotClusterIdentifier);
             if (!snapshot.getAccountsWithRestoreAccess().remove(accountId)) {
                 throw new AwsException("AuthorizationNotFound",
@@ -2508,7 +2513,7 @@ public class RedshiftService implements ManagedSecretRotator {
         }
         String region = regionResolver.getRegion();
 
-        return withResourceLock("snapshot", snapshotIdentifier, () -> {
+        return withResourceLock(RedshiftResourceType.SNAPSHOT.stem(), snapshotIdentifier, () -> {
             Snapshot snapshot = findSnapshot(snapshotIdentifier).orElseThrow(() -> new AwsException("ClusterSnapshotNotFound",
                     "Snapshot " + snapshotIdentifier + " not found", 404));
             if (!"available".equals(snapshot.getStatus())) {
@@ -2557,7 +2562,7 @@ public class RedshiftService implements ManagedSecretRotator {
         String accountId = clusters.accountId();
         String region = regionResolver.getRegion();
 
-        return withResourceLock("snapshot", targetSnapshotIdentifier, () -> {
+        return withResourceLock(RedshiftResourceType.SNAPSHOT.stem(), targetSnapshotIdentifier, () -> {
             boolean shadowedByCopy = snapshotCopies.get(regionalKey(region, targetSnapshotIdentifier)).isPresent();
             if (shadowedByCopy || snapshots.get(targetSnapshotIdentifier).isPresent()) {
                 throw new AwsException("ClusterSnapshotAlreadyExists",
@@ -2637,7 +2642,7 @@ public class RedshiftService implements ManagedSecretRotator {
 
     /** Deletes the snapshot, which must have been taken from {@code snapshotClusterIdentifier} when one is given. */
     public Snapshot deleteSnapshot(String snapshotIdentifier, String snapshotClusterIdentifier) {
-        return withResourceLock("snapshot", snapshotIdentifier,
+        return withResourceLock(RedshiftResourceType.SNAPSHOT.stem(), snapshotIdentifier,
                 () -> mutate(() -> removeSnapshot(snapshotIdentifier, snapshotClusterIdentifier)));
     }
 
@@ -2734,9 +2739,9 @@ public class RedshiftService implements ManagedSecretRotator {
             throw new AwsException("InvalidParameterValue", "OwnerAccount must be a 12 digit account id", 400);
         }
         String snapshotOwner = isOtherAccount(ownerAccount) ? ownerAccount : clusters.accountId();
-        return withResourceLock("cluster", clusterIdentifier, () -> {
+        return withResourceLock(RedshiftResourceType.CLUSTER.stem(), clusterIdentifier, () -> {
             ensureNoManagedRotation(clusters.accountId(), clusterIdentifier);
-            return withResourceLock(snapshotOwner, "snapshot", snapshotIdentifier, () -> mutate(
+            return withResourceLock(snapshotOwner, RedshiftResourceType.SNAPSHOT.stem(), snapshotIdentifier, () -> mutate(
                     () -> restoreSnapshot(clusterIdentifier, snapshotIdentifier, snapshotClusterIdentifier, nodeType,
                             snapshotOwner)));
         });
@@ -2748,7 +2753,7 @@ public class RedshiftService implements ManagedSecretRotator {
         if (manageMasterPassword) {
             requireSecretsManager();
         }
-        return withResourceLock("cluster", clusterIdentifier, () -> withResourceLock("snapshot", snapshotIdentifier,
+        return withResourceLock(RedshiftResourceType.CLUSTER.stem(), clusterIdentifier, () -> withResourceLock(RedshiftResourceType.SNAPSHOT.stem(), snapshotIdentifier,
                 () -> {
                     ensureNoManagedRotation(clusters.accountId(), clusterIdentifier);
                     Cluster cluster = restoreSnapshot(clusterIdentifier, snapshotIdentifier, null, nodeType,
@@ -3566,7 +3571,7 @@ public class RedshiftService implements ManagedSecretRotator {
                 return;
             }
             try {
-                withResourceLock(entry.accountId(), "cluster", entry.key(), () -> {
+                withResourceLock(entry.accountId(), RedshiftResourceType.CLUSTER.stem(), entry.key(), () -> {
                     Cluster cluster = clusters.getForAccount(entry.accountId(), entry.key()).orElse(null);
                     if (cluster != null) {
                         try {
@@ -3589,7 +3594,7 @@ public class RedshiftService implements ManagedSecretRotator {
             }
             String clusterId = entry.value().getClusterIdentifier();
             try {
-                withResourceLock(entry.accountId(), "cluster", clusterId, () -> {
+                withResourceLock(entry.accountId(), RedshiftResourceType.CLUSTER.stem(), clusterId, () -> {
                     if (clusters.getForAccount(entry.accountId(), clusterId).isEmpty()) {
                         removeAutomatedSnapshot(entry.accountId(), entry.key());
                     }
@@ -3602,7 +3607,7 @@ public class RedshiftService implements ManagedSecretRotator {
         for (AccountAwareStorageBackend.AccountEntry<AutomatedSnapshotState> entry
                 : automatedSnapshotStates.scanAllAccountEntries(key -> true)) {
             try {
-                withResourceLock(entry.accountId(), "cluster", entry.key(), () -> {
+                withResourceLock(entry.accountId(), RedshiftResourceType.CLUSTER.stem(), entry.key(), () -> {
                     if (clusters.getForAccount(entry.accountId(), entry.key()).isEmpty()) {
                         automatedSnapshotStates.deleteForAccount(entry.accountId(), entry.key());
                     }
@@ -3633,7 +3638,7 @@ public class RedshiftService implements ManagedSecretRotator {
                 return;
             }
             try {
-                withResourceLock(entry.accountId(), "snapshot", entry.value().getSnapshotIdentifier(), () -> mutate(() -> {
+                withResourceLock(entry.accountId(), RedshiftResourceType.SNAPSHOT.stem(), entry.value().getSnapshotIdentifier(), () -> mutate(() -> {
                     // Read again under the lock: the scanned snapshot may have been modified or deleted meanwhile.
                     Snapshot current = store.getForAccount(entry.accountId(), entry.key()).orElse(null);
                     if (current == null || !expired.test(entry, current)) {
@@ -3697,7 +3702,7 @@ public class RedshiftService implements ManagedSecretRotator {
                 .filter(snapshot -> clusterId.equals(snapshot.getClusterIdentifier()))
                 .map(Snapshot::getSnapshotCreateTime).filter(time -> time != null)
                 .anyMatch(time -> time.plus(Duration.ofHours(1)).isAfter(now));
-        boolean completed = withResourceLock(accountId, "snapshot", snapshotId, () -> {
+        boolean completed = withResourceLock(accountId, RedshiftResourceType.SNAPSHOT.stem(), snapshotId, () -> {
             Snapshot existing = snapshots.getForAccount(accountId, snapshotId).orElse(null);
             if (existing == null) {
                 if (tooSoon) {
@@ -3792,7 +3797,7 @@ public class RedshiftService implements ManagedSecretRotator {
     }
 
     private Cluster backfillSnapshotCopyEnabledAt(String accountId, String clusterId, Instant now) {
-        return withResourceLock(accountId, "cluster", clusterId, () -> mutate(() -> {
+        return withResourceLock(accountId, RedshiftResourceType.CLUSTER.stem(), clusterId, () -> mutate(() -> {
             Cluster current = clusters.getForAccount(accountId, clusterId).orElse(null);
             if (current == null || current.getSnapshotCopyDestinationRegion() == null) {
                 return null;
@@ -3808,7 +3813,7 @@ public class RedshiftService implements ManagedSecretRotator {
 
     private void copySnapshotToRegion(String accountId, String snapshotId, Cluster cluster) {
         String destination = cluster.getSnapshotCopyDestinationRegion();
-        withResourceLock(accountId, "snapshot", snapshotId, () -> {
+        withResourceLock(accountId, RedshiftResourceType.SNAPSHOT.stem(), snapshotId, () -> {
             Snapshot source = snapshots.getForAccount(accountId, snapshotId).orElse(null);
             if (source == null || !"available".equals(source.getStatus())
                     || source.getCopiedToRegions().contains(destination)) {
@@ -3883,7 +3888,7 @@ public class RedshiftService implements ManagedSecretRotator {
         String destination = cluster.getSnapshotCopyDestinationRegion();
         Snapshot copy = new Snapshot(source);
         copy.setSnapshotArn(AwsArnUtils.Arn.of("redshift", destination, accountId,
-                "snapshot:" + source.getClusterIdentifier() + "/" + source.getSnapshotIdentifier()).toString());
+                RedshiftResourceType.SNAPSHOT.prefix() + source.getClusterIdentifier() + "/" + source.getSnapshotIdentifier()).toString());
         copy.setSourceRegion(clusterRegion(cluster));
         copy.setSourceSnapshotArn(source.getSnapshotArn());
         copy.setSourceSnapshotCreateTime(source.getSnapshotCreateTime());
@@ -3975,7 +3980,7 @@ public class RedshiftService implements ManagedSecretRotator {
     }
 
     private void removeAutomatedSnapshot(String accountId, String snapshotId) {
-        withResourceLock(accountId, "snapshot", snapshotId, () -> mutate(() -> {
+        withResourceLock(accountId, RedshiftResourceType.SNAPSHOT.stem(), snapshotId, () -> mutate(() -> {
             Snapshot current = snapshots.getForAccount(accountId, snapshotId).orElse(null);
             if (current == null || !"automated".equals(current.getSnapshotType())) {
                 return null;
@@ -4133,7 +4138,8 @@ public class RedshiftService implements ManagedSecretRotator {
     // ── Tagging Operations ───────────────────────────────────────────────────
 
     /** A resolved tag target: its current tags plus a sink that persists an updated map. */
-    private record TagHandle(Map<String, String> tags, Consumer<Map<String, String>> save) {}
+    private record TagHandle(Map<String, String> tags, Consumer<Map<String, String>> save,
+                             Consumer<Map<String, String>> restore) {}
 
     public record TaggedResource(String resourceName, String resourceType, String tagKey, String tagValue) {}
 
@@ -4160,23 +4166,24 @@ public class RedshiftService implements ManagedSecretRotator {
         String account = parsed.accountId();
         String region = parsed.region();
         String id = resource.substring(sep + 1);
-        Map<String, String> tags = switch (resource.substring(0, sep)) {
-            case "cluster" -> AccountAwareStorageBackend.readInAccount(clusters, account, id)
+        Map<String, String> tags = switch (ArnResourcePrefix.forStem(
+                RedshiftResourceType.values(), resource.substring(0, sep))) {
+            case CLUSTER -> AccountAwareStorageBackend.readInAccount(clusters, account, id)
                     .filter(cluster -> clusterRegion(cluster).equals(region)).map(Cluster::getTags).orElse(null);
-            case "snapshot" -> storedSnapshot(arn, account, region, id).map(Snapshot::getTags).orElse(null);
-            case "parametergroup" -> AccountAwareStorageBackend.readInAccount(parameterGroups, account,
+            case SNAPSHOT -> storedSnapshot(arn, account, region, id).map(Snapshot::getTags).orElse(null);
+            case PARAMETER_GROUP -> AccountAwareStorageBackend.readInAccount(parameterGroups, account,
                     regionalKey(region, id)).map(ClusterParameterGroup::getTags).orElse(null);
-            case "subnetgroup" -> AccountAwareStorageBackend.readInAccount(subnetGroups, account,
+            case SUBNET_GROUP -> AccountAwareStorageBackend.readInAccount(subnetGroups, account,
                     regionalKey(region, id)).map(ClusterSubnetGroup::getTags).orElse(null);
-            case "snapshotcopygrant" -> AccountAwareStorageBackend.readInAccount(snapshotCopyGrants, account,
+            case SNAPSHOT_COPY_GRANT -> AccountAwareStorageBackend.readInAccount(snapshotCopyGrants, account,
                     regionalKey(region, id)).map(SnapshotCopyGrant::getTags).orElse(null);
-            case "snapshotschedule" -> AccountAwareStorageBackend.readInAccount(snapshotSchedules, account,
+            case SNAPSHOT_SCHEDULE -> AccountAwareStorageBackend.readInAccount(snapshotSchedules, account,
                     regionalKey(region, id)).map(SnapshotSchedule::getTags).orElse(null);
-            case "eventsubscription" -> events == null ? null : events.storedTags(account, region, id);
-            case "integration" -> AccountAwareStorageBackend.readInAccount(integrations, account, id)
+            case EVENT_SUBSCRIPTION -> events == null ? null : events.storedTags(account, region, id);
+            case INTEGRATION -> AccountAwareStorageBackend.readInAccount(integrations, account, id)
                     .filter(integration -> arn.equals(integration.getIntegrationArn()))
                     .map(Integration::getTags).orElse(null);
-            default -> null;
+            case null, default -> null;
         };
         Map<String, String> held = new LinkedHashMap<>();
         if (tags != null) {
@@ -4215,9 +4222,7 @@ public class RedshiftService implements ManagedSecretRotator {
             return;
         }
         TagHandle handle = resolveTagHandle(resourceName);
-        Map<String, String> updated = new LinkedHashMap<>(handle.tags());
-        updated.putAll(tags);
-        handle.save().accept(updated);
+        commitTags(handle, TagCommits.with(handle.tags(), tags));
     }
 
     public synchronized void deleteTags(String resourceName, Collection<String> tagKeys) {
@@ -4227,9 +4232,15 @@ public class RedshiftService implements ManagedSecretRotator {
             return;
         }
         TagHandle handle = resolveTagHandle(resourceName);
-        Map<String, String> updated = new LinkedHashMap<>(handle.tags());
-        tagKeys.forEach(updated::remove);
-        handle.save().accept(updated);
+        commitTags(handle, TagCommits.without(handle.tags(), tagKeys));
+    }
+
+    /**
+     * Gives the resource the handle names its new tags and stores it; if the store refuses the write the resource is
+     * given the tags it had back, so the tags IAM reads are the ones the store accepted.
+     */
+    private static void commitTags(TagHandle handle, Map<String, String> updated) {
+        TagCommits.commit(() -> handle.save().accept(updated), handle.tags(), handle.restore());
     }
 
     public List<TaggedResource> describeTags(String resourceName, String resourceType, List<String> tagKeysFilter) {
@@ -4240,52 +4251,52 @@ public class RedshiftService implements ManagedSecretRotator {
             addTaggedResources(result, resourceName, type, handle.tags(), tagKeysFilter);
             return result;
         }
-        if (resourceType == null || "cluster".equalsIgnoreCase(resourceType)) {
+        if (resourceType == null || RedshiftResourceType.CLUSTER.stem().equalsIgnoreCase(resourceType)) {
             for (Cluster c : regionalClusters()) {
-                addTaggedResources(result, clusterArn(c.getClusterIdentifier()), "cluster", c.getTags(), tagKeysFilter);
+                addTaggedResources(result, clusterArn(c.getClusterIdentifier()), RedshiftResourceType.CLUSTER.stem(), c.getTags(), tagKeysFilter);
             }
         }
-        if (resourceType == null || "snapshot".equalsIgnoreCase(resourceType)) {
+        if (resourceType == null || RedshiftResourceType.SNAPSHOT.stem().equalsIgnoreCase(resourceType)) {
             for (Snapshot s : snapshots.scan(k -> true)) {
                 if (snapshotCopies.get(regionalKey(s.getSnapshotIdentifier())).isPresent()) {
                     continue;
                 }
                 addTaggedResources(result, snapshotArn(s.getClusterIdentifier(), s.getSnapshotIdentifier()),
-                        "snapshot", s.getTags(), tagKeysFilter);
+                        RedshiftResourceType.SNAPSHOT.stem(), s.getTags(), tagKeysFilter);
             }
             for (Snapshot s : copiesInRegion(regionResolver.getRegion())) {
-                addTaggedResources(result, s.getSnapshotArn(), "snapshot", s.getTags(), tagKeysFilter);
+                addTaggedResources(result, s.getSnapshotArn(), RedshiftResourceType.SNAPSHOT.stem(), s.getTags(), tagKeysFilter);
             }
         }
-        if (resourceType == null || "parametergroup".equalsIgnoreCase(resourceType)) {
+        if (resourceType == null || RedshiftResourceType.PARAMETER_GROUP.stem().equalsIgnoreCase(resourceType)) {
             for (ClusterParameterGroup g : parameterGroups.scan(inRequestRegion())) {
                 addTaggedResources(result, parameterGroupArn(g.getParameterGroupName()),
-                        "parametergroup", g.getTags(), tagKeysFilter);
+                        RedshiftResourceType.PARAMETER_GROUP.stem(), g.getTags(), tagKeysFilter);
             }
         }
-        if (resourceType == null || "subnetgroup".equalsIgnoreCase(resourceType)) {
+        if (resourceType == null || RedshiftResourceType.SUBNET_GROUP.stem().equalsIgnoreCase(resourceType)) {
             for (ClusterSubnetGroup g : subnetGroups.scan(inRequestRegion())) {
                 addTaggedResources(result, subnetGroupArn(g.getClusterSubnetGroupName()),
-                        "subnetgroup", g.getTags(), tagKeysFilter);
+                        RedshiftResourceType.SUBNET_GROUP.stem(), g.getTags(), tagKeysFilter);
             }
         }
-        if (resourceType == null || "snapshotcopygrant".equalsIgnoreCase(resourceType)) {
+        if (resourceType == null || RedshiftResourceType.SNAPSHOT_COPY_GRANT.stem().equalsIgnoreCase(resourceType)) {
             for (SnapshotCopyGrant g : snapshotCopyGrants.scan(inRequestRegion())) {
                 addTaggedResources(result, snapshotCopyGrantArn(g.getSnapshotCopyGrantName()),
-                        "snapshotcopygrant", g.getTags(), tagKeysFilter);
+                        RedshiftResourceType.SNAPSHOT_COPY_GRANT.stem(), g.getTags(), tagKeysFilter);
             }
         }
-        if (resourceType == null || "snapshotschedule".equalsIgnoreCase(resourceType)) {
+        if (resourceType == null || RedshiftResourceType.SNAPSHOT_SCHEDULE.stem().equalsIgnoreCase(resourceType)) {
             for (SnapshotSchedule s : snapshotSchedules.scan(inRequestRegion())) {
                 addTaggedResources(result, snapshotScheduleArn(s.getScheduleIdentifier()),
-                        "snapshotschedule", s.getTags(), tagKeysFilter);
+                        RedshiftResourceType.SNAPSHOT_SCHEDULE.stem(), s.getTags(), tagKeysFilter);
             }
         }
-        if (events != null && (resourceType == null || "eventsubscription".equalsIgnoreCase(resourceType))) {
+        if (events != null && (resourceType == null || RedshiftResourceType.EVENT_SUBSCRIPTION.stem().equalsIgnoreCase(resourceType))) {
             for (EventSubscription subscription : events.describeSubscriptions(null, null, null, null, null).items()) {
                 addTaggedResources(result, regionResolver.buildArn("redshift", regionResolver.getRegion(),
-                                "eventsubscription:" + subscription.getCustSubscriptionId()),
-                        "eventsubscription", subscription.getTags(), tagKeysFilter);
+                                RedshiftResourceType.EVENT_SUBSCRIPTION.resource(subscription.getCustSubscriptionId())),
+                        RedshiftResourceType.EVENT_SUBSCRIPTION.stem(), subscription.getTags(), tagKeysFilter);
             }
         }
         return result;
@@ -4310,30 +4321,30 @@ public class RedshiftService implements ManagedSecretRotator {
 
     /** The ARN of a cluster of the request's account and Region, as Redshift's tag calls take it. */
     public String clusterArn(String clusterIdentifier) {
-        return regionResolver.buildArn("redshift", regionResolver.getRegion(), "cluster:" + clusterIdentifier);
+        return regionResolver.buildArn("redshift", regionResolver.getRegion(), RedshiftResourceType.CLUSTER.prefix() + clusterIdentifier);
     }
 
     private String snapshotArn(String clusterIdentifier, String snapshotIdentifier) {
         return regionResolver.buildArn("redshift", regionResolver.getRegion(),
-                "snapshot:" + clusterIdentifier + "/" + snapshotIdentifier);
+                RedshiftResourceType.SNAPSHOT.prefix() + clusterIdentifier + "/" + snapshotIdentifier);
     }
 
     /** The ARN of a cluster parameter group of the request's account and Region, as the tag calls take it. */
     public String parameterGroupArn(String parameterGroupName) {
-        return regionResolver.buildArn("redshift", regionResolver.getRegion(), "parametergroup:" + parameterGroupName);
+        return regionResolver.buildArn("redshift", regionResolver.getRegion(), RedshiftResourceType.PARAMETER_GROUP.prefix() + parameterGroupName);
     }
 
     /** The ARN of a cluster subnet group of the request's account and Region, as the tag calls take it. */
     public String subnetGroupArn(String name) {
-        return regionResolver.buildArn("redshift", regionResolver.getRegion(), "subnetgroup:" + name);
+        return regionResolver.buildArn("redshift", regionResolver.getRegion(), RedshiftResourceType.SUBNET_GROUP.prefix() + name);
     }
 
     private String snapshotCopyGrantArn(String name) {
-        return regionResolver.buildArn("redshift", regionResolver.getRegion(), "snapshotcopygrant:" + name);
+        return regionResolver.buildArn("redshift", regionResolver.getRegion(), RedshiftResourceType.SNAPSHOT_COPY_GRANT.resource(name));
     }
 
     private String snapshotScheduleArn(String scheduleIdentifier) {
-        return regionResolver.buildArn("redshift", regionResolver.getRegion(), "snapshotschedule:" + scheduleIdentifier);
+        return regionResolver.buildArn("redshift", regionResolver.getRegion(), RedshiftResourceType.SNAPSHOT_SCHEDULE.resource(scheduleIdentifier));
     }
 
     /**
@@ -4377,7 +4388,7 @@ public class RedshiftService implements ManagedSecretRotator {
 
     private String eventSubscriptionTagName(String resourceName) {
         String resource = requireTagArn(resourceName).resource();
-        String prefix = "eventsubscription:";
+        String prefix = RedshiftResourceType.EVENT_SUBSCRIPTION.prefix();
         return resource.startsWith(prefix) ? resource.substring(prefix.length()) : null;
     }
 
@@ -4391,24 +4402,25 @@ public class RedshiftService implements ManagedSecretRotator {
         String type = resource.substring(0, sep);
         String id = resource.substring(sep + 1);
 
-        return switch (type) {
-            case "eventsubscription" -> {
+        return switch (ArnResourcePrefix.forStem(RedshiftResourceType.values(), type)) {
+            case EVENT_SUBSCRIPTION -> {
                 if (id.isBlank()) {
                     throw new AwsException("InvalidParameterValue", "Invalid resource name: " + resourceName, 400);
                 }
                 EventSubscription subscription = eventService().describeSubscriptions(id, null, null, null, null)
                         .items().getFirst();
-                yield new TagHandle(subscription.getTags(), updated -> eventService().replaceSubscriptionTags(id, updated));
+                yield new TagHandle(subscription.getTags(), updated -> eventService().replaceSubscriptionTags(id, updated),
+                        updated -> { });
             }
-            case "cluster" -> {
+            case CLUSTER -> {
                 Cluster cluster = requireCluster(id);
                 yield new TagHandle(cluster.getTags(), updated -> {
                     cluster.setTags(updated);
                     clusters.put(id, cluster);
                     clusters.flush();
-                });
+                }, cluster::setTags);
             }
-            case "snapshot" -> {
+            case SNAPSHOT -> {
                 String snapshotId = id.contains("/") ? id.substring(id.lastIndexOf('/') + 1) : id;
                 String copyKey = regionalKey(arn.region(), snapshotId);
                 Snapshot copy = snapshotCopies.get(copyKey).orElse(null);
@@ -4417,7 +4429,7 @@ public class RedshiftService implements ManagedSecretRotator {
                         copy.setTags(updated);
                         snapshotCopies.put(copyKey, copy);
                         snapshotCopies.flush();
-                    });
+                    }, copy::setTags);
                 }
                 Snapshot snapshot = snapshots.get(snapshotId)
                         .orElseThrow(() -> new AwsException("ClusterSnapshotNotFound", "Snapshot " + snapshotId + " not found", 404));
@@ -4425,27 +4437,27 @@ public class RedshiftService implements ManagedSecretRotator {
                     snapshot.setTags(updated);
                     snapshots.put(snapshotId, snapshot);
                     snapshots.flush();
-                });
+                }, snapshot::setTags);
             }
-            case "parametergroup" -> {
+            case PARAMETER_GROUP -> {
                 ClusterParameterGroup group = parameterGroups.get(regionalKey(id))
                         .orElseThrow(() -> new AwsException("ClusterParameterGroupNotFound", "Cluster parameter group " + id + " not found", 404));
                 yield new TagHandle(group.getTags(), updated -> {
                     group.setTags(updated);
                     parameterGroups.put(regionalKey(id), group);
                     parameterGroups.flush();
-                });
+                }, group::setTags);
             }
-            case "subnetgroup" -> {
+            case SUBNET_GROUP -> {
                 ClusterSubnetGroup group = subnetGroups.get(regionalKey(id))
                         .orElseThrow(() -> new AwsException("ClusterSubnetGroupNotFoundFault", "Cluster subnet group " + id + " not found", 400));
                 yield new TagHandle(group.getTags(), updated -> {
                     group.setTags(updated);
                     subnetGroups.put(regionalKey(id), group);
                     subnetGroups.flush();
-                });
+                }, group::setTags);
             }
-            case "snapshotcopygrant" -> {
+            case SNAPSHOT_COPY_GRANT -> {
                 // ResourceNotFoundFault, not SnapshotCopyGrantNotFoundFault: this path is only
                 // reached from CreateTags/DeleteTags/DescribeTags, and those three list
                 // ResourceNotFoundFault (404) for a missing resource and do not list the
@@ -4460,9 +4472,9 @@ public class RedshiftService implements ManagedSecretRotator {
                     grant.setTags(updated);
                     snapshotCopyGrants.put(regionalKey(id), grant);
                     snapshotCopyGrants.flush();
-                });
+                }, grant::setTags);
             }
-            case "snapshotschedule" -> {
+            case SNAPSHOT_SCHEDULE -> {
                 // ResourceNotFoundFault for the same reason as snapshotcopygrant above.
                 SnapshotSchedule schedule = snapshotSchedules.get(regionalKey(id))
                         .orElseThrow(() -> new AwsException("ResourceNotFoundFault", "Snapshot schedule " + id + " not found", 404));
@@ -4470,9 +4482,9 @@ public class RedshiftService implements ManagedSecretRotator {
                     schedule.setTags(updated);
                     snapshotSchedules.put(regionalKey(id), schedule);
                     snapshotSchedules.flush();
-                });
+                }, schedule::setTags);
             }
-            default -> throw new AwsException("InvalidParameterValue",
+            case null, default -> throw new AwsException("InvalidParameterValue",
                     "Tagging for resource type '" + type + "' is not supported: " + resourceName, 400);
         };
     }

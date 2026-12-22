@@ -60,6 +60,6 @@ public class RedshiftStoredResourceArns implements StoredResourceArns {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         return !parsed.accountId().isEmpty() && !parsed.accountId().equals(accountId)
-                && parsed.resource().startsWith("snapshot:");
+                && parsed.resource().startsWith(RedshiftResourceType.SNAPSHOT.prefix());
     }
 }

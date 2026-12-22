@@ -23,7 +23,7 @@ public class OptionGroup {
     private boolean allowsVpcAndNonVpcInstanceMemberships = true;
     private String region;
     private List<OptionGroupOption> options = new ArrayList<>();
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public OptionGroup() {}
 

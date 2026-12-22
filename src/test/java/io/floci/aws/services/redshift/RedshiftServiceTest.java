@@ -4362,6 +4362,82 @@ class RedshiftServiceTest {
         assertEquals("cluster-a", extractResourceId(tagged.get(0).resourceName()));
     }
 
+    /**
+     * The ARN shapes AWS documents for Amazon Redshift (Service Authorization Reference, "Resource types defined by
+     * Amazon Redshift"): {@code arn:${Partition}:redshift:${Region}:${Account}:snapshotcopygrant:${SnapshotCopyGrantName}}.
+     * The ARN carries the request's Region and account, so the same grant listed from another Region names that Region.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1", "eu-west-1"})
+    void aSnapshotCopyGrantsArnIsTheDocumentedShapeOfTheRequestsRegionAndAccount(String region) {
+        SnapshotCopyGrant grant = new SnapshotCopyGrant("my-grant", "key-abc");
+        grant.setTags(new LinkedHashMap<>(Map.of("env", "test")));
+        when(snapshotCopyGrantBackend.scan(any())).thenReturn(List.of(grant));
+
+        RedshiftService caller = region.equals("us-east-1") ? service : serviceIn(region);
+        List<RedshiftService.TaggedResource> tagged = caller.describeTags(null, "snapshotcopygrant", null);
+
+        assertEquals(List.of(new RedshiftService.TaggedResource(
+                "arn:aws:redshift:" + region + ":111111111111:snapshotcopygrant:my-grant",
+                "snapshotcopygrant", "env", "test")), tagged);
+    }
+
+    /** As above for {@code snapshotschedule:${ScheduleIdentifier}}. */
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1", "eu-west-1"})
+    void aSnapshotSchedulesArnIsTheDocumentedShapeOfTheRequestsRegionAndAccount(String region) {
+        SnapshotSchedule schedule = new SnapshotSchedule("nightly-1", null, List.of("rate(12 hours)"));
+        schedule.setTags(new LinkedHashMap<>(Map.of("env", "test")));
+        when(snapshotScheduleBackend.scan(any())).thenReturn(List.of(schedule));
+
+        RedshiftService caller = region.equals("us-east-1") ? service : serviceIn(region);
+        List<RedshiftService.TaggedResource> tagged = caller.describeTags(null, "snapshotschedule", null);
+
+        assertEquals(List.of(new RedshiftService.TaggedResource(
+                "arn:aws:redshift:" + region + ":111111111111:snapshotschedule:nightly-1",
+                "snapshotschedule", "env", "test")), tagged);
+    }
+
+    /** The ARNs the listing above names are the ones the tag calls take back, for a grant and for a schedule. */
+    @Test
+    void theArnsOfAGrantAndAScheduleResolveBackToTheirResourceInTheTagCalls() {
+        SnapshotCopyGrant grant = new SnapshotCopyGrant("my-grant", "key-abc");
+        grant.setTags(new LinkedHashMap<>(Map.of("a", "1")));
+        when(snapshotCopyGrantBackend.get(regionalKey("my-grant"))).thenReturn(Optional.of(grant));
+        SnapshotSchedule schedule = new SnapshotSchedule("nightly-1", null, List.of("rate(12 hours)"));
+        schedule.setTags(new LinkedHashMap<>(Map.of("b", "2")));
+        when(snapshotScheduleBackend.get(regionalKey("nightly-1"))).thenReturn(Optional.of(schedule));
+
+        assertEquals(List.of(new RedshiftService.TaggedResource(
+                        "arn:aws:redshift:us-east-1:111111111111:snapshotcopygrant:my-grant", "snapshotcopygrant", "a", "1")),
+                service.describeTags("arn:aws:redshift:us-east-1:111111111111:snapshotcopygrant:my-grant", null, null));
+        assertEquals(List.of(new RedshiftService.TaggedResource(
+                        "arn:aws:redshift:us-east-1:111111111111:snapshotschedule:nightly-1", "snapshotschedule", "b", "2")),
+                service.describeTags("arn:aws:redshift:us-east-1:111111111111:snapshotschedule:nightly-1", null, null));
+    }
+
+    /**
+     * As above for {@code integration:${IntegrationIdentifier}}: the ARN of a created integration is the
+     * documented shape of the request's Region and account, ending in a UUID.
+     */
+    @Test
+    void anIntegrationsArnIsTheDocumentedShapeOfTheRequestsRegionAndAccount() {
+        TableDefinition table = new TableDefinition();
+        table.setTableName("orders");
+        table.setTableArn(ORDERS_TABLE_ARN);
+        table.setStreamArn(ORDERS_TABLE_ARN + "/stream/2026-09-18T00:00:00.000");
+        when(zeroEtlTables.describeTable(any(), eq("orders"))).thenReturn(table);
+        when(zeroEtlServerless.findNamespaceByArn(NAMESPACE_ARN, "us-east-1")).thenReturn(Optional.of(new Namespace()));
+        when(integrationBackend.scan(any())).thenReturn(List.of());
+
+        Integration integration = service.createIntegration("orders-to-warehouse", ORDERS_TABLE_ARN, NAMESPACE_ARN,
+                null, null, Map.of(), Map.of(), "us-east-1");
+
+        String arn = integration.getIntegrationArn();
+        assertTrue(arn.matches("arn:aws:redshift:us-east-1:111111111111:integration:"
+                + "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), arn);
+    }
+
     @Test
     void createClusterSubnetGroup() {
         when(subnetGroupBackend.get(regionalKey("my-subnet-group"))).thenReturn(Optional.empty());

@@ -202,7 +202,7 @@ public class RedshiftEventService {
             return;
         }
         String subscriptionArn = regionResolver.buildArn("redshift", region, accountId,
-                "eventsubscription:" + subscription.getCustSubscriptionId());
+                RedshiftResourceType.EVENT_SUBSCRIPTION.resource(subscription.getCustSubscriptionId()));
         // The topic's policy decides alone, as for any service publishing on its own behalf.
         if (serviceCallAuthorizer.authorize("redshift", "sns:Publish", topicArn, subscriptionArn, accountId)
                 != Decision.ALLOW) {

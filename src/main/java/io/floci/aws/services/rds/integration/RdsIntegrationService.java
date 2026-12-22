@@ -6,11 +6,13 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.rds.RdsResourceType;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.Integration;
+import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.RedshiftZeroEtlEndpoints;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
@@ -114,7 +116,7 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
 
         Integration integration = new Integration();
         integration.setIntegrationArn(regionResolver.buildArn("rds", effectiveRegion, accountId,
-                "integration:" + UUID.randomUUID()));
+                RdsResourceType.INTEGRATION.prefix() + UUID.randomUUID()));
         integration.setIntegrationName(request.integrationName());
         integration.setSourceArn(request.sourceArn());
         integration.setTargetArn(request.targetArn());
@@ -148,7 +150,7 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
 
     @Override
     public String resourceType() {
-        return "integration";
+        return RdsResourceType.INTEGRATION.stem();
     }
 
     @Override
@@ -601,10 +603,10 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
         if (identifier.isBlank()) {
             throw invalidSource();
         }
-        switch (type) {
-            case "cluster" -> requireClusterSource(rdsService.getDbCluster(identifier, region));
-            case "db" -> requireInstanceSource(rdsService.getDbInstance(identifier, region));
-            default -> throw invalidSource();
+        switch (RdsResourceType.forKind(type)) {
+            case DB_CLUSTER -> requireClusterSource(rdsService.getDbCluster(identifier, region));
+            case DB_INSTANCE -> requireInstanceSource(rdsService.getDbInstance(identifier, region));
+            case null, default -> throw invalidSource();
         }
     }
 
@@ -655,7 +657,7 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
     private void requireTarget(String targetArn, String region, String accountId) {
         AwsArnUtils.Arn arn = parseArn(targetArn, "TargetArn");
         boolean namespace = RedshiftZeroEtlEndpoints.isNamespaceArn(targetArn);
-        boolean cluster = "redshift".equals(arn.service()) && arn.resource().startsWith("cluster:");
+        boolean cluster = "redshift".equals(arn.service()) && arn.resource().startsWith(RedshiftResourceType.CLUSTER.prefix());
         if (!namespace && !cluster) {
             throw new AwsException("InvalidParameterValue",
                     "TargetArn must identify a Redshift Serverless namespace or a provisioned Redshift cluster.", 400);

@@ -35,7 +35,7 @@ public class DbSnapshot {
     private String optionGroupName;
     private Boolean storageEncrypted;
     private String kmsKeyId;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     /** Account IDs authorized to copy/restore this snapshot; the "restore" DBSnapshotAttribute. */
     private List<String> restoreAccountIds = new ArrayList<>();
 

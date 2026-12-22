@@ -29,7 +29,9 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
@@ -391,12 +393,15 @@ class S3CopySimulatorTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
-        simClient = new Socket("localhost", listener.getLocalPort());
+        // Bound to the loopback address itself: a listener on every address can be handed a port
+        // that another process already listens on at 127.0.0.1, and the connect would reach that one.
+        InetAddress loopback = InetAddress.getLoopbackAddress();
+        listener = new ServerSocket(0, 1, loopback);
+        simClient = new Socket(loopback, listener.getLocalPort());
         testClient = listener.accept();
 
-        ServerSocket backendListener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
-        simBackend = new Socket("localhost", backendListener.getLocalPort());
+        ServerSocket backendListener = new ServerSocket(0, 1, loopback);
+        simBackend = new Socket(loopback, backendListener.getLocalPort());
         testBackend = backendListener.accept();
         backendListener.close();
 
@@ -431,6 +436,8 @@ class S3CopySimulatorTest {
             }
         });
     }
+
+
 
     private void joinBackend(Thread t) throws InterruptedException {
         t.join();
@@ -1825,13 +1832,26 @@ class S3CopySimulatorTest {
 
         simBackend.setSoTimeout(100);
 
-        // Keep the peer connected without sending a CopyInResponse.
-        boolean handled = S3CopySimulator.runCopyFrom(simClient, simBackend, spec, s3, null, 'I');
+        // The backend reads the query and then says nothing for as long as the simulator waits.
+        CompletableFuture<Void> simulatorReturned = new CompletableFuture<>();
+        AtomicReference<PostgresWireDecoder.FrontendMessage> receivedQuery = new AtomicReference<>();
+        Thread backend = backendThread(() -> {
+            receivedQuery.set(new PostgresWireDecoder(testBackend.getInputStream()).nextMessage());
+            simulatorReturned.orTimeout(10, TimeUnit.SECONDS).join();
+        });
+
+        boolean handled;
+        try {
+            handled = S3CopySimulator.runCopyFrom(simClient, simBackend, spec, s3, null, 'I');
+        } finally {
+            simulatorReturned.complete(null);
+            joinBackend(backend);
+        }
         assertTrue(handled);
 
         assertTrue(simBackend.isClosed(), "simBackend must be closed upon timeout");
 
-        PostgresWireDecoder.FrontendMessage query = nextFromSimulatorToBackend();
+        PostgresWireDecoder.FrontendMessage query = receivedQuery.get();
         assertNotNull(query, "the backend must receive the COPY query before the timeout");
         assertEquals('Q', query.type());
         assertTrue(query.getSql().contains("FROM STDIN"));

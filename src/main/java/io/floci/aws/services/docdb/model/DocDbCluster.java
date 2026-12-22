@@ -11,7 +11,7 @@ import java.util.Map;
 @RegisterForReflection
 public class DocDbCluster {
     private String masterUsername;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     private String dbClusterIdentifier;
     private String status;

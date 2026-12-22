@@ -7,6 +7,7 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.net.Socket;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * TCP auth proxy for a single MemoryDB cluster.
@@ -27,6 +28,8 @@ import java.util.List;
 public class MemoryDbAuthProxy extends AbstractRedisAuthProxy {
 
     private static final Logger LOG = Logger.getLogger(MemoryDbAuthProxy.class);
+    /** The access string of an open-access cluster's sessions, before the restricted commands come off it. */
+    private static final String ALL_PERMISSIONS = "on ~* &* +@all";
 
     private final boolean requireAuth;
     private final AuthValidator authValidator;
@@ -50,13 +53,19 @@ public class MemoryDbAuthProxy extends AbstractRedisAuthProxy {
         return authValidator.authenticate(username, password, sourceIp);
     }
 
+    /**
+     * Every session runs as a private backend user, which carries AWS's restricted commands: an open-access cluster's
+     * too, with every permission but those, whose sessions would otherwise run as the backend's unrestricted default
+     * user and could, for one, have it replicate from or migrate keys into another cluster's backend.
+     */
     @Override
     protected void initializeBackend(Socket backend, String username) throws IOException {
-        if (!authValidator.enforcesAccessStrings()) {
-            return;
-        }
         String name = userOrDefault(username);
-        backendAcl.authenticate(backend, name, () -> authValidator.accessString(name));
+        backendAcl.authenticate(backend, name, accessString(name));
+    }
+
+    private Supplier<String> accessString(String name) {
+        return () -> authValidator.enforcesAccessStrings() ? authValidator.accessString(name) : ALL_PERMISSIONS;
     }
 
     @Override
@@ -71,11 +80,8 @@ public class MemoryDbAuthProxy extends AbstractRedisAuthProxy {
 
     @Override
     protected List<String> backendCredentials(String username) throws IOException {
-        if (!authValidator.enforcesAccessStrings()) {
-            return super.backendCredentials(username);
-        }
         String name = userOrDefault(username);
-        return backendAcl.credentials(backendHost(), backendPort(), name, () -> authValidator.accessString(name));
+        return backendAcl.credentials(backendHost(), backendPort(), name, accessString(name));
     }
 
     @Override

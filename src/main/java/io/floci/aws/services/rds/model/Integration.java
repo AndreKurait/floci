@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds.model;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -48,7 +49,7 @@ public class Integration {
     private String status;
 
     @JsonProperty("Tags")
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     @JsonProperty("DataFilter")
     private String dataFilter;
@@ -97,7 +98,7 @@ public class Integration {
 
     /** The id AWS mints for the integration: the last part of its ARN. */
     public String integrationId() {
-        return integrationArn.substring(integrationArn.lastIndexOf(':') + 1);
+        return AwsArnUtils.afterLastColon(integrationArn);
     }
 
     public String getIntegrationArn() { return integrationArn; }

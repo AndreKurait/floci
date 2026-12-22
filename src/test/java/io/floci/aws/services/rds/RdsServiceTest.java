@@ -10,6 +10,8 @@ import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.lifecycle.EmulatorInfoController;
+import io.floci.aws.lifecycle.InfoContributor;
+import io.floci.aws.services.docdb.DocDbQueryHandler;
 import io.floci.aws.services.dsql.DsqlPrincipals;
 import io.floci.aws.services.dsql.dataplane.DsqlDatabases;
 import io.floci.aws.services.dsql.dataplane.DsqlEndpoint;
@@ -24,11 +26,14 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.services.neptune.NeptuneQueryHandler;
 import io.floci.aws.services.rds.container.AutoPauseListener;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.container.RdsContainerHandle;
 import io.floci.aws.services.rds.container.RdsContainerManager;
+import io.floci.aws.services.rds.export.RdsExportTaskService;
 import io.floci.aws.services.rds.export.SnapshotExportSource;
+import io.floci.aws.services.rds.integration.RdsIntegrationService;
 import io.floci.aws.services.rds.model.BlueGreenDeployment;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
@@ -77,6 +82,9 @@ import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.WalDialect;
 import io.floci.core.storage.WalStorage;
 import jakarta.enterprise.inject.Instance;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -133,6 +141,7 @@ import static io.floci.aws.testing.Ec2ServiceFixtures.securityGroup;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -149,6 +158,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -396,6 +406,7 @@ class RdsServiceTest {
 
     @Test
     void resetStopsProxiesBeforeContainers() {
+        // Core storage is qualified to distinguish the AWS StorageFactory facade used by the service fixtures.
         io.floci.core.storage.StorageFactory storage = mock();
         EmulatorInfoController controller = resetController(storage, mock(), List.of(rdsService));
 
@@ -409,6 +420,7 @@ class RdsServiceTest {
 
     @Test
     void failedRuntimeTeardownLeavesStorageForARetry() {
+        // Core storage is qualified to distinguish the AWS StorageFactory facade used by the service fixtures.
         io.floci.core.storage.StorageFactory storage = mock();
         EmulatorInfoController controller = resetController(storage, mock(), List.of(rdsService));
         IllegalStateException failure = new IllegalStateException("Docker unavailable");
@@ -428,7 +440,7 @@ class RdsServiceTest {
         when(resettables.iterator()).thenAnswer(call -> services.iterator());
         Instance<ContainerTeardown> teardowns = mock();
         when(teardowns.iterator()).thenAnswer(call -> List.of(otherContainers, rdsService).iterator());
-        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, config, null);
+        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, config, (Instance<InfoContributor>) null);
     }
 
     @Test
@@ -4824,6 +4836,576 @@ class RdsServiceTest {
         rdsService.removeTagsFromResource(instance.getDbInstanceArn(), List.of("Name"));
         assertEquals(Map.of("example:ClusterId", "cluster-a"),
                 rdsService.listTagsForResource(instance.getDbInstanceArn()));
+    }
+
+    /** The tags of a DB instance and a parameter group are authorization inputs: a refused store write leaves them. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfAnInstanceAndAParameterGroup() {
+        AtomicBoolean refuse = new AtomicBoolean();
+        InMemoryStorage<String, DbInstance> instances = new InMemoryStorage<>() {
+            @Override
+            public synchronized void put(String key, DbInstance value) {
+                if (refuse.get()) {
+                    throw new IllegalStateException("the instance store refused the write");
+                }
+                super.put(key, value);
+            }
+        };
+        InMemoryStorage<String, DbParameterGroup> groups = new InMemoryStorage<>() {
+            @Override
+            public synchronized void put(String key, DbParameterGroup value) {
+                if (refuse.get()) {
+                    throw new IllegalStateException("the parameter group store refused the write");
+                }
+                super.put(key, value);
+            }
+        };
+        RdsService service = newService(containerManager, proxyManager, instances, new InMemoryStorage<>(), groups,
+                new InMemoryStorage<>(), new InMemoryStorage<>());
+        String instanceArn = service.createDbInstance("guarded", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, false, null, Map.of("owner", "platform", "env", "prod"))
+                .getDbInstanceArn();
+        refuse.set(false);
+        DbParameterGroup group = service.createDbParameterGroup("guarded-group", "postgres13", "d");
+        service.addTagsToResource(group.getDbParameterGroupArn(), Map.of("owner", "platform", "env", "prod"));
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        refuse.set(true);
+
+        for (String arn : List.of(instanceArn, group.getDbParameterGroupArn())) {
+            assertThrows(IllegalStateException.class,
+                    () -> service.addTagsToResource(arn, Map.of("env", "dev", "extra", "x")), arn);
+            assertEquals(tags, service.listTagsForResource(arn), arn);
+            assertThrows(IllegalStateException.class,
+                    () -> service.removeTagsFromResource(arn, List.of("owner", "env")), arn);
+            assertEquals(tags, service.listTagsForResource(arn), arn);
+        }
+
+        refuse.set(false);
+        service.removeTagsFromResource(instanceArn, List.of("owner"));
+        assertEquals(Map.of("env", "prod"), service.listTagsForResource(instanceArn));
+    }
+
+    /**
+     * CreateDBParameterGroup, CopyDBParameterGroup, CreateDBClusterParameterGroup and CopyDBClusterParameterGroup
+     * store the request's Tags with the group's first write, as CreateDBInstance and CreateDBCluster do: no write of
+     * the group, so no reader of it, ever finds it without them, and ListTagsForResource reads them back.
+     */
+    @Test
+    void aParameterGroupIsStoredWithItsTagsFromItsFirstWrite() {
+        List<Map<String, String>> groupWrites = new ArrayList<>();
+        List<Map<String, String>> clusterGroupWrites = new ArrayList<>();
+        InMemoryStorage<String, DbParameterGroup> groups = new InMemoryStorage<>() {
+            @Override
+            public synchronized void put(String key, DbParameterGroup value) {
+                groupWrites.add(new LinkedHashMap<>(value.getTags()));
+                super.put(key, value);
+            }
+        };
+        InMemoryStorage<String, DbClusterParameterGroup> clusterGroups = new InMemoryStorage<>() {
+            @Override
+            public synchronized void put(String key, DbClusterParameterGroup value) {
+                clusterGroupWrites.add(new LinkedHashMap<>(value.getTags()));
+                super.put(key, value);
+            }
+        };
+        RdsService service = newService(containerManager, proxyManager, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), groups, clusterGroups, new InMemoryStorage<>());
+        RdsQueryHandler handler = new RdsQueryHandler(service, mock(RdsExportTaskService.class),
+                mock(RdsIntegrationService.class), config, regionResolver, mock(DocDbQueryHandler.class),
+                mock(NeptuneQueryHandler.class));
+        Map<String, String> tags = Map.of("team", "data");
+
+        service.createDbParameterGroup("pg-source", "mysql8.0", "source");
+        service.createDbClusterParameterGroup("cpg-source", "aurora-mysql8.0", "source");
+        groupWrites.clear();
+        clusterGroupWrites.clear();
+        handler.handle("CreateDBParameterGroup", taggedForm("DBParameterGroupName", "pg-made",
+                "DBParameterGroupFamily", "mysql8.0", "Description", "made"), "us-east-1");
+        handler.handle("CopyDBParameterGroup", taggedForm("SourceDBParameterGroupIdentifier", "pg-source",
+                "TargetDBParameterGroupIdentifier", "pg-copy", "TargetDBParameterGroupDescription", "copy"),
+                "us-east-1");
+        handler.handle("CreateDBClusterParameterGroup", taggedForm("DBClusterParameterGroupName", "cpg-made",
+                "DBParameterGroupFamily", "aurora-mysql8.0", "Description", "made"), "us-east-1");
+        handler.handle("CopyDBClusterParameterGroup", taggedForm("SourceDBClusterParameterGroupIdentifier",
+                "cpg-source", "TargetDBClusterParameterGroupIdentifier", "cpg-copy",
+                "TargetDBClusterParameterGroupDescription", "copy"), "us-east-1");
+
+        assertFalse(groupWrites.isEmpty());
+        assertFalse(clusterGroupWrites.isEmpty());
+        groupWrites.forEach(written -> assertEquals(tags, written, groupWrites.toString()));
+        clusterGroupWrites.forEach(written -> assertEquals(tags, written, clusterGroupWrites.toString()));
+        for (String arn : List.of(service.getDbParameterGroup("pg-made", "us-east-1").getDbParameterGroupArn(),
+                service.getDbParameterGroup("pg-copy", "us-east-1").getDbParameterGroupArn(),
+                service.getDbClusterParameterGroup("cpg-made", "us-east-1").getDbClusterParameterGroupArn(),
+                service.getDbClusterParameterGroup("cpg-copy", "us-east-1").getDbClusterParameterGroupArn())) {
+            assertEquals(tags, service.listTagsForResource(arn, "us-east-1"), arn);
+        }
+    }
+
+    /**
+     * RDS's tag limits, as measured in us-east-1, on CreateDBParameterGroup and
+     * AddTagsToResource alike: at most 50 user tags, a change past them refused whole with InvalidParameterCombination;
+     * a key of 1 to 128 characters, not starting with aws:, of the documented characters; a value of at most 256. A
+     * key starting with rds: and a value starting with aws: are accepted.
+     */
+    @Test
+    void tagLimitsAreEnforcedAsRdsEnforcesThem() {
+        RdsService service = newService(containerManager, proxyManager, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        RdsQueryHandler handler = new RdsQueryHandler(service, mock(RdsExportTaskService.class),
+                mock(RdsIntegrationService.class), config, regionResolver, mock(DocDbQueryHandler.class),
+                mock(NeptuneQueryHandler.class));
+        String quota = "The resultant tag set must not have more than 50 user tags.";
+
+        assertEquals(200, createGroup(handler, "pg-50", tags(50)).getStatus());
+        assertEquals(50, service.listTagsForResource(groupArn(service, "pg-50"), "us-east-1").size());
+        refusedWith(createGroup(handler, "pg-51", tags(51)), "InvalidParameterCombination", quota);
+        assertThrows(AwsException.class, () -> service.getDbParameterGroup("pg-51", "us-east-1"));
+        refusedWith(addTags(handler, groupArn(service, "pg-50"), Map.of("extra", "1")), "InvalidParameterCombination",
+                quota);
+        assertEquals(50, service.listTagsForResource(groupArn(service, "pg-50"), "us-east-1").size());
+        assertEquals(200, createGroup(handler, "pg-49", tags(49)).getStatus());
+        refusedWith(addTags(handler, groupArn(service, "pg-49"), Map.of("extra-1", "1", "extra-2", "2")),
+                "InvalidParameterCombination", quota);
+        assertEquals(49, service.listTagsForResource(groupArn(service, "pg-49"), "us-east-1").size());
+        assertEquals(200, addTags(handler, groupArn(service, "pg-50"), Map.of("key-1", "changed")).getStatus());
+        assertEquals("changed", service.listTagsForResource(groupArn(service, "pg-50"), "us-east-1").get("key-1"));
+
+        String length = "Tag keys must be between 1 and 128 characters in length.";
+        Map<Map<String, String>, String[]> refused = new LinkedHashMap<>();
+        refused.put(Map.of("aws:x", "v"), new String[] {"InvalidParameterValue",
+                "Tag keys cannot start with the reserved prefix \"aws:\"."});
+        refused.put(Map.of("k".repeat(129), "v"), new String[] {"InvalidParameterValue", length});
+        refused.put(Map.of("k", "v".repeat(257)), new String[] {"InvalidParameterValue",
+                "Tag values must be between 0 and 256 characters in length."});
+        refused.put(Map.of("bad#key", "v"), new String[] {"InvalidParameterValue", "Tag keys may only contain unicode"
+                + " letters, digits, whitespace, or one of these symbols: _ . : / = + - @"});
+        refused.put(Map.of("", "v"), new String[] {"InvalidParameterValue", length});
+        int index = 0;
+        for (Map.Entry<Map<String, String>, String[]> tag : refused.entrySet()) {
+            String name = "pg-refused-" + index++;
+            refusedWith(createGroup(handler, name, tag.getKey()), tag.getValue()[0], tag.getValue()[1]);
+            assertThrows(AwsException.class, () -> service.getDbParameterGroup(name, "us-east-1"));
+            refusedWith(addTags(handler, groupArn(service, "pg-49"), tag.getKey()), tag.getValue()[0],
+                    tag.getValue()[1]);
+        }
+        Map<String, String> accepted = Map.of("rds:x", "v", "plain", "aws:x", "k".repeat(128), "v".repeat(256));
+        assertEquals(200, createGroup(handler, "pg-accepted", accepted).getStatus());
+        assertEquals(accepted, service.listTagsForResource(groupArn(service, "pg-accepted"), "us-east-1"));
+        assertEquals(49, service.listTagsForResource(groupArn(service, "pg-49"), "us-east-1").size());
+    }
+
+    /**
+     * A global cluster's tags, as measured in us-east-1 and us-west-2: its Region-less ARN is
+     * listed, tagged and untagged from any Region's endpoint, one Region's change seen from the other; the same ARN
+     * with a Region in it names no RDS resource; and IAM reads its stored tags.
+     */
+    @Test
+    void aGlobalClustersTagsAreReadAndChangedByItsRegionlessArnFromAnyRegion() {
+        RdsService service = newService(containerManager, proxyManager, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        RdsQueryHandler handler = new RdsQueryHandler(service, mock(RdsExportTaskService.class),
+                mock(RdsIntegrationService.class), config, regionResolver, mock(DocDbQueryHandler.class),
+                mock(NeptuneQueryHandler.class));
+        String arn = service.createGlobalCluster("tagged-global", null, "aurora-mysql", null, null, null, null,
+                Map.of("k", "v"), "us-east-1").getGlobalClusterArn();
+        assertTrue(arn.startsWith("arn:aws:rds::123456789012:global-cluster:"), arn);
+
+        for (String region : List.of("us-east-1", "us-west-2")) {
+            assertEquals(Map.of("k", "v"), service.listTagsForResource(arn, region), region);
+        }
+        MultivaluedMap<String, String> add = new MultivaluedHashMap<>();
+        add.add("ResourceName", arn);
+        add.add("Tags.member.1.Key", "team");
+        add.add("Tags.member.1.Value", "data");
+        assertEquals(200, handler.handle("AddTagsToResource", add, "us-west-2").getStatus());
+        assertEquals(Map.of("k", "v", "team", "data"), service.listTagsForResource(arn, "us-east-1"));
+        assertEquals(Map.of("k", "v", "team", "data"), service.storedTags(arn));
+        MultivaluedMap<String, String> remove = new MultivaluedHashMap<>();
+        remove.add("ResourceName", arn);
+        remove.add("TagKeys.member.1", "team");
+        assertEquals(200, handler.handle("RemoveTagsFromResource", remove, "us-west-2").getStatus());
+        assertEquals(Map.of("k", "v"), service.listTagsForResource(arn, "us-east-1"));
+
+        MultivaluedMap<String, String> regional = new MultivaluedHashMap<>();
+        regional.add("ResourceName", arn.replace("arn:aws:rds::", "arn:aws:rds:us-east-1:"));
+        refusedWith(handler.handle("ListTagsForResource", regional, "us-east-1"), "InvalidParameterValue",
+                "The specified resource name does not match an RDS resource in this region.");
+    }
+
+    private static Map<String, String> tags(int count) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (int i = 1; i <= count; i++) {
+            tags.put("key-" + i, "value-" + i);
+        }
+        return tags;
+    }
+
+    private static Response createGroup(RdsQueryHandler handler, String name, Map<String, String> tags) {
+        MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
+        form.add("DBParameterGroupName", name);
+        form.add("DBParameterGroupFamily", "mysql8.0");
+        form.add("Description", "tags");
+        addTagMembers(form, tags);
+        return handler.handle("CreateDBParameterGroup", form, "us-east-1");
+    }
+
+    private static Response addTags(RdsQueryHandler handler, String arn, Map<String, String> tags) {
+        MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
+        form.add("ResourceName", arn);
+        addTagMembers(form, tags);
+        return handler.handle("AddTagsToResource", form, "us-east-1");
+    }
+
+    private static void addTagMembers(MultivaluedMap<String, String> form, Map<String, String> tags) {
+        int i = 1;
+        for (Map.Entry<String, String> tag : tags.entrySet()) {
+            form.add("Tags.member." + i + ".Key", tag.getKey());
+            form.add("Tags.member." + i + ".Value", tag.getValue());
+            i++;
+        }
+    }
+
+    private static String groupArn(RdsService service, String name) {
+        return service.getDbParameterGroup(name, "us-east-1").getDbParameterGroupArn();
+    }
+
+    private static void refusedWith(Response response, String code, String message) {
+        String body = String.valueOf(response.getEntity());
+        assertEquals(400, response.getStatus(), body);
+        assertTrue(body.contains("<Code>" + code + "</Code>"), body);
+        assertTrue(body.contains(message) || body.contains(message.replace("\"", "&quot;")), body);
+    }
+
+    private static MultivaluedMap<String, String> taggedForm(String... members) {
+        MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
+        for (int i = 0; i < members.length; i += 2) {
+            form.add(members[i], members[i + 1]);
+        }
+        form.add("Tags.member.1.Key", "team");
+        form.add("Tags.member.1.Value", "data");
+        return form;
+    }
+
+    /** A store whose first write after {@link #park} is held until {@link #release}, then refused. */
+    private static final class ParkedWrite<V> extends InMemoryStorage<String, V> {
+        private final AtomicBoolean park = new AtomicBoolean();
+        private final CountDownLatch parked = new CountDownLatch(1);
+        private final CountDownLatch release = new CountDownLatch(1);
+
+        @Override
+        public void put(String key, V value) {
+            if (park.getAndSet(false)) {
+                parked.countDown();
+                try {
+                    assertTrue(release.await(10, TimeUnit.SECONDS), "the parked write was never released");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(interrupted);
+                }
+                throw new IllegalStateException("the store refused the write");
+            }
+            super.put(key, value);
+        }
+    }
+
+    /** Waits for the instance's background start to finish, so the only write left to park is the one under test. */
+    private static void awaitAvailable(RdsService service, String id) {
+        await().atMost(Duration.ofSeconds(10)).until(() ->
+                service.getDbInstance(id).getStatus() == DbInstanceStatus.AVAILABLE);
+    }
+
+    @Test
+    void aWriterOfAnInstanceWaitsForATagWriteBeingStoredAndStoresTheTagsTheStoreAccepted() throws Exception {
+        ParkedWrite<DbInstance> instances = new ParkedWrite<>();
+        RdsService service = newService(containerManager, proxyManager, instances, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        String arn = service.createDbInstance("guarded", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, false, null, Map.of("owner", "platform", "env", "prod"))
+                .getDbInstanceArn();
+        awaitAvailable(service, "guarded");
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            instances.park.set(true);
+            Future<?> tagging = pool.submit(() -> service.addTagsToResource(arn, Map.of("env", "dev", "extra", "x")));
+            assertTrue(instances.parked.await(10, TimeUnit.SECONDS), "the tag write never reached the store");
+
+            AtomicReference<Thread> thread = new AtomicReference<>();
+            Future<DbInstance> reboot = pool.submit(() -> {
+                thread.set(Thread.currentThread());
+                return service.rebootDbInstance("guarded");
+            });
+            awaitBlockedOrDone(thread, reboot);
+            assertFalse(reboot.isDone(), "a write stored the instance while its tags were still being stored");
+
+            instances.release.countDown();
+            assertThrows(ExecutionException.class, () -> tagging.get(10, TimeUnit.SECONDS));
+            reboot.get(10, TimeUnit.SECONDS);
+        } finally {
+            instances.release.countDown();
+            pool.shutdownNow();
+        }
+
+        assertEquals(tags, service.listTagsForResource(arn));
+        assertEquals(tags, instances.scan(key -> true).getFirst().getTags());
+    }
+
+    @Test
+    void aCopyOfAnInstancesTagsTakenDuringARefusedTagWriteCarriesTheTagsTheStoreAccepted() throws Exception {
+        ParkedWrite<DbInstance> instances = new ParkedWrite<>();
+        RdsService service = newService(containerManager, proxyManager, instances, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        DbInstance source = service.createDbInstance("guarded", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, false, null, Map.of("owner", "platform", "env", "prod"));
+        awaitAvailable(service, "guarded");
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        Map<String, String> copied;
+        try {
+            instances.park.set(true);
+            Future<?> tagging = pool.submit(() ->
+                    service.addTagsToResource(source.getDbInstanceArn(), Map.of("env", "dev", "extra", "x")));
+            assertTrue(instances.parked.await(10, TimeUnit.SECONDS), "the tag write never reached the store");
+
+            AtomicReference<Thread> thread = new AtomicReference<>();
+            Future<Map<String, String>> copy = pool.submit(() -> {
+                thread.set(Thread.currentThread());
+                return service.storedTagsOf(source);
+            });
+            awaitBlockedOrDone(thread, copy);
+            assertFalse(copy.isDone(), "the tags were copied while a tag write was still being stored");
+
+            instances.release.countDown();
+            assertThrows(ExecutionException.class, () -> tagging.get(10, TimeUnit.SECONDS));
+            copied = copy.get(10, TimeUnit.SECONDS);
+        } finally {
+            instances.release.countDown();
+            pool.shutdownNow();
+        }
+
+        // A record made from the copy and stored afterwards carries the accepted tags, not the refused ones.
+        DbInstance made = service.createDbInstance("made-from-copy", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, false, null, copied);
+        assertEquals(tags, service.listTagsForResource(made.getDbInstanceArn()));
+        assertEquals(tags, service.listTagsForResource(source.getDbInstanceArn()));
+    }
+
+    @Test
+    void replaceTagsRemovesAndSetsInOneStoreWriteAndAnswersTheTagsItReplaced() {
+        InMemoryStorage<String, DbInstance> instances = spy(new InMemoryStorage<>());
+        List<Map<String, String>> written = Collections.synchronizedList(new ArrayList<>());
+        RdsService service = newService(containerManager, proxyManager, instances, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        String arn = service.createDbInstance("guarded", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, false, null, Map.of("owner", "platform", "env", "prod"))
+                .getDbInstanceArn();
+        awaitAvailable(service, "guarded");
+        doAnswer(call -> {
+            DbInstance value = call.getArgument(1);
+            written.add(new LinkedHashMap<>(value.getTags()));
+            return call.callRealMethod();
+        }).when(instances).put(any(), any());
+
+        Map<String, String> replaced = service.replaceTags(arn, Map.of("env", "dev", "extra", "x"), List.of("owner"));
+
+        assertEquals(Map.of("owner", "platform", "env", "prod"), replaced);
+        assertEquals(List.of(Map.of("env", "dev", "extra", "x")), written, "one write, never the set between");
+        assertEquals(Map.of("env", "dev", "extra", "x"), service.listTagsForResource(arn));
+
+        // Negative control: the same change as an add and then a remove stores the set between the two.
+        written.clear();
+        service.replaceTags(arn, Map.of("owner", "platform", "env", "prod"), List.of("extra"));
+        written.clear();
+        service.addTagsToResource(arn, Map.of("env", "dev", "extra", "x"));
+        service.removeTagsFromResource(arn, List.of("owner"));
+        assertEquals(List.of(Map.of("owner", "platform", "env", "dev", "extra", "x"),
+                Map.of("env", "dev", "extra", "x")), written);
+    }
+
+    @Test
+    void aKeyReplaceTagsBothRemovesAndSetsIsSet() {
+        String arn = rdsService.createDbInstance("mydb", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, false, null, Map.of("a", "1", "b", "2")).getDbInstanceArn();
+
+        rdsService.replaceTags(arn, Map.of("a", "9"), List.of("a", "b"));
+
+        assertEquals(Map.of("a", "9"), rdsService.listTagsForResource(arn));
+    }
+
+    @Test
+    void aRefusedReplaceTagsLeavesTheTagsOfAnInstance() {
+        AtomicBoolean refuse = new AtomicBoolean();
+        InMemoryStorage<String, DbInstance> instances = new InMemoryStorage<>() {
+            @Override
+            public synchronized void put(String key, DbInstance value) {
+                if (refuse.get()) {
+                    throw new IllegalStateException("the instance store refused the write");
+                }
+                super.put(key, value);
+            }
+        };
+        RdsService service = newService(containerManager, proxyManager, instances, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        String arn = service.createDbInstance("guarded", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, false, null, Map.of("owner", "platform", "env", "prod"))
+                .getDbInstanceArn();
+        awaitAvailable(service, "guarded");
+        refuse.set(true);
+
+        assertThrows(IllegalStateException.class,
+                () -> service.replaceTags(arn, Map.of("env", "dev", "extra", "x"), List.of("owner")));
+
+        assertEquals(Map.of("owner", "platform", "env", "prod"), service.listTagsForResource(arn));
+    }
+
+    @Test
+    void aWriterOfAnInstanceWaitsForAReplaceTagsBeingStoredAndStoresTheTagsTheStoreAccepted() throws Exception {
+        ParkedWrite<DbInstance> instances = new ParkedWrite<>();
+        RdsService service = newService(containerManager, proxyManager, instances, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        String arn = service.createDbInstance("guarded", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, false, null, Map.of("owner", "platform", "env", "prod"))
+                .getDbInstanceArn();
+        awaitAvailable(service, "guarded");
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            instances.park.set(true);
+            Future<?> replacing = pool.submit(() ->
+                    service.replaceTags(arn, Map.of("env", "dev", "extra", "x"), List.of("owner")));
+            assertTrue(instances.parked.await(10, TimeUnit.SECONDS), "the tag write never reached the store");
+
+            AtomicReference<Thread> thread = new AtomicReference<>();
+            Future<DbInstance> reboot = pool.submit(() -> {
+                thread.set(Thread.currentThread());
+                return service.rebootDbInstance("guarded");
+            });
+            awaitBlockedOrDone(thread, reboot);
+            assertFalse(reboot.isDone(), "a write stored the instance while its tags were still being stored");
+
+            instances.release.countDown();
+            assertThrows(ExecutionException.class, () -> replacing.get(10, TimeUnit.SECONDS));
+            reboot.get(10, TimeUnit.SECONDS);
+        } finally {
+            instances.release.countDown();
+            pool.shutdownNow();
+        }
+
+        assertEquals(tags, service.listTagsForResource(arn));
+        assertEquals(tags, instances.scan(key -> true).getFirst().getTags());
+    }
+
+    /** What a read of a cluster, an authorization decision on it, finds right after its first write. */
+    private Map<String, String> tagsFoundAfterTheFirstWriteOf(boolean tagsOnCreate) throws Exception {
+        InMemoryStorage<String, DbCluster> clusters = spy(new InMemoryStorage<>());
+        RdsService service = newService(containerManager, proxyManager, new InMemoryStorage<>(), clusters,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        CountDownLatch published = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean first = new AtomicBoolean(true);
+        doAnswer(call -> {
+            Object result = call.callRealMethod();
+            if (first.compareAndSet(true, false)) {
+                published.countDown();
+                assertTrue(release.await(10, TimeUnit.SECONDS), "the first write was never released");
+            }
+            return result;
+        }).when(clusters).put(any(), any());
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        ExecutorService pool = Executors.newFixedThreadPool(1);
+        try {
+            Future<?> create = pool.submit(() -> {
+                if (tagsOnCreate) {
+                    service.createDbCluster("fresh", "aurora-postgresql", "16.3", "admin", "password", "dbname",
+                            false, null, null, null, false, "us-east-1", null, null, null, false, null, null, false,
+                            null, false, tags);
+                } else {
+                    // The order before: the create, then the tags, the second write.
+                    DbCluster created = service.createDbCluster("fresh", "aurora-postgresql", "16.3", "admin",
+                            "password", "dbname", false, null);
+                    service.addTagsToResource(created.getDbClusterArn(), tags, "us-east-1");
+                }
+            });
+            assertTrue(published.await(10, TimeUnit.SECONDS), "the cluster was never written");
+            String arn = service.getDbCluster("fresh").getDbClusterArn();
+            Map<String, String> found = service.storedTags(arn);
+            release.countDown();
+            create.get(10, TimeUnit.SECONDS);
+            return found;
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void aReadBetweenTheCreateOfAClusterAndTheResponseFindsTheRequestsTags() throws Exception {
+        assertEquals(Map.of("owner", "platform", "env", "prod"), tagsFoundAfterTheFirstWriteOf(true));
+    }
+
+    @Test
+    void theOldOrderOfCreateThenTagLeftTheClusterWithoutTagsAfterItsFirstWrite() throws Exception {
+        // Negative control: the first write of a cluster tagged after its create carries none.
+        assertEquals(Map.of(), tagsFoundAfterTheFirstWriteOf(false));
+    }
+
+    @Test
+    void aRestoredClusterIsStoredWithTheRequestsTagsFromItsFirstWrite() throws Exception {
+        InMemoryStorage<String, DbCluster> clusters = new InMemoryStorage<>();
+        InMemoryStorage<String, DbCluster> spied = spy(clusters);
+        RdsService service = newService(containerManager, proxyManager, new InMemoryStorage<>(), spied,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        service.createDbCluster("source", "aurora-postgresql", "16.3", "admin", "password", "dbname", false, null);
+        // Without mock mode the snapshot takes a dump from the cluster's container, and the service stores it.
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("DUMP");
+        service.createDbClusterSnapshot("snap", "source", Map.of(), "us-east-1");
+        List<Map<String, String>> tagsAtEachWrite = new ArrayList<>();
+        doAnswer(call -> {
+            DbCluster value = call.getArgument(1);
+            if ("restored".equals(value.getDbClusterIdentifier())) {
+                tagsAtEachWrite.add(new LinkedHashMap<>(value.getTags()));
+            }
+            return call.callRealMethod();
+        }).when(spied).put(any(), any());
+        Map<String, String> tags = Map.of("owner", "platform");
+
+        service.restoreDbClusterFromSnapshot("restored", "snap", "aurora-postgresql", null, null, null, null, null,
+                List.of(), null, null, false, tags, "us-east-1");
+
+        assertFalse(tagsAtEachWrite.isEmpty());
+        assertTrue(tagsAtEachWrite.stream().allMatch(tags::equals), tagsAtEachWrite.toString());
+    }
+
+    @Test
+    void aPointInTimeClusterIsStoredWithTheRequestsTagsFromItsFirstWrite() {
+        InMemoryStorage<String, DbCluster> spied = spy(new InMemoryStorage<String, DbCluster>());
+        RdsService service = newService(containerManager, proxyManager, new InMemoryStorage<>(), spied,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        service.createDbCluster("source", "aurora-postgresql", "16.3", "admin", "password", "dbname", false, null);
+        List<Map<String, String>> tagsAtEachWrite = new ArrayList<>();
+        doAnswer(call -> {
+            DbCluster value = call.getArgument(1);
+            if ("copied".equals(value.getDbClusterIdentifier())) {
+                tagsAtEachWrite.add(new LinkedHashMap<>(value.getTags()));
+            }
+            return call.callRealMethod();
+        }).when(spied).put(any(), any());
+        Map<String, String> tags = Map.of("owner", "platform");
+
+        service.restoreDbClusterToPointInTime("copied", "source", null, null, null, true, null, null, null, null,
+                null, false, tags, "us-east-1");
+
+        assertFalse(tagsAtEachWrite.isEmpty());
+        assertTrue(tagsAtEachWrite.stream().allMatch(tags::equals), tagsAtEachWrite.toString());
     }
 
     @Test
@@ -9464,6 +10046,57 @@ class RdsServiceTest {
                 any(), any(), any(), any(), any(), any());
     }
 
+    /**
+     * CopyTags merges the source snapshot's tags with the request's Tags into one set, which RDS holds to its 50-tag
+     * quota as on a create (measured on AWS): a merge past 50 is refused with InvalidParameterCombination and no
+     * copy is made; a merge of 50, a request Tags key overriding a source one, is accepted.
+     */
+    @Test
+    void aSnapshotCopysMergedTagsAreHeldToTheTagQuota() {
+        String quota = "The resultant tag set must not have more than 50 user tags.";
+        Map<String, String> extra = new LinkedHashMap<>();
+        for (int i = 1; i <= 21; i++) {
+            extra.put("extra-" + i, "value-" + i);
+        }
+        Map<String, String> overlapping = new LinkedHashMap<>(extra);
+        overlapping.remove("extra-21");
+        overlapping.put("key-1", "changed");
+
+        rdsService.createDbInstance("mydb", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("MOCK_DUMP_DATA");
+        String source = rdsService.createDbSnapshot("source", "mydb", tags(30)).getDbSnapshotArn();
+        AwsException refused = assertThrows(AwsException.class,
+                () -> rdsService.copyDbSnapshot(source, "copy", true, extra, null, null, "us-east-1"));
+        assertEquals("InvalidParameterCombination", refused.getErrorCode());
+        assertEquals(quota, refused.getMessage());
+        assertEquals("DBSnapshotNotFound", assertThrows(AwsException.class,
+                () -> rdsService.describeDbSnapshots("copy", null, "us-east-1")).getErrorCode());
+        assertEquals(21, rdsService.copyDbSnapshot(source, "untagged-copy", false, extra, null, null, "us-east-1")
+                .getTags().size());
+        Map<String, String> merged = rdsService.copyDbSnapshot(source, "copy", true, overlapping, null, null,
+                "us-east-1").getTags();
+        assertEquals(50, merged.size());
+        assertEquals("changed", merged.get("key-1"));
+
+        rdsService.createDbCluster("aurora-cluster", "aurora-postgresql", "16.3",
+                "admin", "password", "dbname", false, null);
+        String clusterSource = rdsService.createDbClusterSnapshot("csnap", "aurora-cluster", tags(30))
+                .getDbClusterSnapshotArn();
+        refused = assertThrows(AwsException.class,
+                () -> rdsService.copyDbClusterSnapshot(clusterSource, "csnap-copy", true, extra));
+        assertEquals("InvalidParameterCombination", refused.getErrorCode());
+        assertEquals(quota, refused.getMessage());
+        assertTrue(rdsService.describeDbClusterSnapshots(null, null, null).stream()
+                .noneMatch(snapshot -> "csnap-copy".equals(snapshot.getDbClusterSnapshotIdentifier())));
+        assertEquals(21, rdsService.copyDbClusterSnapshot(clusterSource, "csnap-untagged", false, extra)
+                .getTags().size());
+        merged = rdsService.copyDbClusterSnapshot(clusterSource, "csnap-copy", true, overlapping).getTags();
+        assertEquals(50, merged.size());
+        assertEquals("changed", merged.get("key-1"));
+    }
+
     @Test
     void clusterSnapshotCanBeCopiedRestoredAndDeleted() {
         DbClusterSnapshot source = clusterSnapshotOfNewCluster("csnap");
@@ -10759,6 +11392,102 @@ class RdsServiceTest {
         assertEquals("InvalidDBProxyStateFault", e.getErrorCode());
         assertFalse(rdsService.getDbProxy("mssql-proxy", "us-east-1").isIamAuth());
         verify(proxyManager, never()).stopProxy(any());
+    }
+
+    /**
+     * The real-mode relay cannot check an IAM token, so a proxy whose default scheme is IAM is given no target there.
+     */
+    @Test
+    void realModeProxyWithTheIamDefaultSchemeRefusesTargetRegistration() {
+        createPostgresInstanceInMockMode();
+        DbProxy proxy = createProxyWithTheIamDefaultScheme();
+        when(config.services().rds().mock()).thenReturn(false);
+
+        AwsException e = assertThrows(AwsException.class, () ->
+                rdsService.registerDbProxyTargets("iam-proxy", null, List.of(), List.of("pg-db"), 0, 0));
+
+        assertEquals("InvalidDBProxyStateFault", e.getErrorCode());
+        assertTrue(e.getMessage().startsWith("DefaultAuthScheme IAM_AUTH is available for control-plane emulation"),
+                e.getMessage());
+        assertTrue(rdsService.describeDbProxyTargets("iam-proxy", "default", "us-east-1").isEmpty());
+        assertNoRelayStartedFor(proxy);
+    }
+
+    /** Nor is a proxy that has a target there turned to the IAM default scheme: its relay stays as it was. */
+    @Test
+    void realModeModifyToTheIamDefaultSchemeWithATargetIsRefused() {
+        createPostgresInstanceInMockMode();
+        DbProxy proxy = rdsService.createDbProxy("pg-proxy", "POSTGRESQL", true, false, "NONE", PROXY_ROLE_ARN,
+                PROXY_SUBNET_IDS, List.of(), PROXY_AUTH, 1800, false, Map.of(), "us-east-1");
+        rdsService.registerDbProxyTargets("pg-proxy", null, List.of(), List.of("pg-db"), 0, 0);
+        when(config.services().rds().mock()).thenReturn(false);
+
+        AwsException e = assertThrows(AwsException.class, () ->
+                rdsService.modifyDbProxy("pg-proxy", "IAM_AUTH", null,
+                        null, null, null, null, null, null, "us-east-1"));
+
+        assertEquals("InvalidDBProxyStateFault", e.getErrorCode());
+        assertEquals("NONE", rdsService.getDbProxy("pg-proxy", "us-east-1").getDefaultAuthScheme());
+        verify(proxyManager, never()).stopProxy(any());
+        assertNoRelayStartedFor(proxy);
+    }
+
+    /**
+     * A proxy stored with the IAM default scheme and a target, as mock mode lets one be, starts no relay when real
+     * mode restores it: the relay's own start refuses it, and the proxy is left without one.
+     */
+    @Test
+    void realModeRestoreStartsNoRelayForAStoredProxyWithTheIamDefaultScheme() {
+        createPostgresInstanceInMockMode();
+        DbProxy proxy = createProxyWithTheIamDefaultScheme();
+        rdsService.registerDbProxyTargets("iam-proxy", null, List.of(), List.of("pg-db"), 0, 0);
+        when(config.services().rds().mock()).thenReturn(false);
+
+        rdsService.restorePersistedRuntime();
+
+        assertNoRelayStartedFor(proxy);
+        assertEquals("insufficient-resource-limits", rdsService.getDbProxy("iam-proxy", "us-east-1").getStatus());
+    }
+
+    /**
+     * A delete that fails to stop the relay restarts it, but not for a proxy the relay cannot serve: the stop's
+     * failure is answered as it is, with no refused restart attached to it.
+     */
+    @Test
+    void realModeFailedDeleteRestartsNoRelayForAProxyWithTheIamDefaultScheme() {
+        createPostgresInstanceInMockMode();
+        DbProxy proxy = createProxyWithTheIamDefaultScheme();
+        rdsService.registerDbProxyTargets("iam-proxy", null, List.of(), List.of("pg-db"), 0, 0);
+        when(config.services().rds().mock()).thenReturn(false);
+        IllegalStateException stopFailure = new IllegalStateException("stop failed");
+        doThrow(stopFailure).when(proxyManager).stopProxy("db-proxy:" + proxy.getDbProxyArn());
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> rdsService.deleteDbProxy("iam-proxy", "us-east-1"));
+
+        assertSame(stopFailure, thrown);
+        assertEquals(0, thrown.getSuppressed().length);
+        assertNoRelayStartedFor(proxy);
+    }
+
+    private void createPostgresInstanceInMockMode() {
+        when(config.services().rds().mock()).thenReturn(true);
+        DbInstance instance = rdsService.createDbInstance(
+                "pg-db", "postgres", "16.3", "admin", "password", "appdb",
+                "db.t3.medium", 50, false, null, null, null, null, false);
+        instance.setContainerHost("localhost");   // a real-mode relay needs a backend address
+        instance.setContainerPort(5432);
+    }
+
+    private DbProxy createProxyWithTheIamDefaultScheme() {
+        return rdsService.createDbProxy("iam-proxy", "POSTGRESQL", true, true, "IAM_AUTH", PROXY_ROLE_ARN,
+                PROXY_SUBNET_IDS, List.of(), List.of(), 1800, false, Map.of(), "us-east-1");
+    }
+
+    private void assertNoRelayStartedFor(DbProxy proxy) {
+        String relay = "db-proxy:" + proxy.getDbProxyArn();
+        assertTrue(mockingDetails(proxyManager).getInvocations().stream().noneMatch(call ->
+                call.getMethod().getName().equals("startProxy") && relay.equals(call.getArgument(0))));
     }
 
     @Test

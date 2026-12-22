@@ -11,6 +11,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerDetector;
 import org.jboss.logging.Logger;
@@ -18,6 +19,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.io.Closeable;
@@ -39,9 +42,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -59,7 +65,7 @@ class DocDbContainerManagerTest {
         // Floci running inside Docker without a mounted daemon socket: the DocumentDB control
         // plane must keep working, so the failure is reported rather than propagated.
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
-        when(lifecycleManager.createAndStart(any()))
+        when(lifecycleManager.createAndStartEphemeral(any()))
                 .thenThrow(new RuntimeException("java.net.SocketException: No such file or directory"));
         when(lifecycleManager.isDockerReachable()).thenReturn(false);
 
@@ -77,7 +83,7 @@ class DocDbContainerManagerTest {
         // A reachable daemon that cannot start the container is a genuine failure, not a
         // degraded mode: CreateDBCluster must still surface it.
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
-        when(lifecycleManager.createAndStart(any()))
+        when(lifecycleManager.createAndStartEphemeral(any()))
                 .thenThrow(new RuntimeException("no such image: mongo:7.0"));
         when(lifecycleManager.isDockerReachable()).thenReturn(true);
 
@@ -105,7 +111,7 @@ class DocDbContainerManagerTest {
             acceptor.start();
 
             ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
-            when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
+            when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
                     "container-id", Map.of(27017, new ContainerLifecycleManager.EndpointInfo(
                             "127.0.0.1", serverSocket.getLocalPort()))));
 
@@ -133,7 +139,7 @@ class DocDbContainerManagerTest {
             acceptor.start();
 
             ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
-            when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
+            when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
                     "container-id", Map.of(27017,
                             new ContainerLifecycleManager.EndpointInfo(
                                     "127.0.0.1", serverSocket.getLocalPort()))));
@@ -164,8 +170,32 @@ class DocDbContainerManagerTest {
                     "io.floci.service", "docdb",
                     "io.floci.resource-id", "cluster1",
                     "io.floci.account", "000000000000",
-                    "io.floci.region", "eu-west-1"));
+                    "io.floci.region", "eu-west-1",
+                    "io.floci.owner", ContainerStorageHelper.ownerIdentity(config)));
+            verify(lifecycleManager).removeIfFlociCreatedExistsStrict(
+                    eq("floci-aws-docdb-000000000000-eu-west-1-cluster1"), eq(true), any());
+            verify(lifecycleManager, never()).removeIfExists(anyString());
+            verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+            verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), anyBoolean());
         }
+    }
+
+    @Test
+    void startRefusesANameHeldByAContainerFlociDidNotCreate() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        doThrow(new IllegalStateException("name held by a container Floci did not create")).when(lifecycle)
+                .removeIfFlociCreatedExistsStrict(anyString(), eq(true), any());
+        RegionResolver resolver = mock(RegionResolver.class);
+        when(resolver.getAccountId()).thenReturn("000000000000");
+        DocDbContainerManager manager = newManager(lifecycle, resolver);
+
+        assertThrows(IllegalStateException.class,
+                () -> manager.start("cluster1", "mongo:7.0", "admin", "secret", "us-east-1", null));
+
+        verify(lifecycle, never()).removeIfExists(anyString());
+        verify(lifecycle, never()).removeIfExistsStrict(anyString());
+        verify(lifecycle, never()).removeIfExistsStrict(anyString(), anyBoolean());
+        verify(lifecycle, never()).createAndStartEphemeral(any());
     }
 
     @Test
@@ -176,8 +206,8 @@ class DocDbContainerManagerTest {
             doAnswer(call -> {
                 names.add(call.getArgument(0));
                 return null;
-            }).when(lifecycle).removeIfExists(anyString());
-            when(lifecycle.createAndStart(any())).thenAnswer(call ->
+            }).when(lifecycle).removeIfFlociCreatedExistsStrict(anyString(), eq(true), any());
+            when(lifecycle.createAndStartEphemeral(any())).thenAnswer(call ->
                     new ContainerLifecycleManager.ContainerInfo("container-" + names.size(), Map.of(27017,
                             new ContainerLifecycleManager.EndpointInfo("127.0.0.1", backend.getLocalPort()))));
             RegionResolver resolver = mock(RegionResolver.class);
@@ -194,10 +224,10 @@ class DocDbContainerManagerTest {
             // Delete reconstructs the handle from persisted metadata, outside its original scope.
             DocDbContainerHandle first = handles.getFirst();
             manager.stop(new DocDbContainerHandle(first.getContainerId(), "shared", first.getHost(), first.getPort()));
-            verify(lifecycle, never()).stopAndRemove(eq(handles.get(1).getContainerId()), any());
+            verify(lifecycle, never()).stopAndConfirmRemoved(eq(handles.get(1).getContainerId()), any(), anyInt(), anyBoolean());
             manager.stopAll();
             for (DocDbContainerHandle handle : handles) {
-                verify(lifecycle, times(1)).stopAndRemove(handle.getContainerId(), handle.getLogStream());
+                verify(lifecycle, times(1)).stopAndConfirmRemoved(handle.getContainerId(), handle.getLogStream(), 5, true);
             }
         }
     }
@@ -211,7 +241,8 @@ class DocDbContainerManagerTest {
 
             manager.start("cluster1", "mongo:7.0", "admin", "secret", "us-east-1", "vol-1");
 
-            verify(lifecycle).ensureVolume("floci-aws-docdb-vol-1");
+            verify(lifecycle).ensureOwnedVolume(eq("floci-aws-docdb-vol-1"), any());
+            verify(lifecycle, never()).ensureVolume(anyString());
             verify(builder).withNamedVolume("floci-aws-docdb-vol-1", "/data/db");
             verify(builder, never()).withBind(anyString(), anyString());
         }
@@ -232,6 +263,7 @@ class DocDbContainerManagerTest {
             assertTrue(Files.isDirectory(dataDir));
             verify(builder, never()).withNamedVolume(anyString(), anyString());
             verify(lifecycle, never()).ensureVolume(anyString());
+            verify(lifecycle, never()).ensureOwnedVolume(anyString(), any());
         }
     }
 
@@ -247,6 +279,7 @@ class DocDbContainerManagerTest {
             verify(builder, never()).withNamedVolume(anyString(), anyString());
             verify(builder, never()).withBind(anyString(), anyString());
             verify(lifecycle, never()).ensureVolume(anyString());
+            verify(lifecycle, never()).ensureOwnedVolume(anyString(), any());
         }
     }
 
@@ -276,10 +309,10 @@ class DocDbContainerManagerTest {
             assertThrows(IllegalStateException.class,
                     () -> manager.start("cluster1", "mongo:7.0", "admin", "secret", "us-east-1", "vol-1"));
 
-            verify(lifecycle).stopAndRemove("container-id", null);
+            verify(lifecycle).stopAndConfirmRemoved("container-id", null, 5, true);
             manager.stopAll();
-            verify(lifecycle, times(1)).stopAndRemove(anyString(), any());
-            verify(lifecycle, never()).removeVolume(anyString());
+            verify(lifecycle, times(1)).stopAndConfirmRemoved(anyString(), any(), anyInt(), anyBoolean());
+            verify(lifecycle, never()).removeOwnedVolume(anyString());
         }
     }
 
@@ -293,7 +326,7 @@ class DocDbContainerManagerTest {
         assertTrue(manager.isShuttingDown());
         assertThrows(IllegalStateException.class,
                 () -> manager.start("cluster1", "mongo:7.0", "admin", "secret", "us-east-1", null));
-        verify(lifecycle, never()).createAndStart(any());
+        verify(lifecycle, never()).createAndStartEphemeral(any());
     }
 
     @Test
@@ -301,7 +334,7 @@ class DocDbContainerManagerTest {
         try (ServerSocket backend = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
             AtomicReference<DocDbContainerManager> shutDownBy = new AtomicReference<>();
-            when(lifecycle.createAndStart(any())).thenAnswer(call -> {
+            when(lifecycle.createAndStartEphemeral(any())).thenAnswer(call -> {
                 shutDownBy.get().stopAll();
                 return new ContainerLifecycleManager.ContainerInfo("container-id", Map.of(27017,
                         new ContainerLifecycleManager.EndpointInfo("127.0.0.1", backend.getLocalPort())));
@@ -312,9 +345,9 @@ class DocDbContainerManagerTest {
             assertThrows(IllegalStateException.class,
                     () -> manager.start("cluster1", "mongo:7.0", "admin", "secret", "us-east-1", null));
 
-            verify(lifecycle).stopAndRemove(eq("container-id"), any());
+            verify(lifecycle).stopAndConfirmRemoved(eq("container-id"), any(), eq(5), eq(true));
             manager.stopAll();
-            verify(lifecycle, times(1)).stopAndRemove(anyString(), any());
+            verify(lifecycle, times(1)).stopAndConfirmRemoved(anyString(), any(), anyInt(), anyBoolean());
         }
     }
 
@@ -349,7 +382,7 @@ class DocDbContainerManagerTest {
 
         manager.removeStorage("vol-1");
 
-        verify(lifecycle).removeVolume("floci-aws-docdb-vol-1");
+        verify(lifecycle).removeOwnedVolume("floci-aws-docdb-vol-1");
     }
 
     @Test
@@ -360,7 +393,7 @@ class DocDbContainerManagerTest {
 
         manager.removeStorage("vol-1");
 
-        verify(lifecycle, never()).removeVolume(anyString());
+        verify(lifecycle, never()).removeOwnedVolume(anyString());
     }
 
     @Test
@@ -371,7 +404,7 @@ class DocDbContainerManagerTest {
         newManager(lifecycle, mock(ContainerBuilder.Builder.class), storage("persistent", null, true))
                 .removeStorage(null);
 
-        verify(lifecycle, never()).removeVolume(anyString());
+        verify(lifecycle, never()).removeOwnedVolume(anyString());
     }
 
     @Test
@@ -385,13 +418,13 @@ class DocDbContainerManagerTest {
         newManager(lifecycle, mock(ContainerBuilder.Builder.class), storage("persistent", hostPath.toString(), false))
                 .discardStorage("vol-2");
 
-        verify(lifecycle).removeVolume("floci-aws-docdb-vol-1");
-        verify(lifecycle, times(1)).removeVolume(anyString());
+        verify(lifecycle).removeOwnedVolume("floci-aws-docdb-vol-1");
+        verify(lifecycle, times(1)).removeOwnedVolume(anyString());
     }
 
     private static ContainerLifecycleManager backedBy(ServerSocket backend) {
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
-        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
+        when(lifecycle.createAndStartEphemeral(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
                 "container-id", Map.of(27017, new ContainerLifecycleManager.EndpointInfo(
                         "127.0.0.1", backend.getLocalPort()))));
         return lifecycle;
@@ -441,5 +474,66 @@ class DocDbContainerManagerTest {
 
         return new DocDbContainerManager(containerBuilder, lifecycleManager, logStreamer,
                 mock(ContainerDetector.class), config, resolver);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void configuredLimitsAreCarriedAndUnsetOnesKeepTheDaemonDefault(boolean bounded) {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.DocDbServiceConfig limits = mock(EmulatorConfig.DocDbServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.docdb()).thenReturn(limits);
+        when(limits.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.storage()).thenReturn(mock(EmulatorConfig.StorageConfig.class));
+        DocDbContainerManager manager = new DocDbContainerManager(containerBuilder, lifecycle,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"));
+        when(limits.containerMemoryMb()).thenReturn(bounded ? Optional.of(384) : Optional.empty());
+        when(limits.containerCpuUnits()).thenReturn(bounded ? Optional.of(256) : Optional.empty());
+        when(lifecycle.createAndStartEphemeral(any())).thenThrow(new IllegalStateException("stop once the spec is built"));
+
+        assertThrows(IllegalStateException.class, () -> manager.start("cluster1", "mongo:7.0", "admin", "secret", "us-east-1", null));
+
+        if (bounded) {
+            verify(builder).withMemoryMb(384);
+            verify(builder).withCpuUnits(256);
+        } else {
+            verify(builder, never()).withMemoryMb(anyInt());
+            verify(builder, never()).withCpuUnits(anyInt());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void aNonPositiveLimitFailsBeforeAnythingIsRemovedOrCreated(int limit) {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.DocDbServiceConfig limits = mock(EmulatorConfig.DocDbServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.docdb()).thenReturn(limits);
+        when(limits.dockerNetwork()).thenReturn(Optional.empty());
+        when(config.storage()).thenReturn(mock(EmulatorConfig.StorageConfig.class));
+        DocDbContainerManager manager = new DocDbContainerManager(containerBuilder, lifecycle,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"));
+        when(limits.containerMemoryMb()).thenReturn(Optional.of(limit));
+        when(limits.containerCpuUnits()).thenReturn(Optional.empty());
+
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> manager.start("cluster1", "mongo:7.0", "admin", "secret", "us-east-1", null));
+
+        assertTrue(failure.getMessage().contains("container-memory-mb"), failure.getMessage());
+        verify(lifecycle, never()).removeIfFlociCreatedExistsStrict(anyString(), Mockito.anyBoolean(), any());
+        verify(lifecycle, never()).createAndStartEphemeral(any());
     }
 }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.proxy;
 
 import io.floci.aws.core.common.ListenBacklog;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.rds.proxy.PasswordValidator;
 import io.floci.aws.services.rds.proxy.PostgresProtocolHandler;
@@ -18,11 +19,14 @@ import org.postgresql.ds.PGSimpleDataSource;
 
 import java.io.IOException;
 import java.net.BindException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
@@ -39,6 +43,11 @@ import java.util.function.BooleanSupplier;
 public class RedshiftAuthProxy {
 
     private static final Logger LOG = Logger.getLogger(RedshiftAuthProxy.class);
+
+    /** How many times {@link #start} tries to bind the listener before it gives up. */
+    static final int BIND_ATTEMPTS = 40;
+    /** The pause after a bind attempt that found the port still in use. */
+    static final long BIND_RETRY_PAUSE_MILLIS = 25;
 
     private final String clusterKey;
     private final String backendHost;
@@ -70,7 +79,10 @@ public class RedshiftAuthProxy {
     private final Semaphore connectionPermits;
 
     private volatile boolean running;
-    private ServerSocket serverSocket;
+    /** One listening socket per address, each with its own accept loop. */
+    private List<ServerSocket> serverSockets = List.of();
+    /** Which accepted connections go on; every one unless a start says otherwise. */
+    private volatile ConnectionAdmission admission = ConnectionAdmission.ALL;
 
     public RedshiftAuthProxy(String clusterKey, String backendHost, int backendPort,
                              String masterUsername, String masterPassword, String dbName,
@@ -170,10 +182,45 @@ public class RedshiftAuthProxy {
         return maxConnections - connectionPermits.availablePermits();
     }
 
+    /** Starts on loopback, for a proxy started outside its manager, as in tests. */
     public void start(int proxyPort) throws IOException {
-        serverSocket = bindListener(proxyPort);
+        start(proxyPort, InetAddress.getLoopbackAddress());
+    }
+
+    /** Starts the proxy on the given address; null means loopback. */
+    public void start(int proxyPort, InetAddress bindAddress) throws IOException {
+        start(proxyPort, Collections.singletonList(bindAddress));
+    }
+
+    /**
+     * {@link #start(int, List)}, admitting only the connections {@code admission} admits: on the Docker bridge side,
+     * those from a Docker network or this host.
+     */
+    public void start(int proxyPort, List<InetAddress> bindAddresses, ConnectionAdmission admission)
+            throws IOException {
+        this.admission = admission;
+        start(proxyPort, bindAddresses);
+    }
+
+    /**
+     * Starts the proxy on each of the given addresses, one socket and accept loop apiece; a null element is
+     * loopback. A bind that fails closes the sockets already bound.
+     */
+    public void start(int proxyPort, List<InetAddress> bindAddresses) throws IOException {
+        List<ServerSocket> bound = new ArrayList<>();
+        try {
+            for (InetAddress bindAddress : bindAddresses) {
+                bound.add(bindListener(proxyPort, bindAddress));
+            }
+        } catch (IOException | RuntimeException e) {
+            bound.forEach(RedshiftAuthProxy::closeQuietly);
+            throw e;
+        }
+        serverSockets = List.copyOf(bound);
         running = true;
-        Thread.ofVirtual().name("redshift-proxy-accept-" + clusterKey).start(this::acceptLoop);
+        for (ServerSocket socket : serverSockets) {
+            Thread.ofVirtual().name("redshift-proxy-accept-" + clusterKey).start(() -> acceptLoop(socket));
+        }
         LOG.infov("Redshift proxy started for cluster {0} on port {1} -> {2}:{3}",
                 clusterKey, String.valueOf(proxyPort), backendHost, String.valueOf(backendPort));
     }
@@ -186,16 +233,17 @@ public class RedshiftAuthProxy {
      * while the previous accept loop is still tearing down. ~1s of retry absorbs that
      * window; any other {@link IOException} propagates immediately.
      */
-    private ServerSocket bindListener(int proxyPort) throws IOException {
+    private ServerSocket bindListener(int proxyPort, InetAddress bindAddress) throws IOException {
         BindException lastFailure = null;
-        for (int attempt = 0; attempt < 40; attempt++) {
+        for (int attempt = 0; attempt < BIND_ATTEMPTS; attempt++) {
             try {
-                return listenSocket(proxyPort, ListenBacklog.ACCEPT);
+                return listenSocket(proxyPort, ListenBacklog.ACCEPT,
+                        bindAddress == null ? InetAddress.getLoopbackAddress() : bindAddress);
             } catch (BindException e) {
                 lastFailure = e;
             }
             try {
-                Thread.sleep(25);
+                pauseBeforeBindRetry(BIND_RETRY_PAUSE_MILLIS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IOException("Interrupted while binding Redshift proxy port " + proxyPort, e);
@@ -208,8 +256,16 @@ public class RedshiftAuthProxy {
      * Binds one listener attempt. A seam so a test can pin the accept backlog: a bound
      * {@code ServerSocket} does not report the backlog it was created with.
      */
-    ServerSocket listenSocket(int proxyPort, int backlog) throws IOException {
-        return ListenBacklog.acceptSocket(proxyPort, backlog);
+    ServerSocket listenSocket(int proxyPort, int backlog, InetAddress bindAddress) throws IOException {
+        return ListenBacklog.acceptSocket(proxyPort, backlog, bindAddress);
+    }
+
+    /**
+     * Waits between two bind attempts. A seam so a test can hold the retry window on a
+     * controlled timeline instead of sitting it out.
+     */
+    void pauseBeforeBindRetry(long millis) throws InterruptedException {
+        Thread.sleep(millis);
     }
 
     private static void closeQuietly(ServerSocket s) {
@@ -240,28 +296,38 @@ public class RedshiftAuthProxy {
 
     public void stop() {
         running = false;
-        try {
-            if (serverSocket != null) {
+        IOException closeFailure = null;
+        for (ServerSocket serverSocket : serverSockets) {
+            try {
                 serverSocket.close();
+            } catch (IOException e) {
+                LOG.warnv(e, "Error closing Redshift proxy server socket for cluster {0}", clusterKey);
+                closeFailure = e;
             }
-        } catch (IOException e) {
-            LOG.warnv(e, "Error closing Redshift proxy server socket for cluster {0}", clusterKey);
-            throw new RuntimeException("Failed to stop Redshift proxy for cluster " + clusterKey, e);
+        }
+        if (closeFailure != null) {
+            throw new RuntimeException("Failed to stop Redshift proxy for cluster " + clusterKey, closeFailure);
         }
     }
 
-    private void acceptLoop() {
+    private void acceptLoop(ServerSocket serverSocket) {
         while (running) {
             try {
                 Socket client = serverSocket.accept();
-                if (!connectionPermits.tryAcquire()) {
-                    LOG.warnv("Refusing Redshift connection for cluster {0}: connection limit reached",
-                            clusterKey);
-                    closeQuietly(client);
-                    continue;
-                }
+                // On this connection's thread: a read of Docker's networks must not hold up accept, and a
+                // connection is admitted before it takes one of the proxy's connection permits.
                 Thread.ofVirtual().name("redshift-proxy-conn-" + clusterKey)
                         .start(() -> {
+                            if (!admission.admits(client.getLocalAddress(), client.getInetAddress())) {
+                                closeQuietly(client);
+                                return;
+                            }
+                            if (!connectionPermits.tryAcquire()) {
+                                LOG.warnv("Refusing Redshift connection for cluster {0}: connection limit reached",
+                                        clusterKey);
+                                closeQuietly(client);
+                                return;
+                            }
                             try {
                                 handleConnection(client);
                             } finally {

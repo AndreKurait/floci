@@ -3,6 +3,7 @@ package io.floci.aws.services.rds.proxy;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.rds.container.RdsBackendGate;
@@ -28,6 +29,8 @@ import java.util.function.Predicate;
 public class RdsProxyManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(RdsProxyManager.class);
+    static final HostListenerAddresses.Listener LISTENER = new HostListenerAddresses.Listener("RDS proxy",
+            "floci.services.rds.proxy-bind-address", "FLOCI_SERVICES_RDS_PROXY_BIND_ADDRESS");
 
     private final RdsSigV4Validator sigV4Validator;
     private final RdsProxyTlsCertificates tlsCertificates;
@@ -37,14 +40,25 @@ public class RdsProxyManager implements ShutdownHook {
     // One for every proxy, so an instance's endpoint and an RDS Proxy in front of it share what a role is lent.
     private final RdsIamRoleLogins roleLogins = new RdsIamRoleLogins();
     private final RdsMysqlIamLogins mysqlIamLogins;
+    private final HostListenerAddresses listenerAddresses;
     private final ConcurrentHashMap<String, RdsAuthProxy> proxies = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, RdsAuthProxy> pendingFailedStarts = new ConcurrentHashMap<>();
     private volatile Predicate<String> forceSsl = instanceId -> false;
 
-    @Inject
+    /** A manager outside CDI, as in tests, whose proxies listen on loopback unless configured otherwise. */
     public RdsProxyManager(RdsSigV4Validator sigV4Validator, RdsProxyTlsCertificates tlsCertificates,
                            EmulatorConfig config, RdsBackendGate backendGate,
                            RdsContainerManager containerManager, RdsMysqlIamLogins mysqlIamLogins) {
+        this(sigV4Validator, tlsCertificates, config, backendGate, containerManager, mysqlIamLogins,
+                HostListenerAddresses.fixed(HostListenerAddresses.LOOPBACK));
+    }
+
+    @Inject
+    public RdsProxyManager(RdsSigV4Validator sigV4Validator, RdsProxyTlsCertificates tlsCertificates,
+                           EmulatorConfig config, RdsBackendGate backendGate,
+                           RdsContainerManager containerManager, RdsMysqlIamLogins mysqlIamLogins,
+                           HostListenerAddresses listenerAddresses) {
+        this.listenerAddresses = listenerAddresses;
         this.sigV4Validator = sigV4Validator;
         this.tlsCertificates = tlsCertificates;
         this.config = config;
@@ -134,7 +148,7 @@ public class RdsProxyManager implements ShutdownHook {
                 () -> forceSsl.test(instanceId), handoverLogin(backendRuntimeId),
                 roleLogins.forBackend(backendRuntimeId), mysqlIamLogins);
         try {
-            proxy.start(proxyPort);
+            proxy.start(proxyPort, listenerAddresses.resolveInet(rdsConfig.proxyBindAddress(), LISTENER), listenerAddresses);
         } catch (IOException e) {
             RuntimeException failure = new RuntimeException(
                     "Failed to start RDS proxy for instance " + instanceId

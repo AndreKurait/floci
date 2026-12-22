@@ -1069,7 +1069,7 @@ class RdsQueryHandlerTest {
         when(service.createDbCluster(eq("mycluster"), eq("aurora-postgresql"), any(),
                 eq("omni_admin"), isNull(), eq("omni"), eq(false), isNull(),
                 isNull(), isNull(), eq(false), any(),
-                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), isNull(), eq(false)))
+                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), isNull(), eq(false), any()))
                 .thenReturn(cluster);
 
         MultivaluedMap<String, String> p = params();
@@ -1089,7 +1089,7 @@ class RdsQueryHandlerTest {
         verify(service).createDbCluster(eq("mycluster"), eq("aurora-postgresql"), any(),
                 eq("omni_admin"), isNull(), eq("omni"), eq(false), isNull(),
                 isNull(), isNull(), eq(false), any(),
-                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), isNull(), eq(false));
+                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), isNull(), eq(false), any());
     }
 
     @Test
@@ -1097,7 +1097,7 @@ class RdsQueryHandlerTest {
         DbCluster cluster = makeCluster("mycluster");
         when(service.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), eq(false), isNull(),
-                any(), anyBoolean(), any(), anyBoolean()))
+                any(), anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
 
         MultivaluedMap<String, String> p = params();
@@ -1111,10 +1111,35 @@ class RdsQueryHandlerTest {
     }
 
     @Test
+    void createDbClusterPassesTheRequestsTagsIntoTheCreateAndTagsNothingAfterIt() {
+        DbCluster cluster = makeCluster("tagged");
+        when(service.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), anyBoolean(), any(), anyBoolean(), any()))
+                .thenReturn(cluster);
+
+        MultivaluedMap<String, String> p = params();
+        p.add("DBClusterIdentifier", "tagged");
+        p.add("Engine", "aurora-postgresql");
+        p.add("MasterUsername", "admin");
+        p.add("Tags.Tag.1.Key", "owner");
+        p.add("Tags.Tag.1.Value", "platform");
+        Response response = handler.handle("CreateDBCluster", p);
+
+        assertEquals(200, response.getStatus());
+        ArgumentCaptor<Map<String, String>> tags = ArgumentCaptor.forClass(Map.class);
+        verify(service).createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), anyBoolean(), any(), anyBoolean(), tags.capture());
+        assertEquals(Map.of("owner", "platform"), tags.getValue());
+        verify(service, never()).addTagsToResource(any(), any(), any());
+    }
+
+    @Test
     void createDbClusterAnswersADockerRejectionWithANonRetryableCapacityError() {
         when(service.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
-                any(), anyBoolean(), any(), anyBoolean()))
+                any(), anyBoolean(), any(), anyBoolean(), any()))
                 .thenThrow(new ContainerRejectedException(
                         new DockerException("authorization denied by plugin: --mounts is not allowed", 403)));
 
@@ -1135,7 +1160,7 @@ class RdsQueryHandlerTest {
         DbCluster cluster = makeCluster("mycluster");
         when(service.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
-                any(), anyBoolean(), any(), anyBoolean()))
+                any(), anyBoolean(), any(), anyBoolean(), any()))
                 .thenReturn(cluster);
         // Another request associated the role between the create and the roles being added.
         when(service.addRolesToNewDbCluster(any(), eq("mycluster"), anyList()))
@@ -1897,7 +1922,7 @@ class RdsQueryHandlerTest {
     void createDbClusterParameterGroup_passesArgumentsToService() {
         DbClusterParameterGroup group = new DbClusterParameterGroup("cpg1", "aurora-postgresql16", "desc");
         when(service.createDbClusterParameterGroup(
-                "cpg1", "aurora-postgresql16", "desc", null)).thenReturn(group);
+                "cpg1", "aurora-postgresql16", "desc", Map.of(), null)).thenReturn(group);
 
         MultivaluedMap<String, String> p = params();
         p.add("DBClusterParameterGroupName", "cpg1");
@@ -1906,7 +1931,7 @@ class RdsQueryHandlerTest {
         Response response = handler.handle("CreateDBClusterParameterGroup", p);
 
         verify(service).createDbClusterParameterGroup(
-                "cpg1", "aurora-postgresql16", "desc", null);
+                "cpg1", "aurora-postgresql16", "desc", Map.of(), null);
         String body = (String) response.getEntity();
         assertTrue(body.contains("<DBClusterParameterGroupName>cpg1</DBClusterParameterGroupName>"));
         assertTrue(body.contains("<DBParameterGroupFamily>aurora-postgresql16</DBParameterGroupFamily>"));

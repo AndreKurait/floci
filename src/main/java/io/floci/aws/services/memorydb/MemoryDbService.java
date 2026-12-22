@@ -143,7 +143,7 @@ public class MemoryDbService {
             cluster.setEngineVersion(spec.getEngineVersion() != null ? spec.getEngineVersion() : DEFAULT_ENGINE_VERSION);
             cluster.setAclName(aclName);
             cluster.setTlsEnabled(spec.isTlsEnabled());
-            cluster.setArn(buildArn(region, "cluster", name));
+            cluster.setArn(buildArn(region, MemoryDbResourceType.CLUSTER, name));
             cluster.setCreatedAt(Instant.now());
             cluster.setTags(spec.getTags());
             if (!config.services().memorydb().mock() && config.storage() != null
@@ -555,7 +555,7 @@ public class MemoryDbService {
         user.setPasswords(spec.getPasswords());
         user.setAccessString(spec.getAccessString());
         user.setMinimumEngineVersion(DEFAULT_ENGINE_VERSION);
-        user.setArn(buildArn(region, "user", name));
+        user.setArn(buildArn(region, MemoryDbResourceType.USER, name));
         user.setCreatedAt(Instant.now());
         user.setTags(spec.getTags());
 
@@ -631,7 +631,7 @@ public class MemoryDbService {
         acl.setStatus(ACTIVE);
         acl.setUserNames(new ArrayList<>(spec.getUserNames()));
         acl.setMinimumEngineVersion(DEFAULT_ENGINE_VERSION);
-        acl.setArn(buildArn(region, "acl", name));
+        acl.setArn(buildArn(region, MemoryDbResourceType.ACL, name));
         acl.setCreatedAt(Instant.now());
         acl.setTags(spec.getTags());
 
@@ -893,7 +893,7 @@ public class MemoryDbService {
         user.setAccessString("on ~* &* +@all");
         user.setMinimumEngineVersion(DEFAULT_ENGINE_VERSION);
         if (region != null) {
-            user.setArn(buildArn(region, "user", DEFAULT_USER));
+            user.setArn(buildArn(region, MemoryDbResourceType.USER, DEFAULT_USER));
         }
         return user;
     }
@@ -905,7 +905,7 @@ public class MemoryDbService {
         acl.setUserNames(new ArrayList<>(List.of(DEFAULT_USER)));
         acl.setMinimumEngineVersion(DEFAULT_ENGINE_VERSION);
         if (region != null) {
-            acl.setArn(buildArn(region, "acl", DEFAULT_ACL));
+            acl.setArn(buildArn(region, MemoryDbResourceType.ACL, DEFAULT_ACL));
         }
         return acl;
     }
@@ -917,14 +917,14 @@ public class MemoryDbService {
     private TaggedResource taggedResource(String resourceArn) {
         String resource = AwsArnUtils.resourceIfArnFor(resourceArn, "memorydb").orElse("");
         String region = currentRegion();
-        if (resource.startsWith("user/")) {
-            User user = resourceGet(users, resource.substring("user/".length()), region)
+        if (resource.startsWith(MemoryDbResourceType.USER.prefix())) {
+            User user = resourceGet(users, resource.substring(MemoryDbResourceType.USER.prefix().length()), region)
                     .filter(u -> resourceArn.equals(u.getArn()))
                     .orElseThrow(() -> new AwsException("UserNotFoundFault", "User not found.", 400));
             return new TaggedResource(user.getTags(), () -> users.put(key(region, user.getName()), user));
         }
-        if (resource.startsWith("acl/")) {
-            Acl acl = resourceGet(acls, resource.substring("acl/".length()), region)
+        if (resource.startsWith(MemoryDbResourceType.ACL.prefix())) {
+            Acl acl = resourceGet(acls, resource.substring(MemoryDbResourceType.ACL.prefix().length()), region)
                     .filter(a -> resourceArn.equals(a.getArn()))
                     .orElseThrow(() -> new AwsException("ACLNotFoundFault", "ACL not found.", 400));
             return new TaggedResource(acl.getTags(), () -> acls.put(key(region, acl.getName()), acl));
@@ -1182,8 +1182,8 @@ public class MemoryDbService {
         }
     }
 
-    private String buildArn(String region, String resourceType, String name) {
-        return regionResolver.buildArn("memorydb", region, resourceType + "/" + name);
+    private String buildArn(String region, MemoryDbResourceType resourceType, String name) {
+        return regionResolver.buildArn("memorydb", region, resourceType.resource(name));
     }
 
     /**
@@ -1193,14 +1193,14 @@ public class MemoryDbService {
      * cluster's account and {@code region}.
      */
     private List<String> connectResources(Cluster cluster, User user, String region, String accountId) {
-        return List.of(storedOrMintedArn(cluster.getArn(), region, accountId, "cluster", cluster.getName()),
-                storedOrMintedArn(user.getArn(), region, accountId, "user", user.getName()));
+        return List.of(storedOrMintedArn(cluster.getArn(), region, accountId, MemoryDbResourceType.CLUSTER, cluster.getName()),
+                storedOrMintedArn(user.getArn(), region, accountId, MemoryDbResourceType.USER, user.getName()));
     }
 
-    private String storedOrMintedArn(String stored, String region, String accountId, String resourceType,
+    private String storedOrMintedArn(String stored, String region, String accountId, MemoryDbResourceType resourceType,
                                      String name) {
         return stored != null && !stored.isBlank()
-                ? stored : regionResolver.buildArn("memorydb", region, accountId, resourceType + "/" + name);
+                ? stored : regionResolver.buildArn("memorydb", region, accountId, resourceType.resource(name));
     }
 
     private String resolveEndpointHost() {

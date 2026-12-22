@@ -1,13 +1,20 @@
 package io.floci.aws.services.rds.export;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.rds.container.RdsContainerHandle;
 import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.model.ExportTask;
+import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -29,6 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -85,11 +93,28 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
     private final ObjectMapper mapper;
     private final Clock clock;
     private final String stagingBucket;
+    /** Both null where nothing is written under IAM enforcement, as in a unit test. */
+    private final ServiceRoleCallAuthorizer roles;
+    private final IamEnforcementFilter enforcement;
+
+    /** The service that writes an export, as the export task's role. */
+    static final String SERVICE = "export.rds";
+    /** How long the session floci-duck converts one table with lives at most. */
+    static final Duration STAGING_SESSION_LIFETIME = Duration.ofMinutes(60);
+
+    public PostgresSnapshotExporter(RdsContainerManager containerManager, FlociDuckClient duckClient,
+                                    S3Service s3Service, ObjectMapper mapper, Clock clock,
+                                    EmulatorConfig config) {
+        this(containerManager, duckClient, s3Service, mapper, clock, config, null, null);
+    }
 
     @Inject
     public PostgresSnapshotExporter(RdsContainerManager containerManager, FlociDuckClient duckClient,
                                     S3Service s3Service, ObjectMapper mapper, Clock clock,
-                                    EmulatorConfig config) {
+                                    EmulatorConfig config, ServiceRoleCallAuthorizer roles,
+                                    IamEnforcementFilter enforcement) {
+        this.roles = roles;
+        this.enforcement = enforcement;
         this.containerManager = containerManager;
         this.duckClient = duckClient;
         this.s3Service = s3Service;
@@ -243,13 +268,14 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
                     + ", columns={" + String.join(", ", types) + "})) TO '"
                     + escapeLiteral("s3://" + stagingBucket + "/" + stagedParquet)
                     + "' (FORMAT PARQUET, COMPRESSION GZIP)";
-            duckClient.execute("SELECT 1 AS ok", copy, null, task.getAccountId());
+            convert(task, copy, stagingRoot, stagedParquet);
             if (progress.abandonedByReset()) {
                 return size;
             }
+            String dataKey = layout.dataFileKey(table.database(), table.schema(), table.name());
+            requirePut(task, dataKey);
             try (InputStream parquet = s3Service.openObjectStream(stagingBucket, stagedParquet, null)) {
-                s3Service.putObjectFromStream(task.getS3Bucket(),
-                        layout.dataFileKey(table.database(), table.schema(), table.name()), parquet, PARQUET, Map.of());
+                s3Service.putObjectFromStream(task.getS3Bucket(), dataKey, parquet, PARQUET, Map.of());
             }
             return size;
         } catch (IOException | JacksonException e) {
@@ -353,8 +379,51 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
 
         ObjectNode tablesInfo = mapper.createObjectNode();
         tablesInfo.set("perTableStatus", perTableStatus);
-        putJson(task.getS3Bucket(), layout.tablesInfoKey(Math.max(tableCount, 1)), tablesInfo);
+        String tablesInfoKey = layout.tablesInfoKey(Math.max(tableCount, 1));
+        requirePut(task, tablesInfoKey);
+        putJson(task.getS3Bucket(), tablesInfoKey, tablesInfo);
+        requirePut(task, layout.exportInfoKey());
         putJson(task.getS3Bucket(), layout.exportInfoKey(), info);
+    }
+
+    /**
+     * Runs floci-duck's {@code COPY} of one table's staged rows: under IAM enforcement with a session that reads that
+     * table's staged objects and writes its Parquet object alone, never with the account's id.
+     */
+    private void convert(ExportTask task, String copy, String stagingRoot, String stagedParquet) {
+        if (enforcement == null || !enforcement.enforces()) {
+            duckClient.execute("SELECT 1 AS ok", copy, null, task.getAccountId());
+            return;
+        }
+        IamService.ForwardAccessCredentials session = enforcement.forwardAccessSession(task.getAccountId(),
+                task.getAccountId(), ServicePrincipals.of(SERVICE), List.of(stagingBucket + "/" + stagingRoot),
+                List.of(stagingBucket + "/" + stagedParquet), STAGING_SESSION_LIFETIME);
+        try {
+            duckClient.execute("SELECT 1 AS ok", copy, null, session.accessKeyId(), session.secretAccessKey(),
+                    session.sessionToken());
+        } finally {
+            enforcement.endForwardAccessSession(task.getAccountId(), session.accessKeyId());
+        }
+    }
+
+    /**
+     * Refuses a write of {@code key} to the export's bucket that the task's {@code IamRoleArn} may not make: under IAM
+     * enforcement RDS writes the export as that role, so the role has to trust {@code export.rds.amazonaws.com}, with
+     * {@code aws:SourceArn} the snapshot exported and {@code aws:SourceAccount} its account, and its policies and the
+     * bucket's have to allow {@code s3:PutObject} on the object. The task then fails with the reason.
+     */
+    private void requirePut(ExportTask task, String key) {
+        if (roles == null || enforcement == null || !enforcement.enforces()) {
+            return;
+        }
+        String objectArn = S3ResourceArns.object(AwsArnUtils.parse(task.getSourceArn()).partition(),
+                task.getS3Bucket(), key);
+        String role = task.getIamRoleArn() == null ? "" : task.getIamRoleArn();
+        if (roles.authorize(SERVICE, role, "s3:PutObject", objectArn, task.getSourceArn(), task.getAccountId())
+                != IamPolicyEvaluator.Decision.ALLOW) {
+            throw new AwsException("AccessDenied", "The IAM role " + task.getIamRoleArn() + " does not let "
+                    + ServicePrincipals.of(SERVICE) + " perform s3:PutObject on " + objectArn + ".", 403);
+        }
     }
 
     private void putJson(String bucket, String key, JsonNode body) {

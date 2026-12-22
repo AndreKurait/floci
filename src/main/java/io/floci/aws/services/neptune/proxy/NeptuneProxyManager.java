@@ -1,12 +1,17 @@
 package io.floci.aws.services.neptune.proxy;
 
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
+import io.floci.aws.services.neptune.model.NeptuneDbType;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * Registry of all active Neptune Gremlin proxies. One proxy per DB cluster.
@@ -16,14 +21,41 @@ public class NeptuneProxyManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(NeptuneProxyManager.class);
 
-    private final ConcurrentHashMap<String, NeptuneGremlinProxy> proxies = new ConcurrentHashMap<>();
+    private static final HostListenerAddresses.Listener LISTENER =
+            HostListenerAddresses.Listener.of("Neptune Gremlin proxy");
 
-    public void startProxy(String clusterId, int proxyPort, String backendHost, int backendPort) {
-        NeptuneGremlinProxy proxy = new NeptuneGremlinProxy(clusterId, backendHost, backendPort);
+    private final ConcurrentHashMap<String, NeptuneGremlinProxy> proxies = new ConcurrentHashMap<>();
+    private final HostListenerAddresses listenerAddresses;
+    private final NeptuneDataAccess dataAccess;
+
+    /**
+     * A manager outside CDI, as in tests, whose proxies listen on loopback, and check no IAM database
+     * authentication: a cluster that has it on admits no one through them.
+     */
+    public NeptuneProxyManager() {
+        this(HostListenerAddresses.fixed(HostListenerAddresses.LOOPBACK), null);
+    }
+
+    @Inject
+    public NeptuneProxyManager(HostListenerAddresses listenerAddresses, NeptuneDataAccess dataAccess) {
+        this.listenerAddresses = listenerAddresses;
+        this.dataAccess = dataAccess;
+    }
+
+    /**
+     * Starts the cluster's proxy: for a Neo4j cluster one that relays Bolt as it comes, for any other one that passes
+     * on only the Gremlin requests {@link GremlinRequestGuard} admits. Each connection is let in as {@code access}
+     * says as it opens, which is {@code null} once the cluster is gone; with IAM database authentication on, only
+     * when it is signed and allowed.
+     */
+    public void startProxy(String clusterId, int proxyPort, String backendHost, int backendPort,
+                           NeptuneDbType dbType, Supplier<NeptuneAccess> access) {
+        NeptuneGremlinProxy proxy = new NeptuneGremlinProxy(clusterId, backendHost, backendPort,
+                dbType != NeptuneDbType.NEO4J, access, dataAccess);
         try {
-            proxy.start(proxyPort);
+            proxy.start(proxyPort, listenerAddresses.resolveInet(Optional.empty(), LISTENER), listenerAddresses);
             proxies.put(clusterId, proxy);
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             throw new RuntimeException("Failed to start Gremlin proxy for cluster " + clusterId
                     + " on port " + proxyPort, e);
         }

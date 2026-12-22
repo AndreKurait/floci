@@ -281,6 +281,66 @@ class ElastiCacheMemcachedServiceTest {
     }
 
     @Test
+    void theConfiguredHostnameNamesTheEndpointWhenTheCachePortIsPublishedOnFlocisHost() {
+        when(config.hostname()).thenReturn(Optional.of("floci.example"));
+        when(containerManager.tryStart(anyString(), anyString(), any()))
+                .thenReturn(new ElastiCacheContainerHandle("cid", "cluster", "127.0.0.1", 32770));
+
+        CacheCluster cluster = service.createCacheCluster(request("native-cluster"));
+
+        assertEquals("floci.example", cluster.getConfigurationEndpoint().address());
+        assertEquals(32770, cluster.getConfigurationEndpoint().port());
+    }
+
+    @Test
+    void inDockerTheEndpointIsTheCachesOwnAddressEvenWithAHostnameConfigured() {
+        // Floci has no Memcached listener: with Floci in a container the cache port is only exposed on the cache
+        // network, so <floci.hostname>:11211 would reach nothing.
+        when(config.hostname()).thenReturn(Optional.of("floci"));
+        when(containerManager.exposesOnlyToItsNetwork()).thenReturn(true);
+        when(containerManager.tryStart(anyString(), anyString(), any()))
+                .thenReturn(new ElastiCacheContainerHandle("cid", "cluster", "172.20.0.10", 11211));
+
+        CacheCluster cluster = service.createCacheCluster(request("container-cluster"));
+
+        assertEquals("172.20.0.10", cluster.getConfigurationEndpoint().address());
+        assertEquals(11211, cluster.getConfigurationEndpoint().port());
+    }
+
+    @Test
+    void inDockerAClusterWithoutAContainerStillReportsTheConfiguredHostname() {
+        when(config.hostname()).thenReturn(Optional.of("floci"));
+        when(containerManager.exposesOnlyToItsNetwork()).thenReturn(true);
+        when(containerManager.tryStart(anyString(), anyString(), any())).thenReturn(null);
+
+        CacheCluster cluster = service.createCacheCluster(request("no-docker-cluster"));
+
+        assertEquals("floci", cluster.getConfigurationEndpoint().address());
+        assertEquals(11211, cluster.getConfigurationEndpoint().port());
+    }
+
+    @Test
+    void inDockerARestoredClusterIsRepointedAtTheCachesOwnAddress() {
+        // serviceWith configures floci.hostname, which the endpoint does not take in Docker.
+        StorageFactory storageFactory = sharedStorageFactory();
+        ElastiCacheMemcachedContainerManager beforeRestart = mock(ElastiCacheMemcachedContainerManager.class);
+        when(beforeRestart.exposesOnlyToItsNetwork()).thenReturn(true);
+        when(beforeRestart.tryStart(anyString(), anyString(), any()))
+                .thenReturn(new ElastiCacheContainerHandle("cid", "my-cluster", "172.20.0.10", 11211));
+        serviceWith(storageFactory, beforeRestart).createCacheCluster(request("my-cluster"));
+
+        ElastiCacheMemcachedContainerManager restarted = mock(ElastiCacheMemcachedContainerManager.class);
+        when(restarted.exposesOnlyToItsNetwork()).thenReturn(true);
+        when(restarted.tryStart(anyString(), anyString(), any()))
+                .thenReturn(new ElastiCacheContainerHandle("cid2", "my-cluster", "172.20.0.11", 11211));
+        ElastiCacheMemcachedService restartedService = serviceWith(storageFactory, restarted);
+
+        restartedService.restorePersistedRuntime().join();
+
+        assertEquals("172.20.0.11", restartedService.getCacheCluster("my-cluster").getConfigurationEndpoint().address());
+    }
+
+    @Test
     void createClusterWithoutDockerDaemonStillReachesAvailable() {
         // tryStart() returns null when no Docker daemon is reachable. The cache cluster record is
         // metadata, so the create still succeeds and the cluster reaches 'available' on the first
