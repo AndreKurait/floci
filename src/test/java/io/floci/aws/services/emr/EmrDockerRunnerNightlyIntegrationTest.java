@@ -136,31 +136,23 @@ class EmrDockerRunnerNightlyIntegrationTest {
         put("side/reducer.py", REDUCER);
     }
 
-    @Test
-    void aStreamingWordCountStepReadsItsInputAndWritesItsCountsInFlocisS3() {
-        startCluster("[]");
-
-        assertEquals("COMPLETED", runSingleTaskStreamingStep("command-runner.jar",
-                "-files", side("mapper.py", "reducer.py"), "-mapper", "python3 mapper.py",
-                "-reducer", "python3 reducer.py", "-input", s3Uri("in/"), "-output", s3Uri("out/")));
-        assertEquals(WORD_COUNTS, counts("out/"));
-    }
-
     /**
-     * The cluster's {@code AWS/ElasticMapReduce} metrics through CloudWatch's API, with what its primary node says: the
-     * streaming word count's one application, and the bytes it read from Floci's S3 and wrote there, in the five
-     * minutes it ran in. Each of those is published by a tick at its end; the application's own publisher may publish
-     * one again, with the same counts from the same window, so each period's maximum is its count. The JobHistory
-     * server may list the job only some time after it ends, so the five minutes are published again until it does.
+     * A streaming word count step reads its input from Floci's S3 and writes its counts there. The cluster's
+     * {@code AWS/ElasticMapReduce} metrics through CloudWatch's API, with what its primary node says: the step's one
+     * application, and the bytes it read from Floci's S3 and wrote there, in the five minutes it ran in. Each of those
+     * is published by a tick at its end; the application's own publisher may publish one again, with the same counts
+     * from the same window, so each period's maximum is its count. The JobHistory server may list the job only some
+     * time after it ends, so the five minutes are published again until it does. The counts are read last, so the
+     * test's own reads of the output are in none of the cluster's metrics.
      */
     @Test
-    void theClustersMetricsCountItsStepsApplicationAndTheBytesItMovedInS3() {
+    void aStreamingWordCountStepWritesItsCountsInFlocisS3AndTheClustersMetricsCountItsApplicationAndBytes() {
         startCluster("[]");
         long first = Math.floorDiv(Instant.now().getEpochSecond(), 300) * 300;
 
         assertEquals("COMPLETED", runSingleTaskStreamingStep("command-runner.jar",
                 "-files", side("mapper.py", "reducer.py"), "-mapper", "python3 mapper.py",
-                "-reducer", "python3 reducer.py", "-input", s3Uri("in/"), "-output", s3Uri("metrics-out/")));
+                "-reducer", "python3 reducer.py", "-input", s3Uri("in/"), "-output", s3Uri("out/")));
         long last = Math.floorDiv(Instant.now().getEpochSecond(), 300) * 300;
 
         try (CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "000000000000",
@@ -179,6 +171,7 @@ class EmrDockerRunnerNightlyIntegrationTest {
             assertTrue(countedOver(cloudWatch, "MemoryTotalMB", first, last) > 0);
             assertTrue(countedOver(cloudWatch, "LiveDataNodes", first, last) > 0);
         }
+        assertEquals(WORD_COUNTS, counts("out/"));
     }
 
     // A metric's maximum in each five minutes from first to last, in seconds since the epoch, summed.
