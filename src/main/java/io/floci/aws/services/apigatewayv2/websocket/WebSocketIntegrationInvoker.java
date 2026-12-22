@@ -673,7 +673,8 @@ public class WebSocketIntegrationInvoker {
                     eventJson, stageVariables, invocation);
             String verifiedKey = invocation.callerIdentityRequired() && invocation.caller() != null
                     ? invocation.caller().accessKey() : null;
-            IntegrationCaller caller = IntegrationCaller.of(invocation.credentials(), verifiedKey);
+            IntegrationCaller caller = IntegrationCaller.of(invocation.credentials(), verifiedKey,
+                    routeSourceArn(eventJson, apiRegion, routeKey, invocation), regionResolver.getAccountId());
             response = RequestScopes.callAsService(null, region,
                     () -> serviceRouter.invoke(service, target.action(), request, region, caller));
         }

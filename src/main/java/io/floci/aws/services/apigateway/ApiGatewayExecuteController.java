@@ -2834,8 +2834,10 @@ public class ApiGatewayExecuteController {
                 } else if (query) {
                     serviceResponse = serviceRouter.invokeQuery(target.service(), formParams, backendRegion);
                 } else {
+                    String sourceArn = buildMethodArn(scope.region(), scope.apiId(), stageName, httpMethod, path);
                     IntegrationCaller caller = IntegrationCaller.of(StageVariables.substitute(
-                            integration.getCredentials(), scope.stage() == null ? null : scope.stage().getVariables()), verifiedCredential);
+                            integration.getCredentials(), scope.stage() == null ? null : scope.stage().getVariables()),
+                            verifiedCredential, sourceArn, AwsArnUtils.parse(sourceArn).accountId());
                     serviceResponse = serviceRouter.invoke(target.service(), target.action(), requestJson, backendRegion,
                             caller);
                 }
@@ -3942,10 +3944,13 @@ public class ApiGatewayExecuteController {
                 serviceRegion = hostRegion;
             }
             ObjectNode actionRequest = awsServiceIntegrationMapper.actionRequest(subtype, parameters);
-            // An HTTP API's credentialsArn is stored and not enforced, and no invocable subtype calls a service that
-            // checks its caller.
+            // An HTTP API's credentialsArn is not checked before the call; a service that checks its caller sees that
+            // role, or API Gateway itself where there is none.
+            String sourceArn = buildMethodArn(hostRegion, apiId, stageName, httpMethod, path);
+            IntegrationCaller caller = IntegrationCaller.of(integration.getCredentialsArn(), null, sourceArn,
+                    AwsArnUtils.parse(sourceArn).accountId());
             Response serviceResponse = serviceRouter.invoke(subtype.service(), subtype.action(), actionRequest,
-                    serviceRegion, IntegrationCaller.NOBODY);
+                    serviceRegion, caller);
             Object entity = serviceResponse.getEntity();
             if (serviceResponse.getStatus() >= 300) {
                 String code = entity instanceof AwsErrorResponse error ? error.type() : "InternalFailure";

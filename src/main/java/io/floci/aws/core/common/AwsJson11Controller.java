@@ -31,6 +31,7 @@ import io.floci.aws.services.eventbridge.EventBridgeHandler;
 import io.floci.aws.services.firehose.FirehoseJsonHandler;
 import io.floci.aws.services.globalaccelerator.GlobalAcceleratorJsonHandler;
 import io.floci.aws.services.glue.GlueJsonHandler;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.identitystore.IdentityStoreJsonHandler;
 import io.floci.aws.services.kinesis.KinesisJsonHandler;
 import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsV2JsonHandler;
@@ -360,7 +361,8 @@ public class AwsJson11Controller {
             case "wafv2" -> wafV2Handler.handle(action, request, region);
             case "memorydb" -> memoryDbHandler.handle(action, request, region);
             case "logs" -> cloudWatchLogsHandler.handle(action, request, region, authorization);
-            case "secretsmanager" -> secretsManagerJsonHandler.handle(action, request, region, authorization);
+            case "secretsmanager" -> secretsManagerJsonHandler.handle(action, request, region,
+                    Caller.signer(authorization));
             case "kinesis" -> kinesisJsonHandler.handle(action, request, region);
             case "kinesisanalytics" -> kinesisAnalyticsV2JsonHandler.handle(action, request, region);
             case "apigatewayv2" -> apigwV2JsonHandler.handle(action, request, region);

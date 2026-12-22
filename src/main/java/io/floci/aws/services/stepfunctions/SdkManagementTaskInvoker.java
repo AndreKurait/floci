@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.ecs.EcsJsonHandler;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.LambdaController;
 import io.floci.aws.services.secretsmanager.SecretsManagerJsonHandler;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -79,6 +80,7 @@ public class SdkManagementTaskInvoker {
         if (SdkComputeTaskInvoker.supports(integration)) {
             return compute.invoke(integration, input, machine, credentialsRoleArn);
         }
+        String roleArn = credentialsRoleArn != null || machine == null ? credentialsRoleArn : machine.getRoleArn();
         String prefix = switch (integration.service()) {
             case "ecs" -> "Ecs";
             case "lambda" -> "Lambda";
@@ -92,7 +94,7 @@ public class SdkManagementTaskInvoker {
                 throw new AwsException("InvalidParameterValueException", "The task input must be a JSON object.", 400);
             }
             return RequestScopes.callAsChecked(null, region, () -> {
-                try (Response response = dispatch(integration, input, region)) {
+                try (Response response = dispatch(integration, input, region, roleArn)) {
                     JsonNode body = response.getEntity() instanceof JsonNode json ? json.deepCopy()
                             : response.getEntity() instanceof String json ? mapper.readTree(json)
                             : mapper.valueToTree(response.getEntity());
@@ -133,11 +135,11 @@ public class SdkManagementTaskInvoker {
         return request;
     }
 
-    private Response dispatch(StatesIntegration integration, JsonNode input, String region) {
+    private Response dispatch(StatesIntegration integration, JsonNode input, String region, String roleArn) {
         return switch (integration.service()) {
             case "ecs" -> ecs.handle(AslExecutor.capitalizeFirst(integration.api()),
                     AslExecutor.recaseKeys(mapper, input, false, DICTIONARIES), region);
-            case "secretsmanager" -> secrets.handle("DescribeSecret", input, region);
+            case "secretsmanager" -> secrets.handle("DescribeSecret", input, region, Caller.role(roleArn));
             case "lambda" -> switch (integration.api()) {
                 case "listEventSourceMappings" -> lambda.listEventSourceMappings(
                         JsonNodes.asText(input.path("FunctionName"), null),

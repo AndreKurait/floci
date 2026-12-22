@@ -149,14 +149,11 @@ public class AwsServiceRouter {
      * @param requestBody the JSON request body
      * @param region      the AWS region
      * @param caller      who the integration calls the service as, which Step Functions checks on the customer
-     *                    managed key of the data it reads or writes, and Parameter Store on the key a SecureString
-     *                    value it decrypts is encrypted under and the secret a reference names
+     *                    managed key of the data it reads or writes, Parameter Store on the key a SecureString value
+     *                    it decrypts is encrypted under and the secret a reference names, and Secrets Manager on the
+     *                    key a secret's value is encrypted with and each secret of a batch
      * @return the service response
      */
-    public Response invoke(String service, String action, JsonNode requestBody, String region) {
-        return invoke(service, action, requestBody, region, IntegrationCaller.NOBODY);
-    }
-
     public Response invoke(String service, String action, JsonNode requestBody, String region,
                            IntegrationCaller caller) {
         LOG.debugv("AWS integration dispatch: {0}:{1} in {2}", service, action, region);
@@ -176,7 +173,7 @@ public class AwsServiceRouter {
                 case "kinesis" -> kinesisHandler.handle(action, requestBody, region);
                 case "logs" -> logsHandler.handle(action, requestBody, region);
                 case "monitoring" -> metricsHandler.handle(action, requestBody, region);
-                case "secretsmanager" -> secretsManagerHandler.handle(action, requestBody, region);
+                case "secretsmanager" -> secretsManagerHandler.handle(action, requestBody, region, caller.caller());
                 case "kms" -> kmsHandler.handle(action, requestBody, region);
                 case "cognito-idp" -> cognitoHandler.handle(action, requestBody, region);
                 case "acm" -> acmHandler.handle(action, requestBody, region);

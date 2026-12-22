@@ -69,7 +69,61 @@ say it needs beside its own, as each operation's page gives them:
 A tagged `CreateSecret` needs `secretsmanager:TagResource`, which the tagging check gives already. Not checked yet:
 `secretsmanager:PutResourcePolicy` for a cross-account replica
 (`CrossAccountPrimaryARN`) and `secretsmanager:DeleteResourcePolicy` for one stopped replicating, whose sentences name
-no member of the request; and the KMS permissions of a secret encrypted with a customer managed key.
+no member of the request.
+
+### The secret's KMS key
+
+With IAM enforcement enabled, the caller also needs the AWS KMS permissions Secrets Manager uses the secret's key with:
+"When Secrets Manager uses a KMS key in cryptographic operations, it
+[acts on behalf of the user](https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html) who
+is accessing or updating the secret value". Each operation's API reference page gives them, and the encryption page
+where it gives none (`PutSecretValue`):
+
+| Operation | KMS permissions | On the key |
+|-----------|-----------------|------------|
+| `GetSecretValue`, `BatchGetSecretValue` | `kms:Decrypt` | each version read is encrypted with |
+| `CreateSecret`, `UpdateSecret` with a `KmsKeyId` | `kms:GenerateDataKey`, `kms:Decrypt` | the request names |
+| `CreateSecret`, `PutSecretValue`, `UpdateSecret` with a secret value | `kms:GenerateDataKey` | the secret names |
+| `CreateSecret`, `PutSecretValue` repeating a version's token | also `kms:Decrypt` | that version is encrypted with |
+| `ReplicateSecretToRegions`, `CreateSecret` with `AddReplicaRegions` | `kms:Decrypt` | each version is encrypted with |
+| | `kms:GenerateDataKey`, `kms:Encrypt` | the replica names, in its Region |
+
+- Each request is checked against the caller's policies and the key's, with `kms:ViaService` naming
+  `secretsmanager.<Region>.amazonaws.com`, `aws:CalledVia` naming `secretsmanager.amazonaws.com`, and the encryption
+  context naming the secret (`kms:EncryptionContext:SecretARN`) and the version
+  (`kms:EncryptionContext:SecretVersionId`). A request naming a key is checked with `RequestToValidateKeyAccess` as
+  that version, with a value or without one: "When you establish or change the KMS key for a secret, Secrets Manager
+  sends GenerateDataKey and Decrypt requests to AWS KMS to validate that the caller has permission to use the KMS key
+  for these operations".
+- A key ID or alias is read in the secret's own account, so another account reading the secret is checked on the key
+  the secret is encrypted with.
+- The AWS managed key `aws/secretsmanager` needs no permission of the caller's own: its key policy lets the principals
+  of its account use it through Secrets Manager. An explicit Deny still refuses the caller, and another account cannot
+  use it at all: "you can't use the AWS managed key (aws/secretsmanager) for cross-account access".
+- A version keeps the key it was stored with. Pointing the secret's alias at another key, or deleting it, changes only
+  what new versions are encrypted with, in a replica as in the secret.
+- `UpdateSecret` with a `KmsKeyId` encrypts the versions labelled `AWSCURRENT`, `AWSPENDING` or `AWSPREVIOUS` with the
+  new key too where the caller has `kms:Decrypt` on the key they are under and `kms:Encrypt` on the new one, and leaves
+  the others as they are: "If you don't have kms:Encrypt permission to the new key, Secrets Manager does not re-encrypt
+  existing secret versions with the new key". Either key then reads such a version: "you can decrypt AWSCURRENT,
+  AWSPENDING, and AWSPREVIOUS versions with the previous key or the new key". Floci keeps the new key and the one
+  before it, not older ones. A version stored before Floci recorded its key is read with the key the secret names.
+- An API Gateway integration is checked as the role its credentials name, or as the caller where they pass it through.
+  One without credentials calls as `apigateway.amazonaws.com`, which has no policies of its own, so the secret's
+  resource policy and the key policy both have to allow that principal. That follows from how key policies work; the AWS
+  pages do not say it for this case.
+- A new value of a replicated secret is copied to its replicas without checking the caller on their keys: AWS's pages do
+  not say whose permission that copy needs.
+
+A refusal is answered as `AccessDeniedException`, in the response's `Errors` for a secret of a `BatchGetSecretValue`.
+The message AWS gives was not measured; Floci gives KMS's, naming the action and the key. A replica the caller may not
+have encrypted is reported in its `ReplicationStatus` as `Failed`, "No permissions available on the KMS key to complete
+the replication", the words of AWS's
+[troubleshooting page](https://docs.aws.amazon.com/secretsmanager/latest/userguide/replicate-secrets_troubleshoot.html).
+
+A key KMS no longer uses, disabled, pending deletion or deleted, is answered as Secrets Manager answers it with IAM
+enforcement on or off: reading a value encrypted with it fails with `DecryptionFailure`, storing one with
+`EncryptionFailure`, and replicating one leaves the Region `Failed`, "The KMS key is disabled or not found".
 
 ## Secret write events
 
@@ -266,7 +320,8 @@ aws secretsmanager validate-resource-policy \
   track later writes to the primary.
 - **Secret values are stored in the clear.** `KmsKeyId` is validated — a missing key is rejected,
   and a disabled or pending-deletion key raises `EncryptionFailure` — but values are not actually
-  encrypted, since encrypting with the emulator's own KMS would protect nothing.
+  encrypted, since encrypting with the emulator's own KMS would protect nothing. Reading a value stored under a key
+  since disabled, scheduled for deletion or deleted raises `DecryptionFailure`.
 - **`ValidateResourcePolicy` and `BlockPublicPolicy` check for wildcard principals only.** AWS runs
   the policy through Zelkova; a pass here is weaker than a pass on AWS. `PutResourcePolicy` with
   `BlockPublicPolicy` raises `PublicPolicyException` for a wildcard principal, and — as on AWS —

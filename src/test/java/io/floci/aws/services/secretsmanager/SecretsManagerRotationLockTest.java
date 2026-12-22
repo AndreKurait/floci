@@ -1,9 +1,13 @@
 package io.floci.aws.services.secretsmanager;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -179,7 +183,9 @@ class SecretsManagerRotationLockTest {
         // is building DescribeSecret's VersionIdsToStages from the same map. Park the reader one
         // entry into that iteration, add the version, and let the reader continue.
         SecretsManagerJsonHandler handler = new SecretsManagerJsonHandler(service, JacksonConfig.jsonMapper(),
-                mock(IamEnforcementFilter.class), mock(SecretsManagerEventPublisher.class));
+                mock(IamEnforcementFilter.class), mock(RoleResourceAccessAuthorizer.class),
+                mock(ServiceCallAuthorizer.class), mock(IamConditionContextResolver.class),
+                mock(SecretKeyAuthorizer.class), mock(SecretsManagerEventPublisher.class));
         ParkingIterationVersions versions = new ParkingIterationVersions(secret.getVersions());
         secret.setVersions(versions);
         assertTrue(secret.getVersions() instanceof ConcurrentMap,
@@ -188,7 +194,8 @@ class SecretsManagerRotationLockTest {
         ObjectNode describe = JacksonConfig.jsonMapper().createObjectNode().put("SecretId", SECRET_NAME);
         AtomicReference<Response> response = new AtomicReference<>();
         versions.arm();
-        Watched reader = start("reader", () -> response.set(handler.handle("DescribeSecret", describe, REGION)));
+        Watched reader = start("reader", () -> response.set(handler.handle("DescribeSecret", describe,
+                REGION, Caller.signer("Credential=test"))));
         assertTrue(versions.awaitEntered(), "DescribeSecret never started iterating the versions");
 
         Watched writer = start("writer", () ->
