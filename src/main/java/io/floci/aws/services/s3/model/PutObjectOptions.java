@@ -122,4 +122,12 @@ public class PutObjectOptions {
     private String callerRole;
     public String getCallerRole() { return callerRole; }
     public PutObjectOptions withCallerRole(String callerRole) { this.callerRole = callerRole; return this; }
+
+    // The account the write expects to own the bucket (x-amz-expected-bucket-owner), null where it names none.
+    private String expectedBucketOwner;
+    public String getExpectedBucketOwner() { return expectedBucketOwner; }
+    public PutObjectOptions withExpectedBucketOwner(String expectedBucketOwner) {
+        this.expectedBucketOwner = expectedBucketOwner;
+        return this;
+    }
 }

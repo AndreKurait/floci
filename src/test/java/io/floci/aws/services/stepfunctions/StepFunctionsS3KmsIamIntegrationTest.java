@@ -199,6 +199,30 @@ class StepFunctionsS3KmsIamIntegrationTest {
         assertEncryptedWith(kmsKey);
     }
 
+    /**
+     * A put that names the account it expects to own the bucket fails with {@code AccessDenied} when another account
+     * does, as it does when sent to the endpoint with {@code x-amz-expected-bucket-owner}, whatever the role allows.
+     */
+    @Test
+    void aPutThatExpectsAnotherAccountToOwnTheBucketIsRefusedWhateverTheRoleAllows() throws Exception {
+        Map<String, Object> task = put("s3:putObject", Map.of("ExpectedBucketOwner", "111122223333"));
+
+        Response refused = run(task, policy(List.of(Map.of("Effect", "Allow", "Action", "s3:*", "Resource", "*"))));
+
+        assertFailed(refused, "S3.AccessDenied");
+        assertEquals(404, object().statusCode());
+    }
+
+    @Test
+    void aPutThatExpectsTheAccountThatOwnsTheBucketIsStored() throws Exception {
+        Map<String, Object> task = put("s3:putObject", Map.of("ExpectedBucketOwner", ACCOUNT));
+
+        Response completed = run(task, allow(objectArn, "s3:PutObject"));
+
+        assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
+        assertEquals(200, object().statusCode());
+    }
+
     private void assertOutcome(Response completed, boolean allowed) {
         if (allowed) {
             assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());

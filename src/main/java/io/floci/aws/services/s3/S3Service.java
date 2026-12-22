@@ -1440,6 +1440,7 @@ public class S3Service implements Resettable, ResourceProvider {
         checksums.requireWellFormedContentMd5();
         AccountAwareStorageBackend.OwnedEntry<Bucket> checkedBucket = resolveBucketEntry(bucketName)
                 .orElseThrow(() -> noSuchBucket());
+        rejectUnexpectedBucketOwner(checkedBucket.account(), effectiveOptions, bucketName, key);
         rejectUploadAclWhenOwnershipEnforced(checkedBucket.value(), checkedBucket.account(), effectiveOptions, ownerId());
         rejectObjectLockWithoutLockEnabled(checkedBucket.value(), effectiveOptions);
         String normalizedServerSideEncryption = normalizeServerSideEncryption(effectiveOptions.getServerSideEncryption());
@@ -8478,6 +8479,18 @@ public class S3Service implements Resettable, ResourceProvider {
     private static void rejectAclWhenOwnershipEnforced(Bucket bucket) {
         if (ownershipIsEnforced(bucket)) {
             throw new AwsException("AccessControlListNotSupported", "The bucket does not allow ACLs", 400);
+        }
+    }
+
+    /**
+     * A write that names the account it expects to own the bucket ({@code x-amz-expected-bucket-owner}) is refused
+     * with {@code 403 AccessDenied} when another account owns it, before any of the body is read.
+     */
+    private static void rejectUnexpectedBucketOwner(String bucketOwnerAccount, PutObjectOptions options,
+                                                    String bucketName, String key) {
+        String expected = options.getExpectedBucketOwner();
+        if (expected != null && !expected.isBlank() && !expected.equals(bucketOwnerAccount)) {
+            throw accessDeniedException(bucketName, key);
         }
     }
 

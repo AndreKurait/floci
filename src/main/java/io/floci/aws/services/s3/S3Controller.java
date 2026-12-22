@@ -1243,6 +1243,7 @@ public class S3Controller {
                             .withClientChecksum(extractChecksum(httpHeaders))
                             .withIfMatch(ifMatch)
                             .withIfNoneMatch(ifNoneMatch)
+                            .withExpectedBucketOwner(httpHeaders.getHeaderString("x-amz-expected-bucket-owner"))
                             .withTagging(inlineTags),
                     declaredSize);
             var resp = Response.ok().header("ETag", obj.getETag());

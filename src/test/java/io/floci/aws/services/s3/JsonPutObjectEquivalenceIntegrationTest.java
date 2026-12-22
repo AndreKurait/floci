@@ -191,6 +191,20 @@ class JsonPutObjectEquivalenceIntegrationTest {
         assertThrows(AwsException.class, () -> s3Service.getObject(blocking, "by-task"));
     }
 
+    @Test
+    void anExpectedBucketOwnerThatOwnsTheBucketStoresTheObjectFromTheHeaderAndTheTask() {
+        direct().header("x-amz-expected-bucket-owner", "000000000000").when()
+                .put("/" + bucket + "/by-headers")
+        .then()
+                .statusCode(200);
+
+        ObjectNode task = members();
+        task.put("ExpectedBucketOwner", "000000000000");
+        taskPut("by-task", task);
+
+        assertEquals(stored(s3Service.getObject(bucket, "by-headers")), stored(s3Service.getObject(bucket, "by-task")));
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "x-amz-object-lock-mode|GOVERNANCE|ObjectLockMode",
@@ -202,6 +216,7 @@ class JsonPutObjectEquivalenceIntegrationTest {
             "x-amz-server-side-encryption-customer-algorithm|AES256|SSECustomerAlgorithm",
             "x-amz-tagging|a=1&a=2|Tagging",
             "x-amz-website-redirect-location|elsewhere|WebsiteRedirectLocation",
+            "x-amz-expected-bucket-owner|111122223333|ExpectedBucketOwner",
             "Content-MD5|AAAA|ContentMD5"})
     void aTaskPutRefusesWhatTheSameHeaderIsRefusedWith(String header, String value, String member) {
         Response refusedByHeader = direct().header(header, value).when().put("/" + bucket + "/by-headers");

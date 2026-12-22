@@ -45,8 +45,9 @@ public final class JsonPutObject {
     /** The members the task stores, apart from {@code Bucket}, {@code Key} and {@code Body} the caller reads. */
     static final Set<String> APPLIED = Set.of("ACL", "BucketKeyEnabled", "CacheControl", "ChecksumAlgorithm",
             "ChecksumCRC32", "ChecksumCRC32C", "ChecksumCRC64NVME", "ChecksumSHA1", "ChecksumSHA256",
-            "ContentDisposition", "ContentEncoding", "ContentMD5", "ContentType", "GrantFullControl", "GrantRead",
-            "GrantReadACP", "GrantWriteACP", "IfMatch", "IfNoneMatch", "Metadata", "ObjectLockLegalHoldStatus",
+            "ContentDisposition", "ContentEncoding", "ContentMD5", "ContentType", "ExpectedBucketOwner",
+            "GrantFullControl", "GrantRead", "GrantReadACP", "GrantWriteACP", "IfMatch", "IfNoneMatch", "Metadata",
+            "ObjectLockLegalHoldStatus",
             "ObjectLockMode", "ObjectLockRetainUntilDate", "SSECustomerAlgorithm", "SSECustomerKey",
             "SSECustomerKeyMD5", "SSEKMSEncryptionContext", "SSEKMSKeyId", "ServerSideEncryption", "StorageClass",
             "Tagging", "WebsiteRedirectLocation");
@@ -60,8 +61,7 @@ public final class JsonPutObject {
             "ChecksumXXHASH3", "ChecksumXXHASH64");
 
     /** The members a direct PutObject reads and does nothing with. */
-    static final Set<String> IGNORED = Set.of("ContentLanguage", "ContentLength", "ExpectedBucketOwner", "Expires",
-            "RequestPayer");
+    static final Set<String> IGNORED = Set.of("ContentLanguage", "ContentLength", "Expires", "RequestPayer");
 
     private JsonPutObject() {
     }
@@ -112,6 +112,7 @@ public final class JsonPutObject {
                 .withClientChecksum(clientChecksum(request))
                 .withIfMatch(ifMatch)
                 .withIfNoneMatch(ifNoneMatch)
+                .withExpectedBucketOwner(text(request, "ExpectedBucketOwner"))
                 .withTagging(tags)
                 .withCallerRole(callerRole);
         String contentType = text(request, "ContentType");

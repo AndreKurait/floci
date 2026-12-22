@@ -469,9 +469,27 @@ class JsonPutObjectTest {
     @Test
     void theMembersADirectPutObjectDoesNotActOnEitherDoNotStopTheTask() {
         S3Object stored = put(members("ContentLanguage", "en", "ContentLength", "11", "Expires",
-                "2099-01-01T00:00:00Z", "RequestPayer", "requester", "ExpectedBucketOwner", "000000000000"));
+                "2099-01-01T00:00:00Z", "RequestPayer", "requester"));
 
         assertEquals(BODY.length, stored.getSize());
+    }
+
+    @Test
+    void anExpectedBucketOwnerThatOwnsTheBucketStoresTheObject() {
+        S3Object stored = put(members("ExpectedBucketOwner", "000000000000"));
+
+        assertEquals(BODY.length, stored.getSize());
+        assertEquals(BODY.length, s3Service.getObject(BUCKET, KEY).getSize());
+    }
+
+    @Test
+    void anExpectedBucketOwnerThatDoesNotOwnTheBucketIsRefusedAndNothingIsStored() {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> put(members("ExpectedBucketOwner", "111122223333")));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertEquals(403, refused.getHttpStatus());
+        assertNothingStored(BUCKET);
     }
 
     @Test
