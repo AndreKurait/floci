@@ -251,6 +251,10 @@ class Ec2NetworkInterfaceIpv6IntegrationTest {
         assertEquals(assigned, fixture.client().describeInstances(request -> request.instanceIds(instance))
                 .reservations().getFirst().instances().getFirst().networkInterfaces().getFirst().ipv6Addresses()
                 .stream().map(InstanceIpv6Address::ipv6Address).toList());
+        fixture.client().unassignIpv6Addresses(request -> request.networkInterfaceId(primary).ipv6Addresses(assigned));
+        assertEquals(List.of(), addresses(describe(fixture, primary)));
+        assertEquals(List.of(), fixture.client().describeInstances(request -> request.instanceIds(instance))
+                .reservations().getFirst().instances().getFirst().networkInterfaces().getFirst().ipv6Addresses());
     }
 
     @Test

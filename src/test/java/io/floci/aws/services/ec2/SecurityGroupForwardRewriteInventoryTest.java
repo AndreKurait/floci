@@ -35,6 +35,9 @@ class SecurityGroupForwardRewriteInventoryTest {
      */
     private static final Set<String> REWRITERS = Set.of(
             "io/floci/aws/services/ec2/Ec2MetadataProxy.java",
+            "io/floci/aws/services/ec2/Ec2PublicAddressRouting.java",
+            "io/floci/aws/services/ec2/VpcResolverRouting.java",
+            "io/floci/aws/services/ec2/net/VpcRoutingCommands.java",
             "io/floci/aws/services/ecs/container/EcsServiceConnectProxy.java",
             "io/floci/aws/services/eks/EksPodNetworkRouting.java");
 
@@ -76,6 +79,25 @@ class SecurityGroupForwardRewriteInventoryTest {
 
         assertEquals(List.of("-d 169.254.170.23/32 -p tcp --dport 80"), incomingRewrites(podIdentity));
         assertEquals(List.of("-d 169.254.169.254/32 -p tcp --dport 80"), incomingRewrites(metadata));
+    }
+
+    /**
+     * The rewrites only this fork writes: the VPC resolver's, in an output hook, so of what the namespace itself
+     * sends; and the public and API addresses of native VPC routing, which are rewritten on the way in too. None of
+     * them names the Pod Identity address, so none makes a connection the forward policy's exception takes, and the
+     * only link-local address any of them rewrites is the resolver's, in that output hook.
+     */
+    @Test
+    void theForksOwnRewritesLeaveThePodIdentityAddressAlone() throws IOException {
+        for (String source : List.of("io/floci/aws/services/ec2/Ec2PublicAddressRouting.java",
+                "io/floci/aws/services/ec2/VpcResolverRouting.java",
+                "io/floci/aws/services/ec2/net/VpcRoutingCommands.java")) {
+            String text = Files.readString(MAIN.resolve(source));
+            assertFalse(text.contains("169.254.170.23") || text.contains("POD_IDENTITY"), source);
+            for (String line : text.lines().filter(line -> !comment(line) && REWRITE.matcher(line).find()).toList()) {
+                assertFalse(line.contains("169.254.") && !line.contains(" output "), source + ": " + line);
+            }
+        }
     }
 
     /** The match of each {@code PREROUTING} DNAT rule {@code command} adds. */
