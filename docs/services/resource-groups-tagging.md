@@ -75,7 +75,10 @@ whose service lists several tagging actions, such as a CloudWatch Logs log
 group (`logs:TagLogGroup`, `logs:TagResource`), takes any one of them, and a
 few types need an action on top: an S3 bucket takes `s3:PutBucketTagging` or
 `s3:TagResource` and also needs `s3:GetBucketTagging`, and untagging a Glue
-connection also needs `glue:GetConnection`. API Gateway is checked as its own
+connection also needs `glue:GetConnection`. Untagging an S3 bucket also needs
+`s3:GetBucketTagging` here: AWS documents it for tagging a bucket, not for
+untagging one, so Floci keeps the stricter reading until it is measured.
+API Gateway is checked as its own
 `TagResource` is, by method on `arn:aws:apigateway:<region>::/tags/<URL-encoded
 ARN>`: `apigateway:PUT` for a REST API resource, `apigateway:POST` for an HTTP
 or WebSocket API (`/apis/<id>`), and `apigateway:DELETE` to untag. Both also

@@ -24,6 +24,9 @@ import fetch_resource_policy_requirements
 import fetch_s3tables_conditions
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
+import fetch_service_authorization_tagging
+import fetch_tagging_api_exceptions
+import fetch_tagging_api_permissions
 import vendored_sources
 
 FETCHERS = (fetch_bedrock_guardrail_permissions, fetch_bedrock_managed_agents_routes, fetch_bedrock_prompt_permissions,
@@ -32,7 +35,8 @@ FETCHERS = (fetch_bedrock_guardrail_permissions, fetch_bedrock_managed_agents_ro
             fetch_glue_iceberg_rest_translations, fetch_iam_access_denied_messages, fetch_iam_principal_types,
             fetch_iam_slr_refusals, fetch_instance_scheduler_permissions, fetch_lambda_permissions,
             fetch_resource_policy_requirements, fetch_s3tables_conditions, fetch_s3tables_iceberg_rest_members,
-            fetch_s3tables_iceberg_rest_translations)
+            fetch_s3tables_iceberg_rest_translations, fetch_service_authorization_tagging, fetch_tagging_api_exceptions,
+            fetch_tagging_api_permissions)
 
 
 def unreachable(url: str) -> str:

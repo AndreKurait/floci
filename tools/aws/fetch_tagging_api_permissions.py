@@ -17,13 +17,15 @@ The Service Reference lists only `tag:TagResources` (or `tag:UntagResources`) fo
 
 This script copies, for each operation, the first sentence as it stands, the example's resource and the two
 permissions it lists, and each "you must also have" sentence of the note with the resource it names and the action it
-adds. A resource is named in the page's words, which `RESOURCES` gives as the IAM namespace and resource type the
-generators key on; a page naming one it does not list, wording either sentence otherwise, or giving an action of
-another namespace than its resource's is refused, so a reworded page fails rather than giving permissions. Nothing in
-the output is written by hand. The authorized-actions generator reads the first sentence to give each operation an
-action on each entry chosen by the entry's resource type (`perEntry`, `byResourceType`), and the tagging API actions
-generator reads the rest: the example as a check of what it generates, and each note as an action the resource also
-needs.
+adds. A resource is named in the page's words, the vendor, the service and the type ("Amazon EC2 instance"), which give
+the IAM namespace and resource type the generators key on from the Service Reference document of the namespace of the
+action the same sentence names: the document must name the service so (`ServiceName`, "EC2"), and the type is the one
+of the action's resource types the last word names, in any case. A page naming a resource otherwise, wording either
+sentence otherwise, or giving an action of another service than its resource's is refused, so a reworded page fails
+rather than giving permissions. Nothing in the output is written by hand. The authorized-actions generator reads the
+first sentence to give each operation an action on each entry chosen by the entry's resource type (`perEntry`,
+`byResourceType`), and the tagging API actions generator reads the rest: the example as a check of what it generates,
+and each note as an action the resource also needs.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_tagging_api_permissions.py           # rewrite the vendored file
@@ -32,6 +34,7 @@ Run from anywhere in the repo:
 from __future__ import annotations
 
 import html
+import json
 import re
 import sys
 import urllib.request
@@ -48,13 +51,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/tagging-api-permissions.json"
 FIELDS = ("operations",)
+# The Service Reference document of the namespace of an action a page names, which places the resource it names.
+SERVICE = "https://servicereference.us-east-1.amazonaws.com/v1/{namespace}/{namespace}.json"
 
-# The resources the pages name, in their words, as the IAM namespace and the resource type of the Service Reference.
-RESOURCES = {
-    "Amazon EC2 instance": ("ec2", "instance"),
-    "Amazon S3 bucket": ("s3", "bucket"),
-    "AWS Glue Connection": ("glue", "connection"),
-}
+# A resource as the pages name it: the vendor, the service as the Service Reference names it, and the type.
+RESOURCE_RE = re.compile(r"^(?:Amazon|AWS) (?P<service>\S+) (?P<type>[A-Za-z0-9-]+)$")
 ACTION = r"[a-z0-9-]+:[A-Za-z0-9]+"
 MINIMUM_RE = re.compile(r"^In addition to the (?P<own>tag:[A-Za-z]+) permission required by this operation, you must "
                         r"also have the (?P<what>tagging|remove tags) permission defined by the service that created "
@@ -84,15 +85,45 @@ def blocks(page: str, url: str) -> list[str]:
     return [line for line in (text(raw) for raw in marked.split("\0")) if line]
 
 
-def resource(words: str, url: str) -> tuple[str, str]:
-    """The namespace and resource type of a resource the page names in its words."""
-    if words not in RESOURCES:
-        raise ValueError(f"{url} names '{words}', a resource this script does not know: add it to RESOURCES")
-    return RESOURCES[words]
+def resource(words: str, action: str, document: dict, url: str) -> tuple[str, str]:
+    """The namespace and resource type of a resource the page names in its words beside `action`: the action's
+    namespace, whose Service Reference `document` names the service as the words do, and the one of the action's
+    resource types their last word names, in any case."""
+    namespace, name = action.split(":", 1)
+    named = RESOURCE_RE.match(words)
+    if named is None or named.group("service") != document.get("ServiceName"):
+        raise ValueError(f"{url} names '{words}' beside {action}, which is no resource of the service the Service "
+                         f"Reference names {namespace} for ({document.get('ServiceName')!r})")
+    listed = next((each for each in document.get("Actions") or [] if each.get("Name") == name), None)
+    types = [kind.get("Name") for kind in (listed or {}).get("Resources") or []
+             if str(kind.get("Name")).lower() == named.group("type").lower()]
+    if len(types) != 1:
+        raise ValueError(f"{url} names '{words}' beside {action}, whose resource types in the Service Reference do not "
+                         f"include one '{named.group('type')}'")
+    return namespace, types[0]
 
 
-def read_operation(operation: str, page: str) -> dict:
-    """What the operation's page says it needs beside its own permission."""
+def read_operation(operation: str, page: str, document_of) -> dict:
+    """What the operation's page says it needs beside its own permission, each resource it names placed by the Service
+    Reference document of its action's namespace, which `document_of` reads as JSON text by namespace."""
+    url = API_PAGE.format(operation=operation)
+    parsed = _parse_operation(operation, page)
+    example, also = parsed["example"], parsed["also"]
+
+    def place(words: str, action: str) -> tuple[str, str]:
+        return resource(words, action, json.loads(document_of(action.split(":", 1)[0])), url)
+
+    namespace, kind = place(example["resource"], example["permissions"][1])
+    return {"operation": operation, "action": f"tag:{operation}", "side": OPERATIONS[operation],
+            "sentence": parsed["sentence"],
+            "example": {"namespace": namespace, "type": kind, "permissions": example["permissions"],
+                        "sentence": example["sentence"]},
+            "also": [dict(zip(("namespace", "type"), place(each["resource"], each["action"])), action=each["action"],
+                          sentence=each["sentence"]) for each in also]}
+
+
+def _parse_operation(operation: str, page: str) -> dict:
+    """The sentences of the operation's page, with the resources they name in its words and the actions they give."""
     url = API_PAGE.format(operation=operation)
     lines = blocks(page, url)
     sentences = [sentence for line in lines for sentence in SENTENCE_END_RE.split(line)]
@@ -104,13 +135,11 @@ def read_operation(operation: str, page: str) -> dict:
     if len(examples) != 1 or examples[0].group("operation") != operation:
         raise ValueError(f"{url} no longer gives one example of the permissions {operation} needs: its wording changed")
     example = examples[0]
-    namespace, kind = resource(example.group("resource"), url)
     at = next(index for index, line in enumerate(lines) if line.endswith(example.group(0)))
     following = lines[at + 1:at + 3]
-    if len(following) != 2 or following[0] != f"tag:{operation}" or not re.fullmatch(ACTION, following[1]) \
-            or following[1].split(":", 1)[0] != namespace:
-        raise ValueError(f"{url} no longer lists tag:{operation} and one action of {namespace} after its example: its "
-                         f"layout changed")
+    if len(following) != 2 or following[0] != f"tag:{operation}" or not re.fullmatch(ACTION, following[1]):
+        raise ValueError(f"{url} no longer lists tag:{operation} and one other action after its example: its layout "
+                         f"changed")
     also = []
     notes = [index for index, sentence in enumerate(sentences) if NOTE_RE.match(sentence)]
     if len(notes) != 1:
@@ -123,18 +152,30 @@ def read_operation(operation: str, page: str) -> dict:
                 raise ValueError(f"{url} says '{sentence}', in a wording this script does not read: its wording "
                                  f"changed")
             continue
-        also_namespace, also_type = resource(found.group("resource"), url)
-        if found.group("action").split(":", 1)[0] != also_namespace:
-            raise ValueError(f"{url} says '{sentence}', giving an action of another namespace than its resource's")
-        also.append({"namespace": also_namespace, "type": also_type, "action": found.group("action"),
-                     "sentence": sentence})
+        also.append({"resource": found.group("resource"), "action": found.group("action"), "sentence": sentence})
     if not also:
         raise ValueError(f"{url} no longer names any action a type of resource also needs: its wording changed")
-    return {"operation": operation, "action": f"tag:{operation}", "side": OPERATIONS[operation],
-            "sentence": minimum[0].group(0),
-            "example": {"namespace": namespace, "type": kind, "permissions": following,
+    return {"sentence": minimum[0].group(0),
+            "example": {"resource": example.group("resource"), "permissions": following,
                         "sentence": example.group(0)},
             "also": also}
+
+
+def _namespaces(page: str, operation: str) -> set[str]:
+    """The namespaces of the actions the operation's page names beside its own."""
+    parsed = _parse_operation(operation, page)
+    return {action.split(":", 1)[0] for action in [parsed["example"]["permissions"][1],
+                                                   *(each["action"] for each in parsed["also"])]}
+
+
+def read_all(fetch) -> dict[str, str]:
+    """Each operation's API reference page, and the Service Reference document of each namespace an action they name
+    beside the operation's own is of, by URL."""
+    pages = {url: fetch(url) for url in SOURCES}
+    namespaces = sorted({namespace for operation in OPERATIONS
+                         for namespace in _namespaces(pages[API_PAGE.format(operation=operation)], operation)})
+    return {**pages, **{SERVICE.format(namespace=namespace): fetch(SERVICE.format(namespace=namespace))
+                        for namespace in namespaces}}
 
 
 def build(fetch) -> dict:
@@ -147,7 +188,8 @@ def build(fetch) -> dict:
                     "example's resource and permissions, and each resource type its note says also needs another "
                     "action, copied as they stand.",
         },
-        "operations": [read_operation(operation, fetch(API_PAGE.format(operation=operation)))
+        "operations": [read_operation(operation, fetch(API_PAGE.format(operation=operation)),
+                                      lambda namespace: fetch(SERVICE.format(namespace=namespace)))
                        for operation in OPERATIONS],
     }
 
@@ -159,8 +201,8 @@ def fetch_url(url: str) -> str:
 
 
 def fetch_all(fetch=fetch_url) -> tuple[dict[str, str]]:
-    """Each operation's API reference page, by URL."""
-    return ({url: fetch(url) for url in SOURCES},)
+    """Each operation's API reference page and the Service Reference documents they lead to, by URL."""
+    return (read_all(fetch),)
 
 
 def stale(vendored: dict, pages: dict[str, str]) -> bool:
@@ -169,8 +211,8 @@ def stale(vendored: dict, pages: dict[str, str]) -> bool:
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
-    return vendored_sources.run(argv, __doc__, __file__, OUTPUT, SOURCES, FIELDS, fetch, build,
-                                "the Resource Groups Tagging API reference",
+    return vendored_sources.run(argv, __doc__, __file__, OUTPUT, read_all, FIELDS, fetch, build,
+                                "the Resource Groups Tagging API reference and the Service Reference",
                                 "iam-authorized-actions-sync iam-tagging-api-actions-sync",
                                 lambda built: f"{len(built['operations'])} operations")
 

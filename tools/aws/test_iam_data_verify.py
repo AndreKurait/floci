@@ -53,12 +53,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(36, len(calls))
+        self.assertEqual(38, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(36, len(calls))
+        self.assertEqual(38, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -432,6 +432,34 @@ class IamDataVerifyTest(unittest.TestCase):
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(["scheduler-templated-targets-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_service_authorization_tagging_check_covers_its_fetcher_and_the_table_read_from_it(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("tools/aws/sources/service-authorization-tagging-actions.json",
+                     "tools/aws/fetch_service_authorization_tagging.py",
+                     "tools/aws/test_fetch_service_authorization_tagging.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            # The exceptions fetcher reads a description with this fetcher's reader, so a change to it is one to both.
+            fetcher = path == "tools/aws/fetch_service_authorization_tagging.py"
+            importers = ["tagging-api-exceptions-verify"] if fetcher else []
+            self.assertEqual(["iam-tagging-api-actions-verify", "service-authorization-tagging-verify", *importers],
+                             calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_tagging_api_exceptions_check_covers_its_fetcher_and_the_table_read_from_it(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("tools/aws/sources/tagging-api-exceptions.json",
+                     "tools/aws/fetch_tagging_api_exceptions.py",
+                     "tools/aws/test_fetch_tagging_api_exceptions.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["iam-tagging-api-actions-verify", "tagging-api-exceptions-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
 

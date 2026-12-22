@@ -41,7 +41,18 @@ def untag_page(**changes) -> str:
                    "action": "ec2:DeleteTags", "gerund": "untagging", "also": GLUE_ALSO, **changes})
 
 
-PAGES = {TAG_URL: page(), UNTAG_URL: untag_page()}
+def reference(service: str, actions: dict[str, list[str]]) -> str:
+    """A Service Reference document naming its service and listing each action with its resource types."""
+    return json.dumps({"ServiceName": service,
+                       "Actions": [{"Name": name, "Resources": [{"Name": kind} for kind in kinds]}
+                                   for name, kinds in actions.items()]})
+
+
+DOCUMENTS = {"ec2": reference("EC2", {"CreateTags": ["image", "instance"], "DeleteTags": ["instance", "volume"]}),
+             "s3": reference("S3", {"GetBucketTagging": ["bucket"], "PutBucketTagging": ["bucket"]}),
+             "glue": reference("Glue", {"GetConnection": ["catalog", "connection"]})}
+PAGES = {TAG_URL: page(), UNTAG_URL: untag_page(),
+         **{f.SERVICE.format(namespace=namespace): document for namespace, document in DOCUMENTS.items()}}
 
 
 def test_each_operation_s_sentences_are_copied_as_they_stand_with_the_resources_they_name():
@@ -71,31 +82,58 @@ def test_each_operation_s_sentences_are_copied_as_they_stand_with_the_resources_
     ({"minimum": "<p>You need tag:TagResources and the service's own permission.</p>"}, "in one sentence"),
     ({"what": "tagging and reading"}, "in one sentence"),
     ({"verb": "label"}, "one example"),
-    ({"action": "s3:PutBucketTagging"}, "one action of ec2"),
-    ({"also": S3_ALSO.replace("Amazon S3 bucket", "Amazon S3 directory bucket")}, "does not know"),
-    ({"also": S3_ALSO.replace("s3:GetBucketTagging", "glue:GetConnection")}, "another namespace"),
+    ({"action": "PutBucketTagging"}, "one other action"),
+    ({"action": "s3:PutBucketTagging"}, "no resource of the service the Service Reference names s3 for"),
+    ({"also": S3_ALSO.replace("Amazon S3 bucket", "Amazon S3 directory bucket")}, "no resource of the service"),
+    ({"also": S3_ALSO.replace("Amazon S3 bucket", "Amazon S3 object")}, "do not include one 'object'"),
+    ({"also": S3_ALSO.replace("s3:GetBucketTagging", "glue:GetConnection")},
+     "no resource of the service the Service Reference names glue for"),
     ({"also": S3_ALSO.replace("you must also have the", "you also need the")}, "no longer names any action"),
     ({"also": S3_ALSO.replace("For example, to tag", "To tag")}, "wording this script does not read"),
     ({"gerund": "labelling"}, "one note"),
 ])
 def test_a_reworded_page_is_refused(changed, problem):
     with pytest.raises(ValueError, match=problem):
-        f.read_operation("TagResources", page(**changed))
+        f.read_operation("TagResources", page(**changed), DOCUMENTS.__getitem__)
+
+
+def test_a_resource_s_namespace_and_type_come_from_the_service_reference_of_the_action_beside_it():
+    """The page's words name the service as its document does and the type in any case: "AWS Glue Connection" is
+    glue's connection, of the types glue:GetConnection lists."""
+    assert f.resource("AWS Glue Connection", "glue:GetConnection", json.loads(DOCUMENTS["glue"]), TAG_URL) == (
+        "glue", "connection")
+    assert f.resource("Amazon EC2 instance", "ec2:CreateTags", json.loads(DOCUMENTS["ec2"]), TAG_URL) == (
+        "ec2", "instance")
 
 
 def test_a_page_without_its_minimum_permissions_is_refused():
     with pytest.raises(ValueError, match="no Minimum permissions section"):
-        f.read_operation("TagResources", "<div id=\"main-col-body\"><h2>Request Syntax</h2></div>")
+        f.read_operation("TagResources", "<div id=\"main-col-body\"><h2>Request Syntax</h2></div>",
+                         DOCUMENTS.__getitem__)
 
 
 def test_stale_compares_everything_but_the_date():
     built = f.build(PAGES.__getitem__)
     assert not f.stale(dict(built, _source={"retrieved": "2000-01-01"}), PAGES)
-    assert f.stale(built, {**PAGES, UNTAG_URL: untag_page(action="ec2:DeleteTagsLater")})
+    assert f.stale(built, {**PAGES, UNTAG_URL: untag_page(action="ec2:CreateTags")})
+    assert f.stale(built, {**PAGES, f.SERVICE.format(namespace="ec2"): reference("EC2", {
+        "CreateTags": ["Instance"], "DeleteTags": ["Instance"]})})
 
 
-def test_fetch_all_reads_each_operation_s_page():
+def test_fetch_all_reads_each_operation_s_page_and_the_documents_of_the_actions_they_name():
     assert f.fetch_all(PAGES.__getitem__) == (PAGES,)
+
+
+def test_verify_compares_the_vendored_file_with_the_pages_and_documents(monkeypatch, tmp_path, capsys):
+    output = tmp_path / "tools/aws/sources/tagging-api-permissions.json"
+    output.parent.mkdir(parents=True)
+    monkeypatch.setattr(f, "OUTPUT", output)
+    monkeypatch.setattr(f.vendored_sources, "REPO_ROOT", tmp_path)
+    assert f.main([], fetch=PAGES.__getitem__) == 0
+    assert f.main(["--verify"], fetch=PAGES.__getitem__) == 0
+    moved = {**PAGES, f.SERVICE.format(namespace="glue"): reference("Glue", {"GetConnection": ["Connection"]})}
+    assert f.main(["--verify"], fetch=moved.__getitem__) == 1
+    assert "no longer matches" in capsys.readouterr().err
 
 
 def test_the_vendored_file_is_what_its_fetcher_writes():
