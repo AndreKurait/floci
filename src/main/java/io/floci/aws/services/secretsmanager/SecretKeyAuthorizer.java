@@ -14,6 +14,7 @@ import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -35,6 +36,7 @@ import java.util.stream.Stream;
  * IAM enforcement on or off, once the caller is allowed it.
  *
  * <p>For another service reading a secret, it checks the caller for the secret itself first ({@link #getSecretValue}).
+ * For one storing a secret it owns, it checks the key alone ({@link #createManagedSecret}).
  */
 @ApplicationScoped
 public class SecretKeyAuthorizer {
@@ -99,6 +101,45 @@ public class SecretKeyAuthorizer {
     public void requireDecryptable(Caller caller, String secretArn, String versionId, String versionStage,
                                    String region) {
         service.requireReadable(secretArn, versionId, versionStage, region, access(caller, READ));
+    }
+
+    /**
+     * Creates a secret {@code owningService} owns for {@code caller}, checked for its key as CreateSecret checks it:
+     * {@code kms:GenerateDataKey} and {@code kms:Decrypt} on the key {@code kmsKeyId} names. The service checks the
+     * caller's {@code secretsmanager} permissions.
+     *
+     * @throws AwsException {@code AccessDeniedException} when the caller's policies or the key's refuse it,
+     *         {@code EncryptionFailure} when KMS no longer encrypts with the key; nothing is stored then
+     */
+    public Secret createManagedSecret(Caller caller, String name, String secretString, String kmsKeyId,
+                                      List<Secret.Tag> tags, String owningService, String region) {
+        return service.createSecret(name, secretString, null, null, kmsKeyId, tags, owningService, null, region,
+                access(caller, "CreateSecret"));
+    }
+
+    /**
+     * {@link SecretsManagerService#rotateManagedSecretAfter} for {@code caller}, checked as PutSecretValue checks it:
+     * {@code kms:GenerateDataKey} on the secret's key, before {@code changeCredentials} runs. Reading the value to
+     * replace is {@link #getSecretValue}'s to check.
+     *
+     * @throws AwsException as {@link #createManagedSecret}
+     */
+    public void rotateManagedSecretAfter(Caller caller, String secretArn, String owningService, String region,
+                                         Supplier<String> changeCredentials, Runnable rollbackCredentials) {
+        service.rotateManagedSecretAfter(secretArn, owningService, region, changeCredentials, rollbackCredentials,
+                access(caller, "PutSecretValue"));
+    }
+
+    /**
+     * {@link SecretsManagerService#updateManagedSecretKey} for {@code caller}, checked as an UpdateSecret changing the
+     * key checks it: {@code kms:GenerateDataKey} and {@code kms:Decrypt} on the new key, before {@code storeOwner}
+     * runs.
+     *
+     * @throws AwsException as {@link #createManagedSecret}
+     */
+    public void updateManagedSecretKey(Caller caller, String secretArn, String kmsKeyId, String region,
+                                       Runnable storeOwner) {
+        service.updateManagedSecretKey(secretArn, kmsKeyId, region, storeOwner, access(caller, "UpdateSecret"));
     }
 
     /** The full ARN of the secret {@code secretId} finds, once {@code caller} may read it; the ID where IAM is off. */
