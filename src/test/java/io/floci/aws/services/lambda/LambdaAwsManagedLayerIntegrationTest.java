@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -36,7 +37,7 @@ class LambdaAwsManagedLayerIntegrationTest {
         return Base64.getEncoder().encodeToString(baos.toByteArray());
     }
 
-    private static io.restassured.response.ValidatableResponse create(String name, String... layers) throws Exception {
+    private static ValidatableResponse create(String name, String... layers) throws Exception {
         StringBuilder list = new StringBuilder();
         for (String layer : layers) {
             list.append(list.isEmpty() ? "" : ",").append('"').append(layer).append('"');

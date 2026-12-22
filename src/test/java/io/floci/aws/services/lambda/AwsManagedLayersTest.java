@@ -10,10 +10,10 @@ class AwsManagedLayersTest {
 
     @Test
     void theAppConfigAgentOfARegionIsRecognisedForBothArchitectures() {
-        var x86 = AwsManagedLayers.find("arn:aws:lambda:eu-west-1:434848589818:layer:AWS-AppConfig-Extension:331").orElseThrow();
+        AwsManagedLayers.Match x86 = AwsManagedLayers.find("arn:aws:lambda:eu-west-1:434848589818:layer:AWS-AppConfig-Extension:331").orElseThrow();
         assertEquals(AwsManagedLayers.Kind.APPCONFIG_AGENT, x86.kind());
         assertFalse(x86.arm64());
-        var arm = AwsManagedLayers.find("arn:aws:lambda:eu-west-1:434848589818:layer:AWS-AppConfig-Extension-Arm64:269").orElseThrow();
+        AwsManagedLayers.Match arm = AwsManagedLayers.find("arn:aws:lambda:eu-west-1:434848589818:layer:AWS-AppConfig-Extension-Arm64:269").orElseThrow();
         assertEquals(AwsManagedLayers.Kind.APPCONFIG_AGENT, arm.kind());
         assertTrue(arm.arm64());
     }
