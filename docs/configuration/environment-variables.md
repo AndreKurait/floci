@@ -223,6 +223,13 @@ Combine it with `FLOCI_TLS_ENABLED=true` so hardcoded `https://` endpoints work 
 
 With TLS, set `FLOCI_DNS_SPOOF_AWS_ENDPOINTS` as an environment variable (or `-Dfloci.dns.spoof-aws-endpoints=true`), because the certificate generator does not read `application.yml`; Floci logs a warning at startup if the flag is only set there.
 
+With the flag on, or with `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API` for a workload in a VPC, Floci leaves `AWS_ENDPOINT_URL`, `FLOCI_ENDPOINT` and `FLOCI_HOSTNAME` out of a Lambda function, ECS task or EC2 guest only when both hold:
+
+- the workload resolves names through Floci's own resolver: the one Floci set in its protected network namespace, or the embedded DNS server, reachable on its Docker network, with no `--dns` server or resolver file of its own;
+- it carries no host credentials: none of Floci's own `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` or `AWS_SESSION_TOKEN`, and no mounted AWS config directory.
+
+Any other workload keeps Floci's endpoint, and Floci logs at INFO, once per launcher and reason, why (for example `no Floci resolver on floci-net` or `host credentials forwarded`). An ECS task under `FLOCI_SERVICES_ECS_DOCKER_FLAGS` reaches AWS by name through the DNS those flags give it, unless it carries host credentials. Variables a function, task or guest declares itself are always kept. With `FLOCI_DNS_CONTAINER_FALLBACK_ENABLED`, the fallback resolvers follow Floci's in a container's resolver list, so a lookup that times out against Floci's resolver can be answered by a fallback resolver.
+
 ### Floci running natively
 
 The embedded DNS server answers the names above, Cloud Map `<service>.<namespace>` names, Route 53 private zone records with `FLOCI_SERVICES_RDS_ENDPOINTS_IN_VPC=true`, the endpoint names of RDS instances, clusters and DB proxies served in their VPC and, with `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC=true`, the DNS names of load balancers served in their VPC. When Floci runs in Docker it listens on its own container address, and publishing the container's ports 53/udp and 53/tcp (for example `-p 127.0.0.1:53:53/udp -p 127.0.0.1:53:53/tcp`) lets the host reach it as well.

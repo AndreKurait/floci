@@ -38,6 +38,7 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.SharedMounts;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2MetadataServer.DnsSuspension;
 import io.floci.aws.services.ec2.Ec2VolumeBlockDeviceManager.PreparedMount;
@@ -1246,6 +1247,8 @@ public class Ec2ContainerManager {
             }
             SecurityGroupFirewallManager.Namespace namespace = null;
             String helperId = null;
+            // The resolver the network helper on the instance's own VPC network was given; null for Floci's usual one.
+            String helperResolver = null;
             String eniId = null;
             String containerId = null;
             boolean recorded = false;
@@ -1265,9 +1268,10 @@ public class Ec2ContainerManager {
                             ownNetwork.map(network -> leasedPrivateIp).orElse(null));
                     helperId = namespace.helperId();
                 } else {
+                    helperResolver = ownNetwork.map(this::resolverOn).orElse(null);
                     helperId = metadataNamespaces.create(instanceId, accountId, region, sshHostPort, ipv6,
                             ownNetwork.orElse(null), ownNetwork.map(network -> leasedPrivateIp).orElse(null),
-                            ownNetwork.map(this::resolverOn).orElse(null));
+                            helperResolver);
                 }
                 networkHelpers.put(instanceId, helperId);
                 Optional<String> vpcNetwork = vpcNetworkManager.attach(instance.getOwnerId(), region, instance.getVpcId(),
@@ -1325,8 +1329,12 @@ public class Ec2ContainerManager {
                 ResolvedAmiImage launchImage = image.withDockerImage(lifecycleManager.resolveImageForLaunch(
                         containerBuilder.resolveImage(image.dockerImage()), ImagePullPolicy.PREFER_CACHED,
                         image.dockerPlatform()).imageId());
+                SecurityGroupFirewallManager.Namespace guestNamespace = namespace;
+                String guestResolver = helperResolver;
                 ContainerSpec spec = buildContainerSpec(containerName, launchImage, region, serviceEndpoint,
-                        instanceId, accountId, helperId, namespace != null, instance.getIamInstanceProfileArn() != null,
+                        instanceId, accountId, helperId, namespace != null,
+                        () -> guestWithoutFlociResolver(guestNamespace, options, ownNetwork, guestResolver),
+                        instance.getIamInstanceProfileArn() != null,
                         instance.getInstanceType(), instance.getGpuDevices(), options, mounts,
                         guestVmIdentity(launchImage, instance, guestVmSubnet(accountId, region, instance)));
                 containerId = image.dockerPlatform() == null
@@ -1496,8 +1504,7 @@ public class Ec2ContainerManager {
 
     /** The AWS endpoint a guest is handed, as launch and root-volume replacement both build it. */
     private String guestServiceEndpoint(GuestOptions options) {
-        boolean customResolver = options.mounts().stream().anyMatch(mount ->
-                "/etc".equals(mount.getTarget()) || "/etc/resolv.conf".equals(mount.getTarget()));
+        boolean customResolver = ownsResolver(options);
         // With guest-tls-endpoint the guest reaches Floci over https, so its requests carry aws:SecureTransport
         // true, as an instance's requests to AWS do; baseUrlWithTls stays http while Floci's TLS is off.
         return config.services().ec2().guestTlsEndpoint()
@@ -1505,9 +1512,49 @@ public class Ec2ContainerManager {
                 : (customResolver ? reachableEndpoint.baseUrl(false) : reachableEndpoint.baseUrl());
     }
 
+    /** Why a guest whose root volume is replaced keeps Floci's endpoint variables. */
+    private static final String REPLACED_GUEST_KEPT_ENDPOINT = "the guest it replaces kept Floci's endpoint";
+
+    /** Whether the guest {@code container} has an {@code AWS_ENDPOINT_URL}, or an environment Floci cannot read. */
+    private static boolean hasFlociEndpoint(InspectContainerResponse container) {
+        String[] environment = container.getConfig() == null ? null : container.getConfig().getEnv();
+        return environment == null
+                || Arrays.stream(environment).anyMatch(value -> value.startsWith("AWS_ENDPOINT_URL="));
+    }
+
+    /** Whether the guest's options mount a resolver file of its own over Floci's. */
+    private static boolean ownsResolver(GuestOptions options) {
+        return options.mounts().stream().anyMatch(mount ->
+                "/etc".equals(mount.getTarget()) || "/etc/resolv.conf".equals(mount.getTarget()));
+    }
+
+    /**
+     * Why a guest does not resolve names through Floci, null when it does: the resolver Floci set in its protected
+     * {@code namespace}; or with none, the resolver its network helper on {@code network} was given, Floci's own address
+     * there ({@code networkResolver}) or else Floci's embedded DNS, reachable on that network; and no resolver file of
+     * its own.
+     *
+     * @param network the guest's own VPC network its helper is on alone, empty for the network Floci's containers share
+     */
+    private String guestWithoutFlociResolver(SecurityGroupFirewallManager.Namespace namespace, GuestOptions options,
+                                             Optional<String> network, String networkResolver) {
+        if (ownsResolver(options)) {
+            return WorkloadEndpointEnvironment.OWN_RESOLVER_FILE;
+        }
+        if (namespace != null) {
+            return namespace.resolver() != null ? null : WorkloadEndpointEnvironment.NO_NAMESPACE_RESOLVER;
+        }
+        if (networkResolver != null) {
+            return null;
+        }
+        return containerBuilder.embeddedDnsServerIpReachableOn(network).isPresent() ? null
+                : WorkloadEndpointEnvironment.noResolverOn(containerBuilder.resolveDockerNetwork(network));
+    }
+
     private ContainerSpec buildContainerSpec(String containerName, ResolvedAmiImage image, String region,
                                              String serviceEndpoint, String instanceId, String accountId,
                                              String helperId, boolean enforceSecurityGroups,
+                                             Supplier<String> withoutFlociResolver,
                                              boolean hasInstanceProfile, String instanceType, List<String> gpuDevices, GuestOptions options,
                                              List<PreparedMount> mounts, Map<String, String> guestVmIdentity) {
         boolean privileged = config.services().ec2().privileged()
@@ -1520,9 +1567,11 @@ public class Ec2ContainerManager {
         }
         List<String> environment = localAwsEnvironment(region, serviceEndpoint, hasInstanceProfile,
                 LaunchedContainerAwsEnv.iamEnforced(config));
-        if (enforceSecurityGroups && config.network().vpcRouting().enabled()
-                && config.network().vpcRouting().publicAwsApi()) {
-            environment.removeIf(value -> value.startsWith("AWS_ENDPOINT_URL="));
+        // The guest's credentials are the placeholder keys, none, or its instance profile's from the metadata
+        // service, never the host's, so only its resolver decides whether it reaches AWS by name.
+        if (WorkloadEndpointEnvironment.removesEndpointVariables(config, "EC2", enforceSecurityGroups,
+                withoutFlociResolver, () -> null)) {
+            WorkloadEndpointEnvironment.strip(environment);
         }
         // Image runtime keeps the image's startup contract; minimal and systemd retain their commands.
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image.dockerImage())
@@ -4595,9 +4644,14 @@ public class Ec2ContainerManager {
             dockerClient.renameContainerCmd(oldId).withName(parkedName).exec();
             parked = true;
             instance.setGuestVm(image.guestVm());
+            // The guest keeps its helper and so its resolver, which only the old guest's environment tells: it reached
+            // AWS by name only if it was given no endpoint.
+            InspectContainerResponse oldGuest = old;
             ContainerSpec spec = buildContainerSpec(name, image, region, guestServiceEndpoint(options), instanceId, accountId,
-                    helperId, enforced, instance.getIamInstanceProfileArn() != null, instance.getInstanceType(),
-                    instance.getGpuDevices(), options, mounts,
+                    helperId, enforced, () -> hasFlociEndpoint(oldGuest) ? REPLACED_GUEST_KEPT_ENDPOINT
+                            : guestWithoutFlociResolver(null, options, Optional.empty(), null),
+                    instance.getIamInstanceProfileArn() != null,
+                    instance.getInstanceType(), instance.getGpuDevices(), options, mounts,
                     guestVmIdentity(image, instance, guestVmSubnet(accountId, region, instance)));
             newId = image.dockerPlatform() == null
                     ? lifecycleManager.create(spec)

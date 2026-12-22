@@ -113,6 +113,8 @@ class SecurityGroupFirewallNamespaceSetupTest {
                 "111111111111", "us-east-1", Optional.empty(), null, Map.of(), null, null);
 
         assertEquals("helper-1", namespace.helperId());
+        // The resolver its workloads were given, which decides whether they may reach AWS by name.
+        assertEquals("172.29.0.2", namespace.resolver());
         // Each setup command ran once: a timed-out command keeps running in the helper, and running
         // the route again would fail on the route it already added.
         verify(create, times(3)).exec();

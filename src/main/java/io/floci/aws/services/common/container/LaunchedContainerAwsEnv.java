@@ -200,7 +200,7 @@ public class LaunchedContainerAwsEnv {
         ArrayList<String> env = new ArrayList<>();
         env.add("AWS_DEFAULT_REGION=" + region);
         env.add("AWS_REGION=" + region);
-        if (awsConfigMountDir.isPresent() && !awsConfigMountDir.get().isBlank()) {
+        if (mountsAwsConfig(awsConfigMountDir)) {
             // ~/.aws is mounted, so don't inject credentials. Let the SDK discover them.
             // Set explicit file paths so discovery works regardless of container HOME.
             String dir = awsConfigMountDir.get();
@@ -221,7 +221,7 @@ public class LaunchedContainerAwsEnv {
             String ak = hostEnv.apply("AWS_ACCESS_KEY_ID");
             String sk = hostEnv.apply("AWS_SECRET_ACCESS_KEY");
             String st = hostEnv.apply("AWS_SESSION_TOKEN");
-            boolean hasOwnerAccountId = ownerAccountId != null && ACCOUNT_ID_PATTERN.matcher(ownerAccountId).matches();
+            boolean hasOwnerAccountId = isAccountId(ownerAccountId);
             if (!hasOwnerAccountId && (ak != null || sk != null || st != null)
                     && hostCredentialsWarned.compareAndSet(false, true)) {
                 // The container runs workload code, so surface that it is being handed the
@@ -247,6 +247,33 @@ public class LaunchedContainerAwsEnv {
         env.add("FLOCI_ENDPOINT=" + flociEndpoint);
         env.add("AWS_ENDPOINT_URL=" + flociEndpoint);
         return env;
+    }
+
+    /**
+     * Whether {@link #sdkBaselineEnv(String, Optional, String, Optional, String)} with these arguments hands the
+     * workload credentials of the host: a mounted AWS config directory, or Floci's own {@code AWS_ACCESS_KEY_ID},
+     * {@code AWS_SECRET_ACCESS_KEY} or {@code AWS_SESSION_TOKEN} where the workload has no session of its own, IAM
+     * enforcement is off and no owning account stands in for them. Such a workload must keep Floci's endpoint: by the
+     * real AWS names, those credentials could reach AWS.
+     */
+    public boolean forwardsHostCredentials(Optional<String> awsConfigMountDir,
+                                           Optional<SessionCreds> injectedCredentials, String ownerAccountId) {
+        if (mountsAwsConfig(awsConfigMountDir)) {
+            return true;
+        }
+        if (injectedCredentials.isPresent() || iamEnforced.getAsBoolean() || isAccountId(ownerAccountId)) {
+            return false;
+        }
+        return hostEnv.apply("AWS_ACCESS_KEY_ID") != null || hostEnv.apply("AWS_SECRET_ACCESS_KEY") != null
+                || hostEnv.apply("AWS_SESSION_TOKEN") != null;
+    }
+
+    private static boolean mountsAwsConfig(Optional<String> awsConfigMountDir) {
+        return awsConfigMountDir.isPresent() && !awsConfigMountDir.get().isBlank();
+    }
+
+    private static boolean isAccountId(String ownerAccountId) {
+        return ownerAccountId != null && ACCOUNT_ID_PATTERN.matcher(ownerAccountId).matches();
     }
 
     /**

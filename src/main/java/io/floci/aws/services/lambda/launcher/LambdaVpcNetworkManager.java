@@ -136,7 +136,7 @@ public class LambdaVpcNetworkManager {
             firewall.register(new SecurityGroupNftCompiler.Endpoint(account, region, eni.getVpcId(), eniId,
                             eni.getPrivateIpAddress(), namespace.transportAddress(), Set.copyOf(groupIds), groups,
                             control, false, privateAddresses), namespace.helperId(), prefixLists);
-            return new Attachment(account, region, eniId, namespace.helperId());
+            return new Attachment(account, region, eniId, namespace.helperId(), namespace.resolver());
         } catch (RuntimeException failure) {
             try {
                 if (namespace != null) {
@@ -291,5 +291,13 @@ public class LambdaVpcNetworkManager {
                 + host);
     }
 
-    record Attachment(String accountId, String region, String eniId, String helperId) {}
+    /**
+     * A function's protected namespace. {@code resolver} is the resolver Floci set in it, null when it set none: see
+     * {@link SecurityGroupFirewallManager.Namespace#resolver()}.
+     */
+    record Attachment(String accountId, String region, String eniId, String helperId, String resolver) {
+        Attachment(String accountId, String region, String eniId, String helperId) {
+            this(accountId, region, eniId, helperId, null);
+        }
+    }
 }

@@ -18,6 +18,7 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -317,6 +318,56 @@ class LaunchedContainerAwsEnvTest {
         for (String secret : List.of("AKIAFLOCISOWNKEY", "flocis-own-secret", "flocis-own-token", "AWS_ACCESS_KEY_ID",
                 "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "=test")) {
             assertTrue(logged.stream().noneMatch(line -> line.contains(secret)), secret + " in " + logged);
+        }
+    }
+
+    @Test
+    void anyOneOfFlocisOwnKeysOrAMountedConfigIsForwardedHostCredentials() {
+        for (String key : List.of("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")) {
+            LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", Map.of(key, "host-value"), false);
+
+            assertTrue(awsEnv.forwardsHostCredentials(Optional.empty(), Optional.empty(), null), key);
+            assertTrue(awsEnv.forwardsHostCredentials(Optional.empty(), Optional.empty(), "not-an-account-id"), key);
+        }
+        LaunchedContainerAwsEnv withoutHostKeys = awsEnv("http://localhost:4566", Map.of(), true);
+        assertTrue(withoutHostKeys.forwardsHostCredentials(Optional.of("/opt/aws-config"),
+                Optional.of(new SessionCreds("ASIAEXECUTIONROLE", "role-secret", "role-token")), "041922743467"));
+    }
+
+    @Test
+    void aSessionAnOwningAccountOrIamEnforcementForwardsNoneOfFlocisOwnKeys() {
+        Map<String, String> host = Map.of("AWS_ACCESS_KEY_ID", "AKIAHOSTKEY", "AWS_SECRET_ACCESS_KEY", "host-secret",
+                "AWS_SESSION_TOKEN", "host-token");
+        LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", host, false);
+
+        assertFalse(awsEnv.forwardsHostCredentials(Optional.empty(),
+                Optional.of(new SessionCreds("ASIAEXECUTIONROLE", "role-secret", "role-token")), null));
+        assertFalse(awsEnv.forwardsHostCredentials(Optional.empty(), Optional.empty(), "041922743467"));
+        assertFalse(awsEnv.forwardsHostCredentials(Optional.of(" "), Optional.empty(), "041922743467"));
+        assertFalse(awsEnv("http://localhost:4566", host, true)
+                .forwardsHostCredentials(Optional.empty(), Optional.empty(), null));
+        assertFalse(awsEnv("http://localhost:4566", Map.of(), false)
+                .forwardsHostCredentials(Optional.empty(), Optional.empty(), null));
+    }
+
+    @Test
+    void whetherHostCredentialsAreForwardedIsWhatTheBaselineHoldsInEveryCase() {
+        Map<String, String> host = Map.of("AWS_ACCESS_KEY_ID", "AKIAHOSTKEY", "AWS_SECRET_ACCESS_KEY", "host-secret",
+                "AWS_SESSION_TOKEN", "host-token");
+        for (int bits = 0; bits < 32; bits++) {
+            Optional<String> mount = (bits & 1) != 0 ? Optional.of("/opt/aws-config") : Optional.empty();
+            Optional<SessionCreds> session = (bits & 2) != 0
+                    ? Optional.of(new SessionCreds("ASIAEXECUTIONROLE", "role-secret", "role-token")) : Optional.empty();
+            String owner = (bits & 4) != 0 ? "041922743467" : null;
+            LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", (bits & 8) != 0 ? host : Map.of(),
+                    (bits & 16) != 0);
+
+            List<String> env = awsEnv.sdkBaselineEnv("us-east-1", mount, "http://localhost:4566", session, owner);
+
+            boolean holdsHostCredentials = env.contains("AWS_CONFIG_FILE=/opt/aws-config/config")
+                    || host.entrySet().stream().anyMatch(e -> env.contains(e.getKey() + "=" + e.getValue()));
+            assertEquals(holdsHostCredentials, awsEnv.forwardsHostCredentials(mount, session, owner),
+                    "case " + bits + ": " + env);
         }
     }
 

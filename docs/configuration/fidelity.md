@@ -47,5 +47,8 @@ expects and that nothing overrides it. It names the keys only, not the values th
 {"fidelity": {"profile": "aws", "overrides": ["floci.tls.enabled"]}}
 ```
 
-With the profile on, no `AWS_ENDPOINT_URL` is put into a Lambda function, ECS task or EC2 guest that resolves AWS names
-through Floci's DNS: the SDK reaches the regional endpoint by name, as it does on AWS.
+With the profile on, no `AWS_ENDPOINT_URL`, `FLOCI_ENDPOINT` or `FLOCI_HOSTNAME` is put into a Lambda function, ECS task
+or EC2 guest that resolves names through Floci's own resolver and carries no host credentials or mounted AWS config: the
+SDK reaches the regional endpoint by name, as it does on AWS. Any other workload keeps Floci's endpoint, and Floci logs
+at INFO, once per launcher and reason, why. See [Transparent endpoints](./environment-variables.md#transparent-endpoints)
+for the rule.

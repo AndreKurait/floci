@@ -63,6 +63,7 @@ class EcsContainerManagerDockerFlagsTest {
             + "-v /run/aoscp/ca.pem:/etc/aoscp/ca.pem:ro --env SSL_CERT_FILE=/etc/aoscp/ca.pem";
 
     private ContainerBuilder.Builder builder;
+    private ContainerBuilder containerBuilder;
     private List<Map<String, String>> labelMapsPerBuild;
     private ContainerLifecycleManager lifecycleManager;
     private LaunchedContainerAwsEnv awsEnv;
@@ -73,7 +74,7 @@ class EcsContainerManagerDockerFlagsTest {
     @BeforeEach
     void setUp() {
         builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
-        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        containerBuilder = mock(ContainerBuilder.class);
         // One label map per container built, so per-container labels can be told apart.
         labelMapsPerBuild = new ArrayList<>();
         when(containerBuilder.newContainer(anyString())).thenAnswer(invocation -> {
@@ -169,6 +170,60 @@ class EcsContainerManagerDockerFlagsTest {
         manager.startTask(task(), taskDefinition(app), null, "eu-west-1");
 
         assertTrue(taskEnv().contains("AWS_ENDPOINT_URL=https://aoscp-aws"));
+    }
+
+    @Test
+    void aSealedTaskGivenTheHostsCredentialsKeepsTheFlociEndpoint() {
+        when(config.services().ecs().dockerFlags()).thenReturn(Optional.of(FLAGS));
+        when(awsEnv.forwardsHostCredentials(Optional.empty(), Optional.empty(), null)).thenReturn(true);
+
+        manager.startTask(task(), taskDefinition(container("app")), null, "eu-west-1");
+
+        // Through the operator's DNS the real AWS names could take those credentials to AWS. Its own DNS server
+        // cannot resolve Floci's name, so it is given the address its task metadata names.
+        List<String> env = taskEnv();
+        assertTrue(env.contains("AWS_ENDPOINT_URL=http://10.9.0.2:4566"), env.toString());
+        assertTrue(env.contains("FLOCI_ENDPOINT=http://10.9.0.2:4566"), env.toString());
+        assertTrue(env.contains("FLOCI_HOSTNAME=10.9.0.2"), env.toString());
+    }
+
+    @Test
+    void withSpoofingATaskWithoutFlocisResolverKeepsTheFlociEndpoint() {
+        when(config.dns().spoofAwsEndpoints()).thenReturn(true);
+
+        manager.startTask(task(), taskDefinition(container("app")), null, "eu-west-1");
+
+        assertTrue(taskEnv().contains("AWS_ENDPOINT_URL=http://floci:4566"), taskEnv().toString());
+        assertTrue(taskEnv().contains("FLOCI_ENDPOINT=http://floci:4566"), taskEnv().toString());
+    }
+
+    @Test
+    void withSpoofingATaskGivenTheHostsCredentialsKeepsTheFlociEndpoint() {
+        when(config.dns().spoofAwsEndpoints()).thenReturn(true);
+        when(containerBuilder.embeddedDnsServerIpReachableOn(any())).thenReturn(Optional.of("172.29.0.2"));
+        when(awsEnv.forwardsHostCredentials(Optional.empty(), Optional.empty(), null)).thenReturn(true);
+
+        manager.startTask(task(), taskDefinition(container("app")), null, "eu-west-1");
+
+        assertTrue(taskEnv().contains("AWS_ENDPOINT_URL=http://floci:4566"), taskEnv().toString());
+    }
+
+    @Test
+    void withSpoofingATaskFlociResolvesForGetsNoFlociEndpointAndKeepsItsOwn() {
+        when(config.dns().spoofAwsEndpoints()).thenReturn(true);
+        when(containerBuilder.embeddedDnsServerIpReachableOn(any())).thenReturn(Optional.of("172.29.0.2"));
+        ContainerDefinition app = container("app");
+        app.setEnvironment(List.of(new KeyValuePair("AWS_ENDPOINT_URL_S3", "https://own-s3.example.test")));
+
+        manager.startTask(task(), taskDefinition(app), null, "eu-west-1");
+
+        List<String> env = taskEnv();
+        assertFalse(env.stream().anyMatch(kv -> kv.startsWith("AWS_ENDPOINT_URL=")), env.toString());
+        assertFalse(env.stream().anyMatch(kv -> kv.startsWith("FLOCI_ENDPOINT=")), env.toString());
+        assertFalse(env.stream().anyMatch(kv -> kv.startsWith("FLOCI_HOSTNAME=")), env.toString());
+        assertTrue(env.contains("AWS_ENDPOINT_URL_S3=https://own-s3.example.test"), env.toString());
+        // The placeholder keys, which are no use to AWS.
+        assertTrue(env.contains("AWS_ACCESS_KEY_ID=test"), env.toString());
     }
 
     @Test

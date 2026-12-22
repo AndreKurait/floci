@@ -823,6 +823,7 @@ class SecurityGroupFirewallManagerTest {
         assertEquals(Map.of(80, 0), helper.getValue().portBindings());
         assertEquals(Map.of(80, "127.0.0.1"), helper.getValue().portBindingHostIps());
         assertTrue(helper.getValue().dnsServers().contains("172.18.0.2"), "the helper uses Floci's DNS");
+        assertEquals("172.18.0.2", namespace.resolver(), "and says so for the workloads that join it");
         assertEquals("ecs", helper.getValue().labels().get("io.floci.service"));
         assertEquals("4566", helper.getValue().labels().get("io.floci.owner"));
         assertEquals("run-1", helper.getValue().labels().get("io.floci.ecs.run"));

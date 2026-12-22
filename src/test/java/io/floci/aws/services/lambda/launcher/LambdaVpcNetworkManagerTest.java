@@ -346,7 +346,7 @@ class LambdaVpcNetworkManagerTest {
         when(ec2.describeSecurityGroups(anyString(), anyList(), anyList(), anyMap())).thenReturn(List.of(group));
         when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(),
                 any(), anyMap(), anyMap()))
-                .thenReturn(new SecurityGroupFirewallManager.Namespace("helper", "172.17.0.2"));
+                .thenReturn(new SecurityGroupFirewallManager.Namespace("helper", "172.17.0.2", null, "172.17.0.53"));
         when(vpcNetworks.attach(anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(Optional.of("attached"));
         // The Runtime API host is a name, resolved inside the namespace after the DNS exception.
@@ -362,8 +362,11 @@ class LambdaVpcNetworkManagerTest {
         });
         when(docker.inspectExecCmd("lookup").exec().getExitCodeLong()).thenReturn(0L);
 
-        assertTrue(manager.prepare(function(), "environment", "floci-host", 9001, DockerFlags.parse(""))
-                .isPresent());
+        Optional<LambdaVpcNetworkManager.Attachment> attachment = manager.prepare(function(), "environment",
+                "floci-host", 9001, DockerFlags.parse(""));
+        assertTrue(attachment.isPresent());
+        // The resolver the namespace's resolver file names, which decides whether the function may reach AWS by name.
+        assertEquals("172.17.0.53", attachment.orElseThrow().resolver());
 
         InOrder order = inOrder(firewall);
         order.verify(firewall).register(any(), eq("helper"), anyMap(), eq(false));

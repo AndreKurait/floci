@@ -25,6 +25,7 @@ import io.floci.aws.core.common.docker.DockerPlatforms;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.StreamingDocker;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.efs.EfsService;
@@ -603,12 +604,19 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             vpcNetwork = vpcNetworkManager.prepare(fn, containerName, hostAddress,
                     runtimeApiServer.getPort(), dockerFlags).orElse(null);
         }
-        env.addAll(awsEnv.sdkBaselineEnv(lambdaRegion,
-                awsConfigPath.isPresent() ? Optional.of("/opt/aws-config") : Optional.empty(),
+        Optional<String> awsConfigMount = awsConfigPath.isPresent() ? Optional.of("/opt/aws-config") : Optional.empty();
+        env.addAll(awsEnv.sdkBaselineEnv(lambdaRegion, awsConfigMount,
                 awsEnv.flociEndpointWithTls(useEmbeddedDns), roleCredentials, lambdaAccountId));
-        if (vpcNetwork != null && config.network().vpcRouting().enabled()
-                && config.network().vpcRouting().publicAwsApi()) {
-            env.removeIf(value -> value.startsWith("AWS_ENDPOINT_URL="));
+        // The function reaches AWS by its regional names when Floci answers them and is its resolver: the one its
+        // protected namespace names, or the embedded DNS on its network. Never with the host's credentials in it.
+        LambdaVpcNetworkManager.Attachment namespace = vpcNetwork;
+        Optional<SessionCreds> sessionCredentials = roleCredentials;
+        if (WorkloadEndpointEnvironment.removesEndpointVariables(config, "Lambda", vpcNetwork != null,
+                () -> functionWithoutFlociResolver(namespace, useEmbeddedDns),
+                () -> !awsEnv.forwardsHostCredentials(awsConfigMount, sessionCredentials, lambdaAccountId) ? null
+                        : awsConfigMount.isPresent() ? WorkloadEndpointEnvironment.MOUNTED_AWS_CONFIG
+                        : WorkloadEndpointEnvironment.HOST_CREDENTIALS)) {
+            WorkloadEndpointEnvironment.strip(env);
         }
         LambdaRuntimeEnv.addFunctionEnvironment(env, fn, roleCredentials.isPresent());
         if (provisioned) {
@@ -2059,6 +2067,23 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         return appConfigAgentRelay.start(containerId, vpcNetwork != null ? vpcNetwork.helperId() : containerId,
                 accountId, region, fn.getFunctionArn(), accessKeyId, awsEnv.flociEndpoint(useEmbeddedDns),
                 environment.get("AWS_APPCONFIG_EXTENSION_HTTP_PORT"));
+    }
+
+    /**
+     * Why a function does not resolve names through Floci, null when it does: in its protected namespace the
+     * resolver Floci set there, outside one Floci's embedded DNS, reachable on its network, with no DNS server of its
+     * own.
+     */
+    private String functionWithoutFlociResolver(LambdaVpcNetworkManager.Attachment namespace, boolean useEmbeddedDns) {
+        if (namespace != null) {
+            return namespace.resolver() != null ? null : WorkloadEndpointEnvironment.NO_NAMESPACE_RESOLVER;
+        }
+        if (!useEmbeddedDns) {
+            return WorkloadEndpointEnvironment.OWN_DNS_SERVER;
+        }
+        Optional<String> network = config.services().lambda().dockerNetwork();
+        return containerBuilder.embeddedDnsServerIpReachableOn(network).isPresent() ? null
+                : WorkloadEndpointEnvironment.noResolverOn(containerBuilder.resolveDockerNetwork(network));
     }
 
     /** Directory Lambda's real init system scans for extension binaries. */

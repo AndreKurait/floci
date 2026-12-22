@@ -803,7 +803,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
             Map<String, ContainerNetwork> networks = dockerClient.inspectContainerCmd(helperId).exec()
                     .getNetworkSettings().getNetworks();
             return new Namespace(helperId, ip, firstAddress(networks, ContainerNetwork::getGlobalIPv6Address)
-                    .orElse(null));
+                    .orElse(null), resolver);
         } catch (Exception e) {
             if (helperId != null) {
                 try {
@@ -2380,9 +2380,18 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
         return result.getExitCodeLong();
     }
 
-    public record Namespace(String helperId, String transportAddress, String transportIpv6Address) {
+    /**
+     * A namespace helper and its addresses. {@code resolver} is the resolver Floci gave the workloads that join it:
+     * the one a protected namespace's resolver file names, or Floci's embedded DNS for a shared one; null when Floci
+     * gave none (its DNS server was not listening) or cannot tell, as for a restarted helper.
+     */
+    public record Namespace(String helperId, String transportAddress, String transportIpv6Address, String resolver) {
         public Namespace(String helperId, String transportAddress) {
-            this(helperId, transportAddress, null);
+            this(helperId, transportAddress, null, null);
+        }
+
+        public Namespace(String helperId, String transportAddress, String transportIpv6Address) {
+            this(helperId, transportAddress, transportIpv6Address, null);
         }
     }
     private record ProtectedEndpoint(SecurityGroupNftCompiler.Endpoint endpoint, String helperId,
@@ -2534,8 +2543,11 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
             String ip = firstAddress(networks, ContainerNetwork::getIpAddress)
                     .orElseThrow(() -> new IllegalStateException("Namespace helper has no Docker IP"));
             prepare.accept(helperId);
+            // withEmbeddedDns gave the helper Floci's resolver first, or none while the DNS server is not listening.
+            String resolver = spec.dnsServers() == null || spec.dnsServers().isEmpty() ? null
+                    : spec.dnsServers().getFirst();
             return new Namespace(helperId, ip, firstAddress(networks, ContainerNetwork::getGlobalIPv6Address)
-                    .orElse(null));
+                    .orElse(null), resolver);
         } catch (Exception e) {
             if (helperId != null) {
                 try {

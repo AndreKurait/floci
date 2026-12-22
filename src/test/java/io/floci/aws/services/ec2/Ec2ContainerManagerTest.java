@@ -58,6 +58,7 @@ import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.UserDataPipeline;
+import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.InstanceState;
@@ -575,6 +576,8 @@ class Ec2ContainerManagerTest {
     private static final String TEST_USER_DATA_OUTPUT = "test-output";
     private static final String TEST_CONTAINER_ID = "container-1";
     private static final String TEST_HELPER_ID = "metadata-helper-1";
+    /** The resolver Floci's embedded DNS listens on, or a protected namespace's resolver file names. */
+    private static final String FLOCI_RESOLVER = "172.29.0.2";
     private static final String TEST_LOG_STREAM_NAME = "yyyy/MM/dd/user-data";
     private static final String TEST_SSH_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test@floci";
 
@@ -2951,23 +2954,80 @@ class Ec2ContainerManagerTest {
 
     @ParameterizedTest
     @CsvSource({
-            "true, true, true, false",
-            "false, true, true, true",
-            "true, false, true, true",
-            "true, true, false, true"
+            "true, true, true, 172.29.0.2, false",
+            "true, true, true, , true",
+            "false, true, true, 172.29.0.2, true",
+            "true, false, true, 172.29.0.2, true",
+            "true, true, false, 172.29.0.2, true"
     })
     void sdkEndpointOverrideRequiresAnUnroutedWorkload(boolean protectedNamespace, boolean routed,
-                                                      boolean publicApis, boolean override) throws Exception {
-        ContainerSpec spec = launchConfiguredGuest(ResolvedAmiImage.minimal("ubuntu:24.04"), Map.of(
+                                                      boolean publicApis, String namespaceResolver, boolean override)
+            throws Exception {
+        ContainerSpec spec = launchGuestResolvedBy(Map.of(
                 "FLOCI_NETWORK_VPC_ROUTING_ENABLED", Boolean.toString(routed),
                 "FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API", Boolean.toString(publicApis)),
-                protectedNamespace, true, false);
+                protectedNamespace, true, null, namespaceResolver);
 
         assertEquals(override, spec.env().stream().anyMatch(value -> value.startsWith("AWS_ENDPOINT_URL=")));
         assertTrue(spec.env().contains("AWS_EC2_METADATA_SERVICE_ENDPOINT=http://169.254.169.254"));
         assertTrue(spec.env().contains("AWS_REGION=us-west-2"));
         assertFalse(spec.env().stream().anyMatch(value -> value.startsWith("AWS_ACCESS_KEY_ID=")
                 || value.startsWith("AWS_SECRET_ACCESS_KEY=") || value.startsWith("AWS_SESSION_TOKEN=")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void spoofedAwsNamesKeepTheEndpointOfAGuestWithoutFlocisResolver(boolean protectedNamespace) throws Exception {
+        // No embedded DNS server listens, and a protected namespace's resolver file names none.
+        ContainerSpec spec = launchGuestResolvedBy(Map.of("FLOCI_DNS_SPOOF_AWS_ENDPOINTS", "true"),
+                protectedNamespace, false, null, null);
+
+        assertTrue(spec.env().stream().anyMatch(value -> value.startsWith("AWS_ENDPOINT_URL=")), spec.env().toString());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    void spoofedAwsNamesLeaveAGuestFlociResolvesForWithoutFlocisEndpoint(boolean protectedNamespace,
+                                                                         boolean instanceProfile) throws Exception {
+        ContainerSpec spec = launchGuestResolvedBy(Map.of("FLOCI_DNS_SPOOF_AWS_ENDPOINTS", "true"),
+                protectedNamespace, instanceProfile, protectedNamespace ? null : FLOCI_RESOLVER,
+                protectedNamespace ? FLOCI_RESOLVER : null);
+
+        assertFalse(spec.env().stream().anyMatch(WorkloadEndpointEnvironment::isEndpointVariable),
+                spec.env().toString());
+        assertTrue(spec.env().contains("AWS_REGION=us-west-2"));
+        // A guest's credentials are its instance profile's from the metadata service or the placeholder keys,
+        // never the host's: no AWS name can be handed anything that works there.
+        assertEquals(instanceProfile ? List.of() : List.of("AWS_ACCESS_KEY_ID=test"),
+                spec.env().stream().filter(value -> value.startsWith("AWS_ACCESS_KEY_ID=")).toList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/etc", "/etc/resolv.conf"})
+    void spoofedAwsNamesKeepTheEndpointOfAGuestWithAResolverOfItsOwn(String target) throws Exception {
+        ContainerSpec spec = launchGuestResolvedBy(Map.of("FLOCI_DNS_SPOOF_AWS_ENDPOINTS", "true",
+                "FLOCI_SERVICES_EC2_READ_ONLY_BINDS_0__SOURCE", "/host/input",
+                "FLOCI_SERVICES_EC2_READ_ONLY_BINDS_0__TARGET", target), false, false, FLOCI_RESOLVER, null);
+
+        assertTrue(spec.env().contains("AWS_ENDPOINT_URL=http://172.30.0.2:4680"), spec.env().toString());
+    }
+
+    /**
+     * A guest launched with Floci's embedded DNS listening on {@code dnsServerIp}, and its protected namespace's
+     * resolver file naming {@code namespaceResolver}; null for none.
+     */
+    private static ContainerSpec launchGuestResolvedBy(Map<String, String> environment, boolean protectedNamespace,
+                                                       boolean instanceProfile, String dnsServerIp,
+                                                       String namespaceResolver) throws Exception {
+        return launchConfiguredGuest(ResolvedAmiImage.minimal("ubuntu:24.04"), environment, protectedNamespace,
+                instanceProfile, false, "127.0.0.1", mocks -> {
+                    when(mocks.dns().getServerIp()).thenReturn(Optional.ofNullable(dnsServerIp));
+                    when(mocks.firewall().createNamespace(eq("ec2"), eq("i-spec-limits"), eq("000000000000"),
+                            eq("us-west-2"), eq(Optional.empty()), any(), eq(Map.of()), eq("127.0.0.1"), isNull(),
+                            eq(false), eq(List.of()), eq(List.of()), isNull()))
+                            .thenReturn(new SecurityGroupFirewallManager.Namespace("firewall-helper", "172.18.0.12",
+                                    null, namespaceResolver));
+                }, instance -> { }, (docker, instance) -> { });
     }
 
     @ParameterizedTest
@@ -5367,6 +5427,39 @@ class Ec2ContainerManagerTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aReplacedGuestReachesAwsByNameOnlyIfTheGuestItReplacesDid(boolean oldGuestHadTheEndpoint) {
+        List<Runnable> tasks = new ArrayList<>();
+        ExecutorService executor = mock(ExecutorService.class);
+        doAnswer(call -> { tasks.add(call.getArgument(0)); return null; }).when(executor).execute(any(Runnable.class));
+        try (LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(1))) {
+            stubReplaceableGuest(harness, "i-replace", null);
+            ContainerConfig oldConfig = harness.dockerClient.inspectContainerCmd(REPLACED_CONTAINER_ID).exec().getConfig();
+            when(oldConfig.getEnv()).thenReturn(oldGuestHadTheEndpoint
+                    ? new String[]{"AWS_REGION=us-west-2", "AWS_ENDPOINT_URL=http://floci:4566"}
+                    : new String[]{"AWS_REGION=us-west-2"});
+            EmulatorConfig.DnsConfig dns = mock(EmulatorConfig.DnsConfig.class);
+            when(dns.spoofAwsEndpoints()).thenReturn(true);
+            when(harness.config.dns()).thenReturn(dns);
+            when(harness.containerBuilder.embeddedDnsServerIpReachableOn(any())).thenReturn(Optional.of(FLOCI_RESOLVER));
+            Instance guest = replaceableInstance("i-replace");
+            AtomicReference<String> failed = new AtomicReference<>();
+            harness.manager.replaceRoot(guest, ResolvedAmiImage.minimal("ubuntu:26.04"), null,
+                    () -> { }, () -> { }, failed::set);
+
+            tasks.removeFirst().run();
+
+            assertNull(failed.get());
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<String>> environments = ArgumentCaptor.forClass(List.class);
+            verify(harness.builder, atLeastOnce()).withEnv(environments.capture());
+            // The guest keeps its helper's resolver, which only the guest it replaces had been seen to use.
+            assertEquals(oldGuestHadTheEndpoint, environments.getAllValues().stream().flatMap(List::stream)
+                    .anyMatch(value -> value.startsWith("AWS_ENDPOINT_URL=")), environments.getAllValues().toString());
+        }
+    }
+
     @Test
     void replaceRootPostReplaceFailureRestoresTheOldGuestAndReportsFailure() {
         List<Runnable> tasks = new ArrayList<>();
@@ -5630,6 +5723,7 @@ class Ec2ContainerManagerTest {
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
         when(config.services()).thenReturn(services);
+        lenient().when(config.dns()).thenReturn(mock(EmulatorConfig.DnsConfig.class));
         when(services.ec2()).thenReturn(ec2);
         when(ec2.sshPortRangeStart()).thenReturn(2200);
         when(ec2.sshPortRangeEnd()).thenReturn(2299);
@@ -5749,6 +5843,35 @@ class Ec2ContainerManagerTest {
         verify(harness.builder, never()).withPortBinding(anyInt(), anyInt(), anyString());
         verify(harness.portAllocator, never()).allocate(anyInt(), anyInt());
         assertEquals(0, instance.getSshHostPort());
+    }
+
+    /**
+     * On its own VPC network the instance resolves through the resolver it is given there: with spoofing on it loses
+     * Floci's endpoint only when Floci's resolver is reachable on that network, not on the network Floci's containers
+     * share.
+     */
+    @ParameterizedTest
+    @CsvSource({"true, false", "false, true"})
+    void spoofedAwsNamesKeepTheEndpointOfAVpcInstanceWhoseOwnNetworkHasNoFlociResolver(boolean reachableThere,
+                                                                                      boolean kept) throws Exception {
+        LaunchHarness harness = ownNetworkHarness(false);
+        EmulatorConfig.DnsConfig dns = mock(EmulatorConfig.DnsConfig.class);
+        when(dns.spoofAwsEndpoints()).thenReturn(true);
+        when(harness.config.dns()).thenReturn(dns);
+        lenient().when(harness.containerBuilder.embeddedDnsServerIpReachableOn(Optional.empty()))
+                .thenReturn(Optional.of(FLOCI_RESOLVER));
+        lenient().when(harness.containerBuilder.embeddedDnsServerIpReachableOn(Optional.of("floci-vpc-a")))
+                .thenReturn(reachableThere ? Optional.of(FLOCI_RESOLVER) : Optional.empty());
+        Instance instance = ownNetworkInstance();
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> environments = ArgumentCaptor.forClass(List.class);
+        verify(harness.builder, atLeastOnce()).withEnv(environments.capture());
+        assertEquals(kept, environments.getAllValues().stream().flatMap(List::stream)
+                .anyMatch(value -> value.startsWith("AWS_ENDPOINT_URL=")), environments.getAllValues().toString());
     }
 
     /**
@@ -7347,7 +7470,8 @@ class Ec2ContainerManagerTest {
 
     /** The launch's own mocks, for a test to stub before the launch. */
     private record LaunchMocks(Ec2MetadataServer metadataServer, DockerClient dockerClient,
-                               ContainerLifecycleManager lifecycleManager, Ec2ContainerManager manager) {
+                               ContainerLifecycleManager lifecycleManager, Ec2ContainerManager manager,
+                               EmbeddedDnsServer dns, SecurityGroupFirewallManager firewall) {
     }
 
     private static ContainerSpec launchConfiguredGuest(ResolvedAmiImage image, Map<String, String> environment,
@@ -7380,6 +7504,7 @@ class Ec2ContainerManagerTest {
                 .getConfigMapping(EmulatorConfig.class);
         EmulatorConfig.Ec2ServiceConfig ec2 = mappedConfig.services().ec2();
         lenient().when(config.network()).thenReturn(mappedConfig.network());
+        lenient().when(config.dns()).thenReturn(mappedConfig.dns());
         when(config.services()).thenReturn(services);
         when(services.ec2()).thenReturn(ec2);
 
@@ -7392,10 +7517,11 @@ class Ec2ContainerManagerTest {
         when(docker.imageRegistryBase()).thenReturn(Optional.empty());
         when(config.docker()).thenReturn(docker);
 
+        EmbeddedDnsServer dns = mock(EmbeddedDnsServer.class);
         ContainerBuilder realBuilder = new ContainerBuilder(
                 config,
                 dockerHostResolver,
-                mock(EmbeddedDnsServer.class));
+                dns);
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
         when(lifecycleManager.create(specCaptor.capture())).thenReturn(TEST_CONTAINER_ID);
@@ -7460,7 +7586,7 @@ class Ec2ContainerManagerTest {
         eni.setPrivateIpAddress("10.0.0.12");
         instance.setNetworkInterfaces(List.of(eni));
 
-        stub.accept(new LaunchMocks(metadataServer, dockerClient, lifecycleManager, manager));
+        stub.accept(new LaunchMocks(metadataServer, dockerClient, lifecycleManager, manager, dns, firewall));
         customize.accept(instance);
         try {
             manager.launch(instance, image, null, "us-west-2");

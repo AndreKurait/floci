@@ -34,6 +34,7 @@ import io.floci.aws.core.common.docker.DockerStatsSamples;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
@@ -111,6 +112,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
@@ -541,14 +543,17 @@ public class EcsContainerManager implements DnsClientVpcSource {
         String firelensSocketAddress = null;
         String firelensConfig = null;
         String firelensExternalConfig = null;
+        boolean vendsRoleCredentials = taskRoleEndpoint.vending() || usesInstanceRole(task, taskDef);
+        // Decided before the task's namespace exists, on the resolver it is to get; checked against it once it does.
+        TaskEndpointNames endpointNames = taskEndpointNames(task, taskDef, flociAccess, vendsRoleCredentials);
         try {
             for (ContainerDefinition def : launchOrder) {
                 String metadataId = UUID.randomUUID().toString().replace("-", "");
                 metadataIdsByContainer.put(def.getName(), metadataId);
                 launchingMetadataIds.add(metadataId);
                 List<String> containerEnv = new ArrayList<>(buildEnvVars(def, overridesByName.get(def.getName()), region,
-                        task.getLaunchType(), metadataId, taskRoleEndpoint.vending() || usesInstanceRole(task, taskDef),
-                        taskRoleEndpoint.vending(), flociAccess));
+                        task.getLaunchType(), metadataId, vendsRoleCredentials, taskRoleEndpoint.vending(),
+                        flociAccess, endpointNames.strips()));
                 String imdsEndpoint = instanceMetadataEndpoint(task, flociAccess);
                 if (imdsEndpoint != null && containerEnv.stream()
                         .noneMatch(kv -> kv.startsWith(INSTANCE_METADATA_ENDPOINT_ENV + "="))) {
@@ -634,6 +639,11 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 namespaceEniId = task.getNetworkInterfaceId();
                 sharedNamespace = prepareSharedNetwork(task, taskDef, region, taskId, taskRoleEndpoint, flociAccess);
                 namespace = sharedNamespace;
+            }
+            if (endpointNames.byFlociResolver() && namespace != null && namespace.resolver() == null) {
+                // Its containers have no endpoint variable and would resolve the real AWS names elsewhere.
+                throw new IllegalStateException("The task's network namespace has no Floci resolver for the AWS"
+                        + " names its containers reach by name");
             }
             ClientVpc dnsVpc = taskDef.getNetworkMode() == NetworkMode.awsvpc
                     ? taskDnsVpc(task, region) : taskHostVpc(task, taskDef, region, hostVpc);
@@ -2872,7 +2882,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
                         .orElseGet(DockerFlags::none);
     }
 
-    /** Whether the operator configured ECS docker-flags at all: then tasks reach AWS by name. */
+    /**
+     * Whether the operator configured ECS docker-flags at all: then tasks reach AWS by name, unless they carry the
+     * host's credentials.
+     */
     private boolean sealed() {
         Optional<String> configured = config.services().ecs().dockerFlags();
         return configured != null && configured.filter(value -> !value.isBlank()).isPresent();
@@ -3024,14 +3037,49 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     /**
-     * Floci's SDK endpoint variables. A sealed task does not get them: it reaches AWS by the
-     * service's real names through the operator's DNS, as an ECS task does.
+     * Floci's SDK endpoint variables. A task that reaches AWS by name does not get them: it reaches AWS by the
+     * service's real names, through the operator's DNS or Floci's, as an ECS task does.
      */
     private static final List<String> SDK_ENDPOINT_KEYS = List.of("AWS_ENDPOINT_URL", "FLOCI_ENDPOINT", "FLOCI_HOSTNAME");
 
+    /**
+     * Whether a task's containers reach AWS by its real names, with none of Floci's endpoint variables.
+     *
+     * @param strips          whether they are removed: the operator's docker-flags seal the task, or Floci answers
+     *                        those names and is its resolver; never while the baseline hands the containers the
+     *                        host's credentials, which by the real names could reach AWS
+     * @param byFlociResolver whether that rests on Floci's resolver, which the task's namespace must then have
+     */
+    record TaskEndpointNames(boolean strips, boolean byFlociResolver) {}
+
+    private TaskEndpointNames taskEndpointNames(EcsTask task, TaskDefinition taskDef, TaskFlociAccess flociAccess,
+                                                boolean vendsRoleCredentials) {
+        // Role vending removes the baseline credentials, so only a task without it can carry the host's.
+        Supplier<String> hostCredentials = () -> !vendsRoleCredentials
+                && awsEnv.forwardsHostCredentials(Optional.empty(), Optional.empty(), null)
+                ? WorkloadEndpointEnvironment.HOST_CREDENTIALS : null;
+        if (sealed()) {
+            // The operator's docker-flags: by its own DNS or Floci's, the task reaches AWS by name.
+            String kept = hostCredentials.get();
+            if (kept != null) {
+                WorkloadEndpointEnvironment.keptBecause("ECS", kept);
+            }
+            return new TaskEndpointNames(kept == null, false);
+        }
+        boolean namespaced = protectsTaskNetwork(taskDef) || sharesTaskNetwork(task, taskDef);
+        Optional<String> network = config.services().ecs().dockerNetwork();
+        boolean byName = WorkloadEndpointEnvironment.removesEndpointVariables(config, "ECS", namespaced,
+                () -> flociAccess.dockerFlags().setsDns() ? WorkloadEndpointEnvironment.OWN_DNS_SERVER
+                        : containerBuilder.embeddedDnsServerIpReachableOn(network).isPresent() ? null
+                        : WorkloadEndpointEnvironment.noResolverOn(containerBuilder.resolveDockerNetwork(network)),
+                hostCredentials);
+        return new TaskEndpointNames(byName, byName);
+    }
+
     private List<String> buildEnvVars(ContainerDefinition def, ContainerOverride override, String region,
                                       LaunchType launchType, String metadataId, boolean vendingTaskRoleCredentials,
-                                      boolean reachesTaskEndpoint, TaskFlociAccess flociAccess) {
+                                      boolean reachesTaskEndpoint, TaskFlociAccess flociAccess,
+                                      boolean reachesAwsByName) {
         // AWS SDK baseline (endpoint + region + credentials) first so the task can reach the
         // emulator, then the task-def environment, then task-def secrets, then the override
         // environment. Later entries win on key conflict, so an explicit task-def value or
@@ -3058,8 +3106,16 @@ public class EcsContainerManager implements DnsClientVpcSource {
             // task that deliberately sets its own credentials still keeps them.
             BASELINE_CREDENTIAL_KEYS.forEach(envMap::remove);
         }
-        if (sealed()) {
+        if (reachesAwsByName) {
             SDK_ENDPOINT_KEYS.forEach(envMap::remove);
+            envMap.keySet().removeIf(key -> WorkloadEndpointEnvironment.isEndpointVariable(key + "="));
+        } else if (flociAccess.dockerFlags().setsDns()) {
+            // A task kept on Floci's endpoint with a DNS server of its own cannot resolve Floci's embedded-DNS name:
+            // it is given the address its task metadata names.
+            String endpoint = flociEndpointFor(flociAccess);
+            envMap.computeIfPresent("AWS_ENDPOINT_URL", (key, value) -> endpoint);
+            envMap.computeIfPresent("FLOCI_ENDPOINT", (key, value) -> endpoint);
+            envMap.computeIfPresent("FLOCI_HOSTNAME", (key, value) -> URI.create(endpoint).getHost());
         } else {
             // Without a hosts entry the task cannot resolve host.docker.internal; hand it the
             // address that name stood for.

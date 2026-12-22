@@ -63,6 +63,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsContainerLogSink;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.efs.EfsService;
@@ -181,6 +182,8 @@ import static org.mockito.Mockito.*;
 class ContainerLauncherTest {
 
     private static final Duration PATIENT_EXTENSION_BUDGET = Duration.ofMinutes(10);
+    /** The resolver Floci's embedded DNS listens on, or a protected namespace's resolver file names. */
+    private static final String FLOCI_RESOLVER = "172.29.0.2";
     /** Fails a stop that waits for extensions it must not wait for, well before that budget. */
     private static final Duration HANG_GUARD = Duration.ofSeconds(20);
 
@@ -234,6 +237,7 @@ class ContainerLauncherTest {
         when(config.services()).thenReturn(services);
         lenient().when(config.network()).thenReturn(network);
         lenient().when(network.vpcRouting()).thenReturn(routing);
+        lenient().when(config.dns()).thenReturn(mock(EmulatorConfig.DnsConfig.class));
         when(services.lambda()).thenReturn(lambda);
         lenient().when(lambda.reconcileContainersOnStartup()).thenReturn(true);
         lenient().when(services.iam()).thenReturn(iam);
@@ -1004,11 +1008,17 @@ class ContainerLauncherTest {
     private ContainerLauncher newLauncher(ImageResolver selectedResolver,
                                           CurrentContainerNetworkResolver networkResolver,
                                           ContainerReachableEndpoint endpoint) {
+        return newLauncher(selectedResolver, networkResolver, new LaunchedContainerAwsEnv(endpoint));
+    }
+
+    private ContainerLauncher newLauncher(ImageResolver selectedResolver,
+                                          CurrentContainerNetworkResolver networkResolver,
+                                          LaunchedContainerAwsEnv awsEnv) {
         ContainerBuilder builder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer,
                 networkResolver, new ContainerEngineDetector(dockerClient));
         return new ContainerLauncher(builder, lifecycleManager, streamingDockerClient, dockerHttp, logStreamer, selectedResolver,
                 runtimeApiServerFactory, dockerHostResolver, config, regionResolver, ecrRegistryManager,
-                layerService, new LaunchedContainerAwsEnv(endpoint),
+                layerService, awsEnv,
                 executionRoleCredentials, ec2Service, exitEvents,
                 codeVolumeFunctionStore(), vpcNetworkManager, null, time::nanoTime, efsService);
     }
@@ -1086,6 +1096,117 @@ class ContainerLauncherTest {
     }
 
     @Test
+    void spoofedAwsNamesKeepTheEndpointOfAFunctionWithoutFlocisResolver() throws Exception {
+        spoofAwsEndpoints();
+
+        // No embedded DNS server listens, so the function would resolve the real AWS names elsewhere.
+        launcher.launch(protectedFunction());
+
+        assertHasFlociEndpoint(captureRealContainerSpec().env());
+    }
+
+    @Test
+    void spoofedAwsNamesKeepTheEndpointOfAFunctionWhoseNamespaceHasNoFlociResolver() throws Exception {
+        spoofAwsEndpoints();
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of(FLOCI_RESOLVER));
+        protectedNetwork(null);
+
+        launcher.launch(protectedFunction());
+
+        assertHasFlociEndpoint(captureRealContainerSpec().env());
+    }
+
+    @Test
+    void spoofedAwsNamesKeepTheEndpointOfAFunctionGivenTheHostsCredentials() throws Exception {
+        spoofAwsEndpoints();
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of(FLOCI_RESOLVER));
+        LaunchedContainerAwsEnv awsEnv = spy(new LaunchedContainerAwsEnv(
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566)));
+        doReturn(true).when(awsEnv).forwardsHostCredentials(any(), any(), any());
+        launcher = newLauncher(imageResolver, null, awsEnv);
+
+        launcher.launch(protectedFunction());
+
+        assertHasFlociEndpoint(captureRealContainerSpec().env());
+        verify(awsEnv).forwardsHostCredentials(Optional.empty(), Optional.empty(), "111111111111");
+    }
+
+    @Test
+    void spoofedAwsNamesKeepTheEndpointOfAFunctionWithTheHostsMountedAwsConfig() throws Exception {
+        spoofAwsEndpoints();
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of(FLOCI_RESOLVER));
+        when(config.services().lambda().awsConfigPath()).thenReturn(Optional.of(tempDir.toString()));
+
+        launcher.launch(protectedFunction());
+
+        List<String> env = captureRealContainerSpec().env();
+        assertTrue(env.contains("AWS_CONFIG_FILE=/opt/aws-config/config"), env.toString());
+        assertHasFlociEndpoint(env);
+    }
+
+    @Test
+    void spoofedAwsNamesLeaveAFunctionFlociResolvesForWithoutFlocisEndpointButWithItsOwn() throws Exception {
+        spoofAwsEndpoints();
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of(FLOCI_RESOLVER));
+        LambdaFunction function = protectedFunction();
+        function.setEnvironment(Map.of("AWS_ENDPOINT_URL_S3", "https://own-s3.example.test"));
+
+        launcher.launch(function);
+
+        List<String> env = captureRealContainerSpec().env();
+        assertFalse(env.stream().filter(value -> !value.startsWith("AWS_ENDPOINT_URL_S3="))
+                .anyMatch(WorkloadEndpointEnvironment::isEndpointVariable), env.toString());
+        assertTrue(env.contains("AWS_ENDPOINT_URL_S3=https://own-s3.example.test"), env.toString());
+        // The function's placeholder keys name its account, and are no use to AWS.
+        assertTrue(env.contains("AWS_ACCESS_KEY_ID=111111111111"), env.toString());
+    }
+
+    @Test
+    void spoofedAwsNamesLeaveAFunctionInANamespaceWithFlocisResolverWithoutFlocisEndpoint() throws Exception {
+        spoofAwsEndpoints();
+        protectedNetwork(FLOCI_RESOLVER);
+
+        launcher.launch(protectedFunction());
+
+        List<String> env = captureRealContainerSpec().env();
+        assertFalse(env.stream().anyMatch(WorkloadEndpointEnvironment::isEndpointVariable), env.toString());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"floci-net, false", "other-net, true"})
+    void spoofedAwsNamesKeepTheEndpointOfAFunctionOnANetworkFlocisResolverIsNotOn(String network, boolean kept)
+            throws Exception {
+        spoofAwsEndpoints();
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of(FLOCI_RESOLVER));
+        // Floci listens on its own address on floci-net, which Docker isolates from every other network.
+        CurrentContainerNetworkResolver networkResolver = mock(CurrentContainerNetworkResolver.class);
+        when(networkResolver.resolveNetworkName()).thenReturn(Optional.of("floci-net"));
+        when(config.services().lambda().dockerNetwork()).thenReturn(Optional.of(network));
+        Network dockerNetwork = mock(Network.class);
+        lenient().when(dockerNetwork.getInternal()).thenReturn(false);
+        InspectNetworkCmd inspectNetwork = mock(InspectNetworkCmd.class, RETURNS_SELF);
+        lenient().when(dockerClient.inspectNetworkCmd()).thenReturn(inspectNetwork);
+        lenient().when(inspectNetwork.exec()).thenReturn(dockerNetwork);
+
+        newLauncher(imageResolver, networkResolver).launch(protectedFunction());
+
+        List<String> env = captureRealContainerSpec().env();
+        assertEquals(kept, env.stream().anyMatch(value -> value.startsWith("AWS_ENDPOINT_URL=")), env.toString());
+    }
+
+    /** Lenient: a launch that finds no Floci resolver never asks. */
+    private void spoofAwsEndpoints() {
+        EmulatorConfig.DnsConfig dns = mock(EmulatorConfig.DnsConfig.class);
+        lenient().when(config.dns()).thenReturn(dns);
+        lenient().when(dns.spoofAwsEndpoints()).thenReturn(true);
+    }
+
+    private static void assertHasFlociEndpoint(List<String> env) {
+        assertTrue(env.stream().anyMatch(value -> value.startsWith("AWS_ENDPOINT_URL=")), env.toString());
+        assertTrue(env.stream().anyMatch(value -> value.startsWith("FLOCI_ENDPOINT=")), env.toString());
+    }
+
+    @Test
     void failedProtectedContainerRemovalKeepsNetworkAndRuntimeLease() throws Exception {
         protectedNetwork();
         ContainerHandle handle = launcher.launch(protectedFunction());
@@ -1155,8 +1276,13 @@ class ContainerLauncherTest {
     }
 
     private LambdaVpcNetworkManager.Attachment protectedNetwork() {
+        return protectedNetwork(FLOCI_RESOLVER);
+    }
+
+    /** A protected namespace whose resolver file names {@code resolver}, or none. */
+    private LambdaVpcNetworkManager.Attachment protectedNetwork(String resolver) {
         LambdaVpcNetworkManager.Attachment attachment = new LambdaVpcNetworkManager.Attachment(
-                "111111111111", "us-east-1", "eni-protected", "sg-helper");
+                "111111111111", "us-east-1", "eni-protected", "sg-helper", resolver);
         when(vpcNetworkManager.prepare(any(), anyString(), anyString(), anyInt(), any()))
                 .thenReturn(Optional.of(attachment));
         return attachment;

@@ -87,6 +87,8 @@ class EcsContainerManagerSharedTaskNetworkTest {
     private static final String OTHER_TASK = "arn:aws:ecs:us-east-1:000000000000:task/test-cluster/next";
 
     private ContainerBuilder.Builder builder;
+    private ContainerBuilder containerBuilder;
+    private LaunchedContainerAwsEnv awsEnv;
     private ContainerLifecycleManager lifecycleManager;
     private DockerClient dockerClient;
     private EmulatorConfig config;
@@ -99,7 +101,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
     @BeforeEach
     void setUp() {
         builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
-        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        containerBuilder = mock(ContainerBuilder.class);
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
         when(containerBuilder.resolveImage(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
         when(containerBuilder.resolveDockerNetwork(any())).thenReturn(Optional.of(NETWORK));
@@ -117,7 +119,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
         when(config.services().ecs().sharedTaskNetwork()).thenReturn(true);
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("000000000000");
-        LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
+        awsEnv = mock(LaunchedContainerAwsEnv.class);
         when(awsEnv.sdkBaselineEnv(any(), any())).thenReturn(List.of());
         EcrRegistryManager ecrRegistryManager = mock(EcrRegistryManager.class);
         when(ecrRegistryManager.rewriteImageUri(anyString())).thenAnswer(inv -> inv.getArgument(0));
@@ -142,6 +144,41 @@ class EcsContainerManagerSharedTaskNetworkTest {
                 ecrRegistryManager, mock(HostVolumePolicy.class),
                 ec2Service, firewallManager, taskRoleCredentials, mock(EcsCredentialsProxy.class),
                 linkLocalAddresses);
+    }
+
+    @Test
+    void withSpoofingATaskWhoseSharedHelperHasFlocisResolverGetsNoFlociEndpoint() {
+        reachesAwsByNameThroughFlocisResolver();
+        when(firewallManager.createSharedNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
+                any(), anyBoolean(), any(), eq(List.of())))
+                .thenReturn(new SecurityGroupFirewallManager.Namespace("helper-id", "172.18.0.9", null, "172.29.0.2"));
+
+        manager.startTask(awsvpcTask(), taskDef(null, container("app", 80)), List.of(), "us-east-1");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass(List.class);
+        verify(builder).withEnv(env.capture());
+        assertFalse(env.getValue().stream().anyMatch(kv -> kv.startsWith("AWS_ENDPOINT_URL=")
+                || kv.startsWith("FLOCI_ENDPOINT=")), env.getValue().toString());
+        assertTrue(env.getValue().contains("AWS_REGION=us-east-1"), env.getValue().toString());
+    }
+
+    @Test
+    void withSpoofingATaskWhoseSharedHelperCameUpWithoutFlocisResolverIsNotStarted() {
+        // The helper the setup returns names no resolver: Floci's DNS stopped between the decision and its start.
+        reachesAwsByNameThroughFlocisResolver();
+
+        assertThrows(IllegalStateException.class, () -> manager.startTask(awsvpcTask(),
+                taskDef(null, container("app", 80)), List.of(), "us-east-1"));
+
+        verify(lifecycleManager, never()).createAndStartEphemeral(any(), any());
+    }
+
+    private void reachesAwsByNameThroughFlocisResolver() {
+        when(config.dns().spoofAwsEndpoints()).thenReturn(true);
+        when(containerBuilder.embeddedDnsServerIpReachableOn(any())).thenReturn(Optional.of("172.29.0.2"));
+        when(awsEnv.sdkBaselineEnv(any(), any())).thenReturn(List.of("AWS_REGION=us-east-1", "AWS_ACCESS_KEY_ID=test",
+                "FLOCI_HOSTNAME=floci", "FLOCI_ENDPOINT=http://floci:4566", "AWS_ENDPOINT_URL=http://floci:4566"));
     }
 
     @Test
