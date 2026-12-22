@@ -1586,6 +1586,62 @@ class CloudFrontDistributionTenantServiceTest {
         assertFalse(invalidations.get(tenant.getId()).isPresent());
     }
 
+    @Test
+    void viewerFindsTenantInItsOwningAccountWithoutExposingManagementReads() {
+        CloudFrontService service = service();
+        String owner = "111122223333";
+        String parent = tenantOnly(service);
+        DistributionTenant tenant = create(service, parent, "owned", "owned.example.com");
+        moveToAccount("cloudfront-distributions.json", parent, owner);
+        moveToAccount("cloudfront-distribution-tenants.json", tenant.getId(), owner);
+        moveToAccount("cloudfront-connection-groups.json", tenant.getConnectionGroupId(), owner);
+
+        Distribution view = service.findByHost("OWNED.example.com:443");
+
+        assertNotNull(view);
+        assertEquals(parent, view.getId());
+        assertTrue(view.getConfig().isEnabled());
+        assertThrows(AwsException.class, () -> service.getDistribution(parent));
+        assertThrows(AwsException.class, () -> service.getDistributionTenant(tenant.getId()));
+    }
+
+    @Test
+    void equalTenantDomainsAcrossAccountsFailClosedWhileAnExactNameBeatsAWildcard() {
+        CloudFrontService service = service();
+        String parent = tenantOnly(service);
+        create(service, parent, "wildcard", "*.example.com");
+        DistributionTenant exact = create(service, parent, "exact", "shop.example.com");
+        Distribution other = service.createDistribution(distribution("tenant-only"), Map.of());
+        exact.setDistributionId(other.getId());
+        moveToAccount("cloudfront-distributions.json", other.getId(), "111122223333");
+        moveToAccount("cloudfront-distribution-tenants.json", exact.getId(), "111122223333");
+        assertEquals(other.getId(), service.findByHost("shop.example.com").getId());
+        assertEquals(parent, service.findByHost("else.example.com").getId());
+
+        DistributionTenant conflicting = new DistributionTenant();
+        conflicting.setId("dt_" + "Z".repeat(27));
+        conflicting.setDistributionId(parent);
+        conflicting.setDomains(List.of("shop.example.com"));
+        tenantStore().put(conflicting.getId(), conflicting);
+
+        assertNull(service.findByHost("shop.example.com"));
+        assertTrue(service.matchViewerHost("shop.example.com").ambiguous());
+        assertEquals(parent, service.findByHost("else.example.com").getId());
+    }
+
+    @SuppressWarnings("unchecked")
+    private AccountAwareStorageBackend<DistributionTenant> tenantStore() {
+        return (AccountAwareStorageBackend<DistributionTenant>) stores.get("cloudfront-distribution-tenants.json");
+    }
+
+    @SuppressWarnings("unchecked")
+    private void moveToAccount(String file, String id, String account) {
+        AccountAwareStorageBackend<Object> store = (AccountAwareStorageBackend<Object>) stores.get(file);
+        Object resource = store.get(id).orElseThrow();
+        store.delete(id);
+        store.putForAccount(account, id, resource);
+    }
+
     private static Supplier<Invalidation> invalidation(String path) {
         return batch("ref-" + System.nanoTime(), path);
     }
