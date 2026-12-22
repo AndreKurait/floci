@@ -108,7 +108,7 @@ class ApiGatewayUnscopedRoleConditionsTest {
             IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
             AssumeRolePolicyEvaluator assume = new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator);
             ServiceRoleCallAuthorizer sessions = new ServiceRoleCallAuthorizer(config, iam, assume,
-                    evaluator, providers, scps, clock);
+                    evaluator, providers, scps, mock(IamConditionContextResolver.class), clock);
             ResourceArnBuilder resources = new ResourceArnBuilder();
             IamConditionContextResolver context = mock(IamConditionContextResolver.class);
             when(context.withResourceContext(any(), anyString(), anyString()))

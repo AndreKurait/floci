@@ -115,8 +115,31 @@ including later traffic shifts, and honor explicit denies and permissions
 boundaries. A denied operation fails the deployment with `IAM_ROLE_PERMISSIONS`.
 An in-progress deployment keeps the role selected when it started.
 
-For an ECS service, Floci does not yet check the deployment group's service role
-before it starts the replacement tasks.
+ECS deployments of a service with the `CODE_DEPLOY` or `EXTERNAL` deployment controller use the same
+role. With IAM enforcement enabled it must trust CodeDeploy and permit what the deployment does with it:
+
+| Permission | Resource | Checked |
+|---|---|---|
+| `ecs:DescribeServices` | the service | before anything else |
+| `ecs:CreateTaskSet` | the service's task sets | before the replacement tasks start |
+| `iam:PassRole` with `iam:PassedToService` of `ecs-tasks.amazonaws.com` | the task definition's task role and execution role | before the replacement tasks start |
+| `lambda:InvokeFunction` | each lifecycle hook function | before the hook is invoked |
+| `elasticloadbalancing:ModifyListener` | each production and test listener | before it is shifted |
+| `ecs:UpdateServicePrimaryTaskSet` | the service | before the replacement is promoted |
+| `ecs:DeleteTaskSet` | the service's task sets | before the original or an undeployed task set is deleted |
+
+The cluster and service a group names, each by name or ARN and the cluster possibly by nothing for the
+`default` cluster, are settled once from the service ECS finds, and every check and call uses it. The
+`ecs:cluster` and `ecs:service` keys hold the ARNs of that cluster and service, and the tags of the
+resource a call acts on are evaluated. A task definition that cannot be found fails the deployment, and a
+role the task definition leaves unset needs no `iam:PassRole`. The role's trust policy sees the deployment
+group's ARN as `aws:SourceArn` and its account as `aws:SourceAccount`, so the trust policy AWS
+recommends against the confused deputy applies.
+
+A refused permission fails the deployment with `IAM_ROLE_PERMISSIONS`. Those checked before the
+replacement tasks start leave no task started. Those after leave the replacement task set in place unless
+the role also permits `ecs:DeleteTaskSet`, and a refused `ecs:DeleteTaskSet` of the original task set
+fails a deployment whose new version already serves. Without IAM enforcement nothing is checked.
 
 Lambda canary and linear deployments honor their configured intervals in minutes. The deployment
 stays `InProgress` between traffic shifts. Stop requests are observed during the wait, leave

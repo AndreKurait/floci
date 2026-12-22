@@ -132,7 +132,7 @@ class WebSocketUnscopedCallerConditionsTest {
                 AssumeRolePolicyEvaluator assume = new AssumeRolePolicyEvaluator(mapper, evaluator);
                 CallerCallAuthorizer callers = new CallerCallAuthorizer(config, iam, evaluator, providers, scps, clock);
                 ServiceRoleCallAuthorizer roles = new ServiceRoleCallAuthorizer(config, iam, assume,
-                        evaluator, providers, scps, clock);
+                        evaluator, providers, scps, mock(IamConditionContextResolver.class), clock);
                 IamConditionContextResolver context = mock(IamConditionContextResolver.class);
                 when(context.withResourceContext(any(), anyString(), anyString()))
                         .thenAnswer(invocation -> invocation.getArgument(0));

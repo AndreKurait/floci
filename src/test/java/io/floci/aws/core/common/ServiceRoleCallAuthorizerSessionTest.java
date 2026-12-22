@@ -87,7 +87,8 @@ class ServiceRoleCallAuthorizerSessionTest {
                     scenario.equals("scp-deny") ? ALLOW.replace("Allow", "Deny") : ALLOW)));
             IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
             ServiceRoleCallAuthorizer authorizer = new ServiceRoleCallAuthorizer(config, iam,
-                    new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), evaluator, providers, scps, clock);
+                    new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), evaluator, providers, scps,
+                    mock(IamConditionContextResolver.class), clock);
             assertEquals(scenario.equals("allow") ? Decision.ALLOW : Decision.DENY,
                     authorizer.authorizeWithoutSourceContext("codedeploy", role.getArn(), ACTION, RESOURCE,
                             ACCOUNT, "aws"));

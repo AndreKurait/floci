@@ -7474,6 +7474,29 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return Optional.ofNullable(findRequestedTaskDefinition(ref, region)).map(TaskDefinition::getTaskDefinitionArn);
     }
 
+    /** A service as ECS itself names it: the cluster and service a request that named them either way acts on. */
+    public record ServiceTarget(String clusterName, String clusterArn, String serviceName, String serviceArn) {}
+
+    /**
+     * The service a request's {@code cluster} and {@code service} name, each by name or by ARN, with a blank cluster
+     * the {@code default} one, as ECS resolves them for {@code DescribeServices}, {@code CreateTaskSet} and the
+     * rest. Empty when no such service exists, or when the cluster the reference names is not the service's own.
+     * Reads only.
+     */
+    public Optional<ServiceTarget> findServiceTarget(String clusterRef, String serviceRef, String region) {
+        String cluster = clusterRef == null || clusterRef.isBlank() ? DEFAULT_CLUSTER : clusterRef;
+        EcsCluster found = resolveCluster(cluster, region);
+        if (found == null) {
+            return Optional.empty();
+        }
+        EcsServiceModel service = resolveService(found.getClusterName(), serviceRef, region);
+        if (service == null || !found.getClusterArn().equals(service.getClusterArn())) {
+            return Optional.empty();
+        }
+        return Optional.of(new ServiceTarget(found.getClusterName(), found.getClusterArn(), service.getServiceName(),
+                service.getServiceArn()));
+    }
+
     @Override
     public String namespace() {
         return "ecs";

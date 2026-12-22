@@ -86,7 +86,7 @@ class LambdaTaskAuthorizerIssuedSessionTest {
             IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
             AssumeRolePolicyEvaluator trust = new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator);
             ServiceRoleCallAuthorizer issuer = new ServiceRoleCallAuthorizer(config, iam, trust, evaluator,
-                    providers, scps, clock);
+                    providers, scps, mock(IamConditionContextResolver.class), clock);
             RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, evaluator, providers, scps,
                     new ResourceArnBuilder(), mock(IamConditionContextResolver.class));
             LambdaTaskAuthorizer authorizer = new LambdaTaskAuthorizer(iam, evaluator, trust, providers, access, issuer);

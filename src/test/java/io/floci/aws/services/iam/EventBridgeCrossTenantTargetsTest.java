@@ -107,7 +107,7 @@ class EventBridgeCrossTenantTargetsTest {
         AssumeRolePolicyEvaluator trust = new AssumeRolePolicyEvaluator(mapper, evaluator);
         ServiceRoleAuthorizer serviceRoles = new ServiceRoleAuthorizer(config, iamService, evaluator, trust);
         ServiceRoleCallAuthorizer roleSessions = new ServiceRoleCallAuthorizer(config, iamService, trust, evaluator,
-                providers, scps, clock);
+                providers, scps, mock(IamConditionContextResolver.class), clock);
         RoleResourceAccessAuthorizer roleAccess = new RoleResourceAccessAuthorizer(iamService, evaluator, providers,
                 scps, new ResourceArnBuilder(), mock(IamConditionContextResolver.class));
 

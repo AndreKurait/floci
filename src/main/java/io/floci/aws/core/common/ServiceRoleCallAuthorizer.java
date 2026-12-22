@@ -40,17 +40,19 @@ public class ServiceRoleCallAuthorizer {
     private final IamPolicyEvaluator evaluator;
     private final Instance<ResourcePolicyProvider> providers;
     private final Instance<ScpProvider> scpProvider;
+    private final IamConditionContextResolver conditions;
 
     public ServiceRoleCallAuthorizer(EmulatorConfig config, IamService iam, AssumeRolePolicyEvaluator trust,
                                      IamPolicyEvaluator evaluator, Instance<ResourcePolicyProvider> providers,
-                                     Instance<ScpProvider> scpProvider) {
-        this(config, iam, trust, evaluator, providers, scpProvider, Clock.systemUTC());
+                                     Instance<ScpProvider> scpProvider, IamConditionContextResolver conditions) {
+        this(config, iam, trust, evaluator, providers, scpProvider, conditions, Clock.systemUTC());
     }
 
     @Inject
     public ServiceRoleCallAuthorizer(EmulatorConfig config, IamService iam, AssumeRolePolicyEvaluator trust,
                                      IamPolicyEvaluator evaluator, Instance<ResourcePolicyProvider> providers,
-                                     Instance<ScpProvider> scpProvider, Clock clock) {
+                                     Instance<ScpProvider> scpProvider, IamConditionContextResolver conditions,
+                                     Clock clock) {
         this.clock = clock;
         this.config = config;
         this.iam = iam;
@@ -58,6 +60,12 @@ public class ServiceRoleCallAuthorizer {
         this.evaluator = evaluator;
         this.providers = providers;
         this.scpProvider = scpProvider;
+        this.conditions = conditions;
+    }
+
+    /** Whether a service role's calls are checked at all, for a caller whose own work before a check is costly. */
+    public boolean enforcementEnabled() {
+        return config.services().iam().enforcementEnabled();
     }
 
     /**
@@ -76,6 +84,30 @@ public class ServiceRoleCallAuthorizer {
      */
     public Decision authorize(String service, String roleArn, String action, String resourceArn,
                               String sourceArn, String sourceAccount, Map<String, List<String>> trustKeys) {
+        return authorize(service, roleArn, action, resourceArn, sourceArn, sourceAccount, trustKeys, Map.of());
+    }
+
+    /**
+     * As {@link #authorize(String, String, String, String, String, String)}, for a call that carries request
+     * conditions ({@code requestContext}, such as {@code ecs:cluster}) and acts on a stored resource, whose own keys,
+     * its tags, are added as the service's request for it would carry them.
+     */
+    public Decision authorizeWithResourceContext(String service, String roleArn, String action, String resourceArn,
+                                                 String sourceArn, String sourceAccount,
+                                                 Map<String, List<String>> requestContext) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return Decision.ALLOW;
+        }
+        if (!AwsArnUtils.isArn(resourceArn)) {
+            return Decision.DENY;
+        }
+        return authorize(service, roleArn, action, resourceArn, sourceArn, sourceAccount, Map.of(),
+                conditions.withResourceContext(requestContext, action, resourceArn));
+    }
+
+    private Decision authorize(String service, String roleArn, String action, String resourceArn,
+                               String sourceArn, String sourceAccount, Map<String, List<String>> trustKeys,
+                               Map<String, List<String>> resourceContext) {
         if (!config.services().iam().enforcementEnabled()) {
             return Decision.ALLOW;
         }
@@ -90,7 +122,7 @@ public class ServiceRoleCallAuthorizer {
             return Decision.DENY;
         }
         return authorizeRole(service, roleArn, action, resourceArn, sourceAccount, source.partition(), sourceArn,
-                sourceAccount, AwsArnUtils.parse(resourceArn).region(), Map.of(),
+                sourceAccount, AwsArnUtils.parse(resourceArn).region(), resourceContext,
                 trustKeys == null ? Map.of() : Map.copyOf(trustKeys));
     }
 
@@ -117,6 +149,18 @@ public class ServiceRoleCallAuthorizer {
         }
         return authorizeRole(service, roleArn, action, resourceArn, ownerAccount,
                 ownerPartition, null, null, AwsArnUtils.parse(resourceArn).region(), resourceContext);
+    }
+
+    /**
+     * Evaluates {@code iam:PassRole} of {@code passedRoleArn}, which a service role needs for the role it hands to
+     * {@code passedToService} (an ECS task's roles, to {@code ecs-tasks.amazonaws.com}), with the
+     * {@code iam:PassedToService} key that call sets, as AWS evaluates it, and the trust source of
+     * {@link #authorizeWithResourceContext}.
+     */
+    public Decision authorizePassRole(String service, String roleArn, String passedRoleArn, String passedToService,
+                                      String sourceArn, String sourceAccount) {
+        return authorizeWithResourceContext(service, roleArn, PassedRoles.action(), passedRoleArn, sourceArn,
+                sourceAccount, Map.of(PassedRoles.passedToServiceKey(), List.of(passedToService)));
     }
 
     /** Evaluates an action whose AWS authorization model has no resource type, against {@code *}. */

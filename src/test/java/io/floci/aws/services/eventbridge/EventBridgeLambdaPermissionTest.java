@@ -149,7 +149,7 @@ class EventBridgeLambdaPermissionTest {
                 new RoleResourceAccessAuthorizer(roleService, evaluator, providers, scpInstance,
                         new ResourceArnBuilder(), mock(IamConditionContextResolver.class)),
                 new ServiceRoleCallAuthorizer(config, roleService, new AssumeRolePolicyEvaluator(mapper, evaluator),
-                        evaluator, providers, scpInstance),
+                        evaluator, providers, scpInstance, mock(IamConditionContextResolver.class)),
                 authorizer, new PassedRoleLookups(roleService, List.of()));
         EventBridgeInvoker invoker = new EventBridgeInvoker(lambda, sqs, mock(SnsService.class), null, null, null,
                 null, null, null, null, mock(RedshiftDataService.class), null, mock(ServiceRegistry.class),
