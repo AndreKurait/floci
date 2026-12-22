@@ -117,6 +117,10 @@ class EksAutoModeNodesDockerNightlyIntegrationTest {
         ResourcesVpcConfig network = new ResourcesVpcConfig();
         network.setSubnetIds(List.of(subnet));
         cluster.setResourcesVpcConfig(network);
+        // Recorded before its node starts, as CreateCluster records a cluster: a node that exits by itself meanwhile is
+        // then made again, where one of a cluster EksService doesn't know of is taken for a deleted cluster's.
+        cluster.setStatus(ClusterStatus.CREATING);
+        eksService.putClusterForAccount(ACCOUNT, cluster);
         EksTestNode node = EksTestNode.start(dockerClient, eksClusterManager, cluster, Duration.ofSeconds(90));
         cluster.setStatus(ClusterStatus.ACTIVE);
         eksService.putClusterForAccount(ACCOUNT, cluster);
