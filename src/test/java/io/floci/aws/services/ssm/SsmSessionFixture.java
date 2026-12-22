@@ -48,6 +48,7 @@ final class SsmSessionFixture implements AutoCloseable {
     static final String AGENT_VERSION = "3.3.5828.0";
     static final String ACCOUNT = "000000000000";
     static final Region REGION = Region.US_EAST_1;
+    static final String DEFAULT_HOST_MANAGEMENT_ROLE = "/ssm/managed-instance/default-ec2-instance-management-role";
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     final String name = "ssm-session-" + UUID.randomUUID();
@@ -72,6 +73,7 @@ final class SsmSessionFixture implements AutoCloseable {
     boolean roleCreated;
     boolean profileCreated;
     boolean guestTerminationConfirmed;
+    boolean hostManagementEnabled;
 
     SsmSessionFixture(DockerClient docker, ContainerBuilder builder, ContainerLifecycleManager lifecycle,
                       Ec2Service instances, int httpPort, int tlsPort) {
@@ -130,6 +132,13 @@ final class SsmSessionFixture implements AutoCloseable {
                 systemctl enable --now amazon-ssm-agent floci-session-echo.service
                 """.formatted("https://host.docker.internal:" + tlsPort,
                 "https://host.docker.internal:" + tlsPort);
+        // The stock agent registers the instance by its identity, which Default Host Management Configuration does
+        // only once its role setting names a role, as on AWS.
+        try (SsmClient admin = AwsTestClients.create(SsmClient.builder(), "test", REGION, endpoint)) {
+            admin.updateServiceSetting(r -> r.settingId(DEFAULT_HOST_MANAGEMENT_ROLE)
+                    .settingValue("service-role/AWSSystemsManagerDefaultEC2InstanceManagementRole"));
+        }
+        hostManagementEnabled = true;
         instance = ec2.runInstances(r -> r.imageId("ami-0f10c155a90000001").instanceType("t3.micro")
                 .minCount(1).maxCount(1).iamInstanceProfile(p -> p.name(name))
                 .metadataOptions(m -> m.httpTokens("required").httpEndpoint("enabled"))
@@ -423,6 +432,13 @@ final class SsmSessionFixture implements AutoCloseable {
         if (profileCreated) {
             cleanup.add(afterGuestTermination(() -> iam.removeRoleFromInstanceProfile(r -> r.instanceProfileName(name).roleName(name))));
             cleanup.add(afterGuestTermination(() -> iam.deleteInstanceProfile(r -> r.instanceProfileName(name))));
+        }
+        if (hostManagementEnabled) {
+            cleanup.add(afterGuestTermination(() -> {
+                try (SsmClient admin = AwsTestClients.create(SsmClient.builder(), "test", REGION, endpoint)) {
+                    admin.resetServiceSetting(r -> r.settingId(DEFAULT_HOST_MANAGEMENT_ROLE));
+                }
+            }));
         }
         if (roleCreated) {
             cleanup.add(afterGuestTermination(() -> iam.detachRolePolicy(r -> r.roleName(name)
