@@ -53,6 +53,20 @@ class ElbOverlappingVpcPacketIntegrationTest extends ElbClassicLambdaNatPacketIn
         }
     }
 
+    // ElbClassicLambdaNatPacketIntegrationTest does not run these: this profile repeats them with independently
+    // routed, overlapping VPC addresses.
+    @Test
+    @Override
+    void frontendIngressControlsTlsBeforeAnyBackendRequestAndUsesTheLoadBalancerAsBackendPeer() throws Exception {
+        super.frontendIngressControlsTlsBeforeAnyBackendRequestAndUsesTheLoadBalancerAsBackendPeer();
+    }
+
+    @Test
+    @Override
+    void nativeRoutesAndFrontendRulesControlTheActualNatSourceAddress() throws Exception {
+        super.nativeRoutesAndFrontendRulesControlTheActualNatSourceAddress();
+    }
+
     @Override
     ServerNetwork serverNetwork() {
         return new ServerNetwork("10.89.0.0/16", "10.89.1.0/24", "10.89.1.10");
