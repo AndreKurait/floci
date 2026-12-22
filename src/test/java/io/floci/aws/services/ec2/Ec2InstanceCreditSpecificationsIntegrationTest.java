@@ -3,11 +3,14 @@ package io.floci.aws.services.ec2;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -265,14 +268,61 @@ class Ec2InstanceCreditSpecificationsIntegrationTest {
     }
 
     /**
-     * An unrecognised filter name matches everything, which is what every other filtered EC2
-     * Describe action in this handler already does.
+     * The model declares instance-id alone, so another name is refused, one DescribeInstances takes included, rather
+     * than matching every instance.
      */
-    @Test
-    void anUnrecognisedFilterNameMatchesEverything() {
+    @ParameterizedTest
+    @ValueSource(strings = {"no-such-filter", "instance-type", "vpc-id", "tag:Name", "tag-key"})
+    void anyOtherFilterNameIsRefused(String name) {
         String instanceId = launch("t3.micro", null);
 
-        assertTrue(filteredInstanceIds("no-such-filter", "anything").contains(instanceId));
+        for (String named : new String[] {null, instanceId}) {
+            RequestSpecification request = given()
+                    .formParam("Action", "DescribeInstanceCreditSpecifications")
+                    .formParam("Filter.1.Name", "instance-id")
+                    .formParam("Filter.1.Value.1", instanceId)
+                    .formParam("Filter.2.Name", name)
+                    .formParam("Filter.2.Value.1", "anything")
+                    .header("Authorization", AUTH_HEADER);
+            if (named != null) {
+                request.formParam("InstanceId.1", named);
+            }
+            request.when()
+                    .post("/")
+                .then()
+                    .statusCode(400)
+                    .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"))
+                    .body("Response.Errors.Error.Message", equalTo("The filter '" + name + "' is invalid"));
+        }
+    }
+
+    /** A filter sent without a value matches no instance, as for DescribeInstances. */
+    @Test
+    void aFilterWithoutValuesMatchesNoInstance() {
+        launch("t3.micro", null);
+
+        List<String> reported = given()
+                .formParam("Action", "DescribeInstanceCreditSpecifications")
+                .formParam("Filter.1.Name", "instance-id")
+                .header("Authorization", AUTH_HEADER)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .extract().xmlPath().getList(ITEM + "instanceId", String.class);
+
+        assertEquals(List.of(), reported);
+    }
+
+    @Test
+    void anInstanceIdFilterTakesWildcards() {
+        String wanted = launch("t3.micro", null);
+        String other = launch("t3.small", null);
+
+        List<String> reported = filteredInstanceIds("instance-id", wanted.substring(0, wanted.length() - 1) + "?");
+
+        assertTrue(reported.contains(wanted));
+        assertEquals(other.startsWith(wanted.substring(0, wanted.length() - 1)), reported.contains(other));
     }
 
     private List<String> filteredInstanceIds(String name, String value) {

@@ -10054,6 +10054,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .collect(Collectors.toList());
     }
 
+    /** The one filter the EC2 model declares for DescribeInstanceCreditSpecifications. */
+    private static final Set<String> INSTANCE_CREDIT_SPECIFICATION_FILTERS = Set.of("instance-id");
+
     public InstanceCreditSpecificationListResult describeInstanceCreditSpecifications(
             String region, List<String> instanceIds, Map<String, List<String>> filters,
             int maxResults, String nextToken) {
@@ -10082,8 +10085,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * filters, the filters are joined with an AND, and the request returns only results that
      * match all of the specified filters". Named ids still decide the base set and are still
      * validated for existence, so an id that names no instance fails even when a filter would
-     * have excluded it. An unrecognised filter name matches everything, which is what every
-     * other filtered EC2 Describe action in this service already does.
+     * have excluded it. Any other filter name is refused, as DescribeInstances refuses one its API
+     * reference does not list, so a filter never widens the result.
      *
      * @param instanceIds the ids to report on, or empty for the unfiltered form
      * @param filters     the Filter.N entries, joined with an AND
@@ -10094,13 +10097,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             String region, List<String> instanceIds, List<Map.Entry<String, List<String>>> filters,
             int maxResults, String nextToken) {
         validateInstanceCreditSpecificationsPagination(instanceIds, maxResults);
+        requireSupportedFilters(filterNames(filters), INSTANCE_CREDIT_SPECIFICATION_FILTERS);
         ensureDefaultResources(region);
+        Ec2InstanceFilters.Lookups lookups = Ec2InstanceFilters.lookups(this, region, List.of(), callerAccountId());
 
         if (!instanceIds.isEmpty()) {
             List<InstanceCreditSpecification> named = new ArrayList<>();
             for (String instanceId : instanceIds) {
                 Instance inst = getRequiredInstance(region, instanceId);
-                if (!matchesFilters(inst, filters, region)) {
+                if (!matchesInstanceFilters(inst, filters, lookups, region)) {
                     continue;
                 }
                 named.add(new InstanceCreditSpecification(instanceId, effectiveCpuCredits(inst)));
@@ -10111,7 +10116,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<InstanceCreditSpecification> unlimited = instances.scan(k -> true).stream()
                 .filter(i -> i.getRegion().equals(region))
                 .filter(i -> "unlimited".equals(effectiveCpuCredits(i)))
-                .filter(i -> matchesFilters(i, filters, region))
+                .filter(i -> matchesInstanceFilters(i, filters, lookups, region))
                 .map(i -> new InstanceCreditSpecification(i.getInstanceId(), "unlimited"))
                 .collect(Collectors.toList());
 
@@ -23797,29 +23802,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         && matchesValue(values, pcx.getAccepterVpcInfo().getOwnerId());
                 case "accepter-vpc-info.region" -> pcx.getAccepterVpcInfo() != null
                         && matchesValue(values, pcx.getAccepterVpcInfo().getRegion());
-                default -> true;
-            };
-        }
-        // DescribeInstances answers its filters through Ec2InstanceFilters. This arm serves
-        // DescribeInstanceCreditSpecifications, whose unrecognised names match everything.
-        if (resource instanceof Instance inst) {
-            return switch (filterName) {
-                case "instance-id" -> matchesValue(values, inst.getInstanceId());
-                case "client-token" -> matchesValue(values, inst.getClientToken());
-                case "instance-state-name" -> matchesValue(values, inst.getState().getName());
-                case "operator.managed" -> matchesValue(values,
-                        String.valueOf(inst.getOperator() != null && inst.getOperator().isManaged()));
-                case "operator.principal" -> inst.getOperator() != null
-                        && matchesValue(values, inst.getOperator().getPrincipal());
-                case "instance-type" -> matchesValue(values, inst.getInstanceType());
-                case "vpc-id" -> matchesValue(values, inst.getVpcId());
-                case "subnet-id" -> matchesValue(values, inst.getSubnetId());
-                case "availability-zone" -> inst.getPlacement() != null
-                        && matchesValue(values, inst.getPlacement().getAvailabilityZone());
-                // "image-id" is a documented DescribeInstances filter matching the AMI the
-                // instance was launched from; it previously fell through the default arm and
-                // matched every instance regardless of value.
-                case "image-id" -> matchesValue(values, inst.getImageId());
                 default -> true;
             };
         }
