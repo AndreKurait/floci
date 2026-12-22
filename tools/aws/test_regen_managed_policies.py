@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 import subprocess
 import urllib.error
-import urllib.request
 from pathlib import Path
 
 import pytest
@@ -42,7 +41,7 @@ def no_network(monkeypatch):
     def offline(request, timeout):
         raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, None)
 
-    monkeypatch.setattr(urllib.request, "urlopen", offline)
+    monkeypatch.setattr(m._REFERENCE_OPENER, "open", offline)
 
 
 @pytest.fixture
@@ -105,7 +104,7 @@ def test_an_unreadable_reference_page_leaves_the_policy_undated(monkeypatch, cap
     def not_found(request, timeout):
         raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, None)
 
-    monkeypatch.setattr(urllib.request, "urlopen", not_found)
+    monkeypatch.setattr(m._REFERENCE_OPENER, "open", not_found)
     assert m.fetch_creation_time("RetiredPolicy") is None
     assert "no creation date for RetiredPolicy" in capsys.readouterr().err
 
@@ -123,7 +122,7 @@ def test_an_unreadable_reference_page_leaves_the_attachability_unknown(monkeypat
     def not_found(request, timeout):
         raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, None)
 
-    monkeypatch.setattr(urllib.request, "urlopen", not_found)
+    monkeypatch.setattr(m._REFERENCE_OPENER, "open", not_found)
     assert m.fetch_attachability("RetiredPolicy") is None
     assert "no attachability for RetiredPolicy" in capsys.readouterr().err
 
@@ -132,7 +131,7 @@ def test_a_reference_page_that_is_busy_stops_the_run_instead_of_leaving_the_poli
     def busy(request, timeout):
         raise urllib.error.HTTPError(request.full_url, 503, "Service Unavailable", {}, None)
 
-    monkeypatch.setattr(urllib.request, "urlopen", busy)
+    monkeypatch.setattr(m._REFERENCE_OPENER, "open", busy)
     monkeypatch.setattr(http_fetch.time, "sleep", lambda seconds: None)
     with pytest.raises(http_fetch.FetchError, match="HTTP 503 after 5 attempts"):
         m.fetch_attachability("AmazonS3ReadOnlyAccess")
@@ -419,3 +418,23 @@ def test_shape_check_catches_content_outside_the_policy_entries(vendored: Path):
 
 def test_the_vendored_catalog_passes_the_shape_check():
     assert m.self_check(m.RESOURCES) == []
+
+
+def test_a_page_moved_to_the_reference_index_is_no_page_and_the_policy_stays_undated(monkeypatch, capsys):
+    # A policy AWS no longer documents answers 302 to the reference index, which is no page for the policy.
+    def moved(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 302, "Found",
+                                     {"Location": m.REFERENCE_INDEX}, None)
+
+    monkeypatch.setattr(m._REFERENCE_OPENER, "open", moved)
+    assert m.fetch_creation_time("RetiredPolicy") is None
+    assert "no creation date for RetiredPolicy" in capsys.readouterr().err
+
+
+def test_a_redirect_to_anywhere_else_stops_the_run(monkeypatch):
+    def elsewhere(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 302, "Found", {"Location": "https://example.test/x"}, None)
+
+    monkeypatch.setattr(m._REFERENCE_OPENER, "open", elsewhere)
+    with pytest.raises(http_fetch.FetchError, match="HTTP 302, which is not retried"):
+        m.fetch_creation_time("RetiredPolicy")
