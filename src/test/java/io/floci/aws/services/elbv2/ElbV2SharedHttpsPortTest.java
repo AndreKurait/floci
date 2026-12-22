@@ -6,16 +6,23 @@ import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.Rule;
+import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.services.route53.model.AliasTarget;
+import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Future;
@@ -48,6 +55,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.function.ToIntFunction;
@@ -58,6 +66,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
@@ -251,6 +260,101 @@ class ElbV2SharedHttpsPortTest {
             }
             vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         }
+    }
+
+    /**
+     * With AWS endpoint spoofing on, Floci answers for every name under an AWS suffix. One that a public hosted zone
+     * aliases to a load balancer still reaches that load balancer, as on AWS. An AWS endpoint's name does not, whatever
+     * a hosted zone says of it, nor does a name that only the load balancer's certificate and rules give it.
+     */
+    @Test
+    @Timeout(30)
+    void aPublicAliasUnderAnAwsSuffixReachesItsLoadBalancerWhileAwsEndpointNamesStayWithFloci() throws Exception {
+        String zone = "us-east-1.example.amazonaws.com";
+        String endpoint = "sts.us-east-1.amazonaws.com";
+        CertificateGenerator generator = new CertificateGenerator();
+        GeneratedCertificate apiCertificate = generator.generateSelfSignedCertificate(
+                endpoint, List.of("gone." + zone, "unaliased." + zone), KeyAlgorithm.RSA_2048);
+        GeneratedCertificate albCertificate = generator.generateSelfSignedCertificate(
+                "*." + zone, List.of(endpoint), KeyAlgorithm.RSA_2048);
+        SSLContext trust = trust(apiCertificate, albCertificate);
+        Route53Service route53 = route53();
+        String hosted = route53.createHostedZone(zone, "hosted", null, null).zone().getId();
+        String shadow = route53.createHostedZone("us-east-1.amazonaws.com", "shadow", null, null).zone().getId();
+        alias(route53, hosted, "app." + zone, "alb-1.us-east-1.elb.amazonaws.com");
+        alias(route53, hosted, "gone." + zone, "alb-2.us-east-1.elb.amazonaws.com");
+        alias(route53, shadow, endpoint, "alb-1.us-east-1.elb.amazonaws.com");
+        Vertx vertx = Vertx.vertx();
+        ElbV2DataPlane plane = new ElbV2DataPlane(route53);
+        try {
+            HttpServer api = vertx.createHttpServer(new HttpServerOptions()
+                            .setHost("127.0.0.1").setPort(0).setUseProxyProtocol(true)
+                            .setSsl(true).setKeyCertOptions(new PemKeyCertOptions()
+                                    .setCertValue(Buffer.buffer(apiCertificate.certificatePem()))
+                                    .setKeyValue(Buffer.buffer(apiCertificate.privateKeyPem()))))
+                    .requestHandler(request -> request.response().end("api-control"))
+                    .listen().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            int sharedPort = FreePorts.anyInterfacePort();
+            EmulatorConfig config = configuration(0, sharedPort);
+            when(config.dns().spoofAwsEndpoints()).thenReturn(true);
+            try (TlsProxyFixture proxy = new TlsProxyFixture(vertx, config, api.actualPort(), api.actualPort())) {
+                plane.vertx = vertx;
+                plane.config = config;
+                plane.tlsProxyServer = proxy.server();
+                plane.elbV2Service = mock(ElbV2Service.class);
+                plane.certificateResolver = mock(CertificateReferenceResolver.class);
+                Listener listener = listener(sharedPort);
+                LoadBalancer loadBalancer = new LoadBalancer();
+                loadBalancer.setDnsName("alb-1.us-east-1.elb.amazonaws.com");
+                loadBalancer.setCanonicalHostedZoneId("ZALB");
+                when(plane.elbV2Service.getLoadBalancerForListener(
+                        "us-west-2", listener.getListenerArn(), listener.getLoadBalancerArn()))
+                        .thenReturn(loadBalancer);
+                when(plane.certificateResolver.publishedMaterial(
+                        listener.getListenerArn(), "us-west-2", listener.getDefaultCertificate()))
+                        .thenReturn(new CertificateMaterial(listener.getDefaultCertificate(),
+                                albCertificate.certificatePem(), albCertificate.privateKeyPem(), null));
+                RuleCondition condition = new RuleCondition();
+                condition.setField("host-header");
+                condition.setValues(List.of("unaliased." + zone));
+                Rule named = fixedResponse("load-balancer-rule");
+                named.setPriority("1");
+                named.setConditions(List.of(condition));
+                publishRuntime(plane, listener, "us-west-2", sharedPort, List.of(named, fixedResponse("load-balancer")));
+
+                ElbV2TlsReadiness.await(Duration.ofSeconds(5), () ->
+                        assertTrue(request(trust, sharedPort, "app." + zone, albCertificate).contains("load-balancer")));
+                for (String host : List.of(endpoint, "gone." + zone, "unaliased." + zone)) {
+                    assertTrue(request(trust, sharedPort, host, apiCertificate).contains("api-control"), host);
+                }
+            }
+        } finally {
+            plane.shutdown();
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static Route53Service route53() {
+        StorageFactory factory = mock(StorageFactory.class);
+        when(factory.create(anyString(), anyString(), any()))
+                .thenAnswer(ignored -> AccountAwareStorageBackend.inMemory("000000000000"));
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        when(config.defaultAccountId()).thenReturn("000000000000");
+        when(config.services()).thenReturn(services);
+        when(services.route53()).thenReturn(mock(EmulatorConfig.Route53ServiceConfig.class));
+        return new Route53Service(factory, config, new RegionResolver("us-east-1", "000000000000"), mock(Ec2Service.class));
+    }
+
+    private static void alias(Route53Service route53, String zoneId, String name, String loadBalancer) {
+        AliasTarget target = new AliasTarget();
+        target.setDnsName(loadBalancer);
+        target.setHostedZoneId("ZALB");
+        ResourceRecordSet record = new ResourceRecordSet();
+        record.setName(name);
+        record.setType("A");
+        record.setAliasTarget(target);
+        route53.changeResourceRecordSets(zoneId, List.of(Map.of("action", "UPSERT", "rrs", record)), null);
     }
 
     private static Listener listener(int port) {

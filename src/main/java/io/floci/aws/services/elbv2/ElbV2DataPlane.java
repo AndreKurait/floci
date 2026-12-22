@@ -1,5 +1,6 @@
 package io.floci.aws.services.elbv2;
 
+import io.floci.aws.config.AwsEndpointSpoofing;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LoadBalancerProxySources.Backend;
 import io.floci.aws.config.ProxyPeerAddresses;
@@ -1075,8 +1076,8 @@ public class ElbV2DataPlane implements Resettable {
     /**
      * The loopback port and identity of the HTTPS listener behind the TLS proxy that claims {@code serverName}
      * on {@code port}, by the same selection as a Host header but without the sole-listener
-     * fallback. Inside Floci's endpoint suffixes, only a load balancer's generated DNS name
-     * can claim the connection.
+     * fallback. Inside Floci's endpoint suffixes, only a load balancer's generated DNS name, or a
+     * public Route 53 record of it that is no AWS endpoint's name, can claim the connection.
      */
     private ServerNameTarget serverNameTarget(int port, String serverName, boolean allowAliases) {
         PortState state = portStates.get(port);
@@ -1093,7 +1094,10 @@ public class ElbV2DataPlane implements Resettable {
             return resolveListener(routing, serverName, false);
         }
         String arn = routing.hosts().get(serverName);
-        return arn == null ? null : routing.listeners().get(arn);
+        if (arn != null) {
+            return routing.listeners().get(arn);
+        }
+        return AwsEndpointSpoofing.isHostedZoneName(serverName) ? resolveAlias(routing, publicAlias(serverName)) : null;
     }
 
     /**

@@ -50,6 +50,19 @@ public class AwsEndpointSpoofing implements TlsHostnameContributor {
     /** Regionless S3 transfer-acceleration endpoints, with and without dualstack. */
     private static final List<String> REGIONLESS_S3_INFIXES = List.of("s3-accelerate", "s3-accelerate.dualstack");
 
+    private static final Set<String> CERTIFICATE_SANS = Set.copyOf(certificateSans());
+
+    /**
+     * Whether {@code name} lies under an AWS suffix without being an AWS endpoint's name, as the names AWS services
+     * give their customers' resources in hosted zones of their own do. No certificate of Floci's covers such a name,
+     * so a DNS record decides who serves it.
+     */
+    public static boolean isHostedZoneName(String name) {
+        return endpointSuffixes().stream().anyMatch(suffix -> name.endsWith("." + suffix))
+                && !CERTIFICATE_SANS.contains(name)
+                && !CERTIFICATE_SANS.contains("*" + name.substring(name.indexOf('.')));
+    }
+
     /**
      * The suffixes floci.dns.spoof-aws-endpoints intercepts, shared by the embedded DNS server and
      * the certificate SANs: every partition's DNS and dual-stack suffix. Each covers the suffix
