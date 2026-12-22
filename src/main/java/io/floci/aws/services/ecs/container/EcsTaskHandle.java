@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Holds the runtime Docker container IDs for a running ECS task.
@@ -40,6 +41,8 @@ public class EcsTaskHandle {
     private final Map<String, Instant> finishedAt = new LinkedHashMap<>();
     /** Exit codes read before Docker removes a container, retained across teardown retries. */
     private final Map<String, Integer> exitCodes = new LinkedHashMap<>();
+    /** What starting a container again takes, for the containers with an enabled restart policy. */
+    private final Map<String, Restart> restarts = new LinkedHashMap<>();
     /** Container names confirmed removed, including those whose exit code was unavailable. */
     private final Set<String> removedContainers = new HashSet<>();
     /**
@@ -85,6 +88,28 @@ public class EcsTaskHandle {
             this.taskVolumeNames.add(firelensVolumeName);
         }
         this.stopTimeouts = new LinkedHashMap<>(stopTimeouts);
+    }
+
+    /**
+     * What a container needs each time it starts, besides Docker's start.
+     *
+     * @param portsHolder       the Docker container that publishes its ports: itself, or the task's namespace helper
+     * @param registerAddresses registers the addresses Docker gave it
+     * @param followLog         follows its log from the given time on, null for all of it; gives null when nothing does
+     */
+    record Restart(String portsHolder, Runnable registerAddresses, Function<Instant, Closeable> followLog) {}
+
+    void recordRestart(String containerName, Restart restart) {
+        restarts.put(containerName, restart);
+    }
+
+    /** Null for a container without an enabled restart policy, and for one of a handle rebuilt from the task. */
+    Restart restartOf(String containerName) {
+        return restarts.get(containerName);
+    }
+
+    void recordLogStream(String containerId, Closeable logStream) {
+        logStreamsByContainerId.put(containerId, logStream);
     }
 
     public String getTaskArn() { return taskArn; }

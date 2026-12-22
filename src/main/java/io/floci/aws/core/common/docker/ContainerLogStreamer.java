@@ -172,8 +172,11 @@ public class ContainerLogStreamer {
         return attachForAccount(accountId, containerId, logGroup, logStream, region, logPrefix, Instant.now());
     }
 
-    /** {@code since} of null follows the container's complete log history. */
-    Closeable attachForAccount(
+    /**
+     * Like {@link #attachForAccount(String, String, String, String, String, String)}, from {@code since} on, to the
+     * second. Null follows the container's complete log history.
+     */
+    public Closeable attachForAccount(
             String accountId, String containerId, String logGroup, String logStream,
             String region, String logPrefix, Instant since) {
         ensureLogGroupAndStreamForAccount(accountId, logGroup, logStream, region);
@@ -320,7 +323,12 @@ public class ContainerLogStreamer {
      * destination, such as an ECS container without an {@code awslogs} log configuration.
      */
     public Closeable attachConsoleOnly(String containerId, String logPrefix) {
-        return follow(containerId, null, line -> logToConsole(logPrefix, line));
+        return attachConsoleOnly(containerId, logPrefix, null);
+    }
+
+    /** Like {@link #attachConsoleOnly(String, String)}, from {@code since} on, to the second. */
+    public Closeable attachConsoleOnly(String containerId, String logPrefix, Instant since) {
+        return follow(containerId, since, line -> logToConsole(logPrefix, line));
     }
 
     /** Observes reassembled lines from a newly created container without forwarding or logging them. */

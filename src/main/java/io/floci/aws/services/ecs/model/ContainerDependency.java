@@ -15,4 +15,9 @@ public record ContainerDependency(String containerName, String condition) {
     public static final String COMPLETE = "COMPLETE";
     public static final String SUCCESS = "SUCCESS";
     public static final String HEALTHY = "HEALTHY";
+
+    /** Whether the dependent container waits for the named one after it started: to exit, or to get healthy. */
+    public boolean waits() {
+        return !START.equals(condition);
+    }
 }

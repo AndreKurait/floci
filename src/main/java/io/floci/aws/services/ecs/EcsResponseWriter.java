@@ -11,6 +11,7 @@ import io.floci.aws.services.ecs.model.ContainerDependency;
 import io.floci.aws.services.ecs.model.ContainerImage;
 import io.floci.aws.services.ecs.model.ContainerInstance;
 import io.floci.aws.services.ecs.model.ContainerOverride;
+import io.floci.aws.services.ecs.model.ContainerRestartPolicy;
 import io.floci.aws.services.ecs.model.Deployment;
 import io.floci.aws.services.ecs.model.EcsCluster;
 import io.floci.aws.services.ecs.model.EcsLoadBalancer;
@@ -369,6 +370,18 @@ public class EcsResponseWriter {
             if (hc.retries() != null) { hcNode.put("retries", hc.retries()); }
             if (hc.startPeriod() != null) { hcNode.put("startPeriod", hc.startPeriod()); }
             n.set("healthCheck", hcNode);
+        }
+        if (def.getRestartPolicy() != null) {
+            ContainerRestartPolicy policy = def.getRestartPolicy();
+            ObjectNode policyNode = n.putObject("restartPolicy");
+            policyNode.put("enabled", policy.enabled());
+            if (policy.ignoredExitCodes() != null) {
+                ArrayNode codes = policyNode.putArray("ignoredExitCodes");
+                policy.ignoredExitCodes().forEach(codes::add);
+            }
+            if (policy.restartAttemptPeriod() != null) {
+                policyNode.put("restartAttemptPeriod", policy.restartAttemptPeriod());
+            }
         }
 
         if (def.getStartTimeout() != null) { n.put("startTimeout", def.getStartTimeout()); }

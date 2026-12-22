@@ -67,7 +67,7 @@ instances and stop the tasks first, as on AWS.
 
 A task definition round-trips whole. Members Floci acts on are modelled
 (`ephemeralStorage`, `pidMode`, `ipcMode`, `runtimePlatform`, and at container level `dependsOn`,
-`startTimeout`, `stopTimeout`, `user`, `workingDirectory`, `readonlyRootFilesystem`,
+`startTimeout`, `stopTimeout`, `restartPolicy`, `user`, `workingDirectory`, `readonlyRootFilesystem`,
 `environmentFiles`, `dockerLabels`, `repositoryCredentials` and the rest); a container's
 `ulimits` are applied as Docker ulimits (`-1` is unlimited, and limits it does not name keep the
 daemon's defaults) and also returned as registered; everything else,
@@ -79,11 +79,11 @@ that reads back what it wrote (Terraform, or a deploy tool verifying its own
 a local image built for that platform is used as is, a pull asks the registry for that platform,
 and the container is created for it, so an `X86_64` task runs under emulation on an arm64 Docker
 host. Without a `cpuArchitecture` a task runs on the Docker host's own architecture. An `AWS::ECS::TaskDefinition` in a
-CloudFormation template carries its containers' `LinuxParameters` into the same place, read as the
-ECS handler reads them (see [CloudFormation](cloudformation.md#ecs-task-definitions)), so they are
-returned in the API's shape and checked against the Fargate rules below exactly as if the task
+CloudFormation template is read as the ECS handler reads it (see
+[CloudFormation](cloudformation.md#ecs-task-definitions)) and then registered the same way, so it
+is returned in the API's shape and checked against the Fargate rules below exactly as if the task
 definition had been registered through the API. As CloudFormation's handler does, it sends the
-`devices` and `tmpfs` lists empty when the template has none.
+`devices` and `tmpfs` lists of a container's `LinuxParameters` empty when the template has none.
 
 The round trip reaches inside the members Floci does parse. A port mapping keeps its `name`,
 `appProtocol` and `containerPortRange`, which is what a service's `serviceConnectConfiguration`
@@ -128,15 +128,25 @@ families with at least one ACTIVE revision, `INACTIVE` the families with none, a
 default) keeps both. It pages with `maxResults` and `nextToken` the same way.
 
 At launch, a container's `dependsOn` decides the start order, and a `COMPLETE`, `SUCCESS` or
-`HEALTHY` condition holds the dependent container until the dependency gets there. The wait is
-bounded by the dependent container's `startTimeout`, defaulting to 60 seconds rather than AWS's
-longer agent default, because the service scheduler starts a service's tasks on its own thread,
-which a long wait holds up. A container's `cpu` becomes its CPU shares, its `memory` its hard
-limit, and a container without a `memory` of its own is capped at the task's; the task's `cpu`
-becomes a CPU quota. `stopTimeout` is the grace period the container gets
-on teardown; a container that does not ask for one gets 5 seconds rather than AWS's 30, because
-`StopTask` here answers synchronously and most containers ignore SIGTERM as PID 1. A container
-still running when its grace period is up is killed, so its exit code is always reported.
+`HEALTHY` condition holds the dependent container until the dependency gets there. As on AWS, the
+`startTimeout` of the container waited for bounds the wait, counted from that container's start, and
+without one the wait lasts as long as that container runs, also while its health check fails. The task
+stops with `TaskFailedToStart` as soon as the condition cannot be met any more: the container waited
+for exited before it was healthy or with another code than `SUCCESS` needs, or has no health check. On
+AWS a task outside a service can wait on in those cases. A service's task whose containers wait like
+this is `PENDING` meanwhile, and the service scheduler goes on with its other tasks.
+
+A container with an enabled `restartPolicy` is started again when it exits, while its task keeps
+running: when its exit code is not among the `ignoredExitCodes` and it ran for
+`restartAttemptPeriod` seconds (60 to 1800, 300 by default) since it last started. It is the same
+Docker container, so it keeps its files, and Floci registers the address and host ports it has then
+with its load balancers and in Cloud Map again. Floci notices the exit on the next scheduler tick, up
+to 5 seconds later. The version 4 task metadata reports the container's `RestartCount`.
+
+A container's `cpu` becomes its CPU shares, its `memory` its hard limit, and a container without a
+`memory` of its own is capped at the task's; the task's `cpu` becomes a CPU quota. `stopTimeout` is
+the grace period the container gets on teardown, 30 seconds by default as on AWS. A container still
+running when its grace period is up is killed, so its exit code is always reported.
 
 A container's `healthCheck` is its Docker health check, with ECS's defaults for the members it leaves
 out (`interval` 30, `timeout` 5, `retries` 3), and it is what `healthStatus` and a `HEALTHY`

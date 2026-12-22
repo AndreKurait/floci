@@ -57,6 +57,7 @@ import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerDependency;
 import io.floci.aws.services.ecs.model.ContainerInstance;
 import io.floci.aws.services.ecs.model.ContainerOverride;
+import io.floci.aws.services.ecs.model.ContainerRestartPolicy;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.EfsVolumeConfiguration;
 import io.floci.aws.services.ecs.model.FirelensConfiguration;
@@ -73,6 +74,7 @@ import io.floci.aws.services.ecs.model.ServiceConnectAlias;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.TaskNetworkInterface;
 import io.floci.aws.services.ecs.model.TaskOverride;
+import io.floci.aws.services.ecs.model.TaskStatus;
 import io.floci.aws.services.ecs.model.Volume;
 import io.floci.aws.services.ecs.model.VolumeFrom;
 import io.floci.aws.services.efs.EfsService;
@@ -98,6 +100,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -136,8 +139,6 @@ public class EcsContainerManager implements DnsClientVpcSource {
     /** EC2 error codes the task ENI path can raise, none of which RunTask declares. */
     private static final Set<String> EC2_NETWORK_LOOKUP_FAILURES =
             Set.of("InvalidSubnetID.NotFound", "InvalidGroup.NotFound", "InvalidSecurityGroupID.NotFound");
-    /** How long a container waits for a dependency that has to COMPLETE, SUCCEED or get HEALTHY. */
-    private static final int DEPENDENCY_WAIT_SECONDS = 60;
     private static final long DEPENDENCY_POLL_MILLIS = 200;
     /**
      * The baseline credential variables that must not reach a container being given task-role
@@ -496,6 +497,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
         Map<String, String> containerIds = new LinkedHashMap<>();
         Map<String, Closeable> logStreamsByContainerId = new LinkedHashMap<>();
+        Map<String, EcsTaskHandle.Restart> restarts = new LinkedHashMap<>();
         List<Container> runtimeContainers = new ArrayList<>();
         ContainerDefinition firelensRouter = findFirelensRouter(taskDef.getContainerDefinitions());
         Map<String, Map<String, String>> firelensLogOptions =
@@ -686,7 +688,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 fluentHost = FLUENT_AWSVPC_HOST;
             }
             for (ContainerDefinition def : launchOrder) {
-                awaitDependencies(def, containerIds);
+                awaitDependencies(task, taskDef, def, containerIds);
                 String containerName = taskContainerName(taskId, def.getName());
 
                 // RunTask containerOverrides matched by container name: command replaces
@@ -938,43 +940,44 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     dockerId = info.containerId();
                 }
                 containerIds.put(def.getName(), dockerId);
-                registerInstanceMetadata(task, region, dockerId);
-                if (namespace == null && dnsVpc != null) {
-                    registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, dockerId);
-                }
-                if (bridgeProxy != null) {
-                    redirectBridgeContainer(task.getTaskArn(), def.getName(), dockerId, bridgeProxy, bridgeAliases,
-                            bridgeListenerPorts);
-                }
+                ClientVpc ownDnsVpc = namespace == null ? dnsVpc : null;
+                SecurityGroupFirewallManager.Namespace proxy = bridgeProxy;
+                List<ServiceConnectAlias> proxyAliases = bridgeAliases;
+                List<Integer> proxyPorts = bridgeListenerPorts;
+                EcsTaskHandle.Restart start = new EcsTaskHandle.Restart(
+                        namespace == null ? dockerId : namespace.helperId(),
+                        () -> {
+                            registerInstanceMetadata(task, region, dockerId);
+                            if (ownDnsVpc != null) {
+                                registerContainerDnsAddresses(task.getTaskArn(), ownDnsVpc, dockerId);
+                            }
+                            if (proxy != null) {
+                                redirectBridgeContainer(task.getTaskArn(), def.getName(), dockerId, proxy, proxyAliases,
+                                        proxyPorts);
+                            }
+                        },
+                        since -> followLog(task, taskDef, def, taskId, dockerId, region, since));
+                start.registerAddresses().run();
 
                 LOG.infov("Created ECS container {0} for task {1} container {2}", dockerId, taskId, def.getName());
 
                 // Resolve network bindings for ECS-specific model
-                List<NetworkBinding> networkBindings = resolveNetworkBindings(
-                        namespace == null ? dockerId : namespace.helperId(), def);
+                List<NetworkBinding> networkBindings = resolveNetworkBindings(start.portsHolder(), def);
 
                 // Build ECS container model
                 Container container = buildContainer(task.getTaskArn(), def, dockerId, networkBindings, region,
                         metadataIdsByContainer.get(def.getName()));
                 container.setImageDigest(imageDigestsByContainer.get(def.getName()));
+                if (def.getRestartPolicy() != null && def.getRestartPolicy().enabled()) {
+                    container.setRestartCount(0);
+                    restarts.put(def.getName(), start);
+                }
                 runtimeContainers.add(container);
                 publishBuiltContainers(task, runtimeContainers);
 
-                // awsfirelens containers are shipped to Fluent Bit by Docker; don't also scrape json-file.
-                // Only awslogs containers go to CloudWatch Logs; the others stay on the console.
-                if (!awsFirelens) {
-                    String logPrefix = "ecs:" + taskDef.getFamily() + ":" + def.getName();
-                    AwsLogsDestination awsLogs = awsLogsDestination(def, taskId, dockerId, region);
-                    // The lines are forwarded from Docker's log threads, which have no request context,
-                    // so name the task's account explicitly, as the other container-backed services do.
-                    Closeable logHandle = awsLogs == null
-                            ? logStreamer.attachConsoleOnly(dockerId, logPrefix)
-                            : logStreamer.attachForAccount(
-                                    AwsArnUtils.accountOrDefault(task.getTaskArn(), regionResolver.getAccountId()),
-                                    dockerId, awsLogs.group(), awsLogs.stream(), awsLogs.region(), logPrefix);
-                    if (logHandle != null) {
-                        logStreamsByContainerId.put(dockerId, logHandle);
-                    }
+                Closeable logHandle = start.followLog().apply(null);
+                if (logHandle != null) {
+                    logStreamsByContainerId.put(dockerId, logHandle);
                 }
             }
             // Inside the launch cleanup: a failed attachment leaves containers and a helper to remove.
@@ -1038,7 +1041,86 @@ public class EcsContainerManager implements DnsClientVpcSource {
         EcsTaskHandle handle = new EcsTaskHandle(task.getTaskArn(), containerIds, logStreamsByContainerId,
                 firelensVolumeName, namespaceEniId, region, stopTimeouts, taskVolumeNames);
         handle.recordServiceConnectHelper(bridgeProxy != null);
+        restarts.forEach(handle::recordRestart);
         return handle;
+    }
+
+    /** Follows a container's log from {@code since} on, null for all of it, to where its definition sends it. */
+    private Closeable followLog(EcsTask task, TaskDefinition taskDef, ContainerDefinition def, String taskId,
+                                String dockerId, String region, Instant since) {
+        // awsfirelens containers are shipped to Fluent Bit by Docker; don't also scrape json-file.
+        // Only awslogs containers go to CloudWatch Logs; the others stay on the console.
+        if (isAwsFirelens(def)) {
+            return null;
+        }
+        String logPrefix = "ecs:" + taskDef.getFamily() + ":" + def.getName();
+        AwsLogsDestination awsLogs = awsLogsDestination(def, taskId, dockerId, region);
+        if (awsLogs == null) {
+            return since == null ? logStreamer.attachConsoleOnly(dockerId, logPrefix)
+                    : logStreamer.attachConsoleOnly(dockerId, logPrefix, since);
+        }
+        // The lines are forwarded from Docker's log threads, which have no request context,
+        // so name the task's account explicitly, as the other container-backed services do.
+        String account = AwsArnUtils.accountOrDefault(task.getTaskArn(), regionResolver.getAccountId());
+        return since == null
+                ? logStreamer.attachForAccount(account, dockerId, awsLogs.group(), awsLogs.stream(),
+                        awsLogs.region(), logPrefix)
+                : logStreamer.attachForAccount(account, dockerId, awsLogs.group(), awsLogs.stream(),
+                        awsLogs.region(), logPrefix, since);
+    }
+
+    /**
+     * Starts a container that exited with {@code exitCode} again when its restart policy says so, as the ECS agent
+     * does: the same container, so its files are kept, while its task keeps running. The addresses and ports Docker
+     * gives it anew are registered in place of the old ones, and its log is followed from here on.
+     *
+     * @return whether it runs again; otherwise its exit counts as that of any other container
+     */
+    public boolean restartByPolicy(EcsTask task, EcsTaskHandle handle, ContainerDefinition definition, int exitCode,
+                                   String region) {
+        ContainerRestartPolicy policy = definition.getRestartPolicy();
+        EcsTaskHandle.Restart start = handle.restartOf(definition.getName());
+        String dockerId = handle.getContainerIds().get(definition.getName());
+        InspectContainerResponse exited = policy == null || start == null ? null : inspectOrNull(dockerId);
+        if (exited == null || exited.getState() == null) {
+            return false;
+        }
+        Instant startedAt = dockerTimestamp(exited.getState().getStartedAt());
+        Instant finishedAt = dockerTimestamp(exited.getState().getFinishedAt());
+        if (startedAt == null || finishedAt == null
+                || !policy.restarts(exitCode, Duration.between(startedAt, finishedAt))) {
+            return false;
+        }
+        Instant since = Instant.now();
+        try {
+            registerPendingInstanceMetadata(task, region, dockerId);
+            lifecycleManager.startContainer(dockerId);
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not restart container {0} of ECS task {1}: {2}", definition.getName(), task.getTaskArn(),
+                    e.getMessage());
+            return false;
+        }
+        LOG.infov("Restarted container {0} of ECS task {1}, which exited with code {2}", definition.getName(),
+                task.getTaskArn(), exitCode);
+        Container container = task.getContainers().stream()
+                .filter(candidate -> definition.getName().equals(candidate.getName()))
+                .findFirst().orElseThrow();
+        container.setRestartCount(container.getRestartCount() == null ? 1 : container.getRestartCount() + 1);
+        applyLaunchTimestamps(container, dockerId);
+        finalizeLogStream(handle, dockerId);
+        Closeable log = start.followLog().apply(since);
+        if (log != null) {
+            handle.recordLogStream(dockerId, log);
+        }
+        try {
+            unregisterContainerDns(task.getTaskArn(), dockerId);
+            start.registerAddresses().run();
+            container.setNetworkBindings(resolveNetworkBindings(start.portsHolder(), definition));
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Container {0} of ECS task {1} runs again, but not all of its addresses are registered",
+                    definition.getName(), task.getTaskArn());
+        }
+        return true;
     }
 
     private LaunchImage resolveTaskImage(EcsTask task, TaskDefinition definition, String containerInstanceId,
@@ -1138,33 +1220,35 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * additionally requires it to have exited cleanly); {@code HEALTHY} waits for its health check
      * to pass.
      *
-     * <p>The wait is bounded by the dependent container's {@code startTimeout}, defaulting to
-     * {@value #DEPENDENCY_WAIT_SECONDS} seconds rather than AWS's longer agent default, because
-     * the service scheduler starts a service's tasks on its own thread, which a long wait holds up.
-     * A dependency that does not get there in time fails the task.
+     * <p>As on ECS, the {@code startTimeout} of the container waited for bounds the wait, counted from
+     * that container's start. Without one the wait lasts as long as that container runs, also after its
+     * health check has failed, since it can still get healthy. A condition that cannot be met any more
+     * fails the task, and a task asked to stop meanwhile starts nothing more.
      */
-    private void awaitDependencies(ContainerDefinition definition, Map<String, String> startedContainerIds) {
-        if (definition.getDependsOn() == null || definition.getDependsOn().isEmpty()) {
+    private void awaitDependencies(EcsTask task, TaskDefinition taskDef, ContainerDefinition definition,
+                                   Map<String, String> startedContainerIds) {
+        if (definition.getDependsOn() == null) {
             return;
         }
-        long timeoutSeconds = definition.getStartTimeout() != null
-                ? definition.getStartTimeout() : DEPENDENCY_WAIT_SECONDS;
         for (ContainerDependency dependency : definition.getDependsOn()) {
-            String condition = dependency.condition();
-            if (ContainerDependency.START.equals(condition)) {
-                continue;
-            }
             String dockerId = startedContainerIds.get(dependency.containerName());
-            if (dockerId == null) {
+            if (dockerId == null || !dependency.waits()) {
                 continue;
             }
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
-            while (!dependencySatisfied(dockerId, condition)) {
-                if (System.nanoTime() > deadline) {
-                    throw new AwsException("ClientException",
-                            "Container '" + definition.getName() + "' did not start because container '"
-                                    + dependency.containerName() + "' did not reach " + condition
-                                    + " within " + timeoutSeconds + " seconds.", 400);
+            ContainerDefinition awaited = taskDef.getContainerDefinitions().stream()
+                    .filter(candidate -> dependency.containerName().equals(candidate.getName()))
+                    .findFirst().orElseThrow();
+            Instant deadline = awaited.getStartTimeout() == null ? null
+                    : startedAt(dockerId).plusSeconds(awaited.getStartTimeout());
+            while (!dependencySatisfied(definition, dependency, awaited, dockerId)) {
+                if (deadline != null && Instant.now().isAfter(deadline)) {
+                    throw unmetDependency(definition, dependency,
+                            "within its startTimeout of " + awaited.getStartTimeout() + " seconds");
+                }
+                synchronized (task) {
+                    if (TaskStatus.STOPPED.name().equals(task.getDesiredStatus())) {
+                        throw unmetDependency(definition, dependency, "before the task was stopped");
+                    }
                 }
                 try {
                     TimeUnit.MILLISECONDS.sleep(DEPENDENCY_POLL_MILLIS);
@@ -1177,20 +1261,41 @@ public class EcsContainerManager implements DnsClientVpcSource {
         }
     }
 
-    private boolean dependencySatisfied(String dockerId, String condition) {
-        if (ContainerDependency.HEALTHY.equals(condition)) {
+    /** Whether {@code awaited} is where {@code dependency} needs it. Throws once it can no longer get there. */
+    private boolean dependencySatisfied(ContainerDefinition definition, ContainerDependency dependency,
+                                        ContainerDefinition awaited, String dockerId) {
+        Integer exitCode = getExitCodeIfStopped(dockerId);
+        if (ContainerDependency.HEALTHY.equals(dependency.condition())) {
+            if (awaited.getHealthCheck() == null) {
+                throw unmetDependency(definition, dependency, "because it has no health check");
+            }
+            if (exitCode != null) {
+                throw unmetDependency(definition, dependency, "because it exited with code " + exitCode);
+            }
             return "healthy".equals(inspectHealthStatus(dockerId));
         }
-        Integer exitCode = getExitCodeIfStopped(dockerId);
-        if (exitCode == null) {
-            return false;
+        if (exitCode != null) {
+            if (ContainerDependency.SUCCESS.equals(dependency.condition()) && exitCode != 0) {
+                throw unmetDependency(definition, dependency, "because it exited with code " + exitCode);
+            }
+            return true;
         }
-        if (ContainerDependency.SUCCESS.equals(condition) && exitCode != 0) {
-            throw new AwsException("ClientException",
-                    "A dependency container exited with code " + exitCode
-                            + ", so the containers depending on its SUCCESS were not started.", 400);
-        }
-        return true;
+        return false;
+    }
+
+    /** When a container started, now when Docker cannot say. */
+    private Instant startedAt(String dockerId) {
+        InspectContainerResponse inspect = inspectOrNull(dockerId);
+        Instant startedAt = inspect == null || inspect.getState() == null ? null
+                : dockerTimestamp(inspect.getState().getStartedAt());
+        return startedAt == null ? Instant.now() : startedAt;
+    }
+
+    private static AwsException unmetDependency(ContainerDefinition definition, ContainerDependency dependency,
+                                                String reason) {
+        return new AwsException("ClientException", "Container '" + definition.getName()
+                + "' did not start because container '" + dependency.containerName() + "' did not reach "
+                + dependency.condition() + " " + reason + ".", 400);
     }
 
     /**

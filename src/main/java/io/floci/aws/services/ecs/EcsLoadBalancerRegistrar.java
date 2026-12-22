@@ -82,7 +82,9 @@ public class EcsLoadBalancerRegistrar {
      * next run to release. A target already in its group is recorded too: its address and port
      * are the task's own container, so it reaches nothing else, and once the task stops it would
      * reach nothing or whichever container Docker hands the address to next. ECS on AWS likewise
-     * deregisters a stopping task's target whoever registered it.
+     * deregisters a stopping task's target whoever registered it. A target recorded for the task before
+     * that is no longer its own, as after a restart that gave a container another address, is
+     * deregistered.
      */
     public void registerTask(EcsTask task, EcsServiceModel svc, String region) {
         registerTask(task, svc, null, region);
@@ -115,7 +117,11 @@ public class EcsLoadBalancerRegistrar {
         }
         String taskArn = task.getTaskArn();
         if (taskArn != null) {
+            List<EcsRegisteredTargets.Target> former = ledger.get(taskArn).map(EcsRegisteredTargets::targets)
+                    .orElse(List.of());
             ledger.put(taskArn, new EcsRegisteredTargets(region, List.copyOf(planned)));
+            former.stream().filter(target -> !planned.contains(target))
+                    .forEach(target -> deregister(region, target.targetGroupArn(), target.toDescription()));
         }
         List<EcsRegisteredTargets.Target> registered = new ArrayList<>();
         for (EcsRegisteredTargets.Target target : planned) {

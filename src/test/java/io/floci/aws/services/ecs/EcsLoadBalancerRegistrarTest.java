@@ -107,6 +107,23 @@ class EcsLoadBalancerRegistrarTest {
                 "target should be deregistered");
     }
 
+    /** Docker can give a container another host port when it is started again. */
+    @Test
+    void aTaskRegisteredAgainKeepsOnlyTheTargetsItHasNow() {
+        String tgArn = createTargetGroup("reg-tg-restarted");
+        EcsTask task = taskWithContainer("web", 8080, 34567);
+        EcsServiceModel svc = serviceWithLb(tgArn, "web", 8080);
+        registrar.registerTask(task, svc, REGION);
+
+        task.getContainers().getFirst().setNetworkBindings(List.of(new NetworkBinding("0.0.0.0", 8080, 34568, "tcp")));
+        registrar.registerTask(task, svc, REGION);
+
+        List<TargetHealth> health = elbV2Service.describeTargetHealth(REGION, tgArn, null);
+        assertEquals(List.of(34568), health.stream().map(target -> target.getTarget().getPort()).toList());
+        registrar.deregisterTask(task, svc, REGION);
+        assertTrue(elbV2Service.describeTargetHealth(REGION, tgArn, null).isEmpty());
+    }
+
     @Test
     void deregisterTaskReportsTheLongestDeregistrationDelayOfItsTargetGroups() {
         String defaultTg = createTargetGroup("reg-tg-drain-default");
