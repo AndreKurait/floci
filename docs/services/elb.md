@@ -786,6 +786,7 @@ that uses the group:
 | Namespace | Metrics | Dimensions | Unit |
 |---|---|---|---|
 | `AWS/ApplicationELB`, `AWS/NetworkELB`, `AWS/GatewayELB` | `HealthyHostCount`, `UnHealthyHostCount` | `LoadBalancer`, `TargetGroup` | `Count` |
+| `AWS/ApplicationELB` | `ConsumedLCUs`, `ConsumedLBCapacityUnits` | `LoadBalancer` | `Count` |
 
 - The dimensions are the final portions of the ARNs, such as `net/my-load-balancer/50dc6c495c0c9188` and
   `targetgroup/my-targets/73e2d6bc24d8a067`.
@@ -793,7 +794,29 @@ that uses the group:
   balancers. A target in the state `initial` counts for neither metric.
 - In mock mode no target is checked, so nothing is published. `FLOCI_SERVICES_ELBV2_CLOUDWATCH_METRICS_ENABLED=false`
   switches the metrics off.
-- The metrics by Availability Zone and those of requests, connections and bytes are not published.
+- The metrics by Availability Zone and those that count requests, connections and bytes (`RequestCount`,
+  `ActiveConnectionCount`, `ProcessedBytes` and the like) are not published.
+
+### Capacity units
+
+Each Application Load Balancer publishes `ConsumedLCUs` and `ConsumedLBCapacityUnits` to the `AWS/ApplicationELB`
+namespace once a minute, in its own account and Region, with the dimension `LoadBalancer` set to
+`app/<name>/<id>`. The unit is `Count`, and a sample is the capacity units that minute consumed, so a `Sum` over a
+60-second period is that value. A load balancer that served nothing reports `0` for the minute; a deleted load
+balancer and a Network Load Balancer report nothing. Both metrics carry the same value.
+
+The value is the largest of four measures, each divided by what one load balancer capacity unit covers on AWS: new
+connections per second (25), active connections per minute (3,000), processed bytes as GB per hour (1) and rule
+evaluations per second beyond the 10 free per request (1,000). Traffic is counted where a listener hands a request to
+its rules, and its bytes once the response body has ended.
+
+- AWS documents `ConsumedLCUs` but not `ConsumedLBCapacityUnits`; Floci reports the second with the first's value.
+- Every processed byte is priced as an EC2 target's. AWS prices a Lambda target's at 0.4 of that.
+- A WebSocket's bytes are not counted, because its response body does not end while it is open. Bytes are request and
+  response body bytes, not headers, and a response that aborts before its body ends adds none.
+- The load balancer's tags are not copied onto its metrics, and only `ConsumedLCUs` is republished by CloudWatch
+  OTel enrichment.
+- A connection is new the first time Floci sees it, and active in each minute it carries a request.
 
 ## Access Logs
 
@@ -927,7 +950,7 @@ aws elbv2 delete-target-group \
 | Environment variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_ELBV2_ENABLED` | `true` | Enable or disable the ELBv2 service |
-| `FLOCI_SERVICES_ELBV2_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish `HealthyHostCount` and `UnHealthyHostCount` of the target groups that a load balancer uses to CloudWatch once a minute. See [CloudWatch metrics](#cloudwatch-metrics). |
+| `FLOCI_SERVICES_ELBV2_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish `HealthyHostCount` and `UnHealthyHostCount` of the target groups that a load balancer uses, and `ConsumedLCUs` and `ConsumedLBCapacityUnits` of Application Load Balancers, to CloudWatch once a minute. See [CloudWatch metrics](#cloudwatch-metrics). |
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend connections for ordinary HTTP/1.x forwarding. Set to `false` to open a fresh connection per request. It does not apply to a target group with `ProtocolVersion` `HTTP2` or `GRPC`, which keeps its HTTP/2 connection to each target. |
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | Default timeout for unused backend HTTP/1.x connections in the pool, in seconds. Non-negative; `0` disables expiry. A target's `Keep-Alive: timeout=...` overrides this value. |
 | `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC` | `false` | Give each Application and Network Load Balancer an address in each of its subnets, serving every listener, and resolve its DNS name to them. See [Addresses in a VPC](#addresses-in-a-vpc). |

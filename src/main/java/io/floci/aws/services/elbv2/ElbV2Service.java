@@ -1116,6 +1116,23 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return result;
     }
 
+    /** An Application Load Balancer and the account and region that own it. */
+    record ApplicationBalancer(String accountId, String region, String loadBalancerArn) {}
+
+    /** Every account's Application Load Balancers, for the CloudWatch metrics each publishes. */
+    List<ApplicationBalancer> applicationLoadBalancers() {
+        List<ApplicationBalancer> balancers = new ArrayList<>();
+        for (StoredRegion<LoadBalancer> stored : storedRegions(loadBalancers, loadBalancerStore)) {
+            for (LoadBalancer balancer : List.copyOf(stored.resources().values())) {
+                if ("application".equals(balancer.getType())) {
+                    String arn = balancer.getLoadBalancerArn();
+                    balancers.add(new ApplicationBalancer(AwsArnUtils.parse(arn).accountId(), stored.region(), arn));
+                }
+            }
+        }
+        return balancers;
+    }
+
     /**
      * Deletes the load balancer with its listeners and its network interfaces. When that fails, it stays for another
      * attempt. One with deletion protection on is refused and stays as it is.

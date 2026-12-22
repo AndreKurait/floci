@@ -6357,8 +6357,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean mock();
 
         /**
-         * Publishes HealthyHostCount and UnHealthyHostCount of the target groups that a load balancer uses, to CloudWatch
-         * once a minute. Env: FLOCI_SERVICES_ELBV2_CLOUDWATCH_METRICS_ENABLED
+         * Publishes HealthyHostCount and UnHealthyHostCount of the target groups that a load balancer uses, and
+         * ConsumedLCUs and ConsumedLBCapacityUnits of every Application Load Balancer, to CloudWatch once a minute.
+         * Env: FLOCI_SERVICES_ELBV2_CLOUDWATCH_METRICS_ENABLED
          */
         @WithDefault("true")
         boolean cloudwatchMetricsEnabled();
