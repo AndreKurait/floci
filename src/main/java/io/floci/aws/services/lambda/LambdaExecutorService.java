@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ApplicationLoaderThreads;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DelayedTaskScheduler;
@@ -69,18 +70,11 @@ public class LambdaExecutorService implements Resettable {
      * caller-runs fallback would run a whole attempt on the JDK's shared delay thread, which also
      * fires the invocation timeouts that attempt may be waiting on.
      *
-     * <p>A thread inherits the class loader of the thread that starts it, and a delayed retry is started by that
-     * delay thread, which keeps the loader of the first application that used it. Each retry runs with this
-     * application's loader instead, which is a different one once Quarkus has restarted the application in the
-     * same JVM.
+     * <p>A delayed retry is started by that delay thread, so each runs with this application's class loader rather
+     * than the delay thread's, as {@link ApplicationLoaderThreads} explains.
      */
-    static final Executor RETRY_THREADS = task -> {
-        ClassLoader application = LambdaExecutorService.class.getClassLoader();
-        Thread.ofVirtual().name("lambda-async-retry").start(() -> {
-            Thread.currentThread().setContextClassLoader(application);
-            task.run();
-        });
-    };
+    static final Executor RETRY_THREADS = ApplicationLoaderThreads.virtual(LambdaExecutorService.class,
+            "lambda-async-retry");
     private static final DelayedTaskScheduler DELAYED_RETRY_THREADS = (task, delayMs) ->
             CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS, RETRY_THREADS).execute(task);
 

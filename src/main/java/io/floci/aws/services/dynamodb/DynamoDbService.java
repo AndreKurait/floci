@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ApplicationLoaderThreads;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -219,18 +220,10 @@ public class DynamoDbService {
     @FunctionalInterface
     interface WindowTimer {
         /**
-         * Ends each window on a virtual thread. A thread inherits the class loader of the thread that starts it, and
-         * this one is started by the JDK's shared delay thread, which keeps the loader of the first application that
-         * used it. Each runs with this application's loader instead, which is a different one once Quarkus has
-         * restarted the application in the same JVM.
+         * Ends each window on a virtual thread, which the JDK's shared delay thread starts, so each runs with this
+         * application's class loader rather than the delay thread's, as {@link ApplicationLoaderThreads} explains.
          */
-        Executor WINDOW_THREADS = task -> {
-            ClassLoader application = DynamoDbService.class.getClassLoader();
-            Thread.ofVirtual().start(() -> {
-                Thread.currentThread().setContextClassLoader(application);
-                task.run();
-            });
-        };
+        Executor WINDOW_THREADS = ApplicationLoaderThreads.virtual(DynamoDbService.class);
         WindowTimer DELAYED = (delayMs, task) -> CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS,
                 WINDOW_THREADS).execute(task);
 
