@@ -230,8 +230,31 @@ public class EcrRegistryDataPlane {
         registryUnavailable(context);
     }
 
+    /**
+     * Answers a request whose repository resolved to storage of another account or Region than its registry's:
+     * a repository name never reaches storage that is not its own, whatever mapping was stored for it.
+     */
+    private void refuseForeignStorage(RoutingContext context, RegistryRequest registryRequest,
+                                      boolean writeAdmissionHeld) {
+        if (writeAdmissionHeld) {
+            registryManager.releaseWriteAdmission();
+        }
+        context.request().resume();
+        LOG.warnv("Refused ECR repository {0} in registry {1}: it resolved to storage of another account or Region",
+                registryRequest.repositoryName(), registryRequest.accountId());
+        if (!context.response().ended() && !context.response().closed()) {
+            context.response().putHeader("Docker-Distribution-API-Version", "registry/2.0");
+            registryError(context, 403, "DENIED", "The repository's storage does not belong to this registry");
+        }
+    }
+
     /** Takes a resolved request on to its immutable-tag claim, its repository write lock and the registry. */
     private void admit(RoutingContext context, RegistryRequest registryRequest, boolean writeAdmitted) {
+        if (EcrStorageNames.belongsToAnother(registryRequest.storageRepositoryName(), registryRequest.accountId(),
+                registryRequest.region())) {
+            refuseForeignStorage(context, registryRequest, writeAdmitted);
+            return;
+        }
         boolean writeAdmissionHeld = writeAdmitted;
         Exchange activeExchange = null;
         String immutableTag = null;
@@ -793,6 +816,11 @@ public class EcrRegistryDataPlane {
                     permit(context, identity, source.get(), source.get().repositoryName(), "ecr:GetDownloadUrlForLayer");
                     storageFrom = ecrService.registryRepositoryName(source.get().repositoryName(),
                             source.get().accountId(), source.get().region());
+                    if (EcrStorageNames.belongsToAnother(storageFrom, source.get().accountId(),
+                            source.get().region())) {
+                        // Never a mount source: the upload goes on as an ordinary one.
+                        storageFrom = null;
+                    }
                 } catch (AwsException unavailable) {
                     if (unavailable.getHttpStatus() != 403 && unavailable.getHttpStatus() != 404) {
                         throw unavailable;
