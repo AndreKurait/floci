@@ -161,6 +161,7 @@ public class S3Controller {
 
     /** The header a CopyObject names whether it copies the source's annotations in, as botocore sends it. */
     private static final String ANNOTATION_DIRECTIVE = "x-amz-object-annotation-directive";
+    private static final String SOURCE_EXPECTED_BUCKET_OWNER = "x-amz-source-expected-bucket-owner";
     private static final String DELETE_OBJECTS = "s3:DeleteObjects";
     /** The header and POST form field a write chooses its S3 Bucket Key in. */
     private static final String BUCKET_KEY_HEADER = "x-amz-server-side-encryption-bucket-key-enabled";
@@ -3769,6 +3770,8 @@ public class S3Controller {
                 httpHeaders.getHeaderString("x-amz-website-redirect-location"));
         CopySourceRef sourceObject = parseCopySource(copySource);
         String sourceBucket = sourceObject.bucket();
+        s3Service.requireExpectedBucketOwner(sourceBucket,
+                httpHeaders.getHeaderString(SOURCE_EXPECTED_BUCKET_OWNER));
         // The AWS SDK (and real S3) marshal the copy annotation directive as
         // x-amz-object-annotation-directive, which the API reference says a presigned URL may send as a query
         // parameter instead; the user guide also names x-amz-annotation-directive, so it is accepted too.
@@ -3872,6 +3875,8 @@ public class S3Controller {
                                           UriInfo uriInfo, S3Service.RequestAuthorization authorization) {
         CopySourceRef sourceObject = parseCopySource(copySource);
         String sourceBucket = sourceObject.bucket();
+        s3Service.requireExpectedBucketOwner(sourceBucket,
+                httpHeaders.getHeaderString(SOURCE_EXPECTED_BUCKET_OWNER));
         authorizeCopySourceRead(httpHeaders, uriInfo, "s3:UploadPartCopy", sourceObject, authorization);
         authorizeKmsKeys(httpHeaders, uriInfo, "s3:UploadPartCopy",
                 () -> s3Service.uploadKmsKey(destBucket, destKey, uploadId),

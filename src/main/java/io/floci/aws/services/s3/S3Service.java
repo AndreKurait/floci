@@ -4705,6 +4705,22 @@ public class S3Service implements Resettable, ResourceProvider {
         return regionResolver == null ? Optional.empty() : Optional.of(regionResolver.getDefaultRegion());
     }
 
+    /**
+     * Refuses a request that names the account it expects to own the bucket ({@code x-amz-expected-bucket-owner},
+     * or {@code x-amz-source-expected-bucket-owner} for the source of a copy) with {@code 403 AccessDenied} when
+     * another account owns it. No expected owner, or a bucket that does not exist, is left to the request itself,
+     * which answers {@code NoSuchBucket} for the second.
+     */
+    public void requireExpectedBucketOwner(String bucketName, String expectedOwner) {
+        if (expectedOwner == null || expectedOwner.isBlank()) {
+            return;
+        }
+        Optional<AccountAwareStorageBackend.OwnedEntry<Bucket>> bucket = resolveBucketEntry(bucketName);
+        if (bucket.isPresent() && !expectedOwner.equals(bucket.get().account())) {
+            throw accessDeniedException(bucketName, null);
+        }
+    }
+
     // --- Batch Delete ---
 
     public record DeleteResult(String key, String versionId, boolean deleteMarker, String deleteMarkerVersionId) {
