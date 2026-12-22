@@ -1,0 +1,112 @@
+package io.floci.aws.services.firehose;
+
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.IamService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Under IAM enforcement Firehose writes to a customer's bucket as the destination's role, which has to trust
+ * {@code firehose.amazonaws.com} for the stream and be allowed {@code s3:PutObject} on the object, and floci-duck
+ * converts a batch with a session reaching only that batch's staging objects.
+ */
+class FirehoseDeliveryAccessTest {
+
+    private static final String ACCOUNT = "111122223333";
+    private static final String STREAM = "arn:aws:firehose:us-east-1:" + ACCOUNT + ":deliverystream/orders";
+    private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/firehose-delivery";
+
+    private ServiceRoleCallAuthorizer roles;
+    private IamEnforcementFilter enforcement;
+    private FirehoseDeliveryAccess access;
+    private DeliveryStreamDescription stream;
+
+    @BeforeEach
+    void setUp() {
+        roles = mock(ServiceRoleCallAuthorizer.class);
+        enforcement = mock(IamEnforcementFilter.class);
+        when(enforcement.enforces()).thenReturn(true);
+        access = new FirehoseDeliveryAccess(roles, enforcement);
+        stream = new DeliveryStreamDescription();
+        stream.setDeliveryStreamARN(STREAM);
+        stream.setAccountId(ACCOUNT);
+    }
+
+    @Test
+    void aWriteIsTheRolesAsFirehoseAssumesItForTheStream() {
+        when(roles.authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(Decision.ALLOW);
+
+        assertDoesNotThrow(() -> access.requirePut(stream, ROLE, "orders", "2026/12/20/part"));
+
+        verify(roles).authorize("firehose", ROLE, "s3:PutObject", "arn:aws:s3:::orders/2026/12/20/part", STREAM,
+                ACCOUNT, Map.of("sts:ExternalId", List.of(ACCOUNT)));
+    }
+
+    @Test
+    void aRoleThatMayNotPutTheObjectRefusesTheWrite() {
+        when(roles.authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(Decision.DENY);
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> access.requirePut(stream, ROLE, "orders", "2026/12/20/part"));
+
+        assertTrue(refused.getMessage().contains("s3://orders/2026/12/20/part"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("s3:PutObject"), refused.getMessage());
+        assertTrue(refused.getMessage().contains(ROLE), refused.getMessage());
+    }
+
+    @Test
+    void aDestinationWithNoRoleIsRefusedRatherThanUnchecked() {
+        when(roles.authorize(eq("firehose"), eq(""), anyString(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(Decision.DENY);
+
+        assertThrows(IllegalStateException.class, () -> access.requirePut(stream, null, "orders", "k"));
+    }
+
+    @Test
+    void withEnforcementOffNothingIsChecked() {
+        when(enforcement.enforces()).thenReturn(false);
+
+        access.requirePut(stream, ROLE, "orders", "k");
+
+        verify(roles, never()).authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(),
+                any());
+        assertNull(access.stagingSession(stream, "floci-firehose-staging", "s/a.ndjson", "s/a.parquet"));
+    }
+
+    @Test
+    void flociDuckConvertsABatchWithASessionReachingOnlyItsStagingObjects() {
+        IamService.ForwardAccessCredentials session =
+                new IamService.ForwardAccessCredentials("ASIASTAGING000000001", "secret", "token");
+        when(enforcement.forwardAccessSession(anyString(), anyString(), anyString(), any(), any(), any()))
+                .thenReturn(session);
+
+        assertEquals(session, access.stagingSession(stream, "floci-firehose-staging", "s/a.ndjson", "s/a.parquet"));
+        access.endStagingSession(stream, session);
+
+        verify(enforcement).forwardAccessSession(eq(ACCOUNT), eq(ACCOUNT), eq("firehose.amazonaws.com"),
+                eq(List.of("floci-firehose-staging/s/a.ndjson")), eq(List.of("floci-firehose-staging/s/a.parquet")),
+                any());
+        verify(enforcement).endForwardAccessSession(ACCOUNT, "ASIASTAGING000000001");
+    }
+}

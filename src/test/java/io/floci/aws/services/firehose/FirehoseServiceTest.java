@@ -8,11 +8,13 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
+import io.floci.aws.services.firehose.model.HttpEndpointDestination;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
+import io.floci.aws.testing.LockWaits;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
@@ -65,6 +67,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -127,7 +130,16 @@ class FirehoseServiceTest {
      * @param kinesisDecorator applied to the source service before the poller sees it,
      *                         e.g. {@code Mockito::spy} to park a poll mid-way.
      */
+    private FirehoseService newService(int flushRecordCount, FirehoseDeliveryAccess access) {
+        return newService(flushRecordCount, UnaryOperator.identity(), access);
+    }
+
     private FirehoseService newService(int flushRecordCount, UnaryOperator<KinesisService> kinesisDecorator) {
+        return newService(flushRecordCount, kinesisDecorator, null);
+    }
+
+    private FirehoseService newService(int flushRecordCount, UnaryOperator<KinesisService> kinesisDecorator,
+                                       FirehoseDeliveryAccess access) {
         EmulatorConfig.FirehoseServiceConfig firehoseCfg = mock(EmulatorConfig.FirehoseServiceConfig.class);
         when(firehoseCfg.enabled()).thenReturn(true);
         when(firehoseCfg.tickIntervalSeconds()).thenReturn(10L);
@@ -143,6 +155,11 @@ class FirehoseServiceTest {
         // sees what a GetRecords consumer sees, and a stubbed one could not show that.
         kinesisService = kinesisDecorator.apply(new KinesisService(storageFactory, regionResolver));
         lambdaTransformer = mock(FirehoseLambdaTransformer.class);
+        if (access != null) {
+            return new FirehoseService(storageFactory, s3Service, kinesisService, regionResolver, clock, config,
+                    mock(FirehoseParquetConverter.class), lambdaTransformer, null, Runnable::run,
+                    Executors.newSingleThreadScheduledExecutor(), access);
+        }
         return new FirehoseService(storageFactory, s3Service, kinesisService,
                 regionResolver, clock, config, mock(FirehoseParquetConverter.class), lambdaTransformer);
     }
@@ -681,6 +698,52 @@ class FirehoseServiceTest {
                 any(PutObjectOptions.class));
     }
 
+    /**
+     * Under IAM enforcement a delivery is written as the destination's role: a role that may not put the object gets
+     * nothing written, no bucket created for it, and the records stay buffered for the next flush, as Firehose retries
+     * a delivery S3 refuses; once the role may, the same records are delivered.
+     */
+    @Test
+    void aDestinationRoleThatMayNotPutTheObjectKeepsTheRecordsBuffered() {
+        FirehoseDeliveryAccess access = mock(FirehoseDeliveryAccess.class);
+        when(access.enforces()).thenReturn(true);
+        firehoseService = newService(0, access);
+        S3Destination s3 = destination("arn:aws:s3:::custom-bucket", "UNCOMPRESSED");
+        s3.setRoleArn("arn:aws:iam::000000000000:role/firehose-delivery");
+        firehoseService.createDeliveryStream("guarded-stream", s3);
+        doThrow(new IllegalStateException("refused")).when(access).requirePut(any(),
+                eq("arn:aws:iam::000000000000:role/firehose-delivery"), eq("custom-bucket"), anyString());
+
+        putRecordsAndFlush("guarded-stream");
+
+        verify(s3Service, never()).putObject(anyString(), anyString(), any(byte[].class), anyString(), anyMap(),
+                any(PutObjectOptions.class));
+        verify(s3Service, never()).createBucket(anyString(), anyString());
+
+        reset(access);
+        when(access.enforces()).thenReturn(true);
+        firehoseService.flush("guarded-stream");
+
+        assertEquals(FIVE_RECORDS, delivered("custom-bucket").text());
+    }
+
+    /**
+     * Under IAM enforcement a stream with no S3 destination of its own delivers nothing: Floci's default bucket is an
+     * ordinary bucket of the account that no role governs, and AWS has no stream without a destination.
+     */
+    @Test
+    void underEnforcementAStreamWithNoDestinationOfItsOwnDeliversNothing() {
+        FirehoseDeliveryAccess access = mock(FirehoseDeliveryAccess.class);
+        when(access.enforces()).thenReturn(true);
+        firehoseService = newService(0, access);
+        firehoseService.createDeliveryStream("bare-stream", null);
+
+        putRecordsAndFlush("bare-stream");
+
+        verify(s3Service, never()).putObject(anyString(), anyString(), any(byte[].class), anyString(), anyMap(),
+                any(PutObjectOptions.class));
+    }
+
     @Test
     void uncompressedDeliveryCarriesRawBytesWithNoExtensionOrContentEncoding() {
         firehoseService.createDeliveryStream("plain-stream", destination("arn:aws:s3:::custom-bucket",
@@ -1185,12 +1248,14 @@ class FirehoseServiceTest {
         // The first S3 write parks until released and then fails, like a slow S3 that
         // eventually answers with an error. Later writes succeed.
         CompletableFuture<Thread> firstWriter = new CompletableFuture<>();
+        CountDownLatch firstWriteStarted = new CountDownLatch(1);
         CountDownLatch releaseFirstWrite = new CountDownLatch(1);
         AtomicBoolean firstWrite = new AtomicBoolean(true);
         when(s3Service.putObject(anyString(), anyString(), any(byte[].class), anyString(),
                 anyMap(), any(PutObjectOptions.class))).thenAnswer(invocation -> {
             if (firstWrite.getAndSet(false)) {
                 firstWriter.complete(Thread.currentThread());
+                firstWriteStarted.countDown();
                 releaseFirstWrite.await();
                 throw new RuntimeException("s3 unavailable");
             }
@@ -1214,7 +1279,12 @@ class FirehoseServiceTest {
             Future<?> poll = pool.submit(firehoseService::pollKinesisSources);
             assertTrue(pollRead.await(2, TimeUnit.SECONDS), "the poll must read its page");
             // A takes "first" with its checkpoint and parks inside the S3 write.
-            Future<?> flushA = pool.submit(() -> firehoseService.flush("sourced-stream"));
+            AtomicReference<Thread> aThread = new AtomicReference<>();
+            Future<?> flushA = pool.submit(() -> {
+                aThread.set(Thread.currentThread());
+                firehoseService.flush("sourced-stream");
+            });
+            assertTrue(firstWriteStarted.await(2, TimeUnit.SECONDS), "flush A must reach its S3 write");
             Thread firstFlushThread = firstWriter.get(2, TimeUnit.SECONDS);
             // P buffers "second" and leaves a checkpoint past both records pending.
             resumePoll.countDown();
@@ -1225,6 +1295,8 @@ class FirehoseServiceTest {
                 bThread.set(Thread.currentThread());
                 firehoseService.flush("sourced-stream");
             });
+            // B is stopped at the stream's flush lock, which A keeps until its write returns.
+            LockWaits.awaitBlockedBehind(bThread, aThread, flushB);
             ThreadStates.awaitBlockedBehind(bThread::get, firstFlushThread, flushB, Duration.ofSeconds(5));
 
             // Committing B's checkpoint now would persist a position past "first" while
@@ -1233,6 +1305,7 @@ class FirehoseServiceTest {
                     "no checkpoint may be committed while an earlier batch is unresolved");
             verify(s3Service, times(1)).putObject(anyString(), anyString(), any(byte[].class), anyString(),
                     anyMap(), any(PutObjectOptions.class));
+            assertFalse(flushB.isDone(), "a later flush must wait for the earlier batch to resolve");
 
             releaseFirstWrite.countDown();
             flushA.get(2, TimeUnit.SECONDS);
@@ -1266,5 +1339,79 @@ class FirehoseServiceTest {
         firehoseService.flush("sourced-stream");
 
         assertEquals("hello\n", delivered("sink").text());
+    }
+
+    @Test
+    void aDeliveryStreamIsCreatedAndUpdatedAtTheServiceClocksTime() {
+        S3Destination s3 = new S3Destination();
+        s3.setBucketArn("arn:aws:s3:::dated-bucket");
+        Instant beforeCreate = clock.instant();
+        firehoseService.createDeliveryStream("dated", s3);
+        Instant afterCreate = clock.instant();
+
+        Instant created = firehoseService.describeDeliveryStream("dated").getCreateTimestamp();
+        assertTrue(created.isAfter(beforeCreate) && created.isBefore(afterCreate),
+                "created at " + created + ", between " + beforeCreate + " and " + afterCreate);
+
+        clock.advance(Duration.ofHours(1));
+        S3Destination prefixOnly = new S3Destination();
+        prefixOnly.setPrefix("events/");
+        Instant beforeUpdate = clock.instant();
+        firehoseService.updateDestination("dated", "1", "destinationId-000000000001", prefixOnly);
+        Instant afterUpdate = clock.instant();
+
+        DeliveryStreamDescription described = firehoseService.describeDeliveryStream("dated");
+        Instant updated = described.getLastUpdateTimestamp();
+        assertTrue(updated.isAfter(beforeUpdate) && updated.isBefore(afterUpdate),
+                "updated at " + updated + ", between " + beforeUpdate + " and " + afterUpdate);
+        assertEquals(created, described.getCreateTimestamp());
+    }
+
+    @Test
+    void anHttpEndpointDeliveryStreamIsCreatedAndUpdatedAtTheServiceClocksTime() {
+        HttpEndpointDestination.EndpointConfiguration endpoint = new HttpEndpointDestination.EndpointConfiguration();
+        endpoint.setUrl("https://collector.example.com/records");
+        S3Destination backup = new S3Destination();
+        backup.setBucketArn("arn:aws:s3:::dated-backup");
+        HttpEndpointDestination destination = new HttpEndpointDestination();
+        destination.setEndpointConfiguration(endpoint);
+        destination.setS3(backup);
+        Instant beforeCreate = clock.instant();
+        firehoseService.createHttpEndpointDeliveryStream("us-east-1", "dated-endpoint", destination, List.of(),
+                "DirectPut", null);
+        Instant afterCreate = clock.instant();
+
+        Instant created = firehoseService.describeDeliveryStream("dated-endpoint").getCreateTimestamp();
+        assertTrue(created.isAfter(beforeCreate) && created.isBefore(afterCreate),
+                "created at " + created + ", between " + beforeCreate + " and " + afterCreate);
+
+        clock.advance(Duration.ofHours(1));
+        HttpEndpointDestination backupEverything = new HttpEndpointDestination();
+        backupEverything.setS3BackupMode("AllData");
+        Instant beforeUpdate = clock.instant();
+        firehoseService.updateHttpEndpointDestination("dated-endpoint", "1", "destinationId-000000000001",
+                backupEverything);
+        Instant afterUpdate = clock.instant();
+
+        DeliveryStreamDescription described = firehoseService.describeDeliveryStream("dated-endpoint");
+        Instant updated = described.getLastUpdateTimestamp();
+        assertTrue(updated.isAfter(beforeUpdate) && updated.isBefore(afterUpdate),
+                "updated at " + updated + ", between " + beforeUpdate + " and " + afterUpdate);
+        assertEquals(created, described.getCreateTimestamp());
+        assertEquals("AllData", described.getDestinations().getFirst()
+                .getHttpEndpointDestinationDescription().getS3BackupMode());
+    }
+
+    @Test
+    void aRecordWithoutDataIsRejectedAndLeavesTheBufferUsable() {
+        firehoseService.createDeliveryStream("no-data", destination("arn:aws:s3:::sink", null));
+
+        AwsException rejected = assertThrows(AwsException.class,
+                () -> firehoseService.putRecord("no-data", new Record()));
+        assertEquals(400, rejected.getHttpStatus());
+
+        firehoseService.putRecord("no-data", new Record("kept".getBytes(StandardCharsets.UTF_8)));
+        firehoseService.flush("no-data");
+        assertEquals("kept\n", delivered("sink").text());
     }
 }
