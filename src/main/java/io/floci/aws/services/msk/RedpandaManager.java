@@ -18,6 +18,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.PublishedPortAddress;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
+import io.floci.aws.services.msk.model.ClientAuthentication;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -59,6 +60,8 @@ public class RedpandaManager {
     static final int KAFKA_HOST_LISTENER_PORT = 9093;
     /** Third Kafka listener, advertised by the name the broker is served by in its VPC ({@link MskBrokerAddresses}). */
     static final int KAFKA_VPC_LISTENER_PORT = 9094;
+    /** Ends a {@code --kafka-addr} listener that answers only clients that authenticate with SASL. */
+    private static final String SASL_ONLY = "|sasl";
     static final int ADMIN_PORT = 9644;
     static final String NODE_EXPORTER_SUFFIX = "-node-exporter";
     /** The {@link ContainerStorageHelper#COMPONENT_LABEL} of a node exporter, which shares its broker's identity. */
@@ -219,6 +222,8 @@ public class RedpandaManager {
         // The broker is on MSK's backend network, which no workload's container joins. With Floci
         // in a container that network is internal and carries no published port, so a relay
         // publishes the host listener then, and forwards nothing else.
+        // On a cluster that takes only SCRAM clients ({@link #requiresScram}), every listener a
+        // client is given asks for SASL.
         boolean inContainer = containerDetector.isRunningInContainer();
         String network = backendNetworks.network(SERVICE, dockerNetwork());
         StartedBroker started = hasHostListener(cluster)
@@ -411,12 +416,46 @@ public class RedpandaManager {
     }
 
     /**
+     * Whether the cluster's clients must authenticate with SASL/SCRAM: it turns SCRAM on and does not turn
+     * unauthenticated access on. AWS has the two together only on a cluster that asks for both, so an
+     * {@code unauthenticated} left unset is off.
+     */
+    static boolean requiresScram(MskCluster cluster) {
+        ClientAuthentication authentication = cluster.getClientAuthentication();
+        return authentication != null && authentication.getSasl() != null
+                && authentication.getSasl().getScram() != null
+                && Boolean.TRUE.equals(authentication.getSasl().getScram().getEnabled())
+                && (authentication.getUnauthenticated() == null
+                        || !Boolean.TRUE.equals(authentication.getUnauthenticated().getEnabled()));
+    }
+
+    /**
      * The cluster's internal listener, which a container on the brokers' network, such as its Kafka REST bridge,
      * bootstraps from; empty while the cluster has no broker container, as in mock mode.
+     *
+     * @throws IllegalStateException when that listener asks for credentials, which the bridge has none of: the cluster
+     *                               takes only SCRAM clients, on a network the operator pinned the brokers to
      */
     public Optional<String> internalBootstrap(MskCluster cluster) {
-        return cluster.getContainerId() == null ? Optional.empty()
-                : Optional.of(containerName(cluster) + ":" + KAFKA_PORT);
+        if (cluster.getContainerId() == null) {
+            return Optional.empty();
+        }
+        if (internalListenerRequiresScram(cluster)) {
+            throw new IllegalStateException("MSK cluster " + cluster.getClusterName() + " takes only SASL/SCRAM "
+                    + "clients, and its broker is on Docker network " + brokerNetwork() + ", where Floci's Kafka REST "
+                    + "bridge cannot reach it without credentials. To read the cluster from a pipe or a streaming "
+                    + "view, leave its broker on MSK's own network: unset floci.services.msk.docker-network, and turn "
+                    + "off floci.docker.backends-on-docker-network.");
+        }
+        return Optional.of(containerName(cluster) + ":" + KAFKA_PORT);
+    }
+
+    /**
+     * Whether the internal listener asks for SASL as the others do: only where workloads' containers reach it, on a
+     * network the operator pinned the brokers to. On MSK's own network only Floci's containers do.
+     */
+    private boolean internalListenerRequiresScram(MskCluster cluster) {
+        return requiresScram(cluster) && !onOwnNetwork();
     }
 
     /**
@@ -427,10 +466,12 @@ public class RedpandaManager {
     private ContainerSpec brokerSpec(MskCluster cluster, String image, String containerName, String network,
                                      boolean publishesHostListener, Integer kafkaHostPort) {
         boolean inContainer = containerDetector.isRunningInContainer();
+        String forClients = requiresScram(cluster) ? SASL_ONLY : "";
+        String forFloci = internalListenerRequiresScram(cluster) ? SASL_ONLY : "";
         String hostListener = "";
         String advertisedHostListener = "";
         if (kafkaHostPort != null) {
-            hostListener = ",host://0.0.0.0:" + KAFKA_HOST_LISTENER_PORT;
+            hostListener = ",host://0.0.0.0:" + KAFKA_HOST_LISTENER_PORT + forClients;
             // A natively running Floci dials the host listener where the port is published, so it
             // advertises that address and not a configured bootstrap hostname.
             advertisedHostListener = ",host://" + (inContainer ? hostListenerHostname() : publishedHostname())
@@ -442,7 +483,8 @@ public class RedpandaManager {
                 "redpanda", "start", "--overprovisioned", "--smp", "1",
                 "--memory", "512M", "--reserve-memory", "0M",
                 "--kafka-addr",
-                "internal://0.0.0.0:" + KAFKA_PORT + hostListener + ",vpc://0.0.0.0:" + KAFKA_VPC_LISTENER_PORT,
+                "internal://0.0.0.0:" + KAFKA_PORT + forFloci + hostListener
+                        + ",vpc://0.0.0.0:" + KAFKA_VPC_LISTENER_PORT + forClients,
                 "--advertise-kafka-addr",
                 "internal://" + containerName + ":" + KAFKA_PORT + advertisedHostListener
                         + ",vpc://" + MskBrokerAddresses.brokerHost(cluster, 1) + ":" + KAFKA_PORT));

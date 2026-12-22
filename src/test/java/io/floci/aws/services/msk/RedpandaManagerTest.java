@@ -17,7 +17,12 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
+import io.floci.aws.services.msk.model.ClientAuthentication;
+import io.floci.aws.services.msk.model.Iam;
 import io.floci.aws.services.msk.model.MskCluster;
+import io.floci.aws.services.msk.model.Sasl;
+import io.floci.aws.services.msk.model.Scram;
+import io.floci.aws.services.msk.model.Unauthenticated;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
@@ -27,6 +32,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
@@ -1120,6 +1127,87 @@ class RedpandaManagerTest {
             assertEquals(List.of(SocatTcpRelay.listen(9093), SocatTcpRelay.connect(specs.get(relay + 1).name(), 9093)),
                     specs.get(relay).cmd());
         }
+    }
+
+    private static MskCluster withAuthentication(MskCluster cluster, Boolean scram, Boolean iam,
+                                                 Boolean unauthenticated) {
+        ClientAuthentication authentication = new ClientAuthentication();
+        authentication.setSasl(new Sasl());
+        if (scram != null) {
+            authentication.getSasl().setScram(new Scram());
+            authentication.getSasl().getScram().setEnabled(scram);
+        }
+        if (iam != null) {
+            authentication.getSasl().setIam(new Iam());
+            authentication.getSasl().getIam().setEnabled(iam);
+        }
+        if (unauthenticated != null) {
+            authentication.setUnauthenticated(new Unauthenticated());
+            authentication.getUnauthenticated().setEnabled(unauthenticated);
+        }
+        cluster.setClientAuthentication(authentication);
+        return cluster;
+    }
+
+    private String listenersOf(MskCluster cluster) {
+        when(portAllocator.allocate(9300, 9399)).thenReturn(9301);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("broker-1",
+                Map.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT, new EndpointInfo("localhost", 9301))));
+
+        manager.startContainer(cluster);
+
+        List<String> cmd = onlyStarted().cmd();
+        return cmd.get(cmd.indexOf("--kafka-addr") + 1);
+    }
+
+    // Catches: a cluster with SCRAM on and unauthenticated access off, or left unset, that answers a client without
+    // credentials at an address clients are given; and one whose bridge, on MSK's own network, cannot read it.
+    @ParameterizedTest
+    @CsvSource(value = {"null,null", "null,false", "true,null", "false,false"}, nullValues = "null")
+    void aClusterThatTakesOnlyScramClientsAsksForSaslOnEveryListenerClientsAreGiven(Boolean iam,
+                                                                                    Boolean unauthenticated) {
+        MskCluster cluster = withAuthentication(newCluster(), true, iam, unauthenticated);
+
+        assertEquals("internal://0.0.0.0:9092,host://0.0.0.0:9093|sasl,vpc://0.0.0.0:9094|sasl",
+                listenersOf(cluster));
+        assertEquals(Optional.of(BROKER + ":9092"), manager.internalBootstrap(cluster));
+    }
+
+    // Catches: the one listener the clients of a broker without a host listener are given left without SASL.
+    @Test
+    void aBrokerWithoutAHostListenerAsksForSaslAtItsVpcAddresses() {
+        inContainerOnMsksNetwork();
+        when(brokerAddresses.inVpc(any())).thenReturn(true);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("broker-1", Map.of()));
+
+        manager.startContainer(withAuthentication(newCluster(), true, null, null));
+
+        List<String> cmd = onlyStarted().cmd();
+        assertEquals("internal://0.0.0.0:9092,vpc://0.0.0.0:9094|sasl", cmd.get(cmd.indexOf("--kafka-addr") + 1));
+    }
+
+    // Catches: SASL asked of the clients of a cluster that lets them in without, or that has no SCRAM users.
+    @ParameterizedTest
+    @CsvSource(value = {"true,null,true", "false,null,null", "null,true,null", "null,null,null"}, nullValues = "null")
+    void aClusterThatAlsoTakesOtherClientsAsksForNoSasl(Boolean scram, Boolean iam, Boolean unauthenticated) {
+        assertEquals("internal://0.0.0.0:9092,host://0.0.0.0:9093,vpc://0.0.0.0:9094",
+                listenersOf(withAuthentication(newCluster(), scram, iam, unauthenticated)));
+    }
+
+    // Catches: a listener open to every container on the network the brokers are pinned to, which clients are given
+    // there, left without SASL; and a bridge started for it that could only be refused.
+    @Test
+    void onAPinnedNetworkTheInternalListenerAsksForSaslTooAndNoBridgeReadsIt() {
+        pinnedTo("floci-net");
+        MskCluster cluster = withAuthentication(newCluster(), true, null, null);
+
+        assertEquals("internal://0.0.0.0:9092|sasl,host://0.0.0.0:9093|sasl,vpc://0.0.0.0:9094|sasl",
+                listenersOf(cluster));
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> manager.internalBootstrap(cluster));
+        assertTrue(refused.getMessage().contains("floci.services.msk.docker-network"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("floci.docker.backends-on-docker-network"), refused.getMessage());
     }
 
     // Catches: a relay left holding a host port for a broker that did not start.

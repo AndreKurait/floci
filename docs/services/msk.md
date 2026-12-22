@@ -188,11 +188,37 @@ Cluster and configuration tags are managed through `/v1/tags/{resourceArn}`
 Configuration tags are reachable only through the tag endpoints, because AWS's
 `DescribeConfiguration` response has no tags member.
 
-### SCRAM Secrets Association
+### Client authentication
 
-Manages credentials only: the broker does not enable SASL authentication or
-validate these users when clients connect. Clients can still connect without
-credentials. Authenticated SASL_SSL listeners is not implemented.
+A cluster created with `clientAuthentication.sasl.scram.enabled` set to `true` takes only clients that
+sign in with SASL/SCRAM, unless `clientAuthentication.unauthenticated.enabled` is `true` too. That
+follows AWS: with SASL on, "if you choose `TLS_PLAINTEXT`, then you must also set `unauthenticated` to
+true" (MSK API reference), so a cluster that does not ask for unauthenticated access has none.
+
+- **What is refused.** The broker asks for SASL at its addresses in the VPC and on its host listener,
+  where it has one. A client without credentials, or with wrong ones, is refused. Until a secret is
+  associated with the cluster, no client gets in.
+- **How to connect.** Mechanism `SCRAM-SHA-512`, the only one MSK has, with the user name and password of
+  an [associated secret](#scram-secrets-association). Set the client's security protocol to
+  `SASL_PLAINTEXT`: AWS turns on TLS for these clients, on port 9096, and Floci has no TLS listener.
+- **Pipes and streaming views.** EventBridge Pipes and Amazon Redshift read such a cluster through
+  Floci's Kafka REST bridge, on a listener only the containers on MSK's backend network reach. With
+  `FLOCI_SERVICES_MSK_DOCKER_NETWORK` or `FLOCI_DOCKER_BACKENDS_ON_DOCKER_NETWORK` workloads reach that
+  listener, so it asks for SASL too, and pipes and streaming views cannot read the cluster.
+- **A shared network is no boundary.** With either setting the broker's admin API, which manages its users
+  and asks for no credentials, is on a network workloads share as well. Use them only where every
+  container on that network may use the cluster.
+- **Not yet.** A cluster with both SCRAM and unauthenticated access on serves clients without credentials
+  only. One that turns on IAM or mutual TLS without SCRAM still takes clients without credentials.
+  `UpdateSecurity` is not implemented, so authentication is set when the cluster is created.
+
+!!! note "Changed: SCRAM clusters ask for credentials"
+    Clusters with SCRAM on and unauthenticated access off used to take clients without credentials.
+    With persistent storage this applies to existing clusters too, once Floci starts their brokers
+    again. To keep taking clients without credentials, create the cluster with
+    `clientAuthentication.unauthenticated.enabled` set to `true`.
+
+### SCRAM Secrets Association
 
 `BatchAssociateScramSecret` accepts up to 10 Secrets Manager ARNs and creates kafka
 `SCRAM-SHA-512` users.
