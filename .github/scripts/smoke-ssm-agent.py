@@ -33,6 +33,10 @@ AWS_CLI_IMAGE = (
 AMI = "ami-00000000000000001"
 REGION = "ap-southeast-7"
 POLICY = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+# Default Host Management Configuration registers an instance by its EC2 identity, so it has to be on, with a role
+# named, for the stock agent's registration call to be accepted.
+DEFAULT_HOST_MANAGEMENT_SETTING = "/ssm/managed-instance/default-ec2-instance-management-role"
+DEFAULT_HOST_MANAGEMENT_ROLE = "service-role/AWSSystemsManagerDefaultEC2InstanceManagementRole"
 
 
 def docker(*arguments, timeout=30, check=True):
@@ -337,6 +341,10 @@ class Smoke:
             "nat_source_observed": self.record["nat_public_ip"],
         }
 
+    def turn_on_default_host_management(self):
+        self.aws("ssm", "update-service-setting", SettingId=DEFAULT_HOST_MANAGEMENT_SETTING,
+                 SettingValue=DEFAULT_HOST_MANAGEMENT_ROLE)
+
     def exercise(self):
         print("Creating the instance role and tag-targeted inventory association", flush=True)
         name = self.owner
@@ -376,6 +384,7 @@ class Smoke:
             "-u AWS_ENDPOINT_URL -u AWS_REGION -u AWS_DEFAULT_REGION -u AWS_CA_BUNDLE -u SSL_CERT_FILE "
             "TZ=UTC /usr/bin/amazon-ssm-agent </dev/null >/var/log/amazon/ssm/launch.log 2>&1 &\n"
         )
+        self.turn_on_default_host_management()
         began = time.monotonic()
         instance = self.aws(
             "ec2", "run-instances", ImageId=AMI, InstanceType="t3.nano", MinCount=1, MaxCount=1,

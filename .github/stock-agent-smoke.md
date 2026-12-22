@@ -29,6 +29,8 @@ this only after the native API call succeeds and local registration is persisted
 Instance-profile Online heartbeats and inventory alone do not qualify this gate;
 the agent can continue those operations while registration retries in the background.
 The receipt records `ec2_identity_registration_verified` separately.
+Floci accepts that call only while Default Host Management Configuration is on for the
+account and Region, as AWS does, so the driver turns it on before it launches the instance.
 
 Run it on a dedicated Linux x86_64 Docker daemon with Python 3:
 

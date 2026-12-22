@@ -162,6 +162,44 @@ class NativeImageCliTest(unittest.TestCase):
         self.assertIs(error, observed.exception)
 
 
+class DefaultHostManagementTest(unittest.TestCase):
+    def setUp(self):
+        self.subject = smoke.Smoke.__new__(smoke.Smoke)
+
+    def test_it_is_turned_on_with_a_role_named(self):
+        self.subject.aws = Mock()
+        self.subject.turn_on_default_host_management()
+        self.subject.aws.assert_called_once_with(
+            "ssm", "update-service-setting",
+            SettingId="/ssm/managed-instance/default-ec2-instance-management-role",
+            SettingValue="service-role/AWSSystemsManagerDefaultEC2InstanceManagementRole",
+        )
+
+    def test_it_is_on_before_the_instance_launches(self):
+        self.subject.owner = "owned-fixture"
+        self.subject.server = "owned-fixture-server"
+        self.subject.created = {"subnet": "subnet-1", "group": "sg-1"}
+        self.subject.record = {}
+        self.subject.prepare_vpc = Mock()
+        launch = RuntimeError("stopped at the launch")
+        operations = []
+
+        def aws(service, operation, *arguments, **parameters):
+            operations.append(operation)
+            if operation == "run-instances":
+                raise launch
+            if operation == "create-association":
+                return {"AssociationDescription": {"AssociationId": "association-1"}}
+            return {}
+
+        self.subject.aws = aws
+        with patch.object(smoke, "docker", return_value=Mock(stdout="-----END CERTIFICATE-----\n")):
+            with self.assertRaises(RuntimeError) as observed:
+                self.subject.exercise()
+        self.assertIs(launch, observed.exception)
+        self.assertIn("update-service-setting", operations)
+        self.assertLess(operations.index("update-service-setting"), operations.index("run-instances"))
+
 
 class AllocationCleanupTest(unittest.TestCase):
     def test_accepted_stack_with_lost_create_response_is_deleted_by_name(self):
