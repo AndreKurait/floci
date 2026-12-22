@@ -109,8 +109,9 @@ For a cluster served in its VPC:
   DNS server answers a served broker's name with its address, and the cluster's own name, the
   broker's without `b-<n>.`, with the address of every broker, so an Amazon Managed Service for
   Prometheus scraper in the VPC finds them through `dns_sd_configs` of type `A` as the AMP user guide
-  describes (only a scraper with a `vpcConfiguration` source may use `dns_sd_configs`). That
-  scraper's collector is answered these names only for a cluster in its own VPC, and no other name.
+  describes (only a scraper with a `vpcConfiguration` source may use `dns_sd_configs`, and only with
+  Floci in a container that joins the VPC's network). That scraper's collector is answered these
+  names only for a cluster in its own VPC, and no other name.
   MSK documents no time to live for these names, so the answers live 60 seconds, Floci's default.
 - **Lifecycle.** While a broker's relay holds its address, `DeleteSubnet` and `DeleteVpc` refuse to
   remove its subnet and VPC. A relay forwards only while the broker container it was started for

@@ -546,12 +546,12 @@ configuration names: `CreateScraper` and `UpdateScraper` answer `ValidationExcep
 left as they are.
 
 A collector whose configuration has a `dns_sd_configs` job resolves names through Floci's DNS
-server. When Floci runs in a container that joins the VPC's network, the collector gets Floci's
-resolver at Floci's address on that network, which Floci creates first, and it is not started if
-Floci has no address there or the collector joins another network. A Floci that runs on the host
-gives it the host-side path every collector has, and no resolver of its own: its names are
-resolved as any container's are. The resolver Floci gives a collector on the VPC's network answers
-only from the Amazon MSK source: the addresses of a broker or cluster name that a cluster in the
+server. This needs Floci to run in a container that joins the VPC's network: the collector gets
+Floci's resolver at Floci's address on that network, which Floci creates first, and it is not
+started if Floci has no address there or the collector joins another network. A Floci that runs
+natively or on host networking cannot give the collector a resolver of its own, which would answer
+as any container's does, so such a scraper fails with a reason saying so. The resolver Floci gives
+a collector on the VPC's network answers only from the Amazon MSK source: the addresses of a broker or cluster name that a cluster in the
 scraper's own VPC (its account, Region and VPC) serves, checked on each query, so a cluster deleted
 since the scraper started is answered NXDOMAIN. Every other name is answered NXDOMAIN too, whatever
 a Route 53 zone, a forwarding rule or the upstream resolver would have said, so no name leads the

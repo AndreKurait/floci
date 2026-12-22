@@ -342,6 +342,16 @@ public class ScraperCollectorManager
         if (unusable.isPresent()) {
             return unusable;
         }
+        // The collector's resolver answers only the Amazon MSK names of its own VPC (controlDependency), which Floci
+        // tells the collector's queries by its address on the VPC's network. Floci running natively or on host
+        // networking has no address there, so the collector would be answered as any container is: from a Route 53
+        // zone or Floci's own address.
+        if (cluster == null && discoversByDns(scraper) && !networks.flociJoinsItsNetworks()) {
+            return Optional.of("Floci runs natively or on host networking, so it cannot give the collector a resolver"
+                    + " that answers only the Amazon MSK names of its VPC. A scrape configuration with a dns_sd_configs"
+                    + " job needs Floci to run in a container that joins the VPC's Docker network, so the collector is"
+                    + " not started.");
+        }
         // On every start, as EC2 holds the VPC's range now; the network's own addresses are checked once it is joined.
         Optional<String> outsideItsVpc = staticTargetOutsideItsVpc(accountId, region, scraper, subnetIds,
                 cluster == null);
@@ -402,8 +412,9 @@ public class ScraperCollectorManager
         ContainerBuilder.Builder spec = agentContainer(scraper.getScraperId(), collector.accountId, collector.region,
                 cluster == null ? null : cluster.getNodePrivateIp(), collector.cloudWatch, flociJoinsNetworks);
         // A DNS discovery names what Floci answers: its resolver at its address on the VPC network, the one network
-        // the collector runs on, as it has no resolver else, Floci's own being out of its reach.
-        String resolverAddress = cluster == null && flociJoinsNetworks && discoversByDns(scraper)
+        // the collector runs on, as it has no resolver else, Floci's own being out of its reach. Floci joins the
+        // networks here: start refuses a discovery by DNS where it does not.
+        String resolverAddress = cluster == null && discoversByDns(scraper)
                 ? withResolverOnItsVpcNetwork(collector, subnetIds, spec) : null;
         // None while start refuses a managed exporter (exporterRefused): its path stays for what it collects from on
         // the VPC.

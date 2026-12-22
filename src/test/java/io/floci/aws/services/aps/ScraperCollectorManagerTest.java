@@ -769,6 +769,39 @@ class ScraperCollectorManagerTest {
         assertFalse(start.runs());
     }
 
+    // Catches: a collector discovering by DNS started with Floci running natively or on host networking, where Floci
+    // cannot tell its queries by their address on the VPC's network and answers a name of the Amazon MSK form that no
+    // cluster holds as it answers any container, from a Route 53 zone or with Floci's own address.
+    @Test
+    void aCollectorDiscoveringByDnsIsNotStartedWhereFlociDoesNotJoinItsNetworks() {
+        Start start = dnsDiscovery();
+        when(start.ec2.ensureVpcNetwork("000000000000", "eu-west-1", "vpc-1")).thenReturn(Optional.of(VPC_NETWORK));
+        when(start.networks.flociJoinsItsNetworks()).thenReturn(false);
+
+        Optional<String> reason = start.run();
+
+        assertTrue(reason.orElseThrow().startsWith("Floci runs natively or on host networking, so it cannot give the"
+                + " collector a resolver that answers only the Amazon MSK names of its VPC"), reason.toString());
+        verify(start.docker, never()).createAndStart(any(), Mockito.<Consumer<String>>any());
+        verify(start.sessions, never()).issue(anyString(), anyString(), anyString(), anyString(), any(), any());
+        assertFalse(start.runs());
+        assertEquals(Optional.empty(), start.collectorAsks("orders.corp.example.com"),
+                "nothing confines a collector that did not start");
+    }
+
+    // Catches: that refusal widened to a collector that discovers nothing by DNS, which reaches Floci at the Docker host
+    // as before.
+    @Test
+    void aCollectorNotDiscoveringByDnsIsStartedWhereFlociDoesNotJoinItsNetworks() {
+        Start start = targeting(true, "10.0.1.5:9100");
+        when(start.networks.flociJoinsItsNetworks()).thenReturn(false);
+
+        assertEquals(Optional.empty(), start.run());
+
+        verify(start.spec).withHostDockerInternalOnLinux();
+        assertTrue(start.runs());
+    }
+
     // Catches: a collector of a configuration without DNS discovery made to depend on Floci's resolver.
     @Test
     void aCollectorNotDiscoveringByDnsIsGivenNoResolverOfFloci() {
