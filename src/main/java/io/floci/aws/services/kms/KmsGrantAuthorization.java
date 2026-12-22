@@ -83,13 +83,17 @@ final class KmsGrantAuthorization {
      * "EncryptionContextEquals requires that the encryption context pairs in the request are an exact, case-sensitive
      * match for the encryption context pairs in the grant constraint", while "EncryptionContextSubset requires that the
      * request include all encryption context pairs in the grant constraint (an exact, case-sensitive match), but the
-     * request can also have additional encryption context pairs" ("Using grant constraints").
+     * request can also have additional encryption context pairs" ("Using grant constraints"). The API reference's
+     * GrantConstraints adds that "in a grant constraint, the key in each key-value pair is not case sensitive", so a
+     * pair the request adds under a constrained key spelled another way must hold the constrained value too
+     * ({@link KmsGrantConditions#everySpellingHolds}).
      */
     static boolean encryptionContextMet(Map<String, Object> constraints, Map<String, String> requested) {
         Map<String, String> equals = pairs(constraints.get(EQUALS));
         Map<String, String> subset = pairs(constraints.get(SUBSET));
-        return (equals == null || equals.equals(requested))
-                && (subset == null || requested.entrySet().containsAll(subset.entrySet()));
+        return (equals == null || equals.equals(requested) && KmsGrantConditions.everySpellingHolds(equals, requested))
+                && (subset == null || requested.entrySet().containsAll(subset.entrySet())
+                        && KmsGrantConditions.everySpellingHolds(subset, requested));
     }
 
     /**
@@ -99,8 +103,10 @@ final class KmsGrantAuthorization {
      * than those in the parent grant. For example, the child grant can add pairs to an EncryptionContextSubset
      * constraint in the parent grant, but it cannot remove them. The child grant can change an EncryptionContextSubset
      * constraint to an EncryptionContextEquals constraint, but not the reverse" ("Granting CreateGrant permission").
-     * So a child keeps its parent's {@code SourceArn}, which one ARN cannot narrow. A request whose body is not known
-     * is not one {@code grant} is seen to allow.
+     * So a child keeps its parent's {@code SourceArn}, which one ARN cannot narrow. A child whose constraints give one
+     * key, letter case aside, two values ({@link KmsGrantConditions#foldsConsistently}) is not delegated: grant keys
+     * match without regard to case, so such a child could otherwise replace a parent's value through the key spelled
+     * another way. A request whose body is not known is not one {@code grant} is seen to allow.
      */
     static boolean delegates(KmsGrant grant, Map<String, Object> constraints, JsonNode request) {
         if (request == null) {
@@ -114,6 +120,9 @@ final class KmsGrantAuthorization {
         JsonNode childConstraints = request.path("Constraints");
         Map<String, String> childEquals = pairs(childConstraints.path(EQUALS));
         Map<String, String> childSubset = pairs(childConstraints.path(SUBSET));
+        if (!KmsGrantConditions.foldsConsistently(childEquals, childSubset)) {
+            return false;
+        }
         Map<String, String> equals = pairs(constraints.get(EQUALS));
         if (equals != null && !equals.equals(childEquals)) {
             return false;

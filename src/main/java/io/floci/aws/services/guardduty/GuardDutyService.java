@@ -4,11 +4,13 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.guardduty.model.AdminAccount;
 import io.floci.aws.services.guardduty.model.Detector;
 import io.floci.aws.services.guardduty.model.DetectorAdditionalConfiguration;
@@ -85,8 +87,8 @@ public class GuardDutyService implements StoredResourceArns {
     /** The documented default page size of ListMalwareProtectionPlans. */
     private static final int PLAN_PAGE_SIZE = 100;
     private static final String PLAN_TOKEN_PREFIX = "guardduty:v1:plan:";
-    private static final String PLAN_ARN_RESOURCE_PREFIX = "malware-protection-plan/";
-    private static final String DETECTOR_ARN_RESOURCE_PREFIX = "detector/";
+    private static final String PLAN_ARN_RESOURCE_PREFIX = GuardDutyResourceType.MALWARE_PROTECTION_PLAN.prefix();
+    private static final String DETECTOR_ARN_RESOURCE_PREFIX = GuardDutyResourceType.DETECTOR.prefix();
     static final String PLAN_NOT_FOUND_MESSAGE =
             "The request is rejected because the input malwareProtectionPlanId is not owned by the current account.";
     private static final Set<String> ORG_AUTO_ENABLE_VALUES = Set.of("NEW", "NONE", "ALL");
@@ -683,8 +685,8 @@ public class GuardDutyService implements StoredResourceArns {
         boolean iamRole;
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(role);
-            iamRole = "iam".equals(arn.service()) && arn.resource().startsWith("role/")
-                    && arn.resource().length() > "role/".length();
+            iamRole = "iam".equals(arn.service()) && arn.resource().startsWith(IamResourceType.ROLE.prefix())
+                    && arn.resource().length() > IamResourceType.ROLE.prefix().length();
         } catch (IllegalArgumentException e) {
             iamRole = false;
         }
@@ -812,27 +814,20 @@ public class GuardDutyService implements StoredResourceArns {
             DetectorRef ref = parsePlanArn(arn);
             MalwareProtectionPlan plan = planFromArn(arn, ref);
             tags.forEach(GuardDutyService::requireValidPlanTag);
-            Map<String, String> merged = new LinkedHashMap<>();
-            if (plan.getTags() != null) {
-                merged.putAll(plan.getTags());
-            }
-            merged.putAll(tags);
+            Map<String, String> previous = plan.getTags();
+            Map<String, String> merged = TagCommits.with(previous, tags);
             if (merged.size() > MAX_PLAN_TAGS) {
                 throw badRequest("A Malware Protection plan can have at most " + MAX_PLAN_TAGS + " tags.");
             }
             plan.setTags(merged);
-            malwareProtectionPlanStore.put(ref.key(), plan);
+            TagCommits.put(malwareProtectionPlanStore, ref.key(), plan, previous, plan::setTags);
             return;
         }
         DetectorRef ref = parseDetectorArn(arn);
         Detector detector = detectorStore.get(ref.key()).orElseThrow(GuardDutyService::detectorNotFound);
-        Map<String, String> merged = new LinkedHashMap<>();
-        if (detector.getTags() != null) {
-            merged.putAll(detector.getTags());
-        }
-        merged.putAll(tags);
-        detector.setTags(merged);
-        detectorStore.put(ref.key(), detector);
+        Map<String, String> previous = detector.getTags();
+        detector.setTags(TagCommits.with(previous, tags));
+        TagCommits.put(detectorStore, ref.key(), detector, previous, detector::setTags);
     }
 
     public synchronized void untagResource(String arn, List<String> tagKeys) {
@@ -842,10 +837,9 @@ public class GuardDutyService implements StoredResourceArns {
             if (plan.getTags() == null) {
                 return;
             }
-            Map<String, String> remaining = new LinkedHashMap<>(plan.getTags());
-            tagKeys.forEach(remaining::remove);
-            plan.setTags(remaining);
-            malwareProtectionPlanStore.put(ref.key(), plan);
+            Map<String, String> previous = plan.getTags();
+            plan.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(malwareProtectionPlanStore, ref.key(), plan, previous, plan::setTags);
             return;
         }
         DetectorRef ref = parseDetectorArn(arn);
@@ -853,10 +847,9 @@ public class GuardDutyService implements StoredResourceArns {
         if (detector.getTags() == null) {
             return;
         }
-        Map<String, String> remaining = new LinkedHashMap<>(detector.getTags());
-        tagKeys.forEach(remaining::remove);
-        detector.setTags(remaining);
-        detectorStore.put(ref.key(), detector);
+        Map<String, String> previous = detector.getTags();
+        detector.setTags(TagCommits.without(previous, tagKeys));
+        TagCommits.put(detectorStore, ref.key(), detector, previous, detector::setTags);
     }
 
     @Override
@@ -1124,7 +1117,7 @@ public class GuardDutyService implements StoredResourceArns {
 
     private static String serviceRoleArn(String region, String accountId) {
         return AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", accountId,
-                "role/aws-service-role/" + ServicePrincipals.of("guardduty") + "/"
+                IamResourceType.SERVICE_LINKED_ROLE.prefix() + ServicePrincipals.of("guardduty") + "/"
                         + ServiceLinkedRoles.roleName(ServicePrincipals.of("guardduty")).orElseThrow())
                 .toString();
     }
