@@ -2599,8 +2599,9 @@ groups; creating an endpoint also names its VPC, subnets, security groups and ro
 ID prefix supplied by the pinned botocore model. Endpoint, attachment and endpoint-service IDs
 without a model-backed prefix remain checked on `*`.
 
-`DetachNetworkInterface` resolves the attachment's instance and interface in the caller's account
-and Region, then checks both resources. An attachment that cannot be resolved uses the caller's
+`DetachNetworkInterface` resolves the attachment the caller may detach in its Region (one of its
+interfaces, or another account's interface attached to one of its instances), then checks the
+instance in the instance's account and the interface in the caller's account. An attachment that cannot be resolved uses the caller's
 `instance/*` and `network-interface/*` resources for authorization before the service reports it
 missing. `DescribeNetworkInterfaces` and `DescribeNetworkInterfacePermissions` remain checked on
 `*`. Cross-account attachment follows the explicit interface permission described below.
@@ -2623,7 +2624,10 @@ AWS documents nothing else about an interface attached across accounts (how the 
 describes, detaches, tags or deletes it), so Floci keeps its account isolation there: to the
 instance's account it is still another account's interface, and `DescribeNetworkInterfaces` does
 not list it. The owner detaches it as any attachment of its interface, and terminating the
-instance returns it to `available`.
+instance returns it to `available`. Under IAM enforcement, until `INSTANCE-ATTACH` is modelled as
+the resource-side grant, an interface owner cannot detach its interface from another account's
+instance: the request is checked on that instance in the instance's account, which grants the
+owner nothing.
 
 
 ### Volumes

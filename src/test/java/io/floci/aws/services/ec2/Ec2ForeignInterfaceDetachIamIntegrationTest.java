@@ -92,6 +92,22 @@ class Ec2ForeignInterfaceDetachIamIntegrationTest {
     }
 
     /**
+     * Until INSTANCE-ATTACH is modelled as the resource-side grant, an interface owner cannot detach its interface from
+     * another account's instance under IAM enforcement: the request is checked on that instance's ARN, in an account
+     * that grants the owner nothing. This fails closed, and the test records it so that a change to it is deliberate.
+     */
+    @Test
+    void theInterfaceOwnerCannotYetDetachItsInterfaceFromAnotherAccountsInstance() throws Exception {
+        try (Ec2Client admin = admin(); Ec2Client owner = interfaceOwner(); Attachment fixture = attach(admin, owner)) {
+            Ec2Exception error = assertThrows(Ec2Exception.class,
+                    () -> owner.detachNetworkInterface(r -> r.attachmentId(fixture.attachmentId())));
+            assertEquals(403, error.statusCode());
+            assertEquals("UnauthorizedOperation", error.awsErrorDetails().errorCode());
+            fixture.assertAttached();
+        }
+    }
+
+    /**
      * An instance of {@link #INSTANCE_OWNER} with an interface of {@link #INTERFACE_OWNER}'s attached at device index
      * 1, under the permission the interface's owner granted.
      */
