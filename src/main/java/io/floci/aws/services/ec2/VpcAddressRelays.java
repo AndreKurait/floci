@@ -565,6 +565,12 @@ public final class VpcAddressRelays {
         return Optional.ofNullable(current == null ? null : current.address());
     }
 
+    /** The VPC address the endpoint's relay holds, with the account, Region and VPC it is in, while a relay serves it. */
+    public Optional<VpcContainerLeases.Lease> lease(String id) {
+        Served current = id == null ? null : served.get(id);
+        return current == null ? Optional.empty() : leases.lease(current.containerId());
+    }
+
     /** Whether a relay of the account holds an address in the subnet, as {@link VpcContainerLeases#holdsSubnet}. */
     public boolean holdsSubnet(String accountId, String region, String subnetId) {
         return leases.holdsSubnet(accountId, region, subnetId);

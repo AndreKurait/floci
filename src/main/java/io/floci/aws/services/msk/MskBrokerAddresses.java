@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -443,6 +444,33 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
             return Optional.empty();
         }
         return Optional.of(relayIds.stream().map(relays::address).flatMap(Optional::stream).toList());
+    }
+
+    /**
+     * What a client in one VPC is answered for a served name: the addresses of the name's brokers served in that
+     * VPC, for the account and Region that own it. Empty when none is, whichever other VPC serves a broker of that
+     * name, so a client of one VPC learns no broker of another's.
+     *
+     * @param name the name, with or without a trailing dot, in any case
+     */
+    public Optional<DnsAnswer> answerInVpc(String name, int type, String accountId, String region, String vpcId) {
+        if (name == null) {
+            return Optional.empty();
+        }
+        String host = name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
+        List<String> relayIds = relayIdsByHost.get(host.toLowerCase(Locale.ROOT));
+        if (relayIds == null) {
+            return Optional.empty();
+        }
+        List<String> addresses = relayIds.stream().map(relays::lease).flatMap(Optional::stream)
+                .filter(lease -> lease.accountId().equals(accountId) && lease.region().equals(region)
+                        && lease.vpcId().equals(vpcId))
+                .map(VpcContainerLeases.Lease::address).toList();
+        if (addresses.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(type == 1 ? DnsAnswer.records(addresses, DnsAnswer.DEFAULT_TTL_SECONDS)
+                : DnsAnswer.noData());
     }
 
     static String relayId(String clusterArn, int brokerId) {

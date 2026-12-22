@@ -8,6 +8,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -759,6 +760,16 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
     /** Whether the cluster turns IAM authentication on. */
     public boolean takesIam(MskCluster cluster) {
         return RedpandaManager.takesIam(cluster);
+    }
+
+    /**
+     * What a client in one VPC is answered for the DNS name of a broker or a cluster served in that VPC, as
+     * {@link MskDnsRecordSource} answers it for any client ({@link MskBrokerAddresses#answerInVpc}); empty for any
+     * other name, and for one of a cluster served in another VPC, account or Region.
+     */
+    public Optional<DnsAnswer> brokerNameInVpc(String name, int type, String accountId, String region,
+                                               String vpcId) {
+        return brokerAddresses.answerInVpc(name, type, accountId, region, vpcId);
     }
 
     /** The broker's listener for a container on the brokers' network ({@link RedpandaManager#internalBootstrap}). */

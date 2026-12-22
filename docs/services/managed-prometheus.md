@@ -462,7 +462,10 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   as Floci's VPC networks have no IPv6 range; on one that had, it would have to be in that range and
   be neither its gateway nor Floci's address. No job, its service discovery included, may set
   `proxy_url`, `proxy_from_environment`, `proxy_connect_header`, `no_proxy` or an `oauth2` block,
-  at any depth: each would send the collector's requests somewhere other than their target. An EKS
+  at any depth: each would send the collector's requests somewhere other than their target. Nor may
+  one set `follow_redirects` to anything but `false`, as a target could redirect a scrape to Floci's
+  gateway; Floci writes `follow_redirects: false` into every job of the collector's configuration,
+  whatever the scraper's has. An EKS
   source's relabeling may still set a target's address or scheme, as the sample configuration does
   for in-cluster discovery; the collector reaches only what its VPC network does, its gateway
   included, until a follow-up confines its egress. A VPC source's may not (see
@@ -546,9 +549,14 @@ A collector whose configuration has a `dns_sd_configs` job resolves names throug
 server. When Floci runs in a container that joins the VPC's network, the collector gets Floci's
 resolver at Floci's address on that network, which Floci creates first, and it is not started if
 Floci has no address there or the collector joins another network. A Floci that runs on the host
-gives it the host-side path every collector has. Its DNS answers are limited to what Floci serves,
-and the MSK names are the ones a configuration may ask for, but the addresses an answer holds are
-not checked against the VPC's range at create, as a static target's are.
+gives it the host-side path every collector has, and no resolver of its own: its names are
+resolved as any container's are. The resolver Floci gives a collector on the VPC's network answers
+only from the Amazon MSK source: the addresses of a broker or cluster name that a cluster in the
+scraper's own VPC (its account, Region and VPC) serves, checked on each query, so a cluster deleted
+since the scraper started is answered NXDOMAIN. Every other name is answered NXDOMAIN too, whatever
+a Route 53 zone, a forwarding rule or the upstream resolver would have said, so no name leads the
+collector to the Docker host or to Floci itself. Floci answers the queries of the VPC's other
+resources as before.
 
 **A managed Kafka exporter is refused for now.** `CreateScraper` and `UpdateScraper` answer
 `ValidationException` (reason `OTHER`) with "Floci does not run the managed Kafka exporter." The

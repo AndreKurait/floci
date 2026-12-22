@@ -79,7 +79,8 @@ final class CloudWatchCollector {
      * CloudWatch" (CloudWatch user guide, Scraper configuration), and every {@code $} in a value doubled, as the
      * collector reads {@code $} as the start of a variable and {@code $$} as the character. For a scraper with a
      * managed exporter, the exporter's job is {@link ManagedExporter#pointJob pointed} at it first, so the values it
-     * writes are doubled too. Empty when the scrape configuration is no YAML mapping.
+     * writes are doubled too. Every job {@link ScraperCollectorManager#withoutRedirects follows no redirect}. Empty when
+     * the scrape configuration is no YAML mapping.
      *
      * @param accountId the scraper's account, which the metrics' {@code cloud.account.id} names
      * @param region    the scraper's Region, which the metrics' {@code cloud.region} names
@@ -107,6 +108,7 @@ final class CloudWatchCollector {
         if (exporter != null) {
             exporter.pointJob(scrapeConfiguration);
         }
+        ScraperCollectorManager.withoutRedirects(scrapeConfiguration);
         escapeValues(scrapeConfiguration, Collections.newSetFromMap(new IdentityHashMap<>()));
 
         MappingNode collector = (MappingNode) CortexYaml.compose("""

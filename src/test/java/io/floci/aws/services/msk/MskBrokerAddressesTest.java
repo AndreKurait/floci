@@ -3,6 +3,7 @@ package io.floci.aws.services.msk;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -137,6 +138,26 @@ class MskBrokerAddressesTest {
         assertEquals("172.17.0.4", relay.targetHost());
         assertEquals(List.of(KAFKA, NODE_EXPORTER), relay.forwards());
         assertTrue(addresses.addresses("b-1.other.abcdef.c1.kafka.eu-west-1.amazonaws.com").isEmpty());
+    }
+
+    // Catches: a client of one VPC answered the brokers served in another, or in another account or Region, or a
+    // name no cluster serves.
+    @Test
+    void aServedNameIsAnsweredInAVpcWithTheBrokersServedThereAlone() {
+        MskCluster cluster = cluster(ARN, 3, List.of("subnet-a", "subnet-b", "subnet-c"));
+        addresses.serve(cluster, "172.17.0.4");
+        String name = MskBrokerAddresses.clusterHost(cluster);
+
+        assertEquals(Optional.of(DnsAnswer.records(List.of("10.0.1.20", "10.0.1.21", "10.0.1.22"),
+                DnsAnswer.DEFAULT_TTL_SECONDS)),
+                addresses.answerInVpc(name.toUpperCase() + ".", 1, ACCOUNT, REGION, "vpc-a"));
+        assertEquals(Optional.of(DnsAnswer.noData()), addresses.answerInVpc(name, 28, ACCOUNT, REGION, "vpc-a"));
+        assertEquals(Optional.empty(), addresses.answerInVpc(name, 1, ACCOUNT, REGION, "vpc-b"));
+        assertEquals(Optional.empty(), addresses.answerInVpc(name, 1, "111111111111", REGION, "vpc-a"));
+        assertEquals(Optional.empty(), addresses.answerInVpc(name, 1, ACCOUNT, "us-east-1", "vpc-a"));
+        assertEquals(Optional.empty(), addresses.answerInVpc(
+                "b-1.other.abcdef.c1.kafka.eu-west-1.amazonaws.com", 1, ACCOUNT, REGION, "vpc-a"));
+        assertEquals(Optional.empty(), addresses.answerInVpc(null, 1, ACCOUNT, REGION, "vpc-a"));
     }
 
     // Catches: a broker whose subnet is full taking its cluster's other brokers down with it.

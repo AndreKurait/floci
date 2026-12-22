@@ -118,6 +118,12 @@ final class CortexYaml {
                 && scalar.getScalarStyle() == DumperOptions.ScalarStyle.PLAIN && NULLS.contains(scalar.getValue());
     }
 
+    /** Whether the node is a plain scalar YAML reads as the boolean false: {@code false}, {@code False}, {@code FALSE}. */
+    static boolean isFalse(Node node) {
+        return node instanceof ScalarNode scalar && scalar.getScalarStyle() == DumperOptions.ScalarStyle.PLAIN
+                && "false".equalsIgnoreCase(scalar.getValue());
+    }
+
     private static Yaml yaml(int codePointLimit) {
         LoaderOptions loading = new LoaderOptions();
         loading.setAllowRecursiveKeys(false);

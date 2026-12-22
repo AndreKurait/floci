@@ -2,12 +2,15 @@ package io.floci.aws.services.aps;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectNetworkCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.dns.DnsAnswer;
+import io.floci.aws.core.common.dns.DnsClientVpcSource;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -90,6 +93,8 @@ class ScraperCollectorManagerTest {
     private static final String SCRAPER_ROLE = "arn:aws:iam::000000000000:role/aws-service-role/"
             + "scraper.aps.amazonaws.com/AWSServiceRoleForAmazonPrometheusScraper_s-1";
     private static final String VPC_TARGETS = ScraperCollectorManager.VPC_TARGETS_AS_NAMED;
+    private static final String BROKERS = "myTestCluster.123z8u.c2.kafka.eu-west-1.amazonaws.com";
+    private static final String COLLECTOR = "10.0.1.30";
 
     @Test
     void theConfigurationWritesToTheWorkspaceOnFlociSignedInItsRegion() {
@@ -97,9 +102,29 @@ class ScraperCollectorManagerTest {
                 + "  - job_name: pod_exporter\n    kubernetes_sd_configs:\n      - role: pod\n").orElseThrow();
 
         assertEquals("global:\n  scrape_interval: 30s\nscrape_configs:\n- job_name: pod_exporter\n"
-                + "  kubernetes_sd_configs:\n  - role: pod\nremote_write:\n"
+                + "  kubernetes_sd_configs:\n  - role: pod\n  follow_redirects: false\nremote_write:\n"
                 + "- url: http://floci:4566/workspaces/ws-1/api/v1/remote_write\n  sigv4:\n    region: eu-west-1\n",
                 configuration);
+    }
+
+    // Catches: a job left to follow redirects, as Prometheus does by default, which a target can use to send a scrape to
+    // Floci's gateway: the configuration sets follow_redirects: false once in every job, over any false it had.
+    @Test
+    @SuppressWarnings("unchecked")
+    void everyJobOfTheConfigurationFollowsNoRedirect() {
+        String configuration = configuration("scrape_configs:\n"
+                + "  - job_name: a\n    static_configs:\n      - targets: ['10.0.1.5:9100']\n"
+                + "  - job_name: b\n    follow_redirects: false\n    static_configs:\n      - targets: ['10.0.1.6:9100']\n"
+                + "  - job_name: c\n    follow_redirects: False\n").orElseThrow();
+
+        Map<String, Object> parsed = new Yaml().load(configuration);
+        List<Map<String, Object>> jobs = (List<Map<String, Object>>) parsed.get("scrape_configs");
+        assertEquals(3, jobs.size());
+        for (Map<String, Object> job : jobs) {
+            assertEquals(Boolean.FALSE, job.get("follow_redirects"), job.toString());
+        }
+        assertEquals(3, configuration.split("follow_redirects", -1).length - 1, configuration);
+        assertFalse(configuration.contains("*") || configuration.contains("&"), configuration);
     }
 
     @Test
@@ -562,6 +587,26 @@ class ScraperCollectorManagerTest {
                 scraperConfigured("scrape_configs: []\n"), true, DATASET, "000000000000", "eu-west-1", base, null)));
     }
 
+    // Catches: a CloudWatch collector's configuration, built apart from the agent's, that leaves a job following redirects.
+    @Test
+    @SuppressWarnings("unchecked")
+    void everyJobOfACloudWatchCollectorsConfigurationFollowsNoRedirect() {
+        String yaml = ScraperCollectorManager.collectorConfiguration(scraperConfigured("scrape_configs:\n"
+                + "  - job_name: a\n    static_configs:\n      - targets: ['10.0.1.5:9100']\n"
+                + "  - job_name: b\n    follow_redirects: false\n"), true, DATASET, "000000000000", "eu-west-1",
+                "http://10.0.0.2:4566", null);
+
+        Map<String, Object> collector = new Yaml().load(yaml);
+        Map<String, Object> receivers = (Map<String, Object>) collector.get("receivers");
+        Map<String, Object> prometheus = (Map<String, Object>) receivers.get("prometheus");
+        Map<String, Object> config = (Map<String, Object>) prometheus.get("config");
+        List<Map<String, Object>> jobs = (List<Map<String, Object>>) config.get("scrape_configs");
+        assertEquals(2, jobs.size());
+        for (Map<String, Object> job : jobs) {
+            assertEquals(Boolean.FALSE, job.get("follow_redirects"), job.toString());
+        }
+    }
+
     @Test
     void aCloudWatchCollectorStartsOnItsVpcNetworkAloneHandedItsSessionAsKeysWithNoEndpointServed() {
         Start start = new Start("scrape_configs: []\n");
@@ -733,6 +778,96 @@ class ScraperCollectorManagerTest {
 
         verify(start.spec, never()).withResolverOnLocalAddress(anyString());
         verify(start.ec2, never()).ensureVpcNetwork(anyString(), anyString(), anyString());
+    }
+
+    // The collector's resolver answers it the Amazon MSK names of a cluster in its own VPC and nothing else, whatever
+    // a Route 53 zone, a forwarding rule or the upstream resolver would answer: such an answer may be the Docker host's
+    // or Floci's own address, which a static target may not name.
+
+    // Catches: a collector answered a name no cluster of its VPC holds, from a zone, a forwarder or upstream.
+    @Test
+    void aCollectorDiscoveringByDnsIsAnsweredAnMskNameOfItsOwnVpcAndNxdomainForEveryOther() {
+        Start start = discovering();
+        DnsAnswer brokers = DnsAnswer.records(List.of("10.0.1.40", "10.0.1.41"), DnsAnswer.DEFAULT_TTL_SECONDS);
+        when(start.msk.brokerNameInVpc(BROKERS, 1, "000000000000", "eu-west-1", "vpc-1"))
+                .thenReturn(Optional.of(brokers));
+        when(start.msk.brokerNameInVpc(BROKERS, 28, "000000000000", "eu-west-1", "vpc-1"))
+                .thenReturn(Optional.of(DnsAnswer.noData()));
+
+        assertEquals(Optional.of(brokers), start.collectorAsks(BROKERS));
+        assertEquals(Optional.of(DnsAnswer.noData()), start.asks(BROKERS, 28, COLLECTOR));
+        for (String name : List.of("host.docker.internal", "floci", "orders.corp.example.com",
+                "myTestCluster.123z8u.c2.kafka.us-east-1.amazonaws.com", "amazonaws.com")) {
+            assertEquals(Optional.of(DnsAnswer.nxDomain()), start.collectorAsks(name), name);
+            verify(start.msk).brokerNameInVpc(name, 1, "000000000000", "eu-west-1", "vpc-1");
+        }
+    }
+
+    // Catches: a query from a container that is no collector, answered by the collector's rule instead of its own.
+    @Test
+    void aQueryFromAnythingButACollectorIsLeftToTheOtherSourcesOfAnswers() {
+        Start start = discovering();
+
+        assertEquals(Optional.empty(), start.asks(BROKERS, 1, "10.0.1.31"));
+        assertEquals(Optional.empty(), start.asks("host.docker.internal", 1, "10.0.1.31"));
+        assertEquals(Optional.empty(), start.asks(BROKERS, 1, null));
+        assertEquals(Optional.empty(), start.vpcOf(COLLECTOR), "a collector claims no VPC, so no VPC rule steers it");
+        verify(start.msk, never()).brokerNameInVpc(anyString(), anyInt(), anyString(), anyString(), anyString());
+    }
+
+    // Catches: a collector of a configuration without DNS discovery, which has no resolver of Floci's, confined.
+    @Test
+    void aCollectorNotDiscoveringByDnsIsNotConfined() {
+        Start start = targeting(true, "10.0.1.5:9100");
+        assertEquals(Optional.empty(), start.run());
+
+        assertEquals(Optional.empty(), start.collectorAsks("host.docker.internal"));
+        verify(start.msk, never()).brokerNameInVpc(anyString(), anyInt(), anyString(), anyString(), anyString());
+    }
+
+    // Catches: a name checked when the collector starts only, so a cluster deleted afterwards still has its brokers'
+    // addresses, which another container may then hold, answered.
+    @Test
+    void aClusterDeletedAfterTheCollectorStartedIsNoLongerAnswered() {
+        Start start = discovering();
+        DnsAnswer brokers = DnsAnswer.records(List.of("10.0.1.40"), DnsAnswer.DEFAULT_TTL_SECONDS);
+        when(start.msk.brokerNameInVpc(BROKERS, 1, "000000000000", "eu-west-1", "vpc-1"))
+                .thenReturn(Optional.of(brokers), Optional.empty());
+
+        assertEquals(Optional.of(brokers), start.collectorAsks(BROKERS));
+        assertEquals(Optional.of(DnsAnswer.nxDomain()), start.collectorAsks(BROKERS));
+    }
+
+    // Catches: a failed lookup answered from the other sources, or as a name that does not exist.
+    @Test
+    void aFailedLookupOfAnMskNameIsRefusedToTheCollector() {
+        Start start = discovering();
+        when(start.msk.brokerNameInVpc(BROKERS, 1, "000000000000", "eu-west-1", "vpc-1"))
+                .thenThrow(new IllegalStateException("the cluster store failed"));
+
+        assertEquals(Optional.of(DnsAnswer.refused()), start.collectorAsks(BROKERS));
+    }
+
+    // Catches: an address that outlives its collector, which another container may take, still answered as one.
+    @Test
+    void theConfinementEndsWithTheCollectorOnceDockerConfirmsItGone() {
+        Start start = discovering();
+        assertEquals(Optional.of(DnsAnswer.nxDomain()), start.collectorAsks("host.docker.internal"));
+
+        start.stop();
+
+        assertEquals(Optional.empty(), start.collectorAsks("host.docker.internal"));
+    }
+
+    // Catches: a collector whose container Docker has not confirmed removed, which may still run, left unconfined.
+    @Test
+    void theConfinementHoldsWhileDockerStillHasTheCollectorsContainer() {
+        Start start = discovering();
+        start.dockerStillHasTheContainer();
+
+        start.stop();
+
+        assertEquals(Optional.of(DnsAnswer.nxDomain()), start.collectorAsks("host.docker.internal"));
     }
 
     // Static targets: an IP in the VPC's range, 10.0.0.0/16 as EC2 holds it, that is neither the VPC network's gateway
@@ -978,6 +1113,34 @@ class ScraperCollectorManagerTest {
         assertEquals(Optional.of(reason), vpcRefusal(oauth2));
     }
 
+    // Catches: a job that sets follow_redirects to true, or to anything else a YAML reader might not take as false,
+    // which would have the collector follow a target's redirect to Floci's gateway.
+    @Test
+    void everyCollectorRefusesAFollowRedirectsThatIsNotFalseAtAnyDepth() {
+        String reason = "The scrape job j sets follow_redirects to a value other than false: a target could redirect a"
+                + " scrape to Floci's gateway, so Floci takes follow_redirects: false only, which it writes into every"
+                + " job that leaves it out.";
+        for (String member : List.of("follow_redirects: true", "follow_redirects: yes", "follow_redirects: 'false'",
+                "follow_redirects: ~", "follow_redirects: [false]")) {
+            String atTheJob = job("static_configs:\n      - targets: ['10.0.1.5:9100']\n    " + member + "\n");
+            String inDiscovery = job("kubernetes_sd_configs:\n      - role: pod\n        " + member + "\n");
+
+            assertEquals(Optional.of(reason), refusal(atTheJob), member);
+            assertEquals(Optional.of(reason), vpcRefusal(atTheJob), member);
+            assertEquals(Optional.of(reason), refusal(inDiscovery), member);
+        }
+    }
+
+    @Test
+    void everyCollectorTakesAFollowRedirectsThatIsFalseOrAbsent() {
+        for (String member : List.of("follow_redirects: false", "follow_redirects: False", "")) {
+            String atTheJob = job("static_configs:\n      - targets: ['10.0.1.5:9100']\n    " + member + "\n");
+
+            assertEquals(Optional.empty(), refusal(atTheJob), member);
+            assertEquals(Optional.empty(), vpcRefusal(atTheJob), member);
+        }
+    }
+
     @Test
     void withAnIpv6RangeAnIpv6StaticTargetIsRefusedWhenFlociCannotTellItsOwnIpv6Address() {
         assertTrue(onAnIpv6Network("[fd00:0:0:1::5]:9100", false).orElseThrow()
@@ -1150,6 +1313,8 @@ class ScraperCollectorManagerTest {
         final EcsTaskRoleCredentials sessions;
         final ContainerCredentialsEndpoint endpoint = Mockito.mock(ContainerCredentialsEndpoint.class);
         final Clock clock = Mockito.mock(Clock.class);
+        final MskService msk = Mockito.mock(MskService.class);
+        final DockerClient client = Mockito.mock(DockerClient.class);
         final Map<String, String> copied = new HashMap<>();
         final Scraper scraper = scraper("s-1");
         private final ScraperCollectorManager manager;
@@ -1214,7 +1379,6 @@ class ScraperCollectorManagerTest {
                 call.<Consumer<String>>getArgument(1).accept("c-1");
                 return null;
             });
-            DockerClient client = Mockito.mock(DockerClient.class);
             CopyArchiveToContainerCmd copy = Mockito.mock(CopyArchiveToContainerCmd.class, Mockito.RETURNS_SELF);
             when(docker.getDockerClient()).thenReturn(client);
             when(client.inspectContainerCmd("c-1")).thenThrow(new NotFoundException("removed"));
@@ -1247,7 +1411,7 @@ class ScraperCollectorManagerTest {
             });
             at(MINTED);
             manager = new ScraperCollectorManager(containers, docker, config, null, eksWith(cluster), ec2, aps,
-                    sessions, endpoint, floci, networks, logShipper, Mockito.mock(MskService.class),
+                    sessions, endpoint, floci, networks, logShipper, msk,
                     Mockito.mock(RedpandaManager.class), Mockito.mock(OpenSearchService.class), clock);
         }
 
@@ -1308,6 +1472,30 @@ class ScraperCollectorManagerTest {
         boolean runs() {
             return manager.runs(scraper.getArn());
         }
+
+        /** Deletes the scraper, as DeleteScraper does. */
+        void stop() {
+            manager.stop("000000000000", "eu-west-1", scraper);
+        }
+
+        /** Docker still has the collector's container after its removal, which it could not confirm. */
+        void dockerStillHasTheContainer() {
+            Mockito.doReturn(Mockito.mock(InspectContainerCmd.class)).when(client).inspectContainerCmd("c-1");
+        }
+
+        /** What Floci's resolver answers a query for {@code name}, of {@code type}, from {@code clientAddress}. */
+        Optional<DnsAnswer> asks(String name, int type, String clientAddress) {
+            return manager.controlDependency(name, type, clientAddress);
+        }
+
+        /** What Floci's resolver answers an A query for {@code name} from the collector, at 10.0.1.30. */
+        Optional<DnsAnswer> collectorAsks(String name) {
+            return asks(name, 1, COLLECTOR);
+        }
+
+        Optional<DnsClientVpcSource.ClientVpc> vpcOf(String clientAddress) {
+            return manager.vpcForClient(clientAddress);
+        }
     }
 
     /** A configuration of one job, {@code j}, scraping a static target with the relabel {@code rule}. */
@@ -1347,8 +1535,16 @@ class ScraperCollectorManagerTest {
 
     /** A start of an AMP scraper of a VPC source whose one job, {@code j}, finds an Amazon MSK cluster's brokers. */
     private static Start dnsDiscovery() {
-        return new Start(job("dns_sd_configs:\n      - names: ['myTestCluster.123z8u.c2.kafka.eu-west-1.amazonaws.com']\n"
+        return new Start(job("dns_sd_configs:\n      - names: ['" + BROKERS + "']\n"
                 + "        type: A\n        port: 11002\n")).toTheWorkspace().ofAVpcSource();
+    }
+
+    /** {@link #dnsDiscovery}, its collector running: Floci's resolver answers it at {@link #COLLECTOR}. */
+    private static Start discovering() {
+        Start start = dnsDiscovery();
+        when(start.ec2.ensureVpcNetwork("000000000000", "eu-west-1", "vpc-1")).thenReturn(Optional.of(VPC_NETWORK));
+        assertEquals(Optional.empty(), start.run());
+        return start;
     }
 
     /** A start of an AMP scraper whose one job, {@code j}, scrapes {@code target}: of a VPC source, or the cluster. */

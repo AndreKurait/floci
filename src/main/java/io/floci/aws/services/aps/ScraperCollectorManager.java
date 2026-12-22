@@ -10,6 +10,8 @@ import io.floci.aws.core.common.EksTokens;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.dns.DnsAnswer;
+import io.floci.aws.core.common.dns.DnsClientVpcSource;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -118,7 +120,8 @@ import java.util.regex.Pattern;
  * <p>A collector is up once it loaded its configuration; one it refuses gives its error as the reason.
  */
 @ApplicationScoped
-public class ScraperCollectorManager implements ScraperCollectors, ContainerTeardown, VpcDependencyProvider {
+public class ScraperCollectorManager
+        implements ScraperCollectors, ContainerTeardown, VpcDependencyProvider, DnsClientVpcSource {
 
     static final String COMPONENT = "aps-scraper";
     static final String API_SERVER_HOST = "kubernetes.default.svc";
@@ -165,6 +168,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     /** Settings that send a job's requests somewhere other than their target, refused for every collector. */
     static final Set<String> EGRESS_SETTINGS = Set.of("proxy_url", "proxy_from_environment", "proxy_connect_header",
             "no_proxy", "oauth2");
+    /** The job setting that has a scrape follow a target's redirect, to wherever it points. */
+    static final String FOLLOW_REDIRECTS = "follow_redirects";
     /** The labels that set where a target is scraped, which a VPC source's configuration may not write. */
     static final Set<String> ADDRESS_LABELS = Set.of("__address__", "__scheme__");
     /** Why a VPC source's configuration may not rewrite where a target is scraped. */
@@ -209,6 +214,11 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      * VPC addresses until they are gone.
      */
     private final Map<String, Unremoved> unremoved = new ConcurrentHashMap<>();
+    /**
+     * The collectors Floci's resolver answers the Amazon MSK names of their own VPC alone ({@link #controlDependency}),
+     * by the address each holds on its VPC's network: from its start until Docker is known to have removed it.
+     */
+    private final Map<String, Confined> dnsConfined = new ConcurrentHashMap<>();
     /**
      * Whether the collectors an earlier Floci left are known gone. Until they are, a stop of a scraper a collector may
      * run for also removes the scraper's container by its name, so a delete waits for one that outlived a crash.
@@ -422,6 +432,10 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                 throw new OffItsVpcNetwork("The collector joined a Docker network other than the one Floci serves its"
                         + " DNS names on, so it is not started.");
             }
+            if (resolverAddress != null) {
+                // Before the collector starts, so no query of it is answered otherwise than as its VPC's MSK names.
+                confineDns(id, subnetIds);
+            }
             // On every start, once the network is known and before a file is copied in or the container starts.
             Optional<String> hostSide = staticTargetOnTheHostSide(scraper, placement.network(),
                     placement.flociAddress());
@@ -510,6 +524,63 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                     + " network, so the collector is not started: " + e.getMessage());
         }
         return address;
+    }
+
+    /**
+     * A collector claims no VPC, so no rule of its VPC (a Route 53 zone, a forwarding rule, an endpoint's private DNS
+     * name) steers its queries, and what the VPC's other resources are answered stays as it was:
+     * {@link #controlDependency} answers a collector's queries alone.
+     */
+    @Override
+    public Optional<ClientVpc> vpcForClient(String clientAddress) {
+        return Optional.empty();
+    }
+
+    /**
+     * What Floci's resolver answers a collector that discovers by DNS, on every query, ahead of every other source of an
+     * answer: the addresses of the Amazon MSK broker or cluster {@code name}, when a cluster in the collector's own VPC
+     * serves it as it stands now, and NXDOMAIN for any other name, so no Route 53 zone, forwarding rule or upstream
+     * resolver answers it with the Docker host's or Floci's own address, which a static target may not name. A failure
+     * of that lookup is refused. Empty for a query from anything but a collector, which stays as it was.
+     */
+    @Override
+    public Optional<DnsAnswer> controlDependency(String name, int type, String clientAddress) {
+        Confined confined = clientAddress == null ? null : dnsConfined.get(clientAddress);
+        if (confined == null) {
+            return Optional.empty();
+        }
+        if (vpcLeases.lease(confined.containerId()).map(VpcContainerLeases.Lease::address)
+                .filter(clientAddress::equals).isEmpty()) {
+            // Docker no longer has the collector, and its address is free for another container, which is no collector.
+            dnsConfined.remove(clientAddress, confined);
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(msk.brokerNameInVpc(name, type, confined.accountId(), confined.region(),
+                    confined.vpcId()).orElseGet(DnsAnswer::nxDomain));
+        } catch (RuntimeException e) {
+            LOG.warnv("AMP scraper collector at {0}: its DNS query is refused, as the Amazon MSK lookup failed: {1}",
+                    clientAddress, e.toString());
+            return Optional.of(DnsAnswer.refused());
+        }
+    }
+
+    /**
+     * Has Floci's resolver answer the collector in container {@code containerId} as {@link #controlDependency} says,
+     * from now until its container is gone, by the address it holds in its VPC.
+     *
+     * @throws NoAddress when the container holds no address in a subnet of its VPC, which it must have joined
+     */
+    private void confineDns(String containerId, List<String> subnetIds) {
+        VpcContainerLeases.Lease lease = vpcLeases.lease(containerId).orElseThrow(() -> new NoAddress(subnetIds));
+        dnsConfined.put(lease.address(), new Confined(containerId, lease.accountId(), lease.region(), lease.vpcId()));
+    }
+
+    /** Ends {@link #confineDns} for the container once its VPC address is given back: Docker no longer has it. */
+    private void releaseDnsConfinement(String containerId) {
+        if (containerId != null && vpcLeases.lease(containerId).isEmpty()) {
+            dnsConfined.values().removeIf(confined -> confined.containerId().equals(containerId));
+        }
     }
 
     /**
@@ -1000,6 +1071,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         lifecycleManager.stopAndRemoveStrict(left.containerId(), left.logFollow());
         unremoved.remove(scraperArn, left);
         vpcLeases.releaseIfGone(left.containerId());
+        releaseDnsConfinement(left.containerId());
         endpoint.release(left.endpointOwner());
     }
 
@@ -1141,6 +1213,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                         collector.endpointOwner, exporterGone ? null : collector.exporterContainerId);
             }
             vpcLeases.releaseIfGone(collector.containerId);
+            releaseDnsConfinement(collector.containerId);
         } else if (collector.logFollow != null) {
             close(collector.logFollow);
         }
@@ -1312,7 +1385,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     /**
      * The scraper's configuration with Floci's {@code remote_write} in place of any it has: the workspace's remote
      * write endpoint, signed SigV4 in the workspace's Region, and, for a scraper with a managed exporter, the
-     * exporter's job {@link ManagedExporter#pointJob pointed} at it. Empty when the configuration is no YAML mapping.
+     * exporter's job {@link ManagedExporter#pointJob pointed} at it, and every job {@link #withoutRedirects set} to
+     * follow no redirect. Empty when the configuration is no YAML mapping.
      */
     static Optional<String> configuration(Scraper scraper, String workspaceArn, String flociBaseUrl,
                                           ManagedExporter exporter) {
@@ -1340,7 +1414,33 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         if (exporter != null) {
             exporter.pointJob(mapping);
         }
+        withoutRedirects(mapping);
         return Optional.of(CortexYaml.serialize(mapping));
+    }
+
+    /**
+     * Has every job of the configuration's {@code scrape_configs} follow no redirect, with {@code follow_redirects:
+     * false} in place of any setting it has ({@link #egressSetting} refused any other): a target could otherwise
+     * redirect a scrape to Floci's gateway, which a collector reaches on its VPC network.
+     */
+    static void withoutRedirects(MappingNode configuration) {
+        if (!(member(configuration, "scrape_configs") instanceof SequenceNode jobs)) {
+            return;
+        }
+        for (Node job : jobs.getValue()) {
+            if (job instanceof MappingNode scrapeConfig) {
+                List<NodeTuple> members = new ArrayList<>();
+                for (NodeTuple member : scrapeConfig.getValue()) {
+                    if (!FOLLOW_REDIRECTS.equals(scalarOf(member.getKeyNode()))) {
+                        members.add(member);
+                    }
+                }
+                // A tuple of its own for each job, as a node written twice is written as an alias.
+                members.add(CortexYaml.tuple((MappingNode) CortexYaml.compose(FOLLOW_REDIRECTS + ": false\n"),
+                        FOLLOW_REDIRECTS));
+                scrapeConfig.setValue(members);
+            }
+        }
     }
 
     /**
@@ -1567,7 +1667,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     /**
      * A setting anywhere in a job, its service discovery's included, that sends its requests somewhere other than
      * their target: a proxy ({@link #EGRESS_SETTINGS}), or an {@code oauth2} block, whose token request goes to a URL
-     * of its own. Refused for every collector, as each runs on its VPC network alone.
+     * of its own, or a {@code follow_redirects} that is not {@code false}: a target could redirect a scrape to Floci's
+     * gateway. Refused for every collector, as each runs on its VPC network alone.
      */
     private static Optional<String> egressSetting(String job, Node node, int depth) {
         if (depth > MAX_DEPTH) {
@@ -1590,6 +1691,11 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             if (key != null && EGRESS_SETTINGS.contains(key)) {
                 return Optional.of("The scrape job " + job + " sets " + key + ": Floci takes no proxy or oauth2"
                         + " setting, so a collector's requests go from its VPC network to their targets alone.");
+            }
+            if (FOLLOW_REDIRECTS.equals(key) && !CortexYaml.isFalse(member.getValueNode())) {
+                return Optional.of("The scrape job " + job + " sets " + FOLLOW_REDIRECTS + " to a value other than"
+                        + " false: a target could redirect a scrape to Floci's gateway, so Floci takes"
+                        + " follow_redirects: false only, which it writes into every job that leaves it out.");
             }
             Optional<String> nested = egressSetting(job, member.getValueNode(), depth + 1);
             if (nested.isPresent()) {
@@ -2030,6 +2136,10 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      * networking), and the base URL it reaches Floci at.
      */
     record VpcPlacement(String network, String flociAddress, String flociBaseUrl) {
+    }
+
+    /** A collector whose DNS queries are answered the MSK names of its own VPC alone, and where that VPC is. */
+    private record Confined(String containerId, String accountId, String region, String vpcId) {
     }
 
     /** A static target a job of the configuration names, as written. */
