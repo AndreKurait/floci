@@ -4,12 +4,16 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.docker.ContainerVpcSource;
+import io.floci.aws.core.common.docker.SubnetVpcs;
 import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.glue.model.Connection;
 import io.floci.aws.services.glue.model.ExecutionProperty;
 import io.floci.aws.services.glue.model.Job;
 import io.floci.aws.services.glue.model.JobRun;
 import io.floci.aws.services.glue.model.JobRunBookkeeping;
+import io.floci.aws.services.glue.model.PhysicalConnectionRequirements;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
@@ -27,12 +31,15 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.stream.Collectors;
 
 /**
  * Glue job runs. By default no script executes: a run follows Glue's state machine and its response shape,
@@ -50,7 +57,7 @@ import java.util.concurrent.RejectedExecutionException;
  * removing a deleted job's runs must not interleave.
  */
 @ApplicationScoped
-public class GlueJobRunService implements Resettable {
+public class GlueJobRunService implements Resettable, ContainerVpcSource {
 
     private static final Logger LOG = Logger.getLogger(GlueJobRunService.class);
 
@@ -95,6 +102,10 @@ public class GlueJobRunService implements Resettable {
     private final Set<String> waiting = new HashSet<>();
     // Raised by each reset so an in-flight script thread from before it writes nothing back after the wipe.
     private long generation;
+
+    /** Finds the VPC of the subnets its containers' requests name; set by CDI. */
+    @Inject
+    SubnetVpcs subnetVpcs;
 
     @Inject
     public GlueJobRunService(StorageFactory storageFactory, GlueService glueService, EmulatorConfig config,
@@ -409,8 +420,7 @@ public class GlueJobRunService implements Resettable {
 
     private void launch(JobRun run, Job job, Map<String, String> arguments) {
         Duration timeout = run.getTimeout() == null ? Duration.ZERO : Duration.ofMinutes(run.getTimeout());
-        List<String> connections = job.getConnections() != null && job.getConnections().getConnections() != null
-                ? job.getConnections().getConnections() : List.of();
+        List<String> connections = connectionsOf(job);
         GlueScriptRunner.Run request = new GlueScriptRunner.Run(run.getId(), job.getName(),
                 regionResolver.getAccountId(), regionResolver.getRegion(), job.getRole(),
                 job.getCommand().getScriptLocation(), GlueScriptRunner.argumentList(arguments), image,
@@ -649,4 +659,28 @@ public class GlueJobRunService implements Resettable {
     public record StopError(String jobName, String jobRunId, String errorCode, String errorMessage) {}
 
     public record StopResult(List<StoppedRun> stopped, List<StopError> errors) {}
+
+    /**
+     * The VPC of the subnet of the connections a run's job names, where Glue runs it; none without such a connection.
+     * Not synchronized: it only reads.
+     */
+    @Override
+    public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
+        return ContainerVpcSource.labelled(labels, DockerGlueScriptRunner.SERVICE).flatMap(named ->
+                RequestScopes.callAs(named.accountId(), named.region(), () -> runStore.get(named.resourceId())
+                        .flatMap(run -> glueService.findJob(run.getJobName()))
+                        .map(job -> Told.of(subnetVpcs, named.accountId(), named.region(), null, subnetsOf(job)))));
+    }
+
+    private Set<String> subnetsOf(Job job) {
+        return connectionsOf(job).stream().map(name -> glueService.getConnection(name, true))
+                .map(Connection::getPhysicalConnectionRequirements).filter(Objects::nonNull)
+                .map(PhysicalConnectionRequirements::getSubnetId).filter(id -> id != null && !id.isBlank())
+                .collect(Collectors.toSet());
+    }
+
+    private static List<String> connectionsOf(Job job) {
+        return job.getConnections() != null && job.getConnections().getConnections() != null
+                ? job.getConnections().getConnections() : List.of();
+    }
 }

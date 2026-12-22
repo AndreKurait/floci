@@ -141,6 +141,14 @@ public class RedshiftServerlessEndpointAccessService implements Resettable {
         return findEndpoint(endpointName, region).map(EndpointAccess::getEndpointArn);
     }
 
+    /** The subnets of each of the account's endpoints that leads to the workgroup, for its proxy's admission. */
+    List<List<String>> subnetsLeadingTo(String accountId, String region, Workgroup workgroup) {
+        return endpoints.scanForAccount(accountId, key -> key.startsWith(storageKey(region, ""))).stream()
+                .filter(endpoint -> workgroup.getWorkgroupName().equals(endpoint.getWorkgroupName())
+                        && Objects.equals(workgroup.getWorkgroupId(), endpoint.getOwnerId()))
+                .map(EndpointAccess::getSubnetIds).toList();
+    }
+
     private Optional<EndpointAccess> findEndpoint(String endpointName, String region) {
         return endpoints.get(storageKey(region, endpointName)).filter(endpoint -> {
             if (isOnSameWorkgroup(endpoint, region)) {

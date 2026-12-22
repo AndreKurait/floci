@@ -10,6 +10,7 @@ import io.floci.aws.core.common.MemoizedSupplier;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -19,6 +20,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elasticache.ElastiCacheTagResourceArn.TagResourceRef;
@@ -40,6 +42,7 @@ import io.floci.aws.services.elasticache.model.LogDeliveryConfiguration;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
+import io.floci.aws.services.elasticache.model.ServerlessCache;
 import io.floci.aws.services.elasticache.model.TransitEncryption;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheAuthProxy;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
@@ -108,7 +111,12 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     private final AccountAwareStorageBackend<ElastiCacheUser> users;
     private final AccountAwareStorageBackend<ElastiCacheUserGroup> userGroups;
     private final AccountAwareStorageBackend<CacheParameterGroup> parameterGroups;
-    private final StorageBackend<String, CacheSubnetGroup> subnetGroups;
+    private final AccountAwareStorageBackend<CacheSubnetGroup> subnetGroups;
+    /** The serverless caches {@link ElastiCacheServerlessService} writes: the same store, as the Memcached one is. */
+    private final AccountAwareStorageBackend<ServerlessCache> serverlessCaches;
+    /** The VPCs of the caches, for their listeners; set by CDI. */
+    @Inject
+    VpcResources vpcResources;
     private final AccountAwareStorageBackend<ElastiCacheSnapshot> snapshots;
     /** RDB archives, base64 encoded, keyed like the snapshot records they belong to. */
     private final AccountAwareStorageBackend<String> snapshotArchives;
@@ -215,6 +223,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                 new TypeReference<Map<String, CacheParameterGroup>>() {});
         this.subnetGroups = storageFactory.create("elasticache", "elasticache-subnet-groups.json",
                 new TypeReference<Map<String, CacheSubnetGroup>>() {});
+        this.serverlessCaches = storageFactory.create("elasticache", ElastiCacheServerlessService.STORE,
+                new TypeReference<Map<String, ServerlessCache>>() {});
         this.snapshots = storageFactory.create("elasticache", "elasticache-snapshots.json",
                 new TypeReference<Map<String, ElastiCacheSnapshot>>() {});
         this.snapshotArchives = storageFactory.create("elasticache", "elasticache-snapshot-data.json",
@@ -2093,12 +2103,34 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                             return cluster.isEncryptedInTransit()
                                     ? TransitEncryption.REQUIRED : TransitEncryption.NONE;
                         }
+
+                        @Override
+                        public VpcResource vpc() {
+                            return cacheVpc(accountId, cluster.getRegion(), cluster.getCacheClusterId(),
+                                    cluster.getCacheSubnetGroupName());
+                        }
                     });
         } else {
             proxyManager.startProxy(cluster.getCacheClusterId(), AuthMode.NO_AUTH,
                     cluster.getConfigurationEndpoint().port(), handle.getHost(), handle.getPort(),
                     serverlessAuthenticator(cluster), cluster.getServerlessCacheName());
         }
+    }
+
+    /**
+     * Where the cache {@code id} is: in its subnet group's VPC, or without one, or in the {@code default} one that is
+     * not stored, in the default VPC, as ElastiCache puts it. Any other group that is not there tells no VPC.
+     */
+    private VpcResource cacheVpc(String accountId, String region, String id, String subnetGroupName) {
+        if (subnetGroupName == null || subnetGroupName.isBlank()) {
+            return vpcResources.in(accountId, region, null, List.of());
+        }
+        CacheSubnetGroup group = subnetGroups.getForAccount(accountId, subnetGroupName).orElse(null);
+        if (group != null) {
+            return vpcResources.in(accountId, region, group.getVpcId(), group.getSubnetAvailabilityZones().keySet());
+        }
+        return "default".equalsIgnoreCase(subnetGroupName) ? vpcResources.in(accountId, region, null, List.of())
+                : vpcResources.withoutItsSubnetGroup("ElastiCache " + id + " of account " + accountId, subnetGroupName);
     }
 
     private ElastiCacheAuthProxy.PasswordValidator serverlessAuthenticator(CacheCluster original) {
@@ -2144,6 +2176,14 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             @Override
             public TransitEncryption transitEncryption() {
                 return TransitEncryption.REQUIRED;
+            }
+
+            @Override
+            public VpcResource vpc() {
+                return serverlessCaches.getForAccount(account, ElastiCacheServerlessService.key(
+                                original.getRegion(), original.getServerlessCacheName()))
+                        .map(cache -> vpcResources.in(account, original.getRegion(), null, cache.getSubnetIds()))
+                        .orElse(VpcResource.UNKNOWN);
             }
 
             @Override
@@ -3528,6 +3568,13 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             public TransitEncryption transitEncryption() {
                 return groups.getForAccount(accountId, groupId)
                         .map(ReplicationGroup::transitEncryption).orElse(TransitEncryption.REQUIRED);
+            }
+
+            @Override
+            public VpcResource vpc() {
+                return groups.getForAccount(accountId, groupId).map(group -> cacheVpc(accountId,
+                                AwsArnUtils.parse(group.getArn()).region(), groupId, group.getCacheSubnetGroupName()))
+                        .orElse(VpcResource.UNKNOWN);
             }
 
             @Override

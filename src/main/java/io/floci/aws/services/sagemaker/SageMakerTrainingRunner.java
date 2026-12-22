@@ -116,7 +116,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
                     .withEmbeddedDns()
                     .withLogRotation()
                     .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                            "sagemaker", job.trainingJobName, job.accountId, job.region));
+                            "sagemaker", job.trainingJobName, job.accountId, job.region))
+                    .inVpcOf(job.accountId, job.region, null, SageMakerEndpointManager.subnetIds(job.vpcConfig));
             SageMakerEndpointManager.applyEntrypoint(builder, job.algorithmSpecification, "train");
             // Throws when the requested instance type asks for hardware this host cannot
             // stand in for, so the job fails with a reason rather than quietly training

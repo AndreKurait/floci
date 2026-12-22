@@ -12,10 +12,13 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SparkConnectEndpoint;
 import io.floci.aws.core.common.SparkConnectProxy;
 import io.floci.aws.core.common.SparkConnectTargets;
+import io.floci.aws.core.common.docker.ContainerVpcSource;
+import io.floci.aws.core.common.docker.SubnetVpcs;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.emrserverless.model.Application;
+import io.floci.aws.services.emrserverless.model.NetworkConfiguration;
 import io.floci.aws.services.emrserverless.model.Session;
 import io.floci.aws.services.emrserverless.model.SessionRecord;
 import io.floci.aws.services.emrserverless.model.SessionSummary;
@@ -66,7 +69,7 @@ import java.util.function.Supplier;
  * a session is IDLE once started, and a call to it is refused.
  */
 @ApplicationScoped
-public class EmrServerlessSessionService implements SparkConnectTargets, Resettable {
+public class EmrServerlessSessionService implements SparkConnectTargets, Resettable, ContainerVpcSource {
 
     private static final Logger LOG = Logger.getLogger(EmrServerlessSessionService.class);
 
@@ -122,6 +125,10 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
     private final SessionOwner owner = new SessionOwner();
     // The latest sequence a session was given, EmrServerlessService.nextSequence.
     private long lastSequence;
+
+    /** Finds the VPC of the subnets its containers' requests name; set by CDI. */
+    @Inject
+    SubnetVpcs subnetVpcs;
 
     @Inject
     public EmrServerlessSessionService(StorageFactory storageFactory, EmrServerlessService applications,
@@ -769,5 +776,17 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
         public String refusal(String sessionId) {
             return EmrServerlessSessionService.this.refusal(sessionId);
         }
+    }
+
+    /** The VPC of the subnets a session's application had as it started; none without any, as EMR Serverless has it. */
+    @Override
+    public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
+        return ContainerVpcSource.labelled(labels, EmrServerlessJobRunService.SERVICE).flatMap(named ->
+                AccountAwareStorageBackend.readInAccount(store, named.accountId(), named.resourceId())
+                .map(stored -> {
+                    NetworkConfiguration network = stored.getSession().getNetworkConfiguration();
+                    return Told.of(subnetVpcs, named.accountId(), named.region(), null,
+                            network == null ? null : network.getSubnetIds());
+                }));
     }
 }

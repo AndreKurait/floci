@@ -191,7 +191,9 @@ public class FlinkContainerManager implements ShutdownHook {
                 .withJavaTrustStore()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                         "kinesisanalytics", app.getApplicationName(),
-                        app.getAccountId() != null ? app.getAccountId() : regionResolver.getAccountId(), region));
+                        app.getAccountId() != null ? app.getAccountId() : regionResolver.getAccountId(), region))
+                .inVpcOf(app.getAccountId() != null ? app.getAccountId() : regionResolver.getAccountId(), region, null,
+                        app.getVpcConfiguration() == null ? null : app.getVpcConfiguration().subnetIds());
         // Named volume (not the container's ephemeral filesystem) so snapshots survive a
         // Stop/StartApplication cycle — stopCluster() removes the JobManager container, but this
         // volume is only removed on DeleteApplication (removeSavepointsVolume), mirroring how other

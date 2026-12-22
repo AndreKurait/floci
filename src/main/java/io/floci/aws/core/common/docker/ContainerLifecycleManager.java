@@ -838,6 +838,8 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         String createAttemptId = UUID.randomUUID().toString();
         Map<String, String> labels = mergedLabels(spec.labels());
         labels.put(CREATE_ATTEMPT_LABEL, createAttemptId);
+        // Always set, so a label of the image's own is never taken for Floci's.
+        labels.putIfAbsent(WorkloadVpcLabel.KEY, WorkloadVpcLabel.UNTOLD);
         createCmd.withLabels(labels);
 
         String budgetedService = serviceBudget(labels);

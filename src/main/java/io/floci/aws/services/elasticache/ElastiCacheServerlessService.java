@@ -31,6 +31,9 @@ import java.util.concurrent.ConcurrentHashMap;
 public class ElastiCacheServerlessService implements Resettable {
     private static final Logger LOG = Logger.getLogger(ElastiCacheServerlessService.class);
 
+    /** The file of the caches, which {@link ElastiCacheService} reads too. */
+    static final String STORE = "elasticache-serverless-caches.json";
+
     private final AccountAwareStorageBackend<ServerlessCache> caches;
     private final RegionResolver resolver;
     private final ElastiCacheService runtime;
@@ -40,7 +43,7 @@ public class ElastiCacheServerlessService implements Resettable {
     @Inject
     public ElastiCacheServerlessService(StorageFactory factory, RegionResolver resolver, ElastiCacheService runtime,
                                         ElastiCacheMemcachedService memcached) {
-        this.caches = factory.create("elasticache", "elasticache-serverless-caches.json",
+        this.caches = factory.create("elasticache", STORE,
                 new TypeReference<Map<String, ServerlessCache>>() {});
         this.resolver = resolver;
         this.runtime = runtime;
@@ -385,7 +388,7 @@ public class ElastiCacheServerlessService implements Resettable {
         return key(resolver.getRegion(), name);
     }
 
-    private static String key(String region, String name) {
+    static String key(String region, String name) {
         return region + "/" + name;
     }
 

@@ -1,5 +1,6 @@
 package io.floci.aws.services.memorydb.proxy;
 
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.services.elasticache.proxy.AbstractRedisAuthProxy;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheBackendAcl;
 import org.jboss.logging.Logger;
@@ -106,6 +107,11 @@ public class MemoryDbAuthProxy extends AbstractRedisAuthProxy {
         /** As above, for a client connected from {@code sourceIp}, or null where its connection names none. */
         default boolean authenticate(String username, String secret, String sourceIp) {
             return authenticate(username, secret);
+        }
+
+        /** Where the cluster is in its VPC, read per connection; null when any VPC reaches it. */
+        default VpcResource vpc() {
+            return VpcResource.UNKNOWN;
         }
 
         /** Whether sessions run with their user's access string, false for the open-access ACL. */

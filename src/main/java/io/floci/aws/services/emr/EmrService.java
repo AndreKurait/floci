@@ -21,6 +21,8 @@ import io.floci.aws.core.common.SparkConnectProxy;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerVpcSource;
+import io.floci.aws.core.common.docker.SubnetVpcs;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -119,7 +121,8 @@ import java.util.regex.Pattern;
  * BOOTSTRAPPING, and leave the image its steps then run in.
  */
 @ApplicationScoped
-public class EmrService implements Resettable, StoredResourceArns, ContainerTeardown, SparkConnectTargets {
+public class EmrService implements Resettable, StoredResourceArns, ContainerTeardown, SparkConnectTargets,
+        ContainerVpcSource {
 
     private static final Logger LOG = Logger.getLogger(EmrService.class);
     private static final String UPPER_ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -405,6 +408,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // The notebook executions, whose tags this service answers for too; looked up as they are needed.
     @Inject
     Provider<EmrNotebookExecutionService> notebookExecutions;
+
+    /** Finds the VPC of the subnets its containers' requests name; set by CDI. */
+    @Inject
+    SubnetVpcs subnetVpcs;
 
     @Inject
     public EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
@@ -5425,18 +5432,44 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /**
+     * The VPC of a cluster's subnet, for the containers of its nodes, steps, sessions and commands: the default one for
+     * a cluster that names no subnet, as EMR launches it.
+     */
+    @Override
+    public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
+        return ContainerVpcSource.labelled(labels, SERVICE).flatMap(named -> {
+            String session = AccountAwareStorageBackend.readInAccount(sessionStore, named.accountId(),
+                    named.resourceId()).map(EmrSession::getClusterId).orElse(null);
+            return AccountAwareStorageBackend.readAllInAccount(clusterStore, named.accountId(), key -> true).stream()
+                    .filter(cluster -> cluster.getId().equals(named.resourceId()) || cluster.getId().equals(session)
+                            || cluster.getWorkRunning().contains(named.resourceId())
+                            || cluster.getSteps().stream().anyMatch(step -> named.resourceId().equals(step.getId())))
+                    .findFirst().map(cluster -> {
+                        String subnetId = ec2Attribute(cluster, "Ec2SubnetId");
+                        return new Told(subnetVpcs.vpcOf(named.accountId(), named.region(), null,
+                                subnetId == null || subnetId.isBlank() ? List.of() : List.of(subnetId)));
+                    });
+        });
+    }
+
+    // RunJobFlow stored them as an object; one an earlier Floci stored may lack the attribute.
+    private static String ec2Attribute(EmrCluster cluster, String name) {
+        if (cluster.getEc2Attributes() == null) {
+            return null;
+        }
+        try {
+            return JsonNodes.asText(SNAPSHOT_MAPPER.readTree(cluster.getEc2Attributes()).path(name), null);
+        } catch (JacksonException ignored) {
+            return null;
+        }
+    }
+
+    /**
      * The availability zone a cluster's instances are in: the one DescribeCluster's {@code Ec2InstanceAttributes}
      * gives, else its Region's first.
      */
     static String availabilityZone(EmrCluster cluster) {
-        String recorded = null;
-        if (cluster.getEc2Attributes() != null) {
-            try {
-                recorded = JsonNodes.asText(SNAPSHOT_MAPPER.readTree(cluster.getEc2Attributes()).path("Ec2AvailabilityZone"), null);
-            } catch (JacksonException ignored) {
-                // RunJobFlow stored them as an object; one an earlier Floci stored without a zone gets the Region's.
-            }
-        }
+        String recorded = ec2Attribute(cluster, "Ec2AvailabilityZone");
         return recorded != null && !recorded.isBlank() ? recorded : AvailabilityZones.first(cluster.getRegion());
     }
 

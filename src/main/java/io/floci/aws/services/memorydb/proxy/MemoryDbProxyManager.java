@@ -40,7 +40,8 @@ public class MemoryDbProxyManager implements ShutdownHook {
         MemoryDbAuthProxy proxy = new MemoryDbAuthProxy(
                 clusterName, authRequired, backendHost, backendPort, authValidator);
         try {
-            proxy.start(proxyPort, listenerAddresses.resolveInet(Optional.empty(), LISTENER), listenerAddresses);
+            proxy.start(proxyPort, listenerAddresses.resolveInet(Optional.empty(), LISTENER),
+                    listenerAddresses.forVpc(authValidator::vpc));
             proxies.put(clusterName, proxy);
         } catch (IOException | RuntimeException e) {
             throw new RuntimeException("Failed to start proxy for cluster " + clusterName

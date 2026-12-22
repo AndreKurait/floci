@@ -47,8 +47,8 @@ public final class DockerNetworkSubnets {
     private final Map<OwnedSubnet, Owned> owners = new ConcurrentHashMap<>();
     /** Tells which VPC a network Docker lists carries; null until the VPC networks' manager sets its own. */
     private volatile Function<Network, Optional<VpcNetworkOwner>> ownerReader;
-    /** The networks the last read that told owners found to carry no VPC; null before the first. */
-    private volatile NoVpc ofNoVpc;
+    /** What the last read that told owners found; null before the first. */
+    private volatile Listed lastListed;
     /** When an owner was registered, against when a read of Docker's networks started; a test sets its own. */
     private volatile LongSupplier ownerClock = System::nanoTime;
 
@@ -56,8 +56,11 @@ public final class DockerNetworkSubnets {
 
     private record Owned(VpcNetworkOwner owner, long registeredAt) {}
 
-    /** The subnets of the networks of no VPC, as a read of Docker's networks that started at {@code readAt} found. */
-    private record NoVpc(Set<String> subnets, long readAt) {}
+    /**
+     * What a read of Docker's networks that started at {@code readAt} found: the {@code names} and {@code subnets} of
+     * those of no VPC, and the {@code gateways} of every one.
+     */
+    private record Listed(Set<String> names, Set<String> subnets, Set<String> gateways, long readAt) {}
 
     /** Adds subnets in CIDR form. */
     public void register(Collection<String> cidrs) {
@@ -150,9 +153,37 @@ public final class DockerNetworkSubnets {
      * registered before its owner was told.
      */
     boolean onNetworkOfNoVpc(String address) {
-        NoVpc found = ofNoVpc;
-        return found != null && ownerClock.getAsLong() - found.readAt() < NO_VPC_NANOS
-                && BridgeGatewayRelay.inAnySubnet(address, found.subnets());
+        return recentlyListed().filter(found -> BridgeGatewayRelay.inAnySubnet(address, found.subnets())).isPresent();
+    }
+
+    /**
+     * Whether {@code address}, an IP literal, is the gateway of a network such a read found: Docker's side of it, which
+     * Docker dials Floci from for a client of a published port, and no container's.
+     */
+    boolean gateway(String address) {
+        return recentlyListed().filter(found -> found.gateways().contains(address)).isPresent();
+    }
+
+    /** Whether a read of the last {@link #NO_VPC_NANOS} told the networks' owners. */
+    boolean readRecently() {
+        return recentlyListed().isPresent();
+    }
+
+    /** Whether such a read found the network named {@code network} to carry no VPC. */
+    boolean carriesNoVpc(String network) {
+        return recentlyListed().filter(found -> found.names().contains(network)).isPresent();
+    }
+
+    private Optional<Listed> recentlyListed() {
+        Listed found = lastListed;
+        return found != null && ownerClock.getAsLong() - found.readAt() < NO_VPC_NANOS ? Optional.of(found)
+                : Optional.empty();
+    }
+
+    /** The VPC the network named {@code network} carries; empty for a network of no VPC, or one not known. */
+    Optional<VpcNetworkOwner> ownerOfNetwork(String network) {
+        return owners.entrySet().stream().filter(entry -> entry.getKey().network().equals(network))
+                .map(entry -> entry.getValue().owner()).findFirst();
     }
 
     /**
@@ -168,7 +199,9 @@ public final class DockerNetworkSubnets {
             return;
         }
         Set<String> listed = new HashSet<>();
+        Set<String> ofNone = new HashSet<>();
         Set<String> noVpc = new HashSet<>();
+        Set<String> gateways = new HashSet<>();
         for (Network network : networks) {
             if (network == null || network.getName() == null) {
                 continue;
@@ -186,13 +219,18 @@ public final class DockerNetworkSubnets {
             if (owner == null) {
                 owner = readOwner(reader, network);
             }
+            String gateway = BridgeGatewayRelay.gatewayOf(network);
+            if (gateway != null) {
+                gateways.add(gateway);
+            }
             if (owner == null) {
+                ofNone.add(network.getName());
                 noVpc.addAll(held);
             } else {
                 registerOwned(network.getName(), owner, held);
             }
         }
-        ofNoVpc = new NoVpc(Set.copyOf(noVpc), readStartedAt);
+        lastListed = new Listed(ofNone, noVpc, gateways, readStartedAt);
         owners.entrySet().removeIf(entry -> !listed.contains(entry.getKey().network())
                 && entry.getValue().registeredAt() - readStartedAt < 0);
     }

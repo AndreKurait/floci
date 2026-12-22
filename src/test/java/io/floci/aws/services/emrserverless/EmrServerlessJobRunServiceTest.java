@@ -6,6 +6,8 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.emrserverless.model.Application;
@@ -18,6 +20,7 @@ import io.floci.aws.services.emrserverless.model.JobRunRecord;
 import io.floci.aws.services.emrserverless.model.JobRunSummary;
 import io.floci.aws.services.emrserverless.model.MaximumCapacity;
 import io.floci.aws.services.emrserverless.model.MonitoringConfiguration;
+import io.floci.aws.services.emrserverless.model.NetworkConfiguration;
 import io.floci.aws.services.emrserverless.model.RuntimeConfiguration;
 import io.floci.aws.services.emrserverless.model.SchedulerConfiguration;
 import io.floci.aws.services.emrserverless.model.StartJobRunRequest;
@@ -26,6 +29,7 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.NamedVpcs;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -50,6 +54,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 
+import static io.floci.aws.core.common.docker.ContainerStorageHelper.resourceIdentityLabels;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -1640,6 +1645,29 @@ class EmrServerlessJobRunServiceTest {
         assertEquals("SUCCESS", service.getJobRun(app, second, null).getState());
         assertEquals(List.of(first, second), runner.driversStarted);
         assertTrue(tasks.isEmpty());
+    }
+
+    // Catches: a run of an application with subnets taken for one in no VPC, or a later setting deciding for it.
+    @Test
+    void aRunsContainersAreInTheVpcOfTheSubnetsItsApplicationHadAsItStarted() {
+        EmrServerlessJobRunService service = service(600);
+        service.subnetVpcs = new NamedVpcs();
+        CreateApplicationRequest create = applicationRequest("placed", "emr-7.5.0", "SPARK");
+        NetworkConfiguration network = new NetworkConfiguration();
+        network.setSubnetIds(List.of("subnet-1", "subnet-2"));
+        create.setNetworkConfiguration(network);
+        String placed = service.startJobRun(applications.createApplication(create).getApplicationId(),
+                request(null, null)).getJobRunId();
+        String inNone = service.startJobRun(applicationId, request(null, null)).getJobRunId();
+
+        assertEquals(Optional.of(new Told(new VpcNetworkOwner(ACCOUNT_ID, REGION, "of subnet-1+subnet-2"))),
+                service.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", placed, ACCOUNT_ID, REGION)));
+        assertEquals(Optional.of(Told.NO_VPC),
+                service.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", inNone, ACCOUNT_ID, REGION)));
+        assertEquals(Optional.empty(),
+                service.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", "gone", ACCOUNT_ID, REGION)));
+        assertEquals(Optional.empty(),
+                service.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", placed, "111111111111", REGION)));
     }
 
     private String application(String name, String releaseLabel, MonitoringConfiguration monitoring) {

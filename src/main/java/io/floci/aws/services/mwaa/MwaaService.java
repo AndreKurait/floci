@@ -13,10 +13,12 @@ import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
+import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.EnvironmentRuntime;
@@ -144,6 +146,10 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
 
     /** Orders the restore's reads and writes of an environment with DeleteEnvironment's. */
     private final StripedLocks storedEnvironmentLocks = new StripedLocks(256);
+
+    /** The VPCs of the environments, for their web servers' listeners; set by CDI. */
+    @Inject
+    VpcResources vpcResources;
 
     @Inject
     public MwaaService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
@@ -778,7 +784,25 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
                 cliCommand -> environmentManager.runAirflowCli(airflowContainerId, version, cliCommand),
                 (proxyIdentity, token) -> isUnexpired(webTokens, token),
                 new MwaaWebProxy.AirflowAccount(MwaaEnvironmentManager.AIRFLOW_ADMIN_USER,
-                        environment.getAirflowAdminPassword(), version));
+                        environment.getAirflowAdminPassword(), version),
+                () -> webserverVpc(environment));
+    }
+
+    /**
+     * Where the environment's web server is, read from its record as each connection opens: with
+     * {@code PRIVATE_ONLY} access in the VPC of its subnets; null with {@code PUBLIC_ONLY}, which any VPC reaches.
+     */
+    private VpcResource webserverVpc(Environment started) {
+        String account = environmentAccount(started);
+        String region = environmentRegion(started);
+        Environment environment = getStoredEnvironment(account, region, started.getName()).orElse(null);
+        if (environment != null && "PUBLIC_ONLY".equals(environment.getWebserverAccessMode())) {
+            return null;
+        }
+        if (environment == null || environment.getNetworkConfiguration() == null) {
+            return VpcResource.UNKNOWN;
+        }
+        return vpcResources.in(account, region, null, environment.getNetworkConfiguration().getSubnetIds());
     }
 
     /**

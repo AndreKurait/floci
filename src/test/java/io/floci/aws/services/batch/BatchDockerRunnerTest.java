@@ -132,6 +132,7 @@ class BatchDockerRunnerTest {
         assertTrue(labels.getValue().containsKey(BatchDockerRunner.RUN_LABEL));
         // A job's JVMs trust Floci's CA as well.
         verify(builder).withJavaTrustStore();
+        verify(builder).inVpcOf("000000000000", "us-east-1", null, null);
     }
 
     @ParameterizedTest
@@ -596,6 +597,7 @@ class BatchDockerRunnerTest {
         BatchRunResult result = runner.run(job(), 1, "subnet-a");
 
         assertEquals(0, result.exitCode());
+        verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-a"));
         // The job's command is the entrypoint, so the container is on the VPC network before it starts.
         InOrder order = inOrder(ec2, lifecycleManager);
         order.verify(ec2).attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-a", "container-id", "10.0.1.30");

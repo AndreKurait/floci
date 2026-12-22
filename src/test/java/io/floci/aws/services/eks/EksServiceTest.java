@@ -9,8 +9,10 @@ import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.UserDataPipeline;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.autoscaling.AutoScalingService;
@@ -62,6 +64,7 @@ import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpgradePolicy;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.core.docker.ContainerDetector;
@@ -110,6 +113,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.core.common.docker.ContainerStorageHelper.resourceIdentityLabels;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrTerminated;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
@@ -605,6 +609,34 @@ class EksServiceTest {
         request.setSubnets(List.of("subnet-0e2907431c9988b72", "subnet-04ad87f71c6e5ab4d"));
         request.setSelectors(List.of(selector));
         return request;
+    }
+
+    // Catches: a node, and so its pods, taken for a workload in no VPC or in one of another account's cluster.
+    @Test
+    void aNodesContainerIsInItsClustersVpc() {
+        eksService.subnetVpcs = new NamedVpcs();
+        createTestCluster("placed");
+        Cluster stored = this.<Cluster>createdStorage("eks-clusters.json").scan(key -> true).getFirst();
+        ResourcesVpcConfig vpc = new ResourcesVpcConfig();
+        vpc.setVpcId("vpc-1");
+        vpc.setSubnetIds(List.of("subnet-1", "subnet-2"));
+        stored.setResourcesVpcConfig(vpc);
+        Map<String, String> node = resourceIdentityLabels("eks", "placed", "000000000000", "us-east-1");
+
+        assertEquals(Optional.of(new Told(new VpcNetworkOwner("000000000000", "us-east-1", "vpc-1"))),
+                eksService.vpcOfContainer("node", node));
+        vpc.setVpcId(null);
+        assertEquals(Optional.of(new Told(new VpcNetworkOwner("000000000000", "us-east-1", "of subnet-1+subnet-2"))),
+                eksService.vpcOfContainer("node", node));
+        stored.setResourcesVpcConfig(null);
+        assertEquals(Optional.of(Told.UNKNOWN), eksService.vpcOfContainer("node", node));
+
+        assertEquals(Optional.empty(), eksService.vpcOfContainer("node",
+                resourceIdentityLabels("eks", "gone", "000000000000", "us-east-1")));
+        assertEquals(Optional.empty(), eksService.vpcOfContainer("node",
+                resourceIdentityLabels("eks", "placed", "111111111111", "us-east-1")));
+        assertEquals(Optional.empty(), eksService.vpcOfContainer("node",
+                resourceIdentityLabels("rds", "placed", "000000000000", "us-east-1")));
     }
 
     @Test

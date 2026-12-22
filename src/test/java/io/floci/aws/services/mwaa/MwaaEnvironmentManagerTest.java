@@ -22,6 +22,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.NamedSubnetVpcs;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -102,7 +103,8 @@ class MwaaEnvironmentManagerTest {
         DockerHostResolver dockerHostResolver = Mockito.mock(DockerHostResolver.class);
         EmbeddedDnsServer embeddedDnsServer = Mockito.mock(EmbeddedDnsServer.class);
         when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
-        ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
+        ContainerBuilder containerBuilder = NamedSubnetVpcs.tell(
+                new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer));
 
         lifecycleManager = Mockito.mock(ContainerLifecycleManager.class);
         DockerClient docker = dockerTakingCopies();
@@ -337,9 +339,18 @@ class MwaaEnvironmentManagerTest {
         return startAirflowAndCaptureSpec(runningInContainer, startupScriptContent, null);
     }
 
-    @SuppressWarnings("unchecked")
     private ContainerSpec startAirflowAndCaptureSpec(boolean runningInContainer, byte[] startupScriptContent,
                                                      byte[] requirementsContent) {
+        return startAirflowAndCaptureSpec(runningInContainer, startupScriptContent, requirementsContent, null);
+    }
+
+    private ContainerSpec startAirflowAndCaptureSpec(NetworkConfiguration network) {
+        return startAirflowAndCaptureSpec(false, null, null, network);
+    }
+
+    @SuppressWarnings("unchecked")
+    private ContainerSpec startAirflowAndCaptureSpec(boolean runningInContainer, byte[] startupScriptContent,
+                                                     byte[] requirementsContent, NetworkConfiguration network) {
         when(containerDetector.isRunningInContainer()).thenReturn(runningInContainer);
         when(lifecycleManager.create(any())).thenReturn("airflow-container-id");
         ContainerInfo info = new ContainerInfo("airflow-container-id",
@@ -348,6 +359,7 @@ class MwaaEnvironmentManagerTest {
 
         Environment environment = new Environment();
         environment.setName("my-env");
+        environment.setNetworkConfiguration(network);
 
         manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", startupScriptContent,
                 requirementsContent);
@@ -371,8 +383,19 @@ class MwaaEnvironmentManagerTest {
                 "io.floci.service", "mwaa",
                 "io.floci.resource-id", "my-env",
                 "io.floci.account", "000000000000",
-                "io.floci.region", "us-east-1"),
+                "io.floci.region", "us-east-1",
+                "io.floci.vpc", "none"),
                 spec.labels());
+    }
+
+    // Catches: the environment's tasks taken for workloads in no VPC, which every VPC's private listeners admit.
+    @Test
+    void theAirflowContainerSaysWhichVpcTheEnvironmentsSubnetsAreIn() {
+        NetworkConfiguration network = new NetworkConfiguration();
+        network.setSubnetIds(List.of("subnet-1", "subnet-2"));
+
+        assertEquals("000000000000/us-east-1/vpc-of-subnet-1+subnet-2", NamedSubnetVpcs.of(
+                startAirflowAndCaptureSpec(network)));
     }
 
     @Test

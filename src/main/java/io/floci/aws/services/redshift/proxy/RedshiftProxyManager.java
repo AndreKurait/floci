@@ -146,7 +146,7 @@ public class RedshiftProxyManager {
         proxy.updateIamRoles(iamRoleArns, defaultIamRoleArn);
         try {
             proxy.start(proxyPort, listenerAddresses.resolveInet(redshiftConfig.proxyBindAddress(), LISTENER),
-                    listenerAddresses);
+                    listenerAddresses.forVpc(() -> passwordValidator.vpc()));
         } catch (IOException | RuntimeException e) {
             RuntimeException failure = new RuntimeException(
                     "Failed to start Redshift proxy for cluster " + relayKey + " on port " + proxyPort, e);

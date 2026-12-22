@@ -21,15 +21,26 @@ public class ClientVpcs {
 
     /**
      * What the sources claim of an address: the one VPC they agree on, none when no source claims it, and
-     * {@code conflicting} when two claim it for different VPCs.
+     * {@code conflicting} when two claim it for different VPCs. A source that {@code failed} may have claimed it too.
      */
-    record Origin(ClientVpc vpc, boolean conflicting) {
+    record Origin(ClientVpc vpc, boolean conflicting, boolean failed) {
 
-        static final Origin NONE = new Origin(null, false);
+        static final Origin NONE = new Origin(null, false, false);
 
         Optional<ClientVpc> agreed() {
             return conflicting ? Optional.empty() : Optional.ofNullable(vpc);
         }
+    }
+
+    /**
+     * What the sources claim of an address, for a caller that must not take the lack of an answer for one.
+     *
+     * @param vpc     the VPC they agree on, null for none
+     * @param certain whether every source answered and no two disagree
+     */
+    public record Claim(ClientVpc vpc, boolean certain) {
+
+        public static final Claim NONE = new Claim(null, true);
     }
 
     private final Instance<DnsClientVpcSource> sources;
@@ -51,6 +62,12 @@ public class ClientVpcs {
         return origin(sources, clientAddress).agreed();
     }
 
+    /** What the sources claim of the client at {@code clientAddress}, and whether that is all there is to know. */
+    public Claim claimOf(String clientAddress) {
+        Origin origin = origin(sources, clientAddress);
+        return new Claim(origin.agreed().orElse(null), !origin.conflicting() && !origin.failed());
+    }
+
     /** The address the current API request came from ({@link RequestSourceAddress}), empty off a request. */
     public Optional<String> currentRequestAddress() {
         return Optional.ofNullable(RequestSourceAddress.ofCurrent(currentRequest));
@@ -62,22 +79,24 @@ public class ClientVpcs {
             return Origin.NONE;
         }
         ClientVpc result = null;
+        boolean failed = false;
         for (DnsClientVpcSource source : sources) {
             try {
                 Optional<ClientVpc> clientVpc = source.vpcForClient(clientAddress.trim());
                 if (clientVpc != null && clientVpc.isPresent() && isUsable(clientVpc.orElseThrow())) {
                     ClientVpc found = clientVpc.orElseThrow();
                     if (result != null && !result.equals(found)) {
-                        return new Origin(null, true);
+                        return new Origin(null, true, failed);
                     }
                     result = found;
                 }
             } catch (Exception e) {
+                failed = true;
                 LOG.debugv("Client VPC source {0} failed for {1}: {2}",
                         source.getClass().getSimpleName(), clientAddress, e.getMessage());
             }
         }
-        return new Origin(result, false);
+        return new Origin(result, false, failed);
     }
 
     private static boolean isUsable(ClientVpc clientVpc) {

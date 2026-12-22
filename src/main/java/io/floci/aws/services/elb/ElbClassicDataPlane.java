@@ -1,10 +1,15 @@
 package io.floci.aws.services.elb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.SsrfProtection;
+import io.floci.aws.core.common.docker.BridgeGatewayRelay;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
@@ -15,7 +20,10 @@ import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
+import io.vertx.core.http.HttpConnection;
+import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.RequestOptions;
+import io.vertx.core.net.SocketAddress;
 import io.vertx.ext.web.Router;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.annotation.PreDestroy;
@@ -54,6 +62,16 @@ public class ElbClassicDataPlane {
     /** Null in unit tests, which run without security-group enforcement. */
     @Inject
     jakarta.enterprise.inject.Instance<SecurityGroupFirewallManager> securityGroupFirewall;
+
+    /** Who reaches an internal load balancer; null in unit tests, which run without VPCs. */
+    @Inject
+    HostListenerAddresses listenerAddresses;
+    @Inject
+    VpcResources vpcResources;
+    @Inject
+    ProxyPeerAddresses peerAddresses;
+    @Inject
+    BridgeGatewayRelay bridgeGatewayRelay;
 
     @Inject
     public ElbClassicDataPlane(ElbClassicService service, ElbClassicHealthChecker health,
@@ -140,6 +158,27 @@ public class ElbClassicDataPlane {
             fail(context, 502);
             return;
         }
+        if (listenerAddresses == null || "internet-facing".equals(lb.getScheme())) {
+            serve(context, lb, listener, originalAuthority);
+            return;
+        }
+        ConnectionAdmission.requests(vertx, listenerAddresses.forVpc(() -> vpcResources.in(lb.getAccountId(),
+                lb.getRegion(), lb.getVpcId(), lb.getSubnets())), this::transportPeer,
+                admitted -> serve(context, lb, listener, originalAuthority)).handle(context.request());
+    }
+
+    /**
+     * Who a request's connection comes from: the client of the TLS proxy and the bridge gateway relay in front of
+     * the API, when one is. A forwarding header never changes it.
+     */
+    private SocketAddress transportPeer(HttpServerRequest request) {
+        HttpConnection connection = request.connection();
+        return bridgeGatewayRelay.clientOf(
+                peerAddresses.resolve(connection.remoteAddress(), connection.localAddress()));
+    }
+
+    private void serve(RoutingContext context, ClassicLoadBalancer lb, ClassicListener listener,
+                       String originalAuthority) {
         List<String> targets = healthyTargets(lb, listener.getInstancePort() == null ? -1 : listener.getInstancePort());
         if (targets.isEmpty()) {
             fail(context, 503);

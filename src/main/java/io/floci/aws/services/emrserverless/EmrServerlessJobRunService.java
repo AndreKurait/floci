@@ -11,7 +11,9 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.docker.ContainerVpcSource;
 import io.floci.aws.core.common.docker.DockerPlatforms;
+import io.floci.aws.core.common.docker.SubnetVpcs;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -26,6 +28,7 @@ import io.floci.aws.services.emrserverless.model.JobRunSummary;
 import io.floci.aws.services.emrserverless.model.MaximumCapacity;
 import io.floci.aws.services.emrserverless.model.RunWorkers;
 import io.floci.aws.services.emrserverless.model.RuntimeConfiguration;
+import io.floci.aws.services.emrserverless.model.NetworkConfiguration;
 import io.floci.aws.services.emrserverless.model.Session;
 import io.floci.aws.services.emrserverless.model.StartJobRunRequest;
 import io.floci.aws.services.emrserverless.model.UpdateApplicationRequest;
@@ -99,7 +102,7 @@ import java.util.regex.Pattern;
  * runs.
  */
 @ApplicationScoped
-public class EmrServerlessJobRunService implements Resettable {
+public class EmrServerlessJobRunService implements Resettable, ContainerVpcSource {
 
     private static final Logger LOG = Logger.getLogger(EmrServerlessJobRunService.class);
 
@@ -235,6 +238,10 @@ public class EmrServerlessJobRunService implements Resettable {
     // Each account's run ids by application, so that settling one application reads its runs alone; built from the
     // store the first time an account's are needed, kept as runs start, and dropped by a reset.
     private final Map<String, Map<String, Set<String>>> runIdsByApplication = new HashMap<>();
+
+    /** Finds the VPC of the subnets its containers' requests name; set by CDI. */
+    @Inject
+    SubnetVpcs subnetVpcs;
 
     @Inject
     public EmrServerlessJobRunService(StorageFactory storageFactory, EmrServerlessService applications,
@@ -2282,5 +2289,17 @@ public class EmrServerlessJobRunService implements Resettable {
         public String sessionPolicy() {
             return RequestScopes.callAs(job.accountId(), job.region(), () -> inlinePolicy(job.runId()));
         }
+    }
+
+    /** The VPC of the subnets a run's application had when it started; none without any, as EMR Serverless has it. */
+    @Override
+    public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
+        return ContainerVpcSource.labelled(labels, SERVICE).flatMap(named -> AccountAwareStorageBackend.readInAccount(
+                        store, named.accountId(), named.resourceId())
+                .map(stored -> {
+                    NetworkConfiguration network = stored.getJobRun().getNetworkConfiguration();
+                    return Told.of(subnetVpcs, named.accountId(), named.region(), null,
+                            network == null ? null : network.getSubnetIds());
+                }));
     }
 }

@@ -10,6 +10,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -39,6 +40,7 @@ import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.core.docker.DockerHostResolver;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -5045,5 +5047,28 @@ class RedshiftServiceTest {
 
         assertEquals("localhost", endpoint.getAddress());
         assertEquals(7123, endpoint.getPort());
+    }
+
+    // Catches: a private cluster every VPC reaches, or one whose subnet group is gone judged by no VPC at all.
+    @Test
+    void aClusterIsReachedInItsSubnetGroupsVpcUnlessItIsPublic() {
+        service.vpcResources = new NamedVpcs();
+        seedCluster("acc", "c1");
+        Cluster cluster = clusterBackend.getForAccount("acc", "c1").orElseThrow();
+        when(subnetGroupBackend.getForAccount("acc", regionalKey("private"))).thenReturn(Optional.of(
+                new ClusterSubnetGroup("private", "d", "vpc-1", List.of("subnet-1", "subnet-2"))));
+        when(subnetGroupBackend.getForAccount("acc", regionalKey("gone"))).thenReturn(Optional.empty());
+        PasswordValidator validator = service.passwordValidatorForTesting("acc", "c1");
+
+        assertEquals(NamedVpcs.named("acc", "us-east-1", NamedVpcs.DEFAULT), validator.vpc());
+        cluster.setClusterSubnetGroupName("private");
+        assertEquals(NamedVpcs.named("acc", "us-east-1", "vpc-1", "subnet-1", "subnet-2"), validator.vpc());
+        cluster.setClusterSubnetGroupName("gone");
+        assertEquals(VpcResource.UNKNOWN, validator.vpc());
+        cluster.setPubliclyAccessible(true);
+        assertNull(validator.vpc());
+
+        when(clusterBackend.getForAccount("acc", "c1")).thenReturn(Optional.empty());
+        assertEquals(VpcResource.UNKNOWN, validator.vpc());
     }
 }

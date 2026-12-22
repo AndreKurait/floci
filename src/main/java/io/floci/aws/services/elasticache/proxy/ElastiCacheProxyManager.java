@@ -56,7 +56,8 @@ public class ElastiCacheProxyManager implements ShutdownHook {
                 authIdentity, authMode, backendHost, backendPort,
                 passwordValidator, sigV4Validator, tlsCertificates::sslContext);
         try {
-            proxy.start(proxyPort, listenerAddresses.resolveInet(Optional.empty(), LISTENER), listenerAddresses);
+            proxy.start(proxyPort, listenerAddresses.resolveInet(Optional.empty(), LISTENER),
+                    listenerAddresses.forVpc(passwordValidator::vpc));
             proxies.put(groupId, proxy);
         } catch (IOException | RuntimeException e) {
             throw new RuntimeException("Failed to start proxy for group " + groupId

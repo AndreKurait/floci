@@ -201,6 +201,7 @@ public final class ContainerStorageHelper {
         Set<String> keys = new LinkedHashSet<>(FlociLabels.reservedKeys());
         keys.addAll(CONTAINER_LABEL_ALIASES.keys());
         keys.addAll(NETWORK_LABEL_ALIASES.keys());
+        keys.add(WorkloadVpcLabel.KEY);
         return Set.copyOf(keys);
     }
 

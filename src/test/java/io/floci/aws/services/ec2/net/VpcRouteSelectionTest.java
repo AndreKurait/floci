@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -43,6 +44,35 @@ class VpcRouteSelectionTest {
         blocked.setState("blackhole");
         assertSame(blocked, selected(List.of(table("vpc-own", null, internet, blocked))));
         assertFalse(VpcRouteSelection.internet(blocked, "vpc-own", List.of(gateway("igw-deleted", "vpc-own"))));
+    }
+
+    // Catches: an active, less specific route taken where part of the range is dropped or sent to another target.
+    @Test
+    void aRouteToAWholeRangeIsTheMostSpecificThatHoldsItUnlessPartOfItGoesElsewhere() {
+        Route internet = route("0.0.0.0/0", "igw-main");
+        Route transit = transitRoute("active");
+        transit.setDestinationCidrBlock("10.62.0.0/16");
+        Route part = route("10.62.1.128/25", "igw-main");
+        RouteTable table = table("vpc-own", null, internet, transit, part);
+
+        assertSame(transit, toAll(table, "10.62.2.0/24"));
+        assertSame(transit, toAll(table, "10.62.1.0/25"));
+        assertSame(part, toAll(table, "10.62.1.200/32"));
+        assertSame(internet, toAll(table, "10.63.0.0/16"));
+        assertNull(toAll(table, "10.62.1.0/24"), "half of it goes to the internet gateway");
+        assertNull(toAll(table, "10.62.0.0/15"), "half of it goes to the transit gateway");
+
+        Route same = transitRoute("active");
+        same.setDestinationCidrBlock("10.62.1.128/25");
+        assertSame(transit, toAll(table("vpc-own", null, transit, same), "10.62.1.0/24"));
+
+        transit.setState("blackhole");
+        assertNull(toAll(table, "10.62.2.0/24"));
+    }
+
+    private static Route toAll(RouteTable table, String range) {
+        return VpcRouteSelection.toAll(VpcRouteSelection.cidr(range), "vpc-own", "subnet-own", List.of(table),
+                ignored -> List.of()).orElse(null);
     }
 
     @ParameterizedTest

@@ -1,5 +1,6 @@
 package io.floci.aws.core.common.dns;
 
+import io.floci.aws.core.common.dns.ClientVpcs.Claim;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
@@ -33,10 +34,32 @@ class ClientVpcsAddressClaimTest {
         assertEquals(Optional.empty(), vpcs.of("172.17.0.1"), "unclaimed");
     }
 
-    @SuppressWarnings("unchecked")
+    // Catches: an address in no VPC as far as the sources that answered know, taken for one certainly in none.
+    @Test
+    void aClaimIsCertainOnlyWhenEverySourceAnswersAndNoTwoDisagree() {
+        ClientVpcs vpcs = new ClientVpcs(sources(Map.of("10.0.0.5", VPC_A, "10.0.0.7", VPC_A),
+                Map.of("10.0.0.7", VPC_B)), null);
+
+        assertEquals(new Claim(VPC_A, true), vpcs.claimOf("10.0.0.5"));
+        assertEquals(new Claim(null, true), vpcs.claimOf("172.17.0.1"));
+        assertEquals(new Claim(null, false), vpcs.claimOf("10.0.0.7"));
+
+        ClientVpcs failing = new ClientVpcs(sources(address -> {
+            throw new IllegalStateException("store is down");
+        }, address -> Optional.ofNullable(Map.of("10.0.0.5", VPC_A).get(address))), null);
+
+        assertEquals(new Claim(VPC_A, false), failing.claimOf("10.0.0.5"));
+        assertEquals(new Claim(null, false), failing.claimOf("172.17.0.1"));
+    }
+
     private static Instance<DnsClientVpcSource> sources(Map<String, ClientVpc> first, Map<String, ClientVpc> second) {
-        List<DnsClientVpcSource> list = List.of(address -> Optional.ofNullable(first.get(address)),
+        return sources(address -> Optional.ofNullable(first.get(address)),
                 address -> Optional.ofNullable(second.get(address)));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Instance<DnsClientVpcSource> sources(DnsClientVpcSource... sources) {
+        List<DnsClientVpcSource> list = List.of(sources);
         Instance<DnsClientVpcSource> instance = mock(Instance.class);
         when(instance.iterator()).thenAnswer(call -> list.iterator());
         return instance;

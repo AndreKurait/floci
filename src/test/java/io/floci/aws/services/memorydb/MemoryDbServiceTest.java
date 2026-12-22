@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.elasticache.proxy.SigV4Validator;
@@ -16,6 +17,7 @@ import io.floci.aws.services.memorydb.model.ClusterStatus;
 import io.floci.aws.services.memorydb.model.User;
 import io.floci.aws.services.memorydb.proxy.MemoryDbAuthProxy;
 import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
+import io.floci.aws.testing.NamedVpcs;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -890,5 +892,17 @@ class MemoryDbServiceTest {
         // Delete must not reach for a container that was never created.
         service.deleteCluster("no-docker-cluster");
         verify(containerManager, never()).stop(any());
+    }
+
+    // The known limit: CreateCluster's subnet group is not recorded, so any VPC of the account and Region may be it.
+    @Test
+    void aClusterIsReachedInTheVpcsOfItsOwnAccountAndRegion() {
+        service.vpcResources = new NamedVpcs();
+        Cluster spec = new Cluster();
+        spec.setName("placed");
+        spec.setAclName("open-access");
+        service.createCluster(spec, "eu-west-1");
+
+        assertEquals(VpcResource.inAnyVpcOf("000000000000", "eu-west-1"), startedProxyValidator().vpc());
     }
 }

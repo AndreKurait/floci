@@ -6,10 +6,13 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectEndpoint;
 import io.floci.aws.core.common.SparkConnectTargets;
+import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.emrserverless.model.AutoStartConfiguration;
 import io.floci.aws.services.emrserverless.model.CreateApplicationRequest;
 import io.floci.aws.services.emrserverless.model.InteractiveConfiguration;
+import io.floci.aws.services.emrserverless.model.NetworkConfiguration;
 import io.floci.aws.services.emrserverless.model.Session;
 import io.floci.aws.services.emrserverless.model.SessionRecord;
 import io.floci.aws.services.emrserverless.model.SessionSummary;
@@ -17,6 +20,7 @@ import io.floci.aws.services.emrserverless.model.StartSessionRequest;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,6 +37,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import static io.floci.aws.core.common.docker.ContainerStorageHelper.resourceIdentityLabels;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -394,6 +399,28 @@ class EmrServerlessSessionServiceTest {
     }
 
     // An application of type on releaseLabel; sessionEnabled is left out where it is null.
+    // Catches: a session of an application with subnets taken for one in no VPC.
+    @Test
+    void aSessionsContainersAreInTheVpcOfTheSubnetsItsApplicationHadAsItStarted() {
+        sessions.subnetVpcs = new NamedVpcs();
+        CreateApplicationRequest create = applicationRequest("emr-7.13.0", "SPARK", true);
+        String inNone = sessions.startSession(applications.createApplication(create).getApplicationId(), request())
+                .getSessionId();
+        CreateApplicationRequest inVpc = applicationRequest("emr-7.13.0", "SPARK", true);
+        NetworkConfiguration network = new NetworkConfiguration();
+        network.setSubnetIds(List.of("subnet-1"));
+        inVpc.setNetworkConfiguration(network);
+        String placed = sessions.startSession(applications.createApplication(inVpc).getApplicationId(), request())
+                .getSessionId();
+
+        assertEquals(Optional.of(new Told(new VpcNetworkOwner(ACCOUNT_ID, REGION, "of subnet-1"))),
+                sessions.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", placed, ACCOUNT_ID, REGION)));
+        assertEquals(Optional.of(Told.NO_VPC),
+                sessions.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", inNone, ACCOUNT_ID, REGION)));
+        assertEquals(Optional.empty(),
+                sessions.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", "gone", ACCOUNT_ID, REGION)));
+    }
+
     private String application(String releaseLabel, String type, Boolean sessionEnabled) {
         return applications.createApplication(applicationRequest(releaseLabel, type, sessionEnabled))
                 .getApplicationId();

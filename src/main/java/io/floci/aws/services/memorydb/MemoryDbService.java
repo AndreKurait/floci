@@ -5,9 +5,11 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.elasticache.proxy.SigV4Validator;
 import io.floci.aws.services.memorydb.container.MemoryDbContainerHandle;
 import io.floci.aws.services.memorydb.container.MemoryDbContainerManager;
@@ -81,6 +83,10 @@ public class MemoryDbService {
     private final Set<String> provisioningClusterNames = ConcurrentHashMap.newKeySet();
     private final Map<String, Integer> ownedProxyPorts = new ConcurrentHashMap<>();
     private final StripedLocks clusterLocks = new StripedLocks(256);
+
+    /** The VPCs of the clusters, for their listeners; set by CDI. */
+    @Inject
+    VpcResources vpcResources;
 
     @Inject
     public MemoryDbService(MemoryDbContainerManager containerManager,
@@ -817,6 +823,16 @@ public class MemoryDbService {
             @Override
             public boolean authenticate(String username, String secret, String sourceIp) {
                 return MemoryDbService.this.authenticate(name, username, secret, region, accountId, sourceIp);
+            }
+
+            /**
+             * Any VPC of the cluster's account and Region: which one its subnet group is in is not recorded. A
+             * workload in another VPC of the same account and Region is admitted too, which AWS admits only where a
+             * route leads to the cluster's VPC.
+             */
+            @Override
+            public VpcResource vpc() {
+                return vpcResources.inAnyVpcOf(accountId, region);
             }
 
             @Override

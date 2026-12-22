@@ -393,8 +393,10 @@ not prove that a health check passed.
 Load-balancer security-group IDs are stored and returned by `CreateLoadBalancer`,
 `DescribeLoadBalancers`, and `SetSecurityGroups`. The ELBv2 proxy and health checker do
 not evaluate security-group ingress or egress rules, target security-group references,
-network ACLs, or VPC/subnet routing. An `internal` scheme does not create a private
-network boundary on the host. These declarations do not isolate reachable targets.
+network ACLs, or VPC/subnet routing to targets. An `internal` load balancer refuses
+workloads in VPCs that don't reach its own ([who reaches a resource in a
+VPC](ec2.md#who-reaches-a-resource-in-a-vpc)), but not this host or workloads in no VPC.
+These declarations do not isolate reachable targets.
 The ALB backend path above is the exception for application load balancers.
 
 Network load balancers keep their existing transport: Floci dials NLB targets and sends

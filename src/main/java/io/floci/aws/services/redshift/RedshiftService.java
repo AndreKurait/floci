@@ -14,6 +14,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -21,6 +22,7 @@ import io.floci.aws.services.dynamodb.DynamoDbResourceType;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.kms.KmsResourceType;
@@ -220,6 +222,10 @@ public class RedshiftService implements ManagedSecretRotator {
             events.recordForAccount(accountId, region, info, sourceIdentifier, message);
         }
     }
+
+    /** The VPCs of the clusters, for their listeners; set by CDI. */
+    @Inject
+    VpcResources vpcResources;
 
     @Inject
     public RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
@@ -4604,7 +4610,7 @@ public class RedshiftService implements ManagedSecretRotator {
     // Reading cluster state per call means a ModifyCluster password change takes effect for new
     // connections without a proxy restart.
     private PasswordValidator passwordValidatorFor(String accountId, String clusterIdentifier) {
-        return (user, password) -> {
+        return PasswordValidator.in(() -> clusterVpc(accountId, clusterIdentifier), (user, password) -> {
             Optional<Cluster> cluster = clusters.getForAccount(accountId, clusterIdentifier);
             if (cluster.isEmpty()) {
                 // No cluster row to validate against: vouch for nothing. Falling through to the
@@ -4627,7 +4633,29 @@ public class RedshiftService implements ManagedSecretRotator {
                 case REJECT -> PasswordValidator.AuthResult.REJECT;
                 case PASSTHROUGH -> PasswordValidator.AuthResult.PASSTHROUGH;
             };
-        };
+        });
+    }
+
+    /**
+     * Where a cluster is: in its subnet group's VPC, or without one in the default VPC, as Redshift puts it. A group
+     * that is not there tells no VPC. Null for a publicly accessible one, which any VPC reaches.
+     */
+    private VpcResource clusterVpc(String accountId, String clusterIdentifier) {
+        Cluster cluster = clusters.getForAccount(accountId, clusterIdentifier).orElse(null);
+        if (cluster == null) {
+            return VpcResource.UNKNOWN;
+        }
+        if (cluster.isPubliclyAccessible()) {
+            return null;
+        }
+        String region = clusterRegion(cluster);
+        String name = cluster.getClusterSubnetGroupName();
+        if (name == null || name.isBlank()) {
+            return vpcResources.in(accountId, region, null, List.of());
+        }
+        return subnetGroups.getForAccount(accountId, regionalKey(region, name))
+                .map(group -> vpcResources.in(accountId, region, group.getVpcId(), group.getSubnetIds()))
+                .orElse(VpcResource.UNKNOWN);
     }
 
     // Package-private hook for tests: passwordValidatorFor is otherwise private.

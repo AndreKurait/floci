@@ -16,12 +16,15 @@ import io.floci.aws.core.common.RepeatedWarnings;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.WebSocketUpgrades;
+import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.common.tls.ReloadingKeyManager;
 import io.floci.aws.services.ec2.Ec2InstancePorts;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.elbv2.ElbV2VpcNetworkManager.BackendProxy;
 import io.floci.aws.services.elbv2.PathPatternRegexValues.Compiled;
 import io.floci.aws.services.elbv2.model.Action;
@@ -200,6 +203,14 @@ public class ElbV2DataPlane implements Resettable {
     /** Where the shared listener ports listen; null in unit tests, which listen on loopback. */
     @Inject
     HostListenerAddresses listenerAddresses;
+
+    /** The VPCs of the load balancers, for the admission of their listeners; null in unit tests. */
+    @Inject
+    VpcResources vpcResources;
+
+    /** Tells the client of a connection it relays to the API; null in unit tests. */
+    @Inject
+    BridgeGatewayRelay bridgeGatewayRelay;
 
     /**
      * The servers on a port server's other addresses, by that server, each opened and closed with it: one port
@@ -874,7 +885,7 @@ public class ElbV2DataPlane implements Resettable {
                         .setKeyCertOptions(KeyCertOptions.wrap(keyManager));
             }
             NetServer server = vertx.createNetServer(options);
-            server.connectHandler(admittedSockets(socket -> {
+            server.connectHandler(admittedSockets(loadBalancerAdmission(listenerArn, false), socket -> {
                 socket.pause();
                 socket.exceptionHandler(err -> socket.close());
                 RoutedListener listener = routedListener(listenerArn);
@@ -901,7 +912,7 @@ public class ElbV2DataPlane implements Resettable {
                     .setKeyCertOptions(KeyCertOptions.wrap(keyManager));
         }
         HttpServer server = vertx.createHttpServer(options);
-        server.requestHandler(admitted(req -> {
+        server.requestHandler(admitted(loadBalancerAdmission(listenerArn, false), req -> {
             RoutedListener listener = routedListener(listenerArn);
             if (listener == null || !currentDedicatedSocket(listenerArn, owner)) {
                 req.response().setStatusCode(502).end("No listener");
@@ -1655,7 +1666,6 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     private void handleTcpConnection(NetSocket socket, PortState state) {
-        socket.pause();
         socket.exceptionHandler(err -> socket.close());
         RoutedListener listener = state.routing.tcp();
         if (listener == null) {
@@ -1663,8 +1673,10 @@ public class ElbV2DataPlane implements Resettable {
             return;
         }
         ListenerBinding binding = listenerBindings.get(listener.arn());
-        RequestScopes.runAs(AwsArnUtils.parse(listener.arn()).accountId(), listener.region(),
-                () -> dispatchTcpConnection(socket, listener, binding));
+        admittedSockets(loadBalancerAdmission(listener.arn(), true), admitted -> {
+            admitted.pause();
+            relayTcpConnection(admitted, listener, binding);
+        }).handle(socket);
     }
 
     private void relayTcpConnection(NetSocket socket, RoutedListener listener, ListenerBinding binding) {
@@ -1954,11 +1966,60 @@ public class ElbV2DataPlane implements Resettable {
 
     /** {@code next}, for the requests the listener addresses admit: on the bridge side, from Docker networks only. */
     private Handler<HttpServerRequest> admitted(Handler<HttpServerRequest> next) {
-        return listenerAddresses == null ? next : ConnectionAdmission.requests(vertx, listenerAddresses, next);
+        return admitted(listenerAddresses, next);
+    }
+
+    private Handler<HttpServerRequest> admitted(ConnectionAdmission admission, Handler<HttpServerRequest> next) {
+        return admission == null ? next : ConnectionAdmission.requests(vertx, admission, next);
     }
 
     private Handler<NetSocket> admittedSockets(Handler<NetSocket> next) {
-        return listenerAddresses == null ? next : ConnectionAdmission.sockets(vertx, listenerAddresses, next);
+        return admittedSockets(listenerAddresses, next);
+    }
+
+    private Handler<NetSocket> admittedSockets(ConnectionAdmission admission, Handler<NetSocket> next) {
+        return admission == null ? next : ConnectionAdmission.sockets(vertx, admission, next);
+    }
+
+    /**
+     * Who reaches a listener's load balancer in its VPC: {@code internalOnly} for a listener on a port of Floci's
+     * address, which any VPC reaches when the load balancer is internet-facing; otherwise for its own socket, which
+     * only the load balancer's nodes in its VPC connect to. Null in unit tests, which run without VPCs.
+     */
+    private ConnectionAdmission loadBalancerAdmission(String listenerArn, boolean internalOnly) {
+        return listenerAddresses == null ? null
+                : listenerAddresses.forVpc(() -> loadBalancerVpc(listenerArn, internalOnly));
+    }
+
+    private VpcResource loadBalancerVpc(String listenerArn, boolean internalOnly) {
+        ListenerBinding binding = listenerBindings.get(listenerArn);
+        String region = listenerRegions.get(listenerArn);
+        LoadBalancer balancer = binding == null || region == null ? null
+                : elbV2Service.getLoadBalancerForListener(region, listenerArn, binding.loadBalancerArn());
+        if (balancer == null) {
+            return VpcResource.UNKNOWN;
+        }
+        if (internalOnly && "internet-facing".equals(balancer.getScheme())) {
+            return null;
+        }
+        return vpcResources.in(AwsArnUtils.parse(listenerArn).accountId(), region, balancer.getVpcId(),
+                balancer.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList());
+    }
+
+    /** {@code next}, for a request of a shared port whose client reaches the listener's load balancer. */
+    private Handler<HttpServerRequest> admittedTo(RoutedListener listener, Handler<HttpServerRequest> next) {
+        ConnectionAdmission admission = loadBalancerAdmission(listener.arn(), true);
+        return admission == null ? next : ConnectionAdmission.requests(vertx, admission, this::transportPeer, next);
+    }
+
+    /**
+     * Who a request's connection comes from: the client of the TLS proxy and the bridge gateway relay in front of
+     * this server, when one is. A forwarding header never changes it.
+     */
+    private SocketAddress transportPeer(HttpServerRequest request) {
+        HttpConnection connection = request.connection();
+        SocketAddress peer = peerAddresses.resolve(connection.remoteAddress(), connection.localAddress());
+        return bridgeGatewayRelay == null ? peer : bridgeGatewayRelay.clientOf(peer);
     }
 
     /** A server listening on one more address of a port, and how to close it. */
@@ -2203,16 +2264,19 @@ public class ElbV2DataPlane implements Resettable {
             req.response().setStatusCode(502).end("No listener for host");
             return;
         }
-        if (behindProxy && proxyConfig != null) {
-            // Check forwarding headers against the peer accepted by the TLS proxy, while
-            // retaining the listener selected by SNI for this connection.
-            RoutedListener pinnedListener = listener;
-            Handler<HttpServerRequest> handler = ElbV2ProxyHandler.create(proxyConfig, vertx,
-                    forwarded -> handleListener(forwarded, forwarded.remoteAddress(), pinnedListener));
-            handler.handle(ElbV2ProxyHandler.withClientAddress(req, client));
-            return;
-        }
-        handleListener(req, client, listener);
+        RoutedListener chosen = listener;
+        SocketAddress from = client;
+        admittedTo(chosen, admitted -> {
+            if (behindProxy && proxyConfig != null) {
+                // Check forwarding headers against the peer accepted by the TLS proxy, while
+                // retaining the listener selected by SNI for this connection.
+                Handler<HttpServerRequest> handler = ElbV2ProxyHandler.create(proxyConfig, vertx,
+                        forwarded -> handleListener(forwarded, forwarded.remoteAddress(), chosen));
+                handler.handle(ElbV2ProxyHandler.withClientAddress(admitted, from));
+                return;
+            }
+            handleListener(admitted, from, chosen);
+        }).handle(req);
     }
 
     private void handleListener(HttpServerRequest req, RoutedListener listener) {
@@ -2303,7 +2367,8 @@ public class ElbV2DataPlane implements Resettable {
             context.next();
             return;
         }
-        handleListener(context.request(), listener);
+        RoutedListener chosen = listener;
+        admittedTo(chosen, request -> handleListener(request, chosen)).handle(context.request());
     }
 
     private Route53Service.PublicAlias publicAlias(String host) {

@@ -14,6 +14,8 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
+import io.floci.aws.core.common.docker.ContainerVpcSource;
+import io.floci.aws.core.common.docker.SubnetVpcs;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -113,7 +115,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @ApplicationScoped
-public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaunchListener {
+public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaunchListener, ContainerVpcSource {
 
     private static final Logger LOG = Logger.getLogger(EksService.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -173,6 +175,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     /** {@code <account>/<cluster key>} of each cluster a CreateCluster call is building. */
     private final Set<String> clustersBeingCreated = ConcurrentHashMap.newKeySet();
     private final Map<String, ClusterCreateClaim> pendingClusterCreates = new ConcurrentHashMap<>();
+
+    /** Finds the VPC of the subnets its containers' requests name; set by CDI. */
+    @Inject
+    SubnetVpcs subnetVpcs;
 
     @Inject
     public EksService(StorageFactory storageFactory, EmulatorConfig config,
@@ -1271,6 +1277,20 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 ? findAuthenticationCluster(accountId, name)
                 : findAuthenticationCluster(accountId, region, name))
                 .orElseThrow(() -> clusterNotFound(name));
+    }
+
+    /** The VPC of a node's cluster, for what its pods may reach. */
+    @Override
+    public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
+        return ContainerVpcSource.labelled(labels, "eks").flatMap(named -> vpcOfCluster(named.accountId(),
+                named.region(), named.resourceId()));
+    }
+
+    /** The VPC of {@code accountId}'s cluster {@code name} in {@code region}; empty when there is none. */
+    public Optional<ContainerVpcSource.Told> vpcOfCluster(String accountId, String region, String name) {
+        return findAuthenticationCluster(accountId, region, name).map(cluster -> cluster.getResourcesVpcConfig() == null
+                ? ContainerVpcSource.Told.UNKNOWN : ContainerVpcSource.Told.of(subnetVpcs, accountId, region,
+                        cluster.getResourcesVpcConfig().getVpcId(), cluster.getResourcesVpcConfig().getSubnetIds()));
     }
 
     /** The Region of {@code cluster}, from its ARN. */

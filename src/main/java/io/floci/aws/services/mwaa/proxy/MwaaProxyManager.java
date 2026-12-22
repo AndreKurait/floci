@@ -2,6 +2,7 @@ package io.floci.aws.services.mwaa.proxy;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.common.tls.ReloadingKeyManager;
 import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.quarkus.tls.CertificateUpdatedEvent;
@@ -17,6 +18,7 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * Registry of all active {@link MwaaWebProxy} instances. One proxy per MWAA environment,
@@ -55,11 +57,13 @@ public class MwaaProxyManager {
 
     public void startProxy(String environmentName, int proxyPort, String backendHost, int backendPort,
                            MwaaWebProxy.TokenValidator cliTokenValidator, MwaaWebProxy.CliExecutor cliExecutor,
-                           MwaaWebProxy.TokenValidator webTokenValidator, MwaaWebProxy.AirflowAccount airflowAccount) {
+                           MwaaWebProxy.TokenValidator webTokenValidator, MwaaWebProxy.AirflowAccount airflowAccount,
+                           Supplier<VpcResource> vpc) {
         MwaaWebProxy proxy = new MwaaWebProxy(environmentName, vertx, backendHost, backendPort,
                 cliTokenValidator, cliExecutor, webTokenValidator, airflowAccount);
         try {
-            proxy.start(proxyPort, serverKeyCertOptions(), listenerAddresses.resolve(LISTENER), listenerAddresses);
+            proxy.start(proxyPort, serverKeyCertOptions(), listenerAddresses.resolve(LISTENER),
+                    listenerAddresses.forVpc(vpc));
             proxies.put(environmentName, proxy);
         } catch (Exception e) {
             if (e instanceof InterruptedException) {

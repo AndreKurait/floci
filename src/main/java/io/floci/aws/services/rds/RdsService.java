@@ -13,6 +13,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -24,6 +25,7 @@ import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.cloudwatch.metrics.model.VendedResource;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
@@ -303,6 +305,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 kmsService, metricsService, null, null, null);
     }
 
+    /** The VPCs of the databases and DB proxies, for their listeners; set by CDI. */
+    @Inject
+    VpcResources vpcResources;
+
     @Inject
     public RdsService(RdsContainerManager containerManager,
                       RdsProxyManager proxyManager,
@@ -548,8 +554,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     @PostConstruct
-    void registerForceSslPolicy() {
+    void registerRelayPolicies() {
         proxyManager.forceSslWhen(this::relayForcesSsl);
+        proxyManager.resourceVpcs(this::relayVpc);
     }
 
     public void restorePersistedRuntime() {
@@ -12734,6 +12741,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
+    /**
+     * The stored DB subnet group {@code name} of {@code accountId} in {@code region}, or null, for a service whose
+     * clusters name one. A plain read, which waits for no other call.
+     */
+    public DbSubnetGroup storedSubnetGroup(String accountId, String region, String name) {
+        return findExactSubnetGroupForScope(accountId, region, subnetGroupName(name));
+    }
+
     private DbSubnetGroup findExactSubnetGroupForScope(
             String accountId, String region, String groupName) {
         String effectiveRegion = effectiveRegion(region);
@@ -13159,6 +13174,57 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 .map(resource -> relayEngineParameters(arn, resource))
                 .map(parameters -> "1".equals(parameters.get("rds.force_ssl")))
                 .orElse(false);
+    }
+
+    /**
+     * Where a relay's resource is in its VPC, for the relay's admission: null when it is publicly accessible, which
+     * any VPC reaches, as a DB cluster is while its writer is.
+     */
+    private VpcResource relayVpc(String relayKey) {
+        boolean dbProxy = relayKey.startsWith(RdsResourceType.DB_PROXY.prefix());
+        String arn = relayKey.substring((dbProxy ? RdsResourceType.DB_PROXY.prefix() : RDS_RESOURCE_RELAY_PREFIX)
+                .length());
+        String resource = AwsArnUtils.resourceIfArnFor(arn, "rds").orElse(null);
+        if (resource == null) {
+            return VpcResource.UNKNOWN;
+        }
+        String accountId = accountIdFromArn(arn);
+        String region = effectiveRegion(regionResolver.regionOf(arn));
+        if (dbProxy) {
+            return RequestScopes.callAs(accountId, region, () -> dbProxyVpc(accountId, region, arn));
+        }
+        if (resource.startsWith(RdsResourceType.DB_CLUSTER.prefix())) {
+            DbCluster cluster = findClusterForScope(accountId, region,
+                    resource.substring(RdsResourceType.DB_CLUSTER.prefix().length()));
+            if (cluster == null) {
+                return VpcResource.UNKNOWN;
+            }
+            DbInstance writer = cluster.resolveWriterIdentifier() == null ? null
+                    : findInstanceForScope(accountId, region, cluster.resolveWriterIdentifier());
+            return writer != null && writer.isPubliclyAccessible() ? null
+                    : vpcResources.in(accountId, region, cluster.getVpcId(),
+                            cluster.getSubnetAvailabilityZones().keySet());
+        }
+        DbInstance instance = findInstanceByArnOrNull(accountId, region, arn);
+        if (instance == null) {
+            return VpcResource.UNKNOWN;
+        }
+        return instance.isPubliclyAccessible() ? null : vpcResources.in(accountId, region, instance.getVpcId(),
+                instance.getSubnetAvailabilityZones().keySet());
+    }
+
+    /** A DB proxy's own VPC and that of each of its endpoints, which share its port; it is never public. */
+    private VpcResource dbProxyVpc(String accountId, String region, String arn) {
+        DbProxy proxy = proxies.scan(key -> true).stream().filter(stored -> arn.equals(stored.getDbProxyArn()))
+                .findFirst().orElse(null);
+        if (proxy == null) {
+            return VpcResource.UNKNOWN;
+        }
+        VpcResource vpc = vpcResources.in(accountId, region, proxy.getVpcId(), proxy.getVpcSubnetIds());
+        for (DbProxyEndpoint endpoint : proxyEndpointsOf(region, proxy.getDbProxyName())) {
+            vpc = vpc.and(vpcResources.in(accountId, region, endpoint.getVpcId(), endpoint.getVpcSubnetIds()));
+        }
+        return vpc;
     }
 
     private Map<String, String> relayEngineParameters(String arn, String resource) {

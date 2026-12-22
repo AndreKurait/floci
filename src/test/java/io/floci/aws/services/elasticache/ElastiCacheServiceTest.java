@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -29,6 +30,7 @@ import io.floci.aws.services.elasticache.proxy.ElastiCacheAuthProxy;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.event.Event;
@@ -3276,5 +3278,46 @@ class ElastiCacheServiceTest {
         List<ElastiCacheService.CacheEngineVersion> paged = new ArrayList<>(first.items());
         paged.addAll(second.items());
         assertEquals(all, paged, "pages concatenate to the catalogue, in plain string order of engine and version");
+    }
+
+    // Catches: a cache admitting another VPC than its subnet group's, or every VPC once the group can't be read.
+    @Test
+    void aCacheIsReachedInItsSubnetGroupsVpc() {
+        service.vpcResources = new NamedVpcs();
+        Subnet subnet = new Subnet();
+        subnet.setSubnetId("subnet-1");
+        subnet.setVpcId("vpc-1");
+        subnet.setAvailabilityZone("us-east-1a");
+        when(ec2Service.describeSubnets(anyString(), any(), any())).thenReturn(List.of(subnet));
+        service.createCacheSubnetGroup("real-group", "d", List.of("subnet-1"), Map.of());
+        VpcResource inGroup = NamedVpcs.named("000000000000", "us-east-1", "vpc-1", "subnet-1");
+        VpcResource inDefault = NamedVpcs.named("000000000000", "us-east-1", NamedVpcs.DEFAULT);
+
+        ReplicationGroup group = service.createReplicationGroup(groupIn("real-group"));
+        service.createCacheCluster(clusterIn("real-group"));
+        ElastiCacheAuthProxy.PasswordValidator ofGroup = startedProxy("sng-rg");
+        assertEquals(inGroup, ofGroup.vpc());
+        assertEquals(inGroup, startedProxy("sng-cc").vpc());
+
+        // Read on each connection: the default group is not stored, and is in the default VPC, as no group is.
+        group.setCacheSubnetGroupName("default");
+        assertEquals(inDefault, ofGroup.vpc());
+        group.setCacheSubnetGroupName(null);
+        assertEquals(inDefault, ofGroup.vpc());
+        group.setCacheSubnetGroupName("never-created");
+        assertEquals(VpcResource.UNKNOWN, ofGroup.vpc());
+    }
+
+    private static ElastiCacheService.CreateCacheClusterRequest clusterIn(String subnetGroup) {
+        return new ElastiCacheService.CreateCacheClusterRequest("sng-cc", "redis", null, null, 1, null,
+                AuthMode.NO_AUTH, null, null, subnetGroup, null, null, null, null, null, null, null, null,
+                "us-east-1", Map.of());
+    }
+
+    private ElastiCacheAuthProxy.PasswordValidator startedProxy(String id) {
+        ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
+                ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
+        verify(proxyManager).startProxy(eq(id), any(), anyInt(), anyString(), anyInt(), validator.capture());
+        return validator.getValue();
     }
 }

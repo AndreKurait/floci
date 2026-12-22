@@ -110,10 +110,20 @@ public interface ConnectionAdmission {
      */
     static Handler<HttpServerRequest> requests(Vertx vertx, ConnectionAdmission admission,
                                                Handler<HttpServerRequest> next) {
+        return requests(vertx, admission, HttpServerRequest::remoteAddress, next);
+    }
+
+    /**
+     * {@link #requests} from the peers {@code peer} tells, for a listener behind a proxy of Floci's, whose address
+     * its requests come from: the transport's peers, never what a request's headers say.
+     */
+    static Handler<HttpServerRequest> requests(Vertx vertx, ConnectionAdmission admission,
+                                               Function<HttpServerRequest, SocketAddress> peer,
+                                               Handler<HttpServerRequest> next) {
         if (admission == ALL) {
             return next;
         }
-        return request -> gate(vertx, admission, request.localAddress(), request.remoteAddress(), request,
+        return request -> gate(vertx, admission, request.localAddress(), peer.apply(request), request,
                 (admitted, go) -> {
                     if (!go) {
                         request.connection().close();

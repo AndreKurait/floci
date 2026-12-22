@@ -8,6 +8,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.vertx.core.Vertx;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -35,6 +36,10 @@ public class OpenSearchSecurityFronts {
     private final EmulatorConfig config;
     private final HostListenerAddresses listenerAddresses;
     private final Map<String, OpenSearchSecurityFront> fronts = new HashMap<>();
+
+    /** Knows the VPCs a domain is reached in, looked up as connections open: it is built on what uses this. */
+    @Inject
+    Instance<OpenSearchVpcEndpointService> vpcEndpoints;
 
     /** Fronts outside CDI, as in tests, listening on loopback. */
     public OpenSearchSecurityFronts(Vertx vertx, IamService iamService, PortAllocator portAllocator,
@@ -68,7 +73,9 @@ public class OpenSearchSecurityFronts {
                 domain.getDomainName(), AwsArnUtils.parse(domain.getArn()).region(),
                 domain.getSecurityPluginSigningKey(), domain.getEndpoint(), OpenSearchSecurityFront.MAX_BODY_BYTES);
         try {
-            front.start(port, listenerAddresses.resolve(LISTENER), listenerAddresses);
+            String arn = domain.getArn();
+            front.start(port, listenerAddresses.resolve(LISTENER),
+                    listenerAddresses.forVpc(() -> vpcEndpoints.get().vpcOf(arn)));
         } catch (RuntimeException e) {
             portAllocator.release(port);
             throw e;

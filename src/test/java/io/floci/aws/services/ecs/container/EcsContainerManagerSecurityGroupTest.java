@@ -14,6 +14,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.LaunchImage;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupDnsFixture;
@@ -22,6 +23,7 @@ import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
@@ -615,6 +617,35 @@ class EcsContainerManagerSecurityGroupTest {
         verify(lifecycleManager).startCreated(eq("router-id"), any());
         verify(lifecycleManager).createAndStartEphemeral(any(), any());
     }
+
+    // Catches: a task in a VPC taken for one in none, which every VPC's private listeners admit.
+    @Test
+    void anAwsvpcTasksContainersSayWhichVpcItsInterfaceIsIn() {
+        protectedTaskNetwork();
+        Subnet subnet = new Subnet();
+        subnet.setVpcId("vpc-1");
+        when(ec2Service.describeSubnets("us-east-1", List.of("subnet-1"), Map.of())).thenReturn(List.of(subnet));
+        manager.startTask(awsvpcTaskWithoutEni(), awsvpcTaskDef(List.of()), List.of(), "us-east-1");
+        verify(builder).inVpc(new VpcNetworkOwner("000000000000", "us-east-1", "vpc-1"));
+        verify(builder, never()).inNoVpc();
+    }
+
+    @Test
+    void anAwsvpcTaskWhoseVpcCannotBeToldSaysSo() {
+        protectedTaskNetwork();
+        NetworkInterface eni = new NetworkInterface();
+        eni.setNetworkInterfaceId("eni-1");
+        eni.setSubnetId("subnet-1");
+        eni.setPrivateIpAddress("10.0.0.10");
+        when(ec2Service.createNetworkInterface(any(), eq("subnet-1"), any(), any(), any(), any(), any()))
+                .thenReturn(eni);
+
+        manager.startTask(awsvpcTaskWithoutEni(), awsvpcTaskDef(List.of()), List.of(), "us-east-1");
+
+        verify(builder).inVpc(VpcNetworkOwner.UNKNOWN);
+        verify(builder, never()).inNoVpc();
+    }
+
     private static TaskDefinition awsvpcTaskDef(List<PortMapping> ports) {
         ContainerDefinition app = new ContainerDefinition();
         app.setName("app");

@@ -135,7 +135,8 @@ class LambdaWebEnvironmentManagerTest {
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         when(images.resolve("nodejs24.x")).thenReturn(image);
         when(registry.rewriteImageUri(image)).thenReturn(image);
-        when(containerBuilder.newContainer(image)).thenReturn(mock(ContainerBuilder.Builder.class, RETURNS_SELF));
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(image)).thenReturn(builder);
         when(pulls.withRolePull(eq(image), eq(role), eq(source), any())).thenAnswer(invocation -> {
             Function<Supplier<AuthConfig>, String> operation = invocation.getArgument(3);
             return operation.apply(credentialSource);
@@ -148,6 +149,8 @@ class LambdaWebEnvironmentManagerTest {
         try {
             assertEquals("Owned pull failed", assertThrows(IllegalStateException.class, () -> acquire(manager)).getMessage());
             verify(pulls).withRolePull(eq(image), eq(role), eq(source), any());
+            // A web function has no VPC setting.
+            verify(builder).inNoVpc();
             verify(lifecycle).createWithCredentials(null, null, credentialSource);
             verify(lifecycle, never()).create(any());
             verify(credentials).unregister("000000000000", "ASIAWEB");

@@ -2,16 +2,22 @@ package io.floci.aws.services.glue;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerVpcSource.Told;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.glue.model.ConnectionInput;
+import io.floci.aws.services.glue.model.ConnectionsList;
 import io.floci.aws.services.glue.model.ExecutionProperty;
 import io.floci.aws.services.glue.model.Job;
 import io.floci.aws.services.glue.model.JobCommand;
 import io.floci.aws.services.glue.model.JobRun;
+import io.floci.aws.services.glue.model.PhysicalConnectionRequirements;
 import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -35,6 +41,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
+import static io.floci.aws.core.common.docker.ContainerStorageHelper.resourceIdentityLabels;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -439,5 +446,48 @@ class GlueJobRunServiceTest {
         glueService.tagResource(arn, Map.of("team", "data"), REGION);
 
         assertEquals(Map.of("team", "data"), glueService.getTags(arn, REGION));
+    }
+
+    // Catches: a run whose job's connection puts it in a VPC taken for one in none.
+    @Test
+    void aRunsContainersAreInTheVpcOfItsJobsConnections() {
+        GlueJobRunService service = service(600);
+        service.subnetVpcs = new NamedVpcs();
+        glueService.createConnection(connection("orders", "subnet-1"), null, REGION);
+        glueService.createConnection(connection("public", null), null, REGION);
+        createJob("etl", null, null);
+        String inNone = service.startJobRun("etl", null, new JobRun()).getId();
+        ConnectionsList connections = new ConnectionsList();
+        connections.setConnections(List.of("public", "orders"));
+        Job placed = new Job();
+        placed.setName("placed");
+        placed.setRole(ROLE);
+        placed.setCommand(new JobCommand());
+        placed.setConnections(connections);
+        glueService.createJob(placed, null, REGION);
+        String inVpc = service.startJobRun("placed", null, new JobRun()).getId();
+
+        assertEquals(Optional.of(new Told(new VpcNetworkOwner(ACCOUNT_ID, REGION, "of subnet-1"))),
+                service.vpcOfContainer("c", resourceIdentityLabels("glue", inVpc, ACCOUNT_ID, REGION)));
+        assertEquals(Optional.of(Told.NO_VPC),
+                service.vpcOfContainer("c", resourceIdentityLabels("glue", inNone, ACCOUNT_ID, REGION)));
+        assertEquals(Optional.empty(),
+                service.vpcOfContainer("c", resourceIdentityLabels("glue", "gone", ACCOUNT_ID, REGION)));
+    }
+
+    private static ConnectionInput connection(String name, String subnetId) {
+        ConnectionInput input = new ConnectionInput();
+        input.setName(name);
+        input.setConnectionType("JDBC");
+        input.setConnectionProperties(Map.of("JDBC_CONNECTION_URL", "jdbc:postgresql://db.internal:5432/orders",
+                "USERNAME", "app", "PASSWORD", "s3cret"));
+        if (subnetId != null) {
+            PhysicalConnectionRequirements placement = new PhysicalConnectionRequirements();
+            placement.setSubnetId(subnetId);
+            placement.setSecurityGroupIdList(List.of("sg-1"));
+            placement.setAvailabilityZone("us-east-1a");
+            input.setPhysicalConnectionRequirements(placement);
+        }
+        return input;
     }
 }

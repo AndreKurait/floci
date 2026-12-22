@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -21,6 +22,7 @@ import io.floci.aws.services.elasticache.model.ServerlessCache;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheAuthProxy;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
@@ -41,6 +43,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.*;
 
 class ElastiCacheServerlessServiceTest {
@@ -553,5 +556,21 @@ class ElastiCacheServerlessServiceTest {
 
         doCallRealMethod().when(store).put(any(), any());
         assertEquals(Map.of(), service.removeTagsFromResource(cache.getArn(), List.of("team"), "us-east-1"));
+    }
+
+    // Catches: a serverless cache any VPC reaches, or one still reached by its VPC's name once it is deleted.
+    @Test
+    void aServerlessCacheIsReachedInItsSubnetsVpc() {
+        runtime.vpcResources = new NamedVpcs();
+        service.createServerlessCache(create("cache", "valkey", "team"));
+        ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
+                ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
+        verify(proxies).startProxy(anyString(), any(), anyInt(), anyString(), anyInt(), validator.capture(), any());
+
+        assertEquals(NamedVpcs.named("000000000000", "us-east-1", NamedVpcs.OF_ITS_SUBNETS, "subnet-local"),
+                validator.getValue().vpc());
+
+        service.deleteServerlessCache("cache", null);
+        assertEquals(VpcResource.UNKNOWN, validator.getValue().vpc());
     }
 }

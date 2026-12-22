@@ -6,21 +6,27 @@ import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.docker.BridgeGatewayRelay;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.elbv2.model.Action;
+import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RecordingVpcAdmission;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.aws.testutil.RefusingListenerAddresses;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
+import io.vertx.core.net.SocketAddress;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,12 +48,16 @@ import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.publishRuntime;
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.removeRuntime;
@@ -56,11 +66,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /**
@@ -75,12 +88,14 @@ class ElbV2DedicatedListenerSocketTest {
 
     private Vertx vertx;
     private ElbV2DataPlane plane;
+    private ProxyPeerAddresses peerAddresses;
     private int sharedPort;
 
     @BeforeEach
     void setUp() throws IOException {
         vertx = Vertx.vertx();
-        plane = new ElbV2DataPlane(new ProxyPeerAddresses());
+        peerAddresses = spy(new ProxyPeerAddresses());
+        plane = new ElbV2DataPlane(peerAddresses);
         plane.vertx = vertx;
         plane.config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(plane.config.services().elbv2().mock()).thenReturn(false);
@@ -336,6 +351,125 @@ class ElbV2DedicatedListenerSocketTest {
     void aListenerWithNoBindingHasNoSocket() {
         assertEquals(-1, plane.dedicatedPort("arn:aws:elasticloadbalancing:us-east-1:000000000000:listener/app/"
                 + "none/1/2", port -> false));
+    }
+
+    // Catches: a workload in another VPC served by a load balancer's node path, whose own socket any network reaches.
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP", "TCP"})
+    void aDedicatedSocketIsOnlyItsLoadBalancersVpcsEvenWhenThatIsInternetFacing(String protocol) throws Exception {
+        RecordingVpcAdmission admission = guard();
+        Listener selected = listener("own", protocol);
+        placed(selected, "internet-facing");
+        publishRuntime(plane, selected, REGION, null, List.of(answering(selected)));
+
+        assertEquals("", unanswered(plane.dedicatedPort(selected.getListenerArn(), candidate -> false)));
+        assertEquals(List.of(Optional.of(PLACE)), admission.resources);
+        assertEquals(List.of("127.0.0.1"), admission.peers);
+    }
+
+    // Catches: a workload in another VPC served by an internal load balancer on its port of Floci's address.
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP", "TCP"})
+    void aSharedPortIsOnlyItsLoadBalancersVpcsWhenThatIsInternal(String protocol) throws Exception {
+        RecordingVpcAdmission admission = guard();
+        Listener selected = listener("inside", protocol);
+        LoadBalancer balancer = placed(selected, "internal");
+        publishRuntime(plane, selected, REGION, null, List.of(answering(selected)));
+        awaitListening(sharedPort);
+
+        assertEquals("", unanswered(sharedPort));
+        // The probe's own connection to a TCP listener is judged as well.
+        assertEquals(Set.of(Optional.of(PLACE)), Set.copyOf(admission.resources));
+
+        balancer.setScheme("internet-facing");
+        assertTrue(unanswered(sharedPort).endsWith("answer"));
+        assertEquals(Optional.empty(), admission.resources.getLast());
+    }
+
+    @Test
+    void aListenerWhoseLoadBalancerIsGoneIsReachedFromNoVpc() throws Exception {
+        RecordingVpcAdmission admission = guard();
+        Listener selected = listener("gone", "HTTP");
+        placed(selected, "internet-facing");
+        publishRuntime(plane, selected, REGION, null, List.of(answering(selected)));
+        awaitListening(sharedPort);
+        when(plane.elbV2Service.getLoadBalancerForListener(REGION, selected.getListenerArn(),
+                selected.getLoadBalancerArn())).thenReturn(null);
+
+        assertEquals("", unanswered(sharedPort));
+        assertEquals(Optional.of(VpcResource.UNKNOWN), admission.resources.getLast());
+    }
+
+    // Catches: every client of the TLS proxy or the relay taken for loopback, or one that names another in a header.
+    @Test
+    void theClientJudgedIsTheTransportsWhateverAHeaderSays() throws Exception {
+        SocketAddress accepted = SocketAddress.inetSocketAddress(4000, "172.17.0.1");
+        doReturn(accepted).when(peerAddresses).resolve(any(), any());
+        plane.bridgeGatewayRelay = mock(BridgeGatewayRelay.class);
+        when(plane.bridgeGatewayRelay.clientOf(accepted))
+                .thenReturn(SocketAddress.inetSocketAddress(5000, "172.17.0.9"));
+        RecordingVpcAdmission admission = guard();
+        Listener selected = listener("inside", "HTTP");
+        placed(selected, "internal");
+        publishRuntime(plane, selected, REGION, null, List.of(answering(selected)));
+        awaitListening(sharedPort);
+
+        assertEquals("", unanswered(sharedPort));
+        assertEquals(List.of("172.17.0.9"), admission.peers);
+    }
+
+    private static final VpcResource PLACE = NamedVpcs.named(ACCOUNT, REGION, "vpc-1", "subnet-1", "subnet-2");
+
+    private RecordingVpcAdmission guard() {
+        when(plane.elbV2Service.dedicatedListenerHost()).thenReturn("127.0.0.1");
+        RecordingVpcAdmission admission = new RecordingVpcAdmission();
+        plane.listenerAddresses = admission;
+        plane.vpcResources = new NamedVpcs();
+        return admission;
+    }
+
+    /** The listener's load balancer, of {@code scheme}, at {@link #PLACE}. */
+    private LoadBalancer placed(Listener listener, String scheme) {
+        LoadBalancer balancer = plane.elbV2Service.getLoadBalancer(REGION, listener.getLoadBalancerArn());
+        balancer.setScheme(scheme);
+        balancer.setVpcId("vpc-1");
+        balancer.setAvailabilityZones(Stream.of("subnet-1", "subnet-2").map(id -> {
+            AvailabilityZone zone = new AvailabilityZone();
+            zone.setSubnetId(id);
+            return zone;
+        }).toList());
+        when(plane.elbV2Service.getLoadBalancerForListener(REGION, listener.getListenerArn(),
+                listener.getLoadBalancerArn())).thenReturn(balancer);
+        return balancer;
+    }
+
+    private Rule answering(Listener listener) throws Exception {
+        return "TCP".equals(listener.getProtocol()) ? forward(listener, targetGroup("answer", target("answer")))
+                : fixedResponse(listener, "answer");
+    }
+
+    /** What the port answers a request that names another client in its headers; empty when it closes unanswered. */
+    private static String unanswered(int port) throws IOException {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000);
+            socket.setSoTimeout(5000);
+            try {
+                socket.getOutputStream().write(("GET / HTTP/1.1\r\nHost: inside-1.elb.localhost.floci.io\r\n"
+                        + "X-Forwarded-For: 10.0.0.5\r\nForwarded: for=10.0.0.5\r\nConnection: close\r\n\r\n")
+                        .getBytes(StandardCharsets.US_ASCII));
+                return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            } catch (SocketException closed) {
+                return "";
+            }
+        }
+    }
+
+    private static void awaitListening(int port) {
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> {
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 1000);
+            }
+        });
     }
 
     private Listener listener(String name, String protocol) {
