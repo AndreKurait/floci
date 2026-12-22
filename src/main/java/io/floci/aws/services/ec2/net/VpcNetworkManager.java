@@ -969,6 +969,19 @@ public class VpcNetworkManager {
     }
 
     /**
+     * The VPC's Docker network, made if it is missing and joined by Floci's own container, so that what a container
+     * is given at creation can name Floci's address on it. Empty where VPC networks are off, address spaces are
+     * isolated (Floci has no address on those networks), the VPC is not planned, or its network cannot be made.
+     */
+    public Optional<String> ensureNetwork(String accountId, String region, String vpcId) {
+        if (!enabled() || isolatesAddressSpaces()) {
+            return Optional.empty();
+        }
+        VpcBinding vpc = plannedVpc(accountId, region, vpcId);
+        return vpc == null || vpc.effective == null ? Optional.empty() : Optional.ofNullable(materialise(vpc));
+    }
+
+    /**
      * The VPC whose network takes {@code address}, or null. Only an address this manager actually planned: a
      * synthesised address from Ec2Service's fallback would be outside the network's IPAM pool, and Docker would
      * reject it, noisily, and after the container is already up.

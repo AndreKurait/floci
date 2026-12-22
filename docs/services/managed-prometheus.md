@@ -525,19 +525,30 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
 A `vpcConfiguration` source places the collector in the VPC of its subnets, as AWS does for "VPC-based
 sources that support DNS-based service discovery", at an address leased from the first subnet that
 has one. There is no in-cluster discovery: the collector scrapes the targets its configuration names.
-It runs on the VPC's network alone, as every collector does. For now its configuration is held to
-the same limits as an EKS cluster scraper's (see [Scrapers](#scrapers)), and a refusal names the
-scraper's VPC, the VPC of its subnets. Its static targets are IP addresses in that VPC, not
+It runs on the VPC's network alone, as every collector does. Its configuration is held to the same
+limits as an EKS cluster scraper's (see [Scrapers](#scrapers)), and a refusal names the scraper's
+VPC, the VPC of its subnets, with one difference: a VPC source also takes the service discovery the
+Amazon MSK user guide describes, a `dns_sd_configs` job of `type: A` whose `names` are all the DNS
+name of an Amazon MSK cluster or of one of its brokers (`<name>.<id>.c<n>.kafka.<region>.<dns
+suffix>`). Any other `dns_sd_configs` job (another type, SRV by default, no names, any other name)
+and every other `*_sd_configs` key fails the scraper with a reason naming the job, and an EKS source
+takes no `dns_sd_configs` at all, as the user guide's EKS page documents `kubernetes_sd_config` as
+its only service discovery. Its static targets are IP addresses in that VPC, not
 `kubernetes.default.svc`, with the same exclusions. Its collector scrapes the targets its
 configuration names: `CreateScraper` and `UpdateScraper` answer `ValidationException` (reason
 `OTHER`), and the collector's start refuses it again, for a `relabel_configs` rule writing
 `__address__` or `__scheme__` whatever its action (`replace`, the default, `hashmod`, `lowercase`,
 `uppercase`, `keepequal`, `dropequal`), any `labelmap` rule, and a static target labelled
 `__address__` or `__scheme__`. `metric_relabel_configs`, `__metrics_path__` and `__param_*` are
-left as they are. This leaves a gap against AWS: a service
-discovery other than `kubernetes_sd_configs`, `dns_sd_configs` included, fails the scraper with a
-reason naming the job, though AWS describes VPC sources as "VPC-based sources that support
-DNS-based service discovery".
+left as they are.
+
+A collector whose configuration has a `dns_sd_configs` job resolves names through Floci's DNS
+server. When Floci runs in a container that joins the VPC's network, the collector gets Floci's
+resolver at Floci's address on that network, which Floci creates first, and it is not started if
+Floci has no address there or the collector joins another network. A Floci that runs on the host
+gives it the host-side path every collector has. Its DNS answers are limited to what Floci serves,
+and the MSK names are the ones a configuration may ask for, but the addresses an answer holds are
+not checked against the VPC's range at create, as a static target's are.
 
 **A managed Kafka exporter is refused for now.** `CreateScraper` and `UpdateScraper` answer
 `ValidationException` (reason `OTHER`) with "Floci does not run the managed Kafka exporter." The
@@ -550,7 +561,8 @@ The collector resolves names through Floci's DNS server, so the guide's Open Mon
 for the node exporter: an MSK cluster whose open monitoring enables it serves each broker at an
 address in its client subnet, under the broker names `ListNodes` reports, and a `dns_sd_configs`
 job of type `A` on port 11002, naming either the brokers or the cluster's own name, scrapes them
-(see the MSK page's [Open monitoring](msk.md#open-monitoring)). JMX on port 11001 does not answer.
+(see the MSK page's [Open monitoring](msk.md#open-monitoring) and the VPC source section above for
+what a `dns_sd_configs` job may name). JMX on port 11001 does not answer.
 
 A `kafkaConfiguration` exporter is the user guide's managed Kafka exporter. Floci runs it as
 kafka_exporter (`FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE`, `danielqsj/kafka-exporter:v1.12.0` by

@@ -1011,6 +1011,16 @@ public class ContainerBuilder {
             return this;
         }
 
+        /**
+         * Gives the container Floci's resolver at Floci's own address on a Docker network the container joins, which
+         * Floci serves DNS on ({@link EmbeddedDnsServer#resolverOnLocalAddress}), and no other resolver.
+         *
+         * @throws IllegalStateException when Floci cannot serve DNS at {@code address}
+         */
+        public Builder withResolverOnLocalAddress(String address) {
+            return withDnsServer(embeddedDnsServer.resolverOnLocalAddress(address));
+        }
+
         /** Adds a DNS server to the container configuration. */
         public Builder withDnsServer(String dnsServer) {
             if (dnsServer != null && !dnsServer.isBlank()) {

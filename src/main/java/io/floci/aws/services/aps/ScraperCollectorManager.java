@@ -5,6 +5,7 @@ import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.EksTokens;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -62,6 +63,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -150,6 +152,10 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             "/" + SERVICE_ACCOUNT + "/ca.crt");
     /** The service discovery an AWS managed collector supports, the user guide's only {@code <*_sd_config>}. */
     static final String KUBERNETES_SD_CONFIGS = "kubernetes_sd_configs";
+    /** The one other service discovery, which a VPC source's collector has for Amazon MSK's brokers. */
+    static final String DNS_SD_CONFIGS = "dns_sd_configs";
+    /** The label a DNS name of an Amazon MSK cluster or broker holds before its Region. */
+    private static final String MSK_LABEL = ".kafka.";
     /** Where an EKS source's collector discovers, as a refusal names it. */
     static final String IN_ITS_CLUSTER = "in its own Amazon EKS cluster";
     /** Where a VPC source's collector discovers, as a refusal names it. */
@@ -385,6 +391,10 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         boolean flociJoinsNetworks = networks.flociJoinsItsNetworks();
         ContainerBuilder.Builder spec = agentContainer(scraper.getScraperId(), collector.accountId, collector.region,
                 cluster == null ? null : cluster.getNodePrivateIp(), collector.cloudWatch, flociJoinsNetworks);
+        // A DNS discovery names what Floci answers: its resolver at its address on the VPC network, the one network
+        // the collector runs on, as it has no resolver else, Floci's own being out of its reach.
+        String resolverAddress = cluster == null && flociJoinsNetworks && discoversByDns(scraper)
+                ? withResolverOnItsVpcNetwork(collector, subnetIds, spec) : null;
         // None while start refuses a managed exporter (exporterRefused): its path stays for what it collects from on
         // the VPC.
         Optional<ExporterRun> run = collector.exporter == null ? Optional.empty() : exporterRun(collector);
@@ -408,6 +418,10 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             // Set now, so a refusal below gives the VPC address back with the container.
             collector.containerId = id;
             VpcPlacement placement = vpcNetworkOnly(id, createdOn, flociJoinsNetworks);
+            if (resolverAddress != null && !resolverAddress.equals(placement.flociAddress())) {
+                throw new OffItsVpcNetwork("The collector joined a Docker network other than the one Floci serves its"
+                        + " DNS names on, so it is not started.");
+            }
             // On every start, once the network is known and before a file is copied in or the container starts.
             Optional<String> hostSide = staticTargetOnTheHostSide(scraper, placement.network(),
                     placement.flociAddress());
@@ -474,6 +488,31 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     }
 
     /**
+     * Has the collector use Floci's resolver at Floci's own address on its VPC's Docker network, made now if it is
+     * missing, which a resolver given at creation needs; Floci serves DNS there for it alone to reach.
+     *
+     * @return that address, which the collector must be found on the network of ({@link #vpcNetworkOnly})
+     * @throws OffItsVpcNetwork when Floci has no address on the network or cannot serve DNS there: the collector is
+     *     then not started, never given another resolver
+     */
+    private String withResolverOnItsVpcNetwork(Collector collector, List<String> subnetIds,
+                                               ContainerBuilder.Builder spec) {
+        String address = vpcOfSubnets(collector.accountId, collector.region, subnetIds)
+                .flatMap(vpcId -> ec2.ensureVpcNetwork(collector.accountId, collector.region, vpcId))
+                .flatMap(networks::flociAddressOn)
+                .orElseThrow(() -> new OffItsVpcNetwork("Floci has no address on its VPC's Docker network to serve"
+                        + " the DNS names of the scrape configuration at, as with isolated VPC address spaces, so the"
+                        + " collector is not started."));
+        try {
+            spec.withResolverOnLocalAddress(address);
+        } catch (IllegalStateException e) {
+            throw new OffItsVpcNetwork("Floci cannot serve DNS at its address " + address + " on its VPC's Docker"
+                    + " network, so the collector is not started: " + e.getMessage());
+        }
+        return address;
+    }
+
+    /**
      * The collector's container, before it joins the VPC network and its files are copied in: on no network of
      * Floci's choosing, which {@link #vpcNetworkOnly} has it leave before it starts, with no port published, and, for
      * an EKS source, the API server's name at the node's VPC address {@code nodeAddress}, null for a VPC source. A
@@ -481,7 +520,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      * ({@code cloudWatch}) takes its configuration file alone, and its writer session is handed to it apart. With
      * Floci running natively or on host networking ({@code flociJoinsNetworks} false), either reaches Floci at the
      * Docker host, by name or through Floci's DNS server; otherwise by Floci's address alone, as Floci's DNS server,
-     * on Floci's own network, is out of its reach.
+     * on Floci's own network, is out of its reach, and a configuration that discovers by DNS gives it Floci's resolver
+     * on its VPC network instead ({@link #withResolverOnItsVpcNetwork}).
      */
     ContainerBuilder.Builder agentContainer(String scraperId, String accountId, String region, String nodeAddress,
                                             boolean cloudWatch, boolean flociJoinsNetworks) {
@@ -1370,9 +1410,11 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      * </ul>
      * No job sets a proxy or an {@code oauth2} block ({@link #egressSetting}). An EKS source's relabeling may still set
      * a target's address, as AWS's own sample does; where it leads is bounded by the VPC network the collector runs
-     * on. A VPC source's configuration ({@code vpcSource}) is held to the same limits for now, a refusal names the
-     * scope that applies to it, the scraper's VPC, the VPC of its subnets, and it may not rewrite where a target is
-     * scraped ({@link #addressRewrite}).
+     * on. A VPC source's configuration ({@code vpcSource}) is held to the same limits, a refusal names the scope that
+     * applies to it, the scraper's VPC, the VPC of its subnets, and it may not rewrite where a target is scraped
+     * ({@link #addressRewrite}). Its one other service discovery is the Amazon MSK user guide's, {@code dns_sd_configs}
+     * of type {@code A} on the DNS name of a cluster or a broker ({@link #dnsDiscoveryOutsideMsk}), which that guide
+     * gives a VPC source's scraper and no EKS guide gives a cluster's.
      */
     static Optional<String> outsideItsCluster(MappingNode root, boolean vpcSource) {
         if (member(root, "scrape_config_files") != null) {
@@ -1400,10 +1442,19 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         String discoversAt = vpcSource ? scope : scope + ", at " + API_SERVER_HOST;
         for (NodeTuple member : job.getValue()) {
             String key = scalarOf(member.getKeyNode());
-            if (key != null && key.endsWith("_sd_configs") && !KUBERNETES_SD_CONFIGS.equals(key)) {
-                return Optional.of("The scrape job " + name + " uses " + key + ": an AWS managed collector discovers"
-                        + " targets with kubernetes_sd_configs only, " + scope + ".");
+            if (key == null || !key.endsWith("_sd_configs") || KUBERNETES_SD_CONFIGS.equals(key)) {
+                continue;
             }
+            if (vpcSource && DNS_SD_CONFIGS.equals(key)) {
+                Optional<String> dns = dnsDiscoveryOutsideMsk(name, member.getValueNode());
+                if (dns.isPresent()) {
+                    return dns;
+                }
+                continue;
+            }
+            return Optional.of("The scrape job " + name + " uses " + key + ": an AWS managed collector discovers"
+                    + " targets with " + (vpcSource ? "kubernetes_sd_configs and dns_sd_configs" : KUBERNETES_SD_CONFIGS)
+                    + " only, " + scope + ".");
         }
         for (MappingNode discovery : mappings(member(job, KUBERNETES_SD_CONFIGS))) {
             String apiServer = scalarOf(member(discovery, "api_server"));
@@ -1445,6 +1496,72 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             return egress;
         }
         return vpcSource ? addressRewrite(name, job) : Optional.empty();
+    }
+
+    /**
+     * Why a VPC source's {@code dns_sd_configs} is not the one the Amazon MSK user guide has: "{@code names}" the
+     * cluster's DNS name or a broker's, "{@code type: A}", with its port. Floci answers those names for the
+     * collector's VPC network, so none other is taken: no name of Floci's own, of another service's endpoint or of a
+     * host. Empty when each entry of the job's configuration is one.
+     */
+    private static Optional<String> dnsDiscoveryOutsideMsk(String job, Node discoveries) {
+        for (MappingNode discovery : mappings(discoveries)) {
+            String type = scalarOf(member(discovery, "type"));
+            if (!"A".equals(type)) {
+                return Optional.of("The scrape job " + job + " uses dns_sd_configs of type "
+                        + (type == null ? "SRV, the default" : type) + ": an AWS managed collector of a VPC finds"
+                        + " Amazon MSK brokers by their A records, type: A.");
+            }
+            if (!(member(discovery, "names") instanceof SequenceNode names) || names.getValue().isEmpty()) {
+                return Optional.of("The scrape job " + job + " uses dns_sd_configs with no names: an AWS managed"
+                        + " collector of a VPC finds Amazon MSK brokers by the DNS name of their cluster or of a"
+                        + " broker.");
+            }
+            for (Node entry : names.getValue()) {
+                String name = scalarOf(entry);
+                if (name == null || !isMskName(name)) {
+                    return Optional.of("The scrape job " + job + " uses dns_sd_configs with the name " + name
+                            + ": an AWS managed collector of a VPC finds Amazon MSK brokers by the DNS name of their"
+                            + " cluster or of a broker.");
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Whether {@code name} is under {@code kafka.<region>.<dnsSuffix>}, where an Amazon MSK cluster's DNS name
+     * ({@code <clusterName>.<id>.c1.kafka.<region>.<dnsSuffix>}) and its brokers' are, as the Region's partition
+     * has the suffix.
+     */
+    private static boolean isMskName(String name) {
+        String host = (name.endsWith(".") ? name.substring(0, name.length() - 1) : name).toLowerCase(Locale.ROOT);
+        int label = host.indexOf(MSK_LABEL);
+        if (label <= 0) {
+            return false;
+        }
+        String regional = host.substring(label + MSK_LABEL.length());
+        int end = regional.indexOf('.');
+        return end > 0 && regional.equals(regional.substring(0, end) + "."
+                + AwsRegions.dnsSuffixFor(regional.substring(0, end)));
+    }
+
+    /** Whether a job of the scraper's configuration, already read, discovers targets by DNS. */
+    private static boolean discoversByDns(Scraper scraper) {
+        try {
+            Node root = CortexYaml.compose(Base64.getDecoder().decode(scraper.getConfigurationBlob()));
+            if (root instanceof MappingNode mapping && member(mapping, "scrape_configs") instanceof SequenceNode jobs) {
+                for (Node job : jobs.getValue()) {
+                    if (job instanceof MappingNode scrapeConfig && member(scrapeConfig, DNS_SD_CONFIGS) != null) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        } catch (IllegalArgumentException unreadable) {
+            // Not read as it is by configurationRefusal, which refused it before a collector was launched.
+            return false;
+        }
     }
 
     /**
