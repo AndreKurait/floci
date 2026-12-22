@@ -18,10 +18,12 @@ import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.RouteTableAssociation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.mockito.invocation.Invocation;
@@ -173,11 +175,12 @@ class Ec2NetworkCfnProvisionerTest {
         s.setVpcId(VPC_ID);
         s.setCidrBlock("10.0.1.0/24");
         s.setAvailabilityZone("us-east-1a");
+        s.setAvailabilityZoneId("use1-az1");
         return s;
     }
 
     @Test
-    void subnetSetsItsIdAndTheThreeAttributesAndAppliesMapPublicIpOnLaunch() {
+    void subnetSetsItsIdAndAttributesAndAppliesMapPublicIpOnLaunch() {
         when(ec2.createSubnet(REGION, VPC_ID, "10.0.1.0/24", "us-east-1a", null)).thenReturn(subnet());
         ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
                 .put("AvailabilityZone", "us-east-1a").put("MapPublicIpOnLaunch", true);
@@ -189,6 +192,103 @@ class Ec2NetworkCfnProvisionerTest {
         assertEquals(Set.of("SubnetId", "VpcId", "AvailabilityZone", "AvailabilityZoneId"), r.getAttributes().keySet());
         assertEquals("us-east-1a", r.getAttributes().get("AvailabilityZone"));
         verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "mapPublicIpOnLaunch", "true");
+    }
+
+    @Test
+    void subnetReusesMatchingZoneIdAndReplacesChangedZoneId() {
+        Subnet current = subnet();
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZoneId", "use1-az1");
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+        provisioner.provision(r, props, ctx(SUBNET_ID));
+        assertEquals(SUBNET_ID, r.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+
+        Subnet next = subnet();
+        next.setSubnetId("subnet-replacement");
+        next.setAvailabilityZone("us-east-1b");
+        next.setAvailabilityZoneId("use1-az2");
+        when(ec2.createSubnet(REGION, VPC_ID, "10.0.1.0/24", null, "use1-az2")).thenReturn(next);
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props.put("AvailabilityZoneId", "use1-az2"),
+                ctx(SUBNET_ID));
+        assertEquals("subnet-replacement", r.getPhysicalId());
+        assertEquals("use1-az2", r.getAttributes().get("AvailabilityZoneId"));
+        assertEquals("us-east-1b", r.getAttributes().get("AvailabilityZone"));
+        assertTrue(provisioner.hasReplacementUpdate(r));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " "})
+    void subnetReusesEquivalentZoneIdsForMutableUpdates(String zoneId) {
+        Subnet current = subnet();
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
+        when(ec2.createSubnet(REGION, VPC_ID, "10.0.1.0/24", null, zoneId))
+                .thenThrow(new AwsException("InvalidSubnet.Conflict", "Subnet already exists", 400));
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZoneId", zoneId).put("MapPublicIpOnLaunch", true);
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+
+        provisioner.provision(r, props, ctx(SUBNET_ID));
+
+        assertEquals(SUBNET_ID, r.getPhysicalId());
+        assertEquals("use1-az1", r.getAttributes().get("AvailabilityZoneId"));
+        assertFalse(provisioner.hasReplacementUpdate(r));
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "mapPublicIpOnLaunch", "true");
+    }
+
+    @Test
+    void recoversOnlyMissingZoneIdFromOwnedSubnetWithoutMutation() {
+        StackResource resource = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("VpcId", VPC_ID));
+        Subnet subnet = subnet();
+        subnet.setOwnerId("000000000000");
+        subnet.setRegion(REGION);
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(subnet));
+
+        assertEquals(Map.of("AvailabilityZoneId", "use1-az1"),
+                provisioner.recoverMissingAttributes(resource, REGION, "000000000000"));
+
+        assertEquals(Map.of("VpcId", VPC_ID), resource.getAttributes());
+        assertEquals(SUBNET_ID, resource.getPhysicalId());
+        verify(ec2).describeSubnets(REGION, List.of(SUBNET_ID), Map.of());
+        Mockito.verifyNoMoreInteractions(ec2);
+    }
+
+    @Test
+    void modernSubnetAndOtherTypesNeedNoAttributeRecoveryRead() {
+        StackResource modern = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID,
+                Map.of("AvailabilityZoneId", "use1-az1"));
+        assertEquals(Map.of(), provisioner.recoverMissingAttributes(modern, REGION, "000000000000"));
+        assertEquals(Map.of(), provisioner.recoverMissingAttributes(
+                prior("AWS::EC2::RouteTable", "Routes", RTB_ID, Map.of()), REGION, "000000000000"));
+        Mockito.verifyNoInteractions(ec2);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"missing", "owner", "region", "identity", "zone"})
+    void attributeRecoveryRejectsMissingOrMismatchedPhysicalSubnet(String mismatch) {
+        StackResource resource = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("VpcId", VPC_ID));
+        Subnet subnet = subnet();
+        subnet.setOwnerId("owner".equals(mismatch) ? "111111111111" : "000000000000");
+        subnet.setRegion("region".equals(mismatch) ? "us-west-2" : REGION);
+        if ("identity".equals(mismatch)) {
+            subnet.setSubnetId("subnet-other");
+        }
+        if ("zone".equals(mismatch)) {
+            subnet.setAvailabilityZone(null);
+            subnet.setAvailabilityZoneId(null);
+        }
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of()))
+                .thenReturn("missing".equals(mismatch) ? List.of() : List.of(subnet));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.recoverMissingAttributes(resource, REGION, "000000000000"));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        assertEquals(Map.of("VpcId", VPC_ID), resource.getAttributes());
+        verify(ec2).describeSubnets(REGION, List.of(SUBNET_ID), Map.of());
+        Mockito.verifyNoMoreInteractions(ec2);
     }
 
     @Test
@@ -528,6 +628,102 @@ class Ec2NetworkCfnProvisionerTest {
         assertEquals(SUBNET_ID, provisioner.updateCleanupPhysicalId(r));
         provisioner.completeUpdate(r);
         verify(ec2).deleteSubnet(REGION, SUBNET_ID);
+    }
+
+    private static final String IPV6_BLOCK = "2600:1f18:abcd:ef01::/64";
+
+    private static Subnet subnetWithIpv6(String ipv6CidrBlock) {
+        Subnet s = subnet();
+        s.getIpv6CidrBlockAssociationSet().add(
+                new VpcIpv6CidrBlockAssociation("subnet-cidr-assoc-1", ipv6CidrBlock, null));
+        return s;
+    }
+
+    @Test
+    void aSubnetWithAnIpv6BlockIsCreatedWithItAndAppliesAssignIpv6AddressOnCreation() {
+        when(ec2.createSubnet(REGION, VPC_ID, "10.0.1.0/24", "us-east-1a", null, IPV6_BLOCK))
+                .thenReturn(subnetWithIpv6(IPV6_BLOCK));
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AvailabilityZone", "us-east-1a").put("Ipv6CidrBlock", IPV6_BLOCK)
+                .put("AssignIpv6AddressOnCreation", true);
+        StackResource r = resource("AWS::EC2::Subnet", "Subnet");
+
+        provisioner.provision(r, props, ctx());
+
+        assertEquals(SUBNET_ID, r.getPhysicalId());
+        verify(ec2).createSubnet(REGION, VPC_ID, "10.0.1.0/24", "us-east-1a", null, IPV6_BLOCK);
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "assignIpv6AddressOnCreation", "true");
+    }
+
+    @Test
+    void aKeptSubnetHoldingTheDeclaredIpv6BlockIsKept() {
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(subnetWithIpv6(IPV6_BLOCK)));
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("Ipv6CidrBlock", IPV6_BLOCK);
+
+        provisioner.provision(r, props, ctx(SUBNET_ID, props.deepCopy()));
+
+        assertEquals(SUBNET_ID, r.getPhysicalId());
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any(), any());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void changingAKeptSubnetsIpv6BlockIsRefusedInsteadOfKeepingAStaleBlock() {
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(subnetWithIpv6(IPV6_BLOCK)));
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+        ObjectNode before = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("Ipv6CidrBlock", IPV6_BLOCK);
+        ObjectNode after = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("Ipv6CidrBlock", "2600:1f18:abcd:ef02::/64");
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, after, ctx(SUBNET_ID, before)));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void droppingTheIpv6BlockOfAKeptSubnetTheTemplateDeclaredIsRefused() {
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(subnetWithIpv6(IPV6_BLOCK)));
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+        ObjectNode before = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("Ipv6CidrBlock", IPV6_BLOCK);
+        ObjectNode after = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24");
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, after, ctx(SUBNET_ID, before)));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aTemplateThatNeverDeclaredTheIpv6BlockKeepsTheOneTheSubnetCarries() {
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(subnetWithIpv6(IPV6_BLOCK)));
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+        ObjectNode props = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24");
+
+        provisioner.provision(r, props, ctx(SUBNET_ID, props.deepCopy()));
+
+        assertEquals(SUBNET_ID, r.getPhysicalId());
+        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void droppingAssignIpv6AddressOnCreationGoesBackToTheLaunchDefault() {
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(subnet()));
+        StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
+        ObjectNode before = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
+                .put("AssignIpv6AddressOnCreation", true);
+        ObjectNode after = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24");
+
+        provisioner.provision(r, after, ctx(SUBNET_ID, before));
+
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "assignIpv6AddressOnCreation", "false");
     }
 
     @Test

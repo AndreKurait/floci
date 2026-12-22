@@ -7,12 +7,16 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
+import io.floci.aws.services.ssoadmin.model.InstanceUpdateState;
 import io.floci.aws.services.ssoadmin.model.SsoInstance;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -23,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -46,6 +51,8 @@ class SsoInstanceCfnProvisionerTest {
 
     {
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT);
+        when(service.instanceUpdateState(INSTANCE)).thenReturn(new InstanceUpdateState(
+                INSTANCE.name(), !INSTANCE.accountInstance(), "AWS_OWNED_KMS_KEY", null, "ENABLED", null));
     }
 
     private static ProvisionContext ctx(String priorPhysicalId) {
@@ -90,8 +97,7 @@ class SsoInstanceCfnProvisionerTest {
     @Test
     void updateRenamesAndReconcilesTagsWithoutCreating() {
         when(service.describeInstance(any())).thenReturn(INSTANCE);
-        when(service.listTagsForResource(any())).thenReturn(new PaginatedResult<>(
-                List.of(Map.entry("team", "blue"), Map.entry("stale", "x")), null));
+        when(service.storedTags(ARN)).thenReturn(Map.of("team", "blue", "stale", "x"));
         StackResource resource = resource();
 
         provisioner.provision(resource,
@@ -142,6 +148,7 @@ class SsoInstanceCfnProvisionerTest {
         StackResource previous = resource();
         previous.setPhysicalId(stubId);
 
+        // Replacement recording is the engine's (upstream #11367), so the update runs through the dispatcher.
         StackResource resource = ProvisionContexts.provisionUpdate(provisioner, previous,
                 props("{\"Name\":\"first\"}"), ctx(stubId));
 
@@ -212,5 +219,99 @@ class SsoInstanceCfnProvisionerTest {
         resource.setPhysicalId(ARN);
 
         assertSame(conflict, assertThrows(AwsException.class, () -> provisioner.delete(resource, "us-east-1")));
+    }
+
+    /**
+     * The fork's single-argument provisioner, built without a RegionResolver: delete runs as the owner the
+     * resource recorded (or the instance's), not as the request's account.
+     */
+    @Nested
+    class WithoutARegionResolver {
+        private final SsoAdminService sso = mock(SsoAdminService.class);
+        private final SsoInstanceCfnProvisioner provisioner = new SsoInstanceCfnProvisioner(sso);
+
+        private ProvisionContext ctx(String priorPhysicalId) {
+            CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
+            when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+            when(engine.resolve(any())).thenAnswer(inv -> {
+                JsonNode node = inv.getArgument(0);
+                return node == null ? null : node.asText();
+            });
+            return new ProvisionContext(engine, "eu-west-1", ACCOUNT, "idc-stack", priorPhysicalId);
+        }
+
+        private static StackResource resource() {
+            StackResource r = new StackResource();
+            r.setLogicalId("Instance");
+            r.setResourceType("AWS::SSO::Instance");
+            r.setAttributes(new HashMap<>());
+            return r;
+        }
+
+        private static SsoInstance instance(String name) {
+            return new SsoInstance(ARN, "d-0123456789", name, ACCOUNT, "eu-west-1", 0L, "ACTIVE", null, true,
+                    new HashMap<>());
+        }
+
+        private ObjectNode props(String name) {
+            ObjectNode props = MAPPER.createObjectNode().put("Name", name);
+            props.putArray("Tags").addObject().put("Key", "team").put("Value", "aos");
+            return props;
+        }
+
+        @Test
+        void anUnnamedInstanceSendsNoName() {
+            when(sso.createInstance(any(), eq(ACCOUNT), eq("eu-west-1"))).thenReturn(instance(null));
+
+            provisioner.provision(resource(), MAPPER.createObjectNode(), ctx(null));
+
+            verify(sso).createInstance(argThat(request -> !request.has("Name") && !request.has("Tags")),
+                    eq(ACCOUNT), eq("eu-west-1"));
+        }
+
+        @Test
+        void anUnchangedNameIsNotSentAgain() {
+            SsoInstance current = instance("idc");
+            when(sso.describeInstance(any())).thenReturn(current);
+            when(sso.instanceUpdateState(current)).thenReturn(
+                    new InstanceUpdateState("idc", false, "AWS_OWNED_KMS_KEY", null, "ENABLED", null));
+            when(sso.storedTags(ARN)).thenReturn(Map.of("team", "aos"));
+
+            provisioner.provision(resource(), props("idc"), ctx(ARN));
+
+            verify(sso, never()).updateInstance(any(), any());
+            verify(sso, never()).untagResource(any());
+        }
+
+        @Test
+        void deleteUsesTheOwnerAccountAndToleratesAnInstanceAlreadyGone() {
+            StackResource r = resource();
+            r.setPhysicalId(ARN);
+            r.getAttributes().put("OwnerAccountId", ACCOUNT);
+            when(sso.describeInstance(any())).thenReturn(instance("idc"));
+
+            provisioner.delete(r, "eu-west-1");
+
+            verify(sso).deleteInstance(argThat(request -> ARN.equals(request.path("InstanceArn").asText())), eq(ACCOUNT));
+
+            SsoAdminService gone = mock(SsoAdminService.class);
+            when(gone.describeInstance(any())).thenThrow(
+                    new AwsException("ResourceNotFoundException", "IAM Identity Center instance not found", 400));
+            new SsoInstanceCfnProvisioner(gone).delete(r, "eu-west-1");
+            verify(gone, never()).deleteInstance(any(), any());
+        }
+
+        @Test
+        void aRefusedDeleteStillFailsTheResource() {
+            StackResource r = resource();
+            r.setPhysicalId(ARN);
+            r.getAttributes().put("OwnerAccountId", ACCOUNT);
+            when(sso.describeInstance(any())).thenReturn(instance("idc"));
+            doThrow(new AwsException("ConflictException", "Regions remain", 400))
+                    .when(sso).deleteInstance(any(), eq(ACCOUNT));
+
+            AwsException e = assertThrows(AwsException.class, () -> provisioner.delete(r, "eu-west-1"));
+            assertEquals("ConflictException", e.getErrorCode());
+        }
     }
 }
