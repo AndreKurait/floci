@@ -1,6 +1,7 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.ResourcePolicyRequirements;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -12,9 +13,11 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Supplies an AMP workspace's resource policy to IAM policy evaluation, for the Prometheus-compatible APIs alone: "Only
- * Prometheus-compatible APIs can be used for workspace sharing. You can add non-Prometheus-compatible APIs to the
- * policy, but they will be ignored" (AMP API Reference, PutResourcePolicy). A request for one of those APIs that names
+ * Supplies an AMP workspace's resource policy, as PutResourcePolicy stored it, to IAM policy evaluation, for the
+ * Prometheus-compatible APIs alone: "Only Prometheus-compatible APIs can be used for workspace sharing. You can add
+ * non-Prometheus-compatible APIs to the policy, but they will be ignored" (AMP API Reference, PutResourcePolicy). Those
+ * are the ones the guide's page of them lists, which the vendored resource policy requirements hold, so not
+ * PreviewAnomalyDetector, which the data plane serves and that page does not list. A request for one of them that names
  * a workspace its own account does not hold is decided on the ARN of the one account in its Region that does, so that
  * account's policy can grant it; every other request, the control plane's among them, is decided on its own
  * account's ARN, where another account's workspace is never found.
@@ -23,22 +26,21 @@ import java.util.stream.Collectors;
 public class ApsResourcePolicyProvider implements ResourcePolicyProvider {
 
     private static final String SERVICE = "aps";
-    private static final String WORKSPACE = ApsResourceType.WORKSPACE.prefix();
 
-    private final ApsService service;
+    private final ApsService workspaces;
     private final ObjectMapper objectMapper;
-    /** The actions a workspace can be shared for: each Prometheus-compatible API's, {@code aps:RemoteWrite} and the rest. */
-    private final Set<String> sharedActions;
+    /** The action of each API the data plane serves: {@code aps:RemoteWrite} and the rest. */
+    private final Set<String> dataPlaneActions;
 
     @Inject
-    public ApsResourcePolicyProvider(ApsService service, ObjectMapper objectMapper) {
-        this(service, objectMapper, ApsPrometheusApis.table());
+    public ApsResourcePolicyProvider(ApsService workspaces, ObjectMapper objectMapper) {
+        this(workspaces, objectMapper, ApsPrometheusApis.table());
     }
 
-    ApsResourcePolicyProvider(ApsService service, ObjectMapper objectMapper, ApsPrometheusApis apis) {
-        this.service = service;
+    ApsResourcePolicyProvider(ApsService workspaces, ObjectMapper objectMapper, ApsPrometheusApis apis) {
+        this.workspaces = workspaces;
         this.objectMapper = objectMapper;
-        this.sharedActions = apis.routes().stream()
+        this.dataPlaneActions = apis.routes().stream()
                 .map(route -> SERVICE + ":" + route.api())
                 .collect(Collectors.toUnmodifiableSet());
     }
@@ -52,16 +54,11 @@ public class ApsResourcePolicyProvider implements ResourcePolicyProvider {
     /** The workspace's policy, owned by the account its ARN names, for an action it can be shared for; none otherwise. */
     @Override
     public List<ResourcePolicy> getResourcePolicies(String credentialScope, String action, String resourceArn) {
-        if (!sharedActions.contains(action)) {
+        if (workspaceSharedFor(action, resourceArn).isEmpty()) {
             return List.of();
         }
-        Optional<String> workspaceId = workspaceId(resourceArn);
-        if (workspaceId.isEmpty()) {
-            return List.of();
-        }
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
         return ResourcePolicyProvider.attached(objectMapper, resourceArn,
-                service.policyOfWorkspace(arn.accountId(), arn.region(), workspaceId.get()).orElse(null));
+                workspaces.resourcePolicyOf(resourceArn).orElse(null));
     }
 
     /**
@@ -70,30 +67,32 @@ public class ApsResourcePolicyProvider implements ResourcePolicyProvider {
      */
     @Override
     public String resolveResourceArn(String credentialScope, String action, String resourceArn) {
-        if (!SERVICE.equals(credentialScope) || !sharedActions.contains(action)) {
+        if (!SERVICE.equals(credentialScope)) {
             return resourceArn;
         }
-        Optional<String> workspaceId = workspaceId(resourceArn);
+        Optional<String> workspaceId = workspaceSharedFor(action, resourceArn);
         if (workspaceId.isEmpty()) {
             return resourceArn;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-        return service.sharedWorkspaceHolder(arn.accountId(), arn.region(), workspaceId.get())
+        return workspaces.sharedWorkspaceHolder(arn.accountId(), arn.region(), workspaceId.get())
                 .map(holder -> new AwsArnUtils.Arn(arn.partition(), arn.service(), arn.region(), holder,
                         arn.resource()).toString())
                 .orElse(resourceArn);
     }
 
-    /** The id of the one workspace {@code resourceArn} names, none for another resource or a pattern. */
-    private static Optional<String> workspaceId(String resourceArn) {
-        Optional<AwsArnUtils.Arn> parsed = ResourcePolicyProvider.regionalArn(resourceArn, SERVICE);
-        if (parsed.isEmpty() || !parsed.get().resource().startsWith(WORKSPACE)) {
+    /**
+     * The id of the one workspace {@code resourceArn} names when a workspace can be shared for {@code action}; none for
+     * any other action, for another resource and for an ARN with the id open, which names no one workspace.
+     */
+    private Optional<String> workspaceSharedFor(String action, String resourceArn) {
+        if (!dataPlaneActions.contains(action)) {
             return Optional.empty();
         }
-        String id = parsed.get().resource().substring(WORKSPACE.length());
-        if (id.isEmpty() || id.contains("/") || id.contains("*") || id.contains("?")) {
-            return Optional.empty();
-        }
-        return Optional.of(id);
+        Optional<String> workspaceId = ResourcePolicyProvider.regionalArn(resourceArn, SERVICE)
+                .flatMap(arn -> ApsService.workspaceIdOf(arn.resource()))
+                .filter(id -> !id.contains("/") && !id.contains("*") && !id.contains("?"));
+        return workspaceId.isPresent() && !ResourcePolicyRequirements.givenByNoPolicy(action, resourceArn)
+                ? workspaceId : Optional.empty();
     }
 }

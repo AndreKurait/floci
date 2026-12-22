@@ -31,7 +31,7 @@ class ApsResourcePolicyProviderTest {
 
     @Test
     void aWorkspacesPolicyIsSuppliedForThePrometheusCompatibleApisAloneOwnedByItsArnsAccount() {
-        when(service.policyOfWorkspace(OWNER, "us-east-1", "ws-shared")).thenReturn(Optional.of(POLICY));
+        when(service.resourcePolicyOf(OWNER_ARN)).thenReturn(Optional.of(POLICY));
 
         for (String action : List.of("aps:RemoteWrite", "aps:QueryMetrics", "aps:GetLabels", "aps:GetSeries",
                 "aps:GetMetricMetadata")) {
@@ -40,23 +40,36 @@ class ApsResourcePolicyProviderTest {
             assertEquals(OWNER, policies.get(0).ownerAccountId(), action);
             assertTrue(policies.get(0).policyDocument().contains("\"Resource\":\"" + OWNER_ARN + "\""), action);
         }
-        // "You can add non-Prometheus-compatible APIs to the policy, but they will be ignored."
+        // "You can add non-Prometheus-compatible APIs to the policy, but they will be ignored." The guide's page of
+        // the compatible ones doesn't list PreviewAnomalyDetector, which the data plane serves beside them.
         for (String action : List.of("aps:DescribeWorkspace", "aps:DeleteWorkspace", "aps:PutRuleGroupsNamespace",
-                "aps:PutResourcePolicy", "aps:TagResource")) {
+                "aps:PutResourcePolicy", "aps:TagResource", "aps:PreviewAnomalyDetector")) {
             assertEquals(List.of(), provider.getResourcePolicies("aps", action, OWNER_ARN), action);
         }
         assertEquals(List.of(), provider.getResourcePolicies("aps", OWNER_ARN));
     }
 
     @Test
+    void aStatementNamingItsResourceIsSuppliedAsStored() {
+        String stored = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"" + CALLER
+                + "\"},\"Action\":\"aps:QueryMetrics\",\"Resource\":\"" + OWNER_ARN + "\"}]}";
+        when(service.resourcePolicyOf(OWNER_ARN)).thenReturn(Optional.of(stored));
+
+        assertEquals(List.of(new ResourcePolicy(stored, OWNER)),
+                provider.getResourcePolicies("aps", "aps:QueryMetrics", OWNER_ARN));
+    }
+
+    @Test
     void noPolicyIsSuppliedForAWorkspaceWithoutOneOrAnArnNamingNoOneWorkspace() {
-        when(service.policyOfWorkspace(anyString(), anyString(), anyString())).thenReturn(Optional.empty());
+        when(service.resourcePolicyOf(anyString())).thenReturn(Optional.empty());
         assertEquals(List.of(), provider.getResourcePolicies("aps", "aps:RemoteWrite", OWNER_ARN));
 
-        when(service.policyOfWorkspace(anyString(), anyString(), anyString())).thenReturn(Optional.of(POLICY));
+        when(service.resourcePolicyOf(anyString())).thenReturn(Optional.of(POLICY));
         for (String arn : List.of("arn:aws:aps:us-east-1:" + OWNER + ":workspace/*",
                 "arn:aws:aps:us-east-1:" + OWNER + ":workspace/",
                 "arn:aws:aps:us-east-1:" + OWNER + ":rulegroupsnamespace/ws-shared/rules",
+                "arn:aws:aps:us-east-1:" + OWNER + ":scraper/s-1",
                 "arn:aws:sns:us-east-1:" + OWNER + ":workspace/ws-shared")) {
             assertEquals(List.of(), provider.getResourcePolicies("aps", "aps:RemoteWrite", arn), arn);
         }
@@ -74,9 +87,9 @@ class ApsResourcePolicyProviderTest {
     void anyOtherRequestKeepsItsOwnAccountsArn() {
         when(service.sharedWorkspaceHolder(anyString(), anyString(), anyString())).thenReturn(Optional.of(OWNER));
 
-        // The control plane is never decided on another account's workspace.
+        // The control plane is never decided on another account's workspace, nor is the detector preview.
         for (String action : List.of("aps:DescribeWorkspace", "aps:PutRuleGroupsNamespace",
-                "aps:DescribeResourcePolicy", "aps:DeleteWorkspace")) {
+                "aps:DescribeResourcePolicy", "aps:DeleteWorkspace", "aps:PreviewAnomalyDetector")) {
             assertEquals(CALLER_ARN, provider.resolveResourceArn("aps", action, CALLER_ARN), action);
         }
         assertEquals(CALLER_ARN, provider.resolveResourceArn("aps", CALLER_ARN));

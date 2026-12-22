@@ -348,12 +348,6 @@ public class ApsService implements TagHandler, StoredResourceArns {
         });
     }
 
-    /** The resource policy document of the workspace {@code workspaceId} of {@code account}, if it has one. */
-    public Optional<String> policyOfWorkspace(String account, String region, String workspaceId) {
-        return AccountAwareStorageBackend.readInAccount(policyStorage, account, key(region, workspaceId))
-                .map(WorkspacePolicy::getPolicyDocument);
-    }
-
     /**
      * The workspace the data plane serves for {@code workspaceId}: with {@code shared}, the one of the account IAM
      * decided the request on when {@link #sharedWorkspaceHolder} named one for it, recorded then and never looked up
@@ -1657,6 +1651,21 @@ public class ApsService implements TagHandler, StoredResourceArns {
     }
 
     /**
+     * The resource policy of the workspace {@code workspaceArn} names, read in the account and Region the ARN names, as
+     * PutResourcePolicy stored it; none when the workspace does not exist there or has none. IAM reads it for a
+     * request on the workspace from that account or another.
+     */
+    public Optional<String> resourcePolicyOf(String workspaceArn) {
+        if (!workspaceExists(workspaceArn)) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(workspaceArn);
+        return AccountAwareStorageBackend.readInAccount(policyStorage, parsed.accountId(),
+                        key(parsed.region(), resourceIds(parsed.resource()).getFirst()))
+                .map(WorkspacePolicy::getPolicyDocument);
+    }
+
+    /**
      * The tags of the workspace or the rule groups namespace whose ARN is {@code arn}, read in place under its key in
      * the Region the ARN names. A workspace's are read in the account its ARN names, its owner's, as its resource policy
      * is ({@link ApsResourcePolicyProvider}): a request another account's policy shares it with is decided on that ARN,
@@ -1695,6 +1704,15 @@ public class ApsService implements TagHandler, StoredResourceArns {
                 .filter(namespace -> arn.equals(namespace.getArn()))
                 .<Map<String, String>>map(namespace -> new LinkedHashMap<>(namespace.getTags()))
                 .orElse(Map.of());
+    }
+
+    /**
+     * The id of the workspace an AMP ARN's resource names, read as {@link #resourceIds} reads it; none for a rule
+     * groups namespace's or anything else.
+     */
+    static Optional<String> workspaceIdOf(String resource) {
+        List<String> ids = resourceIds(resource);
+        return ids.size() == 1 ? Optional.of(ids.getFirst()) : Optional.empty();
     }
 
     /**

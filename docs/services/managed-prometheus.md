@@ -80,9 +80,11 @@ container on AWS's open-source library, and writes its scores and bands back to 
 
 AWS documents these APIs in the AMP user guide rather than in the service's API model. Floci reads
 the list from `src/main/resources/aws/aps-prometheus-apis.json`, which
-`tools/aws/regen_aps_prometheus_apis.py` generates from the guide's
+`tools/aws/regen_aps_prometheus_apis.py` generates from the guide's table of contents: every page
+that gives an API's HTTP verbs, the sixteen the
 [Prometheus-compatible APIs](https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html)
-page and the page of each API it lists (`make aps-prometheus-apis-sync`).
+page lists and PreviewAnomalyDetector, which the guide documents with anomaly detection
+(`make aps-prometheus-apis-sync`).
 
 | API | Method and path |
 |---|---|
@@ -102,6 +104,7 @@ page and the page of each API it lists (`make aps-prometheus-apis-sync`).
 | `PutAlertManagerSilences` | `POST /workspaces/{workspaceId}/alertmanager/api/v2/silences` |
 | `GetAlertManagerSilence` | `GET /workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}` |
 | `DeleteAlertManagerSilence` | `DELETE /workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}` |
+| `PreviewAnomalyDetector` | `GET`, `POST /workspaces/{workspaceId}/anomalydetectors/preview` |
 
 - A request reaches these APIs when it is **signed for `aps`** (the SigV4 credential scope's
   service). Prometheus's `remote_write` with `sigv4`, Grafana's SigV4 data source, `awscurl
@@ -112,7 +115,8 @@ page and the page of each API it lists (`make aps-prometheus-apis-sync`).
   the path is answered with `405 Method Not Allowed` and an `Allow` header. Only the paths above
   reach Cortex: the Cortex container Floci starts is on AMP's own
   [backend network](../configuration/docker.md#backend-networks), which only it and Floci are on, so
-  no workload reaches it past them.
+  no workload reaches it past them. Floci answers `PreviewAnomalyDetector` itself
+  (see [Anomaly detectors](#anomaly-detectors)).
 - Each workspace is its own Cortex tenant, `<accountId>_<workspaceId>`, so workspaces never see
   each other's series. Floci sets the tenant on every request and drops any `X-Scope-OrgID` the
   client sent, along with its credentials.
@@ -674,10 +678,19 @@ than 1 MB.
 
 With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, each Prometheus-compatible API is authorized
 as its own action, the API's name in the `aps` namespace (`aps:RemoteWrite`, `aps:QueryMetrics`,
-`aps:GetLabels` and the rest), on the ARN of the workspace its path names,
+`aps:GetLabels` and the rest, seventeen in all), on the ARN of the workspace its path names,
 `arn:aws:aps:<region>:<account>:workspace/<workspaceId>`, as the Service Authorization Reference
 gives them. Floci authorizes each API on the routes of the same table it serves them from, so a
 request is authorized as the API it reaches.
+
+The Service Authorization Reference's
+[actions table](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amp.html)
+links each action to the user guide page documenting its API.
+`tools/aws/fetch_aps_prometheus_routes.py` vendors those links, with the endpoint the guide's
+`awscurl` examples sign for `aps`, and `tools/aws/regen_rest_routes.py` reads them into
+`src/main/resources/aws/rest-routes.json`. The reference links `aps:DeleteAlertManagerSilence` and
+`aps:PreviewAnomalyDetector` to pages the guide does not have; those two APIs are checked as those
+actions from what the guide documents of them.
 
 - A permission on the workspace's control plane, `aps:DescribeWorkspace` for example, grants none
   of the APIs, and an explicit `Deny` of one refuses it whatever else allows it. An
@@ -690,9 +703,17 @@ request is authorized as the API it reaches.
   workspace's path, `POST` among them.
 - The account-root credentials are authorized as for any other action: no identity policy limits
   them, and the service control policies of their account's organization do.
-- A workspace's resource policy (`PutResourcePolicy`) shares its Prometheus-compatible APIs, those
-  above, and those alone, as AMP's does: "Only Prometheus-compatible APIs can be used for workspace
-  sharing. You can add non-Prometheus-compatible APIs to the policy, but they will be ignored." A
+- A scraper's collector writes as the scraper's service-linked role, whose AWS managed policy
+  `AmazonPrometheusScraperServiceRolePolicy` allows `aps:RemoteWrite` on the workspaces of its own
+  account. A scraper writing to another account's workspace writes as the target role its role
+  configuration names, which needs `aps:RemoteWrite` on that workspace.
+- A workspace's resource policy
+  ([PutResourcePolicy](https://docs.aws.amazon.com/prometheus/latest/APIReference/API_PutResourcePolicy.html))
+  shares its Prometheus-compatible APIs and those alone, as AMP's does: "Only Prometheus-compatible
+  APIs can be used for workspace sharing. You can add non-Prometheus-compatible APIs to the policy,
+  but they will be ignored." Those are the sixteen the guide's Prometheus-compatible APIs page
+  lists, so any other action in the policy, a control plane one or `aps:PreviewAnomalyDetector`, is
+  ignored. A
   caller of another account reaches one of the APIs of a workspace when its own policies allow the
   API and the workspace's policy grants it to the caller, and then reaches that workspace's tenant
   alone; an explicit `Deny` in either refuses it, one conditioned on `aws:ResourceTag/<key>`

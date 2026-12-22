@@ -930,86 +930,110 @@ def test_a_routed_endpoint_no_one_model_serves_or_whose_routes_are_not_its_own_i
         r.build_routed(source, models, Path("/elsewhere/routes.json"))
 
 
-APS_PAGE = "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html"
+AMP_ACTIONS_TABLE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amp.html"
+AMP_GUIDE = "https://docs.aws.amazon.com/prometheus/latest/userguide/"
+SILENCE_PAGE = AMP_GUIDE + "AMP-APIReference-DeleteSilence.html"
+QUERY = {"name": "QueryMetrics", "page": AMP_GUIDE + "AMP-APIReference-QueryMetrics.html", "action": "aps:QueryMetrics",
+         "routes": [{"method": "GET", "path": "/workspaces/{workspaceId}/api/v1/query"},
+                    {"method": "POST", "path": "/workspaces/{workspaceId}/api/v1/query_range"}]}
+SILENCE = {"name": "DeleteAlertManagerSilence", "page": SILENCE_PAGE, "routes": [
+    {"method": "DELETE", "path": "/workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}"}]}
+SILENCE_LINK = {"aps:DeleteAlertManagerSilence": AMP_GUIDE + "AMP-APIReference-DeleteAlertManagerSilence.html"}
 
 
-def aps_table(**apis: list[tuple[str, str]]) -> dict:
-    """The Prometheus-compatible APIs' table regen_aps_prometheus_apis.py writes, each API with its routes."""
-    return {"_source": {"page": APS_PAGE}, "signingName": "aps",
-            "apis": [{"name": name, "page": APS_PAGE, "routes": [{"method": method, "path": path}
-                                                                 for method, path in routes]}
-                     for name, routes in apis.items()]}
+def prometheus_source(apis: list[dict] | None = None, unlinked: dict | None = None,
+                      signing_name: str | None = "aps") -> dict:
+    """A file the AMP Prometheus-compatible APIs' fetcher vendors: the endpoint, each API with the action the reference
+    links to its page, and what no link joins."""
+    endpoint = {"endpointPrefix": "aps-workspaces", "path": ""}
+    if signing_name is not None:
+        endpoint["signingName"] = signing_name
+    return {"_source": {"page": AMP_ACTIONS_TABLE}, "endpoint": endpoint,
+            "authorized": {"apis": [QUERY] if apis is None else apis},
+            "unlinked": {"apis": [], "actions": {}} if unlinked is None else unlinked}
 
 
-def aps_models() -> dict[str, dict]:
-    """Botocore's AMP model, the control plane's, signed for aps."""
+def amp_models() -> dict[str, dict]:
+    """Botocore's amp model, the control plane, served on the aps endpoint and signed for aps."""
     return {"amp": signed(model("rest-json", "2020-08-01", DescribeWorkspace=("GET", "/workspaces/{workspaceId}")),
                           "aps")}
 
 
-def test_the_prometheus_apis_table_is_read_as_each_apis_action_under_the_service_it_is_signed_for():
-    table = aps_table(QueryMetrics=[("GET", "/workspaces/{workspaceId}/api/v1/query"),
-                                    ("POST", "/workspaces/{workspaceId}/api/v1/query_range")],
-                      GetLabels=[("GET", "/workspaces/{workspaceId}/api/v1/label/{label-name}/values")])
-    source = r.aps_routed(table)
+def test_a_routed_api_is_one_operation_of_its_routes_under_the_model_signing_for_the_name_its_endpoint_is_signed_for():
+    routed = r.build_routed(prometheus_source(), amp_models(), Path("/elsewhere/aps-prometheus-routes.json"))
 
-    assert source["endpoint"] == {"signingName": "aps", "path": "/workspaces"}
-    # A label's `-` is written as the routes file reads a label, `_`.
-    assert source["authorized"]["rows"] == [
-        {"action": "aps:QueryMetrics", "routes": [{"method": "GET", "path": "/workspaces/{workspaceId}/api/v1/query"},
-                                                 {"method": "POST",
-                                                  "path": "/workspaces/{workspaceId}/api/v1/query_range"}]},
-        {"action": "aps:GetLabels", "routes": [{"method": "GET",
-                                                "path": "/workspaces/{workspaceId}/api/v1/label/{label_name}/values"}]}]
-
-    routed = r.build_routed(source, aps_models(), Path("/elsewhere/aps-prometheus-apis.json"))
-
-    # Served by the model signing for aps, the control plane's; each label follows the same segment in every route of
-    # its action, so it is located by its name alone.
+    # No model serves aps-workspaces; amp signs for aps. All of an API's routes are on the same resource, so each
+    # locates its labels by their names.
     assert routed == {
         "credentialScope": "aps",
-        "documented": {"page": APS_PAGE, "routes": "/elsewhere/aps-prometheus-apis.json"},
-        "operations": {
-            "GetLabels": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/api/v1/label/{label_name}/values",
-                          "located": {"label_name": "{label_name}", "workspaceId": "{workspaceId}"}},
-            "QueryMetrics": {"method": "GET", "requestUri": "/workspaces/{workspaceId}/api/v1/query",
-                             "located": {"workspaceId": "{workspaceId}"},
-                             "alternatives": [{"method": "POST",
-                                               "requestUri": "/workspaces/{workspaceId}/api/v1/query_range",
-                                               "located": {"workspaceId": "{workspaceId}"}}]}},
+        "documented": {"page": AMP_ACTIONS_TABLE, "routes": "/elsewhere/aps-prometheus-routes.json"},
+        "operations": {"QueryMetrics": {
+            "method": "GET", "requestUri": "/workspaces/{workspaceId}/api/v1/query",
+            "located": {"workspaceId": "{workspaceId}"},
+            "alternatives": [{"method": "POST", "requestUri": "/workspaces/{workspaceId}/api/v1/query_range",
+                              "located": {"workspaceId": "{workspaceId}"}}]}},
     }
 
 
-@pytest.mark.parametrize(("routes", "by_name"), [
-    ([{"path": "/workspaces/{workspaceId}/api/v1/query"}, {"path": "/workspaces/{workspaceId}/api/v1/query_range"}],
-     True),
-    ([{"path": "/agents/{id}/tags"}, {"path": "/sessions/{id}/tags"}], False),
-    ([{"path": "/workspaces/{workspaceId}/a"}, {"path": "/{workspaceId}/b"}], False),
+@pytest.mark.parametrize(("source", "models", "message"), [
+    # The page gives no signing name, or two models sign for the one it gives.
+    (prometheus_source(signing_name=None), amp_models(), r"'aps-workspaces', which botocore models \[\] serve"),
+    (prometheus_source(), {**amp_models(), "other": signed(model("rest-json", "2020-01-01"), "other", "aps")},
+     r"'aps-workspaces' signed for 'aps', which botocore models \['amp', 'other'\] serve"),
+    (prometheus_source(apis=[{**QUERY, "action": "amp:QueryMetrics"}]), amp_models(), "of its own action in aps"),
 ])
-def test_a_label_is_located_by_its_name_alone_when_it_follows_the_same_segment_in_every_route(routes, by_name):
-    assert r.labels_by_name(routes) is by_name
+def test_a_routed_endpoint_no_one_model_signs_for_or_whose_apis_are_not_its_own_is_refused(source, models, message):
+    with pytest.raises(SystemExit, match=message):
+        r.build_routed(source, models, Path("/elsewhere/routes.json"))
 
 
-def test_an_apis_label_naming_two_things_by_one_name_is_refused():
-    source = r.aps_routed(aps_table(QueryMetrics=[("GET", "/workspaces/{workspaceId}/api/v1/query"),
-                                                  ("GET", "/workspaces/{workspaceId}/{workspaceId}/query")]))
-    with pytest.raises(SystemExit, match="follows another segment in one than in another"):
-        r.build_routed(source, aps_models(), Path("/elsewhere/aps-prometheus-apis.json"))
+MEASURED_SILENCE = ("aps:DeleteAlertManagerSilence",
+                    f"the guide documents DeleteAlertManagerSilence on {SILENCE_PAGE}, and the reference's link for it "
+                    f"lands on no page ({AMP_ACTIONS_TABLE})")
 
 
-def test_a_signing_name_no_one_model_signs_for_is_refused():
-    source = r.aps_routed(aps_table(QueryMetrics=[("GET", "/workspaces/{workspaceId}/api/v1/query")]))
-    with pytest.raises(SystemExit, match=r"gives the endpoint 'aps', which botocore models \[\] serve"):
-        r.build_routed(source, bedrock_models(), Path("/elsewhere/aps-prometheus-apis.json"))
+def test_an_api_left_unlinked_is_authorized_as_the_action_measured_for_its_page(monkeypatch):
+    monkeypatch.setattr(r, "MEASURED_ROUTED", {("aps-prometheus", SILENCE_PAGE): MEASURED_SILENCE,
+                                               ("other-endpoint", AMP_GUIDE + "x.html"): MEASURED_SILENCE})
+    source = prometheus_source(unlinked={"apis": [SILENCE], "actions": SILENCE_LINK})
+
+    measured = r.measured_routed("aps-prometheus", source)
+
+    assert measured["authorized"]["apis"] == [QUERY, {**SILENCE, "action": "aps:DeleteAlertManagerSilence"}]
+    assert source["authorized"]["apis"] == [QUERY]
+    routed = r.build_routed(measured, amp_models(), Path("/elsewhere/aps-prometheus-routes.json"))
+    assert routed["operations"]["DeleteAlertManagerSilence"] == {
+        "method": "DELETE", "requestUri": "/workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}",
+        "located": {"silenceID": "{silenceID}", "workspaceId": "{workspaceId}"}}
+    # An endpoint leaving nothing unlinked, with no entry, is read as its file gives it.
+    assert r.measured_routed("bedrock-runtime-openai", responses_source()) == responses_source()
 
 
-def test_the_vendored_prometheus_apis_are_read_from_the_table_their_controller_serves():
-    assert r.ROUTED["aps-prometheus"] == r.regen_aps_prometheus_apis.OUTPUT
-    source = r.routed_sources()["aps-prometheus"]
-    table = json.loads(r.regen_aps_prometheus_apis.OUTPUT.read_text(encoding="utf-8"))
-    assert [row["action"] for row in source["authorized"]["rows"]] == ["aps:" + api["name"] for api in table["apis"]]
-    assert sum(len(row["routes"]) for row in source["authorized"]["rows"]) \
-        == sum(len(api["routes"]) for api in table["apis"])
+@pytest.mark.parametrize(("measured", "unlinked", "message"), [
+    ({("aps-prometheus", SILENCE_PAGE): ("aps:DeleteAlertManagerSilence", "the guide says so")},
+     {"apis": [SILENCE], "actions": SILENCE_LINK}, "no link to its evidence"),
+    # The reference's link has landed on the API's page, or the action is no longer linked to a page the guide lacks.
+    ({("aps-prometheus", SILENCE_PAGE): MEASURED_SILENCE}, {"apis": [], "actions": SILENCE_LINK},
+     "does not leave unlinked: take it out"),
+    ({("aps-prometheus", SILENCE_PAGE): MEASURED_SILENCE}, {"apis": [SILENCE], "actions": {}},
+     "gives no link landing on no API's page: take it out"),
+    # An API left unlinked that nothing authorizes.
+    ({}, {"apis": [SILENCE], "actions": SILENCE_LINK}, "which no action authorizes"),
+])
+def test_a_measured_routed_entry_the_vendored_file_does_not_bear_out_or_an_api_left_unchecked_is_refused(
+        monkeypatch, measured, unlinked, message):
+    monkeypatch.setattr(r, "MEASURED_ROUTED", measured)
+    with pytest.raises(SystemExit, match=message):
+        r.measured_routed("aps-prometheus", prometheus_source(unlinked=unlinked))
+
+
+def test_every_measured_routed_entry_authorizes_an_api_its_endpoints_vendored_file_leaves_unlinked():
+    sources = r.routed_sources()
+
+    for (name, page), (action, evidence) in r.MEASURED_ROUTED.items():
+        authorized = [api for api in sources[name]["authorized"]["apis"] if api["page"] == page]
+        assert [api["action"] for api in authorized] == [action]
+        assert page in evidence
 
 
 def test_a_regeneration_reads_a_routed_endpoint_from_its_vendored_file_and_check_finds_it_stale(tmp_path,
