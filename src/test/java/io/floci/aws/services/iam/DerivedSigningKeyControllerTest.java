@@ -42,7 +42,7 @@ class DerivedSigningKeyControllerTest {
     DerivedSigningKeyControllerTest() {
         DerivedSigningKeyEndpoint endpoint = mock(DerivedSigningKeyEndpoint.class);
         when(endpoint.settings()).thenReturn(Optional.of(settings));
-        IssuedSessionVerifier noSessions = new IssuedSessionVerifier(null) {
+        IssuedSessionVerifier noSessions = new IssuedSessionVerifier(null, null) {
             @Override
             List<Snapshot> eligible(String accessKeyId) {
                 return List.of();
