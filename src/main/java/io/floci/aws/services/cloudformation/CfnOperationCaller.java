@@ -2,11 +2,13 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.Optional;
+import java.util.function.UnaryOperator;
 
 /**
  * Who the service a provisioner calls for a stack checks, where that service checks the caller of its own API for what
@@ -42,5 +44,22 @@ public class CfnOperationCaller {
         Optional<Caller.Session> known = roleAuthorizer.reader(regionResolver.getAccountId(),
                 regionResolver.partitionForRegion(region));
         return known.isPresent() ? known.get() : UNKNOWN;
+    }
+
+    /**
+     * Has what the request being served sets off run as {@code roleArn}, or as the request's caller without one, on
+     * whatever thread it runs later: {@link #caller} then answers with that identity there. Nothing changes with IAM
+     * enforcement off.
+     *
+     * @throws io.floci.aws.core.common.AwsException where CloudFormation may not assume the role
+     */
+    public UnaryOperator<Runnable> asRequested(String roleArn, String accountId, String region) {
+        if (!iamEnforcementFilter.enforces()) {
+            return UnaryOperator.identity();
+        }
+        String partition = regionResolver.partitionForRegion(region);
+        ExecutionIdentity identity = roleAuthorizer.executionIdentity(roleArn, accountId, null, partition,
+                roleAuthorizer.captureCaller(accountId, partition));
+        return operation -> () -> CloudFormationExecutionScope.run(identity, operation);
     }
 }

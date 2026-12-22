@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.model.CallerContext;
@@ -10,9 +11,12 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -21,6 +25,8 @@ import static org.mockito.Mockito.when;
 class CfnOperationCallerTest {
 
     private static final String ACCOUNT = "123456789012";
+    private static final String ROLE = "arn:aws-cn:iam::123456789012:role/provisioner";
+    private static final Runnable NOTHING = () -> { };
 
     private final GetStackOutputRoleAuthorizer roleAuthorizer = mock(GetStackOutputRoleAuthorizer.class);
     private final IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
@@ -55,6 +61,25 @@ class CfnOperationCallerTest {
         when(enforcement.enforces()).thenReturn(false);
 
         assertNull(operationCaller.caller("cn-north-1"));
+        assertSame(NOTHING, operationCaller.asRequested(ROLE, ACCOUNT, "cn-north-1").apply(NOTHING));
         verifyNoInteractions(roleAuthorizer);
+    }
+
+    @Test
+    void whatARequestSetsOffRunsAsTheRoleItNamesOnAnotherThread() throws Exception {
+        CallerArns requester = CallerArns.accountRoot("arn:aws-cn:iam::123456789012:root", ACCOUNT);
+        ExecutionIdentity caller = new ExecutionIdentity(requester, CallerContext.of(List.of()));
+        ExecutionIdentity role = new ExecutionIdentity(new CallerArns(ROLE, ROLE), CallerContext.of(List.of()));
+        when(roleAuthorizer.captureCaller(ACCOUNT, "aws-cn")).thenReturn(caller);
+        when(roleAuthorizer.executionIdentity(ROLE, ACCOUNT, null, "aws-cn", caller)).thenReturn(role);
+        AtomicReference<ExecutionIdentity> ranAs = new AtomicReference<>();
+
+        Thread worker = new Thread(operationCaller.asRequested(ROLE, ACCOUNT, "cn-north-1")
+                .apply(() -> ranAs.set(CloudFormationExecutionScope.checked().orElseThrow())));
+        worker.start();
+        worker.join();
+
+        assertEquals(role, ranAs.get());
+        assertTrue(CloudFormationExecutionScope.checked().isEmpty());
     }
 }

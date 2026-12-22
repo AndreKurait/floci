@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kms.KmsService;
@@ -12,6 +13,7 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CloudControlWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -19,6 +21,7 @@ import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
+import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,7 +33,10 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.SecretListEntry;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +48,9 @@ import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
+import static io.restassured.config.EncoderConfig.encoderConfig;
+import static io.restassured.config.RestAssuredConfig.config;
+import static io.restassured.http.ContentType.TEXT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -66,6 +75,8 @@ class CloudFormationManagedPasswordIamIntegrationTest {
     private static final List<String> KEY_ACTIONS = Stream.of("DescribeKey", "CreateGrant", "RetireGrant",
             "GenerateDataKey", "Decrypt").map("kms:"::concat).toList();
     private static final String STORE = allowEach(SECRET_ACTIONS, "*");
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String CLOUD_CONTROL_JSON = "application/x-amz-json-1.0";
     private static final String TRUST = """
             {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
              "Principal": {"Service": "cloudformation.amazonaws.com"}, "Action": "sts:AssumeRole"}]}
@@ -99,6 +110,11 @@ class CloudFormationManagedPasswordIamIntegrationTest {
         String template(String id) {
             return stack(resource.formatted(id));
         }
+
+        /** The resource with the key itself, as Cloud Control is given it. */
+        JsonNode resolved(String id, String key) {
+            return MAPPER.readTree(resource.formatted(id).replace("{\"Ref\": \"Key\"}", "\"" + key + "\""));
+        }
     }
 
     @InjectMock
@@ -130,6 +146,7 @@ class CloudFormationManagedPasswordIamIntegrationTest {
     private CloudFormationClient caller;
     private SecretsManagerClient secrets;
     private String user;
+    private String accessKeyId;
 
     @BeforeEach
     void setUp() {
@@ -141,6 +158,7 @@ class CloudFormationManagedPasswordIamIntegrationTest {
         user = uniqueName("cfn-");
         EnforcementFixtures.UserCredentials credentials =
                 EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(ACCOUNT, "iam"), user);
+        accessKeyId = credentials.accessKeyId();
         caller = AwsTestClients.create(CloudFormationClient.builder(), credentials.accessKeyId(),
                 credentials.secretAccessKey(), Region.US_EAST_1);
     }
@@ -233,6 +251,39 @@ class CloudFormationManagedPasswordIamIntegrationTest {
         assertEquals(List.of(key), keysOfSecrets(id));
     }
 
+    @ParameterizedTest
+    @EnumSource(Database.class)
+    void whoCreatesTheDatabaseThroughCloudControlNeedsThePermissions(Database database) {
+        String key = key();
+        String id = uniqueName("managed-");
+
+        allow(STACKS, statement("Allow", "kms:*", "*"));
+        assertRefusedByCloudControl(database, id, key, null);
+
+        allow(STACKS, STORE, allowEach(KEY_ACTIONS, key));
+        assertCreatedByCloudControl(database, id, key, null);
+    }
+
+    @Test
+    void aRoleGivenToCloudControlAloneNeedsThePermissions() {
+        String key = key();
+        String id = uniqueName("managed-");
+        String refused = role(statement("Allow", "rds:*", "*"));
+        String allowed = role(STORE + "," + allowEach(KEY_ACTIONS, key));
+
+        allow(statement("Allow", "*", "*"));
+        assertRefusedByCloudControl(Database.RDS_CLUSTER, id, key, refused);
+        String notAssumable = EnforcementFixtures.createRole(cleanup, RestAssured.port, ACCOUNT, "/",
+                uniqueName("cfn-role-"), TRUST.replace("cloudformation", "lambda"), policyOf(STORE));
+        JsonNode invalid = MAPPER.readTree(requestFromCloudControl(Database.RDS_CLUSTER, id, key, notAssumable).then()
+                .statusCode(400).extract().asString());
+        assertEquals("InvalidCredentialsException", invalid.path("__type").asString(), invalid::toString);
+        assertTrue(storedSecrets(id).isEmpty());
+
+        allow(STACKS, statement("Allow", "iam:PassRole", allowed));
+        assertCreatedByCloudControl(Database.RDS_CLUSTER, id, key, allowed);
+    }
+
     @Test
     void anOperationThatNamesNoCallerIsRefusedRatherThanMadeAsTheAccountsRoot() {
         String id = uniqueName("managed-");
@@ -251,6 +302,38 @@ class CloudFormationManagedPasswordIamIntegrationTest {
     private static void assertNamesNoCaller(AwsException refused) {
         assertEquals("The request names no caller.", refused.getMessage());
         assertEquals(403, refused.getHttpStatus());
+    }
+
+    private Response requestFromCloudControl(Database database, String id, String key, String role) {
+        JsonNode resource = database.resolved(id, key);
+        return RestAssured.given()
+                .config(config().encoderConfig(encoderConfig().encodeContentTypeAs(CLOUD_CONTROL_JSON, TEXT)))
+                .contentType(CLOUD_CONTROL_JSON)
+                .header("X-Amz-Target", "CloudApiService.CreateResource")
+                .header("Authorization", auth(accessKeyId, "cloudcontrolapi"))
+                .body(MAPPER.createObjectNode().put("TypeName", resource.path("Type").asString())
+                        .put("DesiredState", resource.path("Properties").toString()).put("RoleArn", role).toString())
+                .post("/");
+    }
+
+    private JsonNode createWithCloudControl(Database database, String id, String key, String role) {
+        String token = requestFromCloudControl(database, id, key, role).then().statusCode(200)
+                .extract().path("ProgressEvent.RequestToken");
+        return CloudControlWaits.awaitCreateProgress(token, CLOUD_CONTROL_JSON, auth(accessKeyId, "cloudcontrolapi"),
+                Duration.ofSeconds(30));
+    }
+
+    private void assertRefusedByCloudControl(Database database, String id, String key, String role) {
+        JsonNode refused = createWithCloudControl(database, id, key, role);
+        assertEquals("FAILED", refused.path("OperationStatus").asString(), refused::toString);
+        assertTrue(refused.path("StatusMessage").asString().contains("secretsmanager:"), refused::toString);
+        assertTrue(storedSecrets(id).isEmpty());
+    }
+
+    private void assertCreatedByCloudControl(Database database, String id, String key, String role) {
+        JsonNode created = createWithCloudControl(database, id, key, role);
+        assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
+        assertEquals(List.of(key), keysOfSecrets(id));
     }
 
     private static String stack(String database) {

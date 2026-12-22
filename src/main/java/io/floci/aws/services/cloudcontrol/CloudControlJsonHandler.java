@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudcontrol;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -10,16 +11,21 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.function.UnaryOperator;
+
 @ApplicationScoped
 public class CloudControlJsonHandler {
 
     private final CloudControlService service;
     private final ObjectMapper mapper;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public CloudControlJsonHandler(CloudControlService service, ObjectMapper mapper) {
+    public CloudControlJsonHandler(CloudControlService service, ObjectMapper mapper,
+                                   CfnOperationCaller operationCaller) {
         this.service = service;
         this.mapper = mapper;
+        this.operationCaller = operationCaller;
     }
 
     public Response handle(String action, JsonNode request, String region, String accountId) {
@@ -28,7 +34,8 @@ public class CloudControlJsonHandler {
             case "GetResource" -> getResource(request, region, accountId);
             case "CreateResource" -> progressResponse(
                     service.createResource(region, accountId, required(request, "TypeName"),
-                            JsonNodes.asText(request.path("DesiredState"), null)));
+                            JsonNodes.asText(request.path("DesiredState"), null),
+                            asRequested(request, region, accountId)));
             case "DeleteResource" -> progressResponse(
                     service.deleteResource(region, accountId, required(request, "TypeName"), required(request, "Identifier")));
             case "GetResourceRequestStatus" -> progressResponse(
@@ -36,6 +43,15 @@ public class CloudControlJsonHandler {
             default -> throw new AwsException("UnsupportedOperation",
                     "Operation " + action + " is not supported.", 400);
         };
+    }
+
+    /** Who the resource is made as: the role the request names, else its caller. */
+    private UnaryOperator<Runnable> asRequested(JsonNode request, String region, String accountId) {
+        try {
+            return operationCaller.asRequested(JsonNodes.asText(request.path("RoleArn"), null), accountId, region);
+        } catch (AwsException e) {
+            throw new AwsException("InvalidCredentialsException", e.getMessage(), 400);
+        }
     }
 
     private Response getResource(JsonNode request, String region, String accountId) {

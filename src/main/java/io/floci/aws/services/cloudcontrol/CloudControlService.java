@@ -56,6 +56,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.UnaryOperator;
 
 @ApplicationScoped
 public class CloudControlService {
@@ -206,7 +207,9 @@ public class CloudControlService {
                             persisted.deleteAttributes() == null ? Map.of() : persisted.deleteAttributes());
                     continue;
                 }
-                submitCreate(persisted.region(), normalized, props, persisted.deleteAttributes(), true);
+                // The identity it was requested with is not stored: what needs one is refused.
+                submitCreate(persisted.region(), normalized, props, persisted.deleteAttributes(), true,
+                        UnaryOperator.identity());
             }
         }
         trimPersistedRequests();
@@ -347,6 +350,12 @@ public class CloudControlService {
     }
 
     public ProgressEvent createResource(String region, String accountId, String typeName, String desiredStateJson) {
+        return createResource(region, accountId, typeName, desiredStateJson, UnaryOperator.identity());
+    }
+
+    /** As above, with {@code asRequested} having the provisioning run as the identity the request is made for. */
+    public ProgressEvent createResource(String region, String accountId, String typeName, String desiredStateJson,
+                                        UnaryOperator<Runnable> asRequested) {
         // DesiredState is a required member of CreateResourceInput. Defaulting an absent one to an
         // empty object provisioned a resource the caller never described.
         if (desiredStateJson == null || desiredStateJson.isBlank()) {
@@ -362,15 +371,16 @@ public class CloudControlService {
         ProgressEvent pending = new ProgressEvent(typeName, null, token, "CREATE", "IN_PROGRESS", null, null, accountId);
         persistRequest(new PersistedRequest(pending, region, desiredStateJson, nextOrderStamp()));
         remember(pending);
-        submitCreate(region, pending, props, null, false);
+        submitCreate(region, pending, props, null, false, asRequested);
         return pending;
     }
 
     private void submitCreate(String region, ProgressEvent pending, JsonNode props,
-                              Map<String, String> interruptedAttributes, boolean replay) {
+                              Map<String, String> interruptedAttributes, boolean replay,
+                              UnaryOperator<Runnable> asRequested) {
         String accountId = pending.accountId();
         String token = pending.requestToken();
-        Runnable task = () -> RequestScopes.runAs(accountId, region, () -> {
+        Runnable task = asRequested.apply(() -> RequestScopes.runAs(accountId, region, () -> {
             ProgressEvent attempt = pending;
             if (interruptedAttributes != null && !interruptedAttributes.isEmpty()) {
                 try {
@@ -386,7 +396,7 @@ public class CloudControlService {
             if (!executor.isShutdown()) {
                 provisionCreate(region, attempt, props);
             }
-        });
+        }));
         try {
             executor.submit(task);
         } catch (RejectedExecutionException e) {
