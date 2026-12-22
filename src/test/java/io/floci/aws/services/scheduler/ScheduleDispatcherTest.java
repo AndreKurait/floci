@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.*;
@@ -44,6 +45,8 @@ class ScheduleDispatcherTest {
     private ScheduleInvoker invoker;
     private SqsService sqsService;
     private ScheduleDispatcher dispatcher;
+    private EmulatorConfig config;
+    private EmulatorConfig.SchedulerServiceConfig schedulerCfg;
 
     @BeforeEach
     void setUp() {
@@ -51,12 +54,18 @@ class ScheduleDispatcherTest {
         invoker = mock(ScheduleInvoker.class);
         sqsService = mock(SqsService.class);
 
-        dispatcher = new ScheduleDispatcher(schedulerService, invoker, sqsService, config(),
+        schedulerCfg = mock(EmulatorConfig.SchedulerServiceConfig.class);
+        config = config(schedulerCfg);
+        dispatcher = new ScheduleDispatcher(schedulerService, invoker, sqsService, config,
                 new RegionResolver("us-east-1", "000000000000"), time.scheduler(), time.clock());
     }
 
     private static EmulatorConfig config() {
         EmulatorConfig.SchedulerServiceConfig schedulerCfg = mock(EmulatorConfig.SchedulerServiceConfig.class);
+        return config(schedulerCfg);
+    }
+
+    private static EmulatorConfig config(EmulatorConfig.SchedulerServiceConfig schedulerCfg) {
         when(schedulerCfg.enabled()).thenReturn(true);
         when(schedulerCfg.invocationEnabled()).thenReturn(true);
         when(schedulerCfg.tickIntervalSeconds()).thenReturn(10L);
@@ -114,6 +123,55 @@ class ScheduleDispatcherTest {
         assertNotNull(value, name);
         assertEquals("String", value.getDataType(), name);
         return value.getStringValue();
+    }
+
+    @Test
+    void theDispatcherEvaluatesSchedulesOnEachConfiguredTick() {
+        TestTime time = TestTime.startingAt(Instant.parse("2026-04-21T09:17:45Z"));
+        Schedule s = newSchedule("timed", "at(2026-04-21T09:18:00)", "ENABLED");
+        when(schedulerService.listAllSchedules()).thenReturn(List.of(s));
+        new ScheduleDispatcher(schedulerService, invoker, sqsService, config, time.scheduler(), time.clock())
+                .onStart(null);
+
+        // Ticks every ten seconds: 09:17:55 is before the schedule, 09:18:05 is the first tick after it.
+        time.advance(Duration.ofSeconds(10).minusMillis(1));
+        verify(schedulerService, never()).listAllSchedules();
+        time.advance(Duration.ofMillis(1));
+        verify(schedulerService, times(1)).listAllSchedules();
+        time.advance(Duration.ofSeconds(10).minusMillis(1));
+        verify(schedulerService, times(1)).listAllSchedules();
+        verify(invoker, never()).invoke(any(), any(), any(), anyInt());
+
+        time.advance(Duration.ofMillis(1));
+        verify(schedulerService, times(2)).listAllSchedules();
+        verify(invoker, times(1)).invoke(eq(s), eq(Instant.parse("2026-04-21T09:18:00Z")), any(), anyInt());
+    }
+
+    @Test
+    void aTickThatFailsDoesNotStopTheNextOne() {
+        TestTime time = TestTime.create();
+        when(schedulerService.listAllSchedules())
+                .thenThrow(new IllegalStateException("storage is briefly unavailable"))
+                .thenReturn(List.of());
+        new ScheduleDispatcher(schedulerService, invoker, sqsService, config, time.scheduler(), time.clock())
+                .onStart(null);
+
+        time.advance(Duration.ofSeconds(10));
+        verify(schedulerService, times(1)).listAllSchedules();
+        time.advance(Duration.ofSeconds(10));
+        verify(schedulerService, times(2)).listAllSchedules();
+    }
+
+    @Test
+    void aDispatcherDisabledByConfigurationNeverTicks() {
+        TestTime time = TestTime.create();
+        when(schedulerCfg.invocationEnabled()).thenReturn(false);
+        new ScheduleDispatcher(schedulerService, invoker, sqsService, config, time.scheduler(), time.clock())
+                .onStart(null);
+
+        time.advance(Duration.ofHours(1));
+
+        verifyNoInteractions(schedulerService, invoker);
     }
 
     @Test
@@ -728,6 +786,62 @@ class ScheduleDispatcherTest {
         dispatcher.tick(Instant.parse("2026-04-21T09:19:00Z"));
 
         verify(invoker, times(2)).invoke(eq(s), any(), any(), anyInt());
+        verifyNoInteractions(sqsService);
+    }
+
+    /** AWS sends the dead-letter message as the execution role: one the role may not send leaves the queue empty. */
+    @Test
+    void aDeadLetterTheExecutionRoleMayNotSendIsNotSent() {
+        Schedule s = failingSchedule("dlq-refused", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 0));
+        when(invoker.deadLetterRefusal(eq(s), eq(DLQ_QUEUE_URL), eq(TARGET_REQUEST), eq("eu-central-1")))
+                .thenReturn(Optional.of("User: x is not authorized to perform: sqs:SendMessage"));
+
+        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+
+        verifyNoInteractions(sqsService);
+    }
+
+    @Test
+    void aDeadLetterTheExecutionRoleMaySendIsSent() {
+        Schedule s = failingSchedule("dlq-allowed", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 0));
+
+        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+
+        verify(invoker).deadLetterRefusal(eq(s), eq(DLQ_QUEUE_URL), eq(TARGET_REQUEST), eq("eu-central-1"));
+        assertEquals(1, deadLetters(1).size());
+    }
+
+    /** Another account's queue is asked for as that account's, in its Region, where only its queue policy allows it. */
+    @Test
+    void aDeadLetterQueueOfAnotherAccountIsCheckedAsThatAccountsQueue() {
+        Schedule s = failingSchedule("dlq-foreign", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 0));
+        s.getTarget().setDeadLetterConfig(new DeadLetterConfig("arn:aws:sqs:eu-west-1:111122223333:foreign"));
+        when(invoker.deadLetterRefusal(any(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of("no queue policy allows it"));
+
+        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+
+        verify(invoker).deadLetterRefusal(eq(s), eq("http://localhost:4566/111122223333/foreign"),
+                eq(TARGET_REQUEST), eq("eu-west-1"));
+        verifyNoInteractions(sqsService);
+    }
+
+    /**
+     * A dead letter that cannot even be checked is logged as one that could not be sent: the occurrence is resolved all
+     * the same, so an at schedule set to be deleted after completion is deleted.
+     */
+    @Test
+    void aDeadLetterWhoseCheckThrowsStillResolvesTheOccurrence() {
+        Schedule s = failingSchedule("dlq-check-throws", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 0));
+        s.setActionAfterCompletion("DELETE");
+        s.setAccountId("000000000000");
+        when(invoker.deadLetterRefusal(any(), anyString(), anyString(), anyString()))
+                .thenThrow(new IllegalStateException("policy unavailable"));
+
+        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+
+        verify(schedulerService).deleteScheduleForAccount("000000000000", "dlq-check-throws", "default",
+                "eu-central-1");
         verifyNoInteractions(sqsService);
     }
 

@@ -96,7 +96,8 @@ public class LambdaEventInvokeController {
                                                  @PathParam("functionName") String functionName,
                                                  @QueryParam("Qualifier") String qualifier) {
         String region = regionResolver.resolveRegion(headers);
-        FunctionEventInvokeConfig cfg = lambdaService.getEventInvokeConfig(region, functionName, qualifier);
+        FunctionEventInvokeConfig cfg = lambdaService.readInNamedAccount(region, functionName,
+                () -> lambdaService.getEventInvokeConfig(region, functionName, qualifier));
         return Response.ok(cfg).build();
     }
 
@@ -115,7 +116,8 @@ public class LambdaEventInvokeController {
     public Response listFunctionEventInvokeConfigs(@Context HttpHeaders headers,
                                                    @PathParam("functionName") String functionName) {
         String region = regionResolver.resolveRegion(headers);
-        List<FunctionEventInvokeConfig> configs = lambdaService.listEventInvokeConfigs(region, functionName);
+        List<FunctionEventInvokeConfig> configs = lambdaService.readInNamedAccount(region, functionName,
+                () -> lambdaService.listEventInvokeConfigs(region, functionName));
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("FunctionEventInvokeConfigs");
         for (FunctionEventInvokeConfig cfg : configs) {

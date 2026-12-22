@@ -74,7 +74,7 @@ public class SchedulerTagHandler implements TagHandler {
         } catch (IllegalArgumentException e) {
             throw new AwsException("ValidationException", "Invalid resource ARN: " + arn, 400);
         }
-        String prefix = "schedule-group/";
+        String prefix = SchedulerResourceType.SCHEDULE_GROUP.prefix();
         if (!resource.startsWith(prefix)) {
             throw new AwsException("ValidationException",
                     "Tags are only supported on schedule groups: " + arn, 400);

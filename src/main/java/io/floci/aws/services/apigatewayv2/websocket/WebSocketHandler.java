@@ -16,6 +16,7 @@ import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.ExecuteApiResourcePolicy;
 import io.floci.aws.services.apigateway.ExecuteApiSigV4Authorizer;
+import io.floci.aws.services.apigateway.ExecuteApiSigV4Authorizer.CallerIdentity;
 import io.floci.aws.services.apigateway.model.BasePathMapping;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
@@ -41,6 +42,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -66,6 +68,8 @@ import java.util.function.Predicate;
 public class WebSocketHandler {
 
     private static final Logger LOG = Logger.getLogger(WebSocketHandler.class);
+    private static final String VERIFIED_CALLER = WebSocketHandler.class.getName() + ".caller";
+    private static final String CALLER_IDENTITY_REQUIRED = WebSocketHandler.class.getName() + ".callerRequired";
 
     private final ApiGatewayV2Service apiGatewayV2Service;
     private final ApiGatewayService apiGatewayService;
@@ -77,10 +81,76 @@ public class WebSocketHandler {
     private final RegionResolver regionResolver;
     private final String baseHostname;
     private final ObjectMapper objectMapper;
-    private final Vertx vertx;
-    private final ProxyPeerAddresses proxyPeers;
     private final ExecuteApiSigV4Authorizer sigV4Authorizer;
+    private final EmulatorConfig config;
+    private final Vertx vertx;
+    private final Clock clock;
+    private final ProxyPeerAddresses proxyPeers;
     private final ExecuteApiResourcePolicy resourcePolicy;
+
+    public WebSocketHandler(ApiGatewayV2Service apiGatewayV2Service,
+                            WebSocketConnectionManager connectionManager,
+                            RouteSelectionEvaluator routeSelectionEvaluator,
+                            WebSocketProxyEventBuilder proxyEventBuilder,
+                            WebSocketIntegrationInvoker integrationInvoker,
+                            WebSocketAuthorizerService authorizerService,
+                            RegionResolver regionResolver,
+                            EmulatorConfig config,
+                            ObjectMapper objectMapper,
+                            Vertx vertx) {
+        this(apiGatewayV2Service, null, connectionManager, routeSelectionEvaluator, proxyEventBuilder,
+                integrationInvoker, authorizerService, regionResolver, config, objectMapper, vertx,
+                null, null, Clock.systemUTC());
+    }
+
+    public WebSocketHandler(ApiGatewayV2Service apiGatewayV2Service,
+                            WebSocketConnectionManager connectionManager,
+                            RouteSelectionEvaluator routeSelectionEvaluator,
+                            WebSocketProxyEventBuilder proxyEventBuilder,
+                            WebSocketIntegrationInvoker integrationInvoker,
+                            WebSocketAuthorizerService authorizerService,
+                            RegionResolver regionResolver, EmulatorConfig config,
+                            ObjectMapper objectMapper, Vertx vertx,
+                            ExecuteApiSigV4Authorizer sigV4Authorizer,
+                            ExecuteApiResourcePolicy resourcePolicy, Clock clock) {
+        this(apiGatewayV2Service, null, connectionManager, routeSelectionEvaluator, proxyEventBuilder,
+                integrationInvoker, authorizerService, regionResolver, config, objectMapper, vertx,
+                sigV4Authorizer, resourcePolicy, clock);
+    }
+
+    public WebSocketHandler(ApiGatewayV2Service apiGatewayV2Service,
+                            ApiGatewayService apiGatewayService,
+                            WebSocketConnectionManager connectionManager,
+                            RouteSelectionEvaluator routeSelectionEvaluator,
+                            WebSocketProxyEventBuilder proxyEventBuilder,
+                            WebSocketIntegrationInvoker integrationInvoker,
+                            WebSocketAuthorizerService authorizerService,
+                            RegionResolver regionResolver,
+                            EmulatorConfig config,
+                            ObjectMapper objectMapper,
+                            Vertx vertx, ExecuteApiSigV4Authorizer sigV4Authorizer,
+                            ExecuteApiResourcePolicy resourcePolicy,
+                            Clock clock) {
+        this(apiGatewayV2Service, apiGatewayService, connectionManager, routeSelectionEvaluator,
+                proxyEventBuilder, integrationInvoker, authorizerService, regionResolver, config,
+                objectMapper, vertx, sigV4Authorizer, resourcePolicy, clock, new ProxyPeerAddresses());
+    }
+
+    public WebSocketHandler(ApiGatewayV2Service apiGatewayV2Service,
+                            ApiGatewayService apiGatewayService,
+                            WebSocketConnectionManager connectionManager,
+                            RouteSelectionEvaluator routeSelectionEvaluator,
+                            WebSocketProxyEventBuilder proxyEventBuilder,
+                            WebSocketIntegrationInvoker integrationInvoker,
+                            WebSocketAuthorizerService authorizerService,
+                            RegionResolver regionResolver,
+                            EmulatorConfig config,
+                            ObjectMapper objectMapper,
+                            Vertx vertx, ExecuteApiSigV4Authorizer sigV4Authorizer) {
+        this(apiGatewayV2Service, apiGatewayService, connectionManager, routeSelectionEvaluator,
+                proxyEventBuilder, integrationInvoker, authorizerService, regionResolver, config,
+                objectMapper, vertx, sigV4Authorizer, null, Clock.systemUTC());
+    }
 
     @Inject
     public WebSocketHandler(ApiGatewayV2Service apiGatewayV2Service,
@@ -93,10 +163,9 @@ public class WebSocketHandler {
                             RegionResolver regionResolver,
                             EmulatorConfig config,
                             ObjectMapper objectMapper,
-                            Vertx vertx,
-                            ProxyPeerAddresses proxyPeers,
-                            ExecuteApiSigV4Authorizer sigV4Authorizer,
-                            ExecuteApiResourcePolicy resourcePolicy) {
+                            Vertx vertx, ExecuteApiSigV4Authorizer sigV4Authorizer,
+                            ExecuteApiResourcePolicy resourcePolicy,
+                            Clock clock, ProxyPeerAddresses proxyPeers) {
         this.apiGatewayV2Service = apiGatewayV2Service;
         this.apiGatewayService = apiGatewayService;
         this.connectionManager = connectionManager;
@@ -108,9 +177,11 @@ public class WebSocketHandler {
         this.baseHostname = config.hostname().orElse("localhost");
         this.objectMapper = objectMapper;
         this.vertx = vertx;
-        this.proxyPeers = proxyPeers;
         this.sigV4Authorizer = sigV4Authorizer;
         this.resourcePolicy = resourcePolicy;
+        this.config = config;
+        this.clock = clock;
+        this.proxyPeers = proxyPeers;
     }
 
     /**
@@ -140,7 +211,7 @@ public class WebSocketHandler {
      */
     private void handleCustomDomainWebSocketUpgrade(RoutingContext ctx) {
         String host = WebSocketUpgrades.isHandshake(ctx.request()) ? RequestHost.of(ctx.request()) : null;
-        if (host == null) {
+        if (host == null || apiGatewayService == null) {
             ctx.next();
             return;
         }
@@ -193,7 +264,7 @@ public class WebSocketHandler {
      * host and the stage from the single path segment. The region is taken from the host when it
      * carries one, else the default; a cross-region apiId lookup then resolves an API created
      * outside that region (issue #1871). Host parsing is shared with
-     * {@link io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter} so the
+     * {@link ApiGatewayExecuteApiHostFilter} so the
      * filter and this handler agree on the host grammar. Any request that is not a WebSocket
      * upgrade on an execute-api host is passed through untouched so JAX-RS (and that filter, which
      * routes {@code @connections}) handle it.
@@ -301,9 +372,13 @@ public class WebSocketHandler {
             return;
         }
 
+        // Read on the event loop: the request the client asks to upgrade, as its signature is checked.
+        ExecuteApiSigV4Authorizer.Request signedRequest = ExecuteApiSigV4Authorizer.Request.of(ctx.request());
+        String method = ctx.request().method().name();
+
         // Generate a unique connectionId (AWS format: base64-encoded random bytes, ~10-14 chars)
         String connectionId = WebSocketProxyEventBuilder.newId();
-        long connectedAt = System.currentTimeMillis();
+        long connectedAt = clock.millis();
 
         // Extract source IP and user agent from the upgrade request
         String sourceIp = sourceIp(ctx.request());
@@ -323,18 +398,18 @@ public class WebSocketHandler {
         Route connectRoute = apiGatewayV2Service.findRouteByKey(region, apiId, "$connect");
 
         if (connectRoute != null && "AWS_IAM".equalsIgnoreCase(connectRoute.getAuthorizationType())) {
-            // Read on the event loop, checked off it: the check asks IAM, which may block.
-            ExecuteApiSigV4Authorizer.Request signed = ExecuteApiSigV4Authorizer.Request.of(ctx.request());
-            String method = ctx.request().method().name();
+            // Checked off the event loop: the check asks IAM, which may block.
             String accountId = regionResolver.getAccountId();
-            vertx.<String>executeBlocking(() -> RequestScopes.callAs(accountId, region,
-                    () -> iamRefusal(method, signed, accountId, connectRoute, connection, upgrade)))
-                    .onSuccess(refusal -> {
-                        if (refusal != null) {
-                            LOG.debugv("WebSocket upgrade refused by AWS_IAM on API {0}: {1}", apiId, refusal);
+            vertx.<ConnectCheck>executeBlocking(() -> RequestScopes.callAs(accountId, region,
+                    () -> iamCheck(method, signedRequest, accountId, connectRoute, connection, upgrade)))
+                    .onSuccess(check -> {
+                        if (check.refusal() != null) {
+                            LOG.debugv("WebSocket upgrade refused by AWS_IAM on API {0}: {1}", apiId,
+                                    check.refusal());
                             ctx.response().setStatusCode(403).end();
                             return;
                         }
+                        keepCaller(ctx, check.verified(), connectRoute);
                         connect(ctx, connectRoute, connection, upgrade, stageVariables);
                     }).onFailure(e -> {
                         LOG.warnv(e, "AWS_IAM check of a WebSocket upgrade failed for API {0}", apiId);
@@ -342,35 +417,78 @@ public class WebSocketHandler {
                     });
             return;
         }
+        // A route that asks for no caller still keeps one whose signature holds, for the integrations it runs.
+        keepCaller(ctx, verify(method, signedRequest), connectRoute);
         connect(ctx, connectRoute, connection, upgrade, stageVariables);
     }
 
-    /**
-     * Why the client asking to connect is refused by a {@code $connect} route under IAM authorization, or null when it
-     * may connect: "When you use IAM authorization, you must sign requests with Signature Version 4 (SigV4)", so the
-     * upgrade request's signature is verified, as a REST or HTTP API's is, whether IAM enforcement is on or not; with
-     * it on, the signing caller's own policies must then allow the route ({@link ExecuteApiResourcePolicy}).
-     */
-    private String iamRefusal(String method, ExecuteApiSigV4Authorizer.Request request, String accountId,
-                              Route connectRoute, ConnectionInfo connection, RequestConnection upgrade) {
-        ExecuteApiSigV4Authorizer.Result signed = sigV4Authorizer.authorize(method, request, new byte[0]);
-        if (!signed.authorized()) {
-            return signed.failure() + ": " + signed.detail();
-        }
-        String region = connection.getRegion();
-        return resourcePolicy.webSocketRouteRefusal(regionResolver.partitionForRegion(region), region, accountId,
-                connection.getApiId(), connection.getStageName(), connectRoute.getRouteKey(),
-                AccountResolver.SIGV4_SCHEME + " Credential=" + signed.credential(), upgrade);
+    /** The caller a {@code $connect} route's IAM check verified, and why the check refused it, null when it did not. */
+    private record ConnectCheck(ExecuteApiSigV4Authorizer.Result verified, String refusal) {
+    }
+
+    /** The upgrade request's signature, checked as a REST or HTTP API request's is. */
+    private ExecuteApiSigV4Authorizer.Result verify(String method, ExecuteApiSigV4Authorizer.Request request) {
+        return sigV4Authorizer == null
+                ? new ExecuteApiSigV4Authorizer.Result(ExecuteApiSigV4Authorizer.Failure.MISSING, null, null)
+                : sigV4Authorizer.authorize(method, request, new byte[0]);
     }
 
     /**
-     * Run the {@code $connect} route, if the API has one with an integration, through its Lambda REQUEST authorizer
-     * where it names one, and complete the upgrade.
+     * Keeps the caller the upgrade verified on the request, for the record {@link #completeUpgrade} registers, and
+     * whether the connection's integrations need one: when a caller was verified, or when the route asks for one with
+     * IAM enforcement on.
      */
-    private void connect(RoutingContext ctx, Route connectRoute, ConnectionInfo connection,
-                         RequestConnection upgrade, Map<String, String> stageVariables) {
+    private void keepCaller(RoutingContext ctx, ExecuteApiSigV4Authorizer.Result verified, Route connectRoute) {
+        if (verified.authorized()) {
+            ctx.put(VERIFIED_CALLER, verified.identity());
+        }
+        boolean callerRequired = verified.identity() != null || connectRoute != null
+                && "AWS_IAM".equalsIgnoreCase(connectRoute.getAuthorizationType())
+                && config.services().iam().enforcementEnabled();
+        ctx.put(CALLER_IDENTITY_REQUIRED, callerRequired);
+    }
+
+    /**
+     * Whether the client asking to connect is refused by a {@code $connect} route under IAM authorization, and the
+     * caller it verified: "When you use IAM authorization, you must sign requests with Signature Version 4 (SigV4)", so
+     * the upgrade request's signature is verified, as a REST or HTTP API's is, whether IAM enforcement is on or not;
+     * with it on, the signing caller's own policies must then allow the route ({@link ExecuteApiResourcePolicy}), with
+     * the upgrade's own address and TLS state. A handler built without that check refuses every such client while
+     * IAM enforcement is on.
+     */
+    private ConnectCheck iamCheck(String method, ExecuteApiSigV4Authorizer.Request request, String accountId,
+                                  Route connectRoute, ConnectionInfo connection, RequestConnection upgrade) {
+        ExecuteApiSigV4Authorizer.Result signed = verify(method, request);
+        if (!signed.authorized()) {
+            return new ConnectCheck(signed, signed.failure() + ": " + signed.detail());
+        }
+        if (resourcePolicy == null) {
+            return new ConnectCheck(signed, config.services().iam().enforcementEnabled()
+                    ? "no IAM check is configured for the route" : null);
+        }
+        String region = connection.getRegion();
+        return new ConnectCheck(signed, resourcePolicy.webSocketRouteRefusal(regionResolver.partitionForRegion(region),
+                region, accountId, connection.getApiId(), connection.getStageName(), connectRoute.getRouteKey(),
+                AccountResolver.SIGV4_SCHEME + " Credential=" + signed.credential(), upgrade));
+    }
+
+    /**
+     * Run the {@code $connect} route, if the API has one, through its Lambda REQUEST authorizer where it names one,
+     * then its integration where it has one, and complete the upgrade. The authorizer runs whether or not the route has
+     * an integration: a route without one is still authorized as it says.
+     */
+    void connect(RoutingContext ctx, Route connectRoute, ConnectionInfo connection,
+                 RequestConnection upgrade, Map<String, String> stageVariables) {
         String apiId = connection.getApiId();
-        if (connectRoute != null && connectRoute.getTarget() != null) {
+        if (connectRoute != null) {
+            if ("CUSTOM".equals(connectRoute.getAuthorizationType())
+                    && (connectRoute.getAuthorizerId() == null || connectRoute.getAuthorizerId().isEmpty())) {
+                // A route under CUSTOM authorization connects only on its authorizer's decision, and it names none.
+                LOG.warnv("$connect route of WebSocket API {0} uses CUSTOM authorization and names no authorizer; "
+                        + "refusing the connection", apiId);
+                ctx.response().setStatusCode(500).end();
+                return;
+            }
             // Check if the $connect route has a Lambda REQUEST authorizer configured
             if ("CUSTOM".equals(connectRoute.getAuthorizationType())
                     && connectRoute.getAuthorizerId() != null
@@ -393,13 +511,20 @@ public class WebSocketHandler {
                     }
                     // Authorizer allowed — the connection keeps what it returned for every later event
                     connection.setAuthorizer(authResult.authorizer());
+                    if (connectRoute.getTarget() == null) {
+                        completeUpgrade(ctx, connection);
+                        return;
+                    }
                     proceedWithConnectIntegration(ctx, connectRoute, connection, finalStageVariables,
                             headers, queryParams, authResult.integrationLatency());
                 }).onFailure(e -> {
-                    LOG.warnv("Lambda authorizer invocation failed for API {0}: {1}",
+                    LOG.warnv(e, "Lambda authorizer invocation failed for API {0}: {1}",
                             apiId, e.getMessage());
                     ctx.response().setStatusCode(500).end();
                 });
+            } else if (connectRoute.getTarget() == null) {
+                // No authorizer and no integration
+                completeUpgrade(ctx, connection);
             } else {
                 // No authorizer configured — proceed directly with $connect integration
                 Map<String, List<String>> headers = extractHeaders(ctx);
@@ -435,6 +560,7 @@ public class WebSocketHandler {
                                                long authorizerLatency) {
         String region = connection.getRegion();
         String apiId = connection.getApiId();
+        String stageName = connection.getStageName();
         String connectionId = connection.getConnectionId();
         // Resolve the $connect integration
         String integrationId = parseIntegrationId(connectRoute.getTarget());
@@ -455,12 +581,13 @@ public class WebSocketHandler {
         final Integration finalIntegration = integration;
         final Map<String, String> finalStageVariables = stageVariables;
         vertx.<WebSocketIntegrationInvoker.IntegrationResult>executeBlocking(() -> {
-            return integrationInvoker.invoke(region, finalIntegration, "$connect", eventJson,
-                    finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
+            return invokeRouteIntegration(region, apiId, stageName, "$connect", finalIntegration, eventJson,
+                    finalStageVariables, ctx.get(VERIFIED_CALLER),
+                    !Boolean.FALSE.equals(ctx.get(CALLER_IDENTITY_REQUIRED)));
         }).onSuccess(result -> {
             // Check for function error (Lambda invocation error)
             if (result.functionError() != null) {
-                warnIntegrationFailed("$connect", connectionId, result.functionError());
+                logFunctionError("$connect", connectionId, result.functionError());
                 ctx.response().setStatusCode(500).end();
                 return;
             }
@@ -478,7 +605,7 @@ public class WebSocketHandler {
                 ctx.response().setStatusCode(rejectStatus).end();
             }
         }).onFailure(e -> {
-            warnIntegrationFailed("$connect", connectionId, e.getMessage());
+            LOG.warnv(e, "$connect integration invocation failed for API {0}: {1}", apiId, e.getMessage());
             ctx.response().setStatusCode(500).end();
         });
     }
@@ -504,6 +631,8 @@ public class WebSocketHandler {
         String stageName = connection.getStageName();
         String region = connection.getRegion();
         long connectedAt = connection.getConnectedAt();
+        connection.callerIdentity(ctx.get(VERIFIED_CALLER));
+        connection.callerIdentityRequired(!Boolean.FALSE.equals(ctx.get(CALLER_IDENTITY_REQUIRED)));
         // Registered with what its authorizer returned, for every later event
         connectionManager.register(connectionId, connection);
         Future<ServerWebSocket> upgrade;
@@ -602,7 +731,7 @@ public class WebSocketHandler {
                 return;
             }
 
-            long now = System.currentTimeMillis();
+            long now = clock.millis();
 
             // Check max connection duration (2 hours)
             if (now - connectedAt > MAX_CONNECTION_DURATION_MS) {
@@ -735,6 +864,10 @@ public class WebSocketHandler {
             LOG.debugv("Failed to load stage {0} for stage variables: {1}", stageName, e.getMessage());
         }
 
+        // The caller the upgrade verified is read from the manager's record, so a connection the manager no longer
+        // holds, as after a reset, carries none and is refused where one is required
+        ConnectionInfo connectionInfo = connectionManager.getConnectionInfo(connectionId);
+
         // Build MESSAGE proxy event
         String eventJson = proxyEventBuilder.buildMessageEvent(
                 connection, effectiveRouteKey, message, isBinary, stageVariables);
@@ -746,12 +879,19 @@ public class WebSocketHandler {
         final String finalConnectionId = connectionId;
         boolean twoWay = answersClient(region, apiId, route);
         vertx.executeBlocking(() -> {
-            return integrationInvoker.invoke(region, finalIntegration, finalRoute.getRouteKey(), eventJson,
-                    finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
+            return invokeRouteIntegration(region, apiId, stageName, finalRoute.getRouteKey(), finalIntegration,
+                    eventJson, finalStageVariables, connectionInfo == null ? null : connectionInfo.callerIdentity(),
+                    connectionInfo == null || connectionInfo.callerIdentityRequired());
         }).onSuccess(result -> {
             if (result.functionError() != null) {
-                warnIntegrationFailed(finalRoute.getRouteKey(), finalConnectionId, result.functionError());
+                logFunctionError(finalRoute.getRouteKey(), finalConnectionId, result.functionError());
             }
+            if (result.functionError() != null
+                    && (result.body() == null || !twoWay)) {
+                sendIntegrationError(ws, finalConnectionId);
+                return;
+            }
+            // Route response handling uses the stored route response.
             if (twoWay && result.body() != null) {
                 try {
                     JsonNode responseJson = objectMapper.readTree(result.body());
@@ -770,13 +910,28 @@ public class WebSocketHandler {
                 }
             }
         }).onFailure(e -> {
-            warnIntegrationFailed(finalRoute.getRouteKey(), finalConnectionId, e.getMessage());
-            String requestId = UUID.randomUUID().toString();
-            String errorFrame = String.format(
-                    "{\"message\":\"Internal server error\",\"connectionId\":\"%s\",\"requestId\":\"%s\"}",
-                    finalConnectionId, requestId);
-            safeWriteTextMessage(ws, errorFrame, finalConnectionId);
+            warnIntegrationFailed(finalRoute.getRouteKey(), finalConnectionId, e);
+            sendIntegrationError(ws, finalConnectionId);
         });
+    }
+
+    private WebSocketIntegrationInvoker.IntegrationResult invokeRouteIntegration(String region, String apiId,
+            String stageName, String routeKey, Integration integration, String eventJson,
+            Map<String, String> stageVariables, CallerIdentity caller, boolean callerRequired) {
+        if (callerRequired || caller != null) {
+            return integrationInvoker.invoke(region, apiId, stageName, routeKey, integration, eventJson,
+                    stageVariables, Collections.emptyMap(), Collections.emptyMap(), caller);
+        }
+        return integrationInvoker.invoke(region, apiId, stageName, routeKey, integration, eventJson,
+                stageVariables, Collections.emptyMap(), Collections.emptyMap());
+    }
+
+    private void sendIntegrationError(ServerWebSocket ws, String connectionId) {
+        String requestId = UUID.randomUUID().toString();
+        String errorFrame = String.format(
+                "{\"message\":\"Internal server error\",\"connectionId\":\"%s\",\"requestId\":\"%s\"}",
+                connectionId, requestId);
+        safeWriteTextMessage(ws, errorFrame, connectionId);
     }
 
     /**
@@ -812,6 +967,10 @@ public class WebSocketHandler {
             connectionManager.unregister(connectionId);
             return;
         }
+
+        // The caller the upgrade verified is read from the manager's record, so a connection the manager no longer
+        // holds, as after a reset, carries none and is refused where one is required
+        ConnectionInfo connectionInfo = connectionManager.getConnectionInfo(connectionId);
 
         // Unregister the connection IMMEDIATELY so it is gone from the maps right away
         connectionManager.unregister(connectionId);
@@ -850,23 +1009,30 @@ public class WebSocketHandler {
             final Integration finalIntegration = integration;
             final Map<String, String> finalStageVariables = stageVariables;
             vertx.<WebSocketIntegrationInvoker.IntegrationResult>executeBlocking(() -> {
-                return integrationInvoker.invoke(region, finalIntegration, "$disconnect", eventJson,
-                        finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
+                return invokeRouteIntegration(region, apiId, stageName, "$disconnect", finalIntegration, eventJson,
+                        finalStageVariables, connectionInfo == null ? null : connectionInfo.callerIdentity(),
+                        connectionInfo == null || connectionInfo.callerIdentityRequired());
             }).onComplete(ar -> {
                 // $disconnect errors must never prevent cleanup: log and continue
                 if (ar.failed()) {
-                    warnIntegrationFailed("$disconnect", connectionId, ar.cause().getMessage());
+                    LOG.warnv(ar.cause(), "Error invoking $disconnect route for connection {0}: {1}",
+                            connectionId, ar.cause().getMessage());
                 } else if (ar.result().functionError() != null) {
-                    warnIntegrationFailed("$disconnect", connectionId, ar.result().functionError());
+                    logFunctionError("$disconnect", connectionId, ar.result().functionError());
                 }
             });
         }
     }
 
     /** Logs an integration that failed, once, naming the route and connection it served. */
-    private static void warnIntegrationFailed(String routeKey, String connectionId, String error) {
-        LOG.warnv("Integration invocation failed for route {0} on connection {1}: {2}", routeKey, connectionId,
-                error);
+    private static void warnIntegrationFailed(String routeKey, String connectionId, Throwable failure) {
+        LOG.warnv(failure, "Integration invocation failed for route {0} on connection {1}: {2}", routeKey,
+                connectionId, failure.getMessage());
+    }
+
+    private static void logFunctionError(String routeKey, String connectionId, String error) {
+        LOG.debugv("Integration returned function error for route {0} on connection {1}: {2}", routeKey,
+                connectionId, error);
     }
 
     /**

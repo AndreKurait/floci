@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -157,6 +158,23 @@ class AslExecutorLambdaArnTargetTest {
         assertEquals("SUCCEEDED", execution.getStatus());
         assertEquals(functionArn(OTHER_ACCOUNT, REGION),
                 objectMapper.readTree(execution.getOutput()).path("invoked").asString());
+    }
+
+    @Test
+    void underIamEnforcementAnExecutionRoleTheAuthorizerRefusesRunsNoLambdaTask() {
+        LambdaTaskAuthorizer authorizer = enforcing();
+        doThrow(new AslExecutor.FailStateException("States.Permissions", "another account's role"))
+                .when(authorizer).requireOwnAccountExecutionRole(any());
+        when(authorizer.refusal(ROLE_ARN, functionArn(ACCOUNT, REGION))).thenReturn(Optional.empty());
+
+        Execution execution = run("""
+                {"StartAt": "Call", "States": {"Call": {"Type": "Task", "Resource": "%s", "End": true}}}
+                """.formatted(functionArn(ACCOUNT, REGION)));
+
+        assertEquals("FAILED", execution.getStatus());
+        assertEquals("States.Permissions", execution.getError());
+        assertEquals("another account's role", execution.getCause());
+        verify(lambdaExecutor, never()).invoke(any(), any(byte[].class), any());
     }
 
     @Test
