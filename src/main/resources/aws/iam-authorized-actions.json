@@ -4571,6 +4571,17 @@
       ]
     }
   },
+  "forwardedKeys": {
+    "kms:CreateGrant": [
+      "kms:GrantIsForAWSResource"
+    ],
+    "kms:ListGrants": [
+      "kms:GrantIsForAWSResource"
+    ],
+    "kms:RevokeGrant": [
+      "kms:GrantIsForAWSResource"
+    ]
+  },
   "secretReferences": {
     "ssm:GetParameter": {
       "action": "secretsmanager:GetSecretValue",

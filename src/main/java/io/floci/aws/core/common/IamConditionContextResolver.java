@@ -140,6 +140,10 @@ public class IamConditionContextResolver {
             Pattern.compile("([A-Za-z][A-Za-z0-9]*)\\[([A-Za-z][A-Za-z0-9]*)=(/[^]]*)]");
     /** A step of a member of the table whose entry or element fills a key's variable ({@code *()}, {@code *(name)}). */
     private static final String FILLING_STEP = "*(";
+
+    /** The keys of a KMS request's encryption context: each pair's value under its key, and the keys. */
+    private static final String ENCRYPTION_CONTEXT_PREFIX = "kms:EncryptionContext:";
+    private static final String ENCRYPTION_CONTEXT_KEYS = "kms:EncryptionContextKeys";
     /** Reads no key holding a variable: a Query form, an XML body or a URL's parameters carry none. */
     private static final Function<String, Map<String, List<String>>> NOTHING_FILLED = member -> Map.of();
     /**
@@ -1011,14 +1015,14 @@ public class IamConditionContextResolver {
         body.path("EncryptionContext").properties().forEach(entry -> {
             keys.add(entry.getKey());
             if (entry.getValue().isString()) {
-                conditions.put("kms:EncryptionContext:" + entry.getKey(), List.of(entry.getValue().stringValue()));
+                conditions.put(ENCRYPTION_CONTEXT_PREFIX + entry.getKey(), List.of(entry.getValue().stringValue()));
                 values.put(entry.getKey(), entry.getValue().stringValue());
             }
         });
         // Pairs whose keys differ only in letter case each keep their value under the folded key.
         KmsGrantConditions.putEncryptionContext(conditions, keys, values::get);
         if (!keys.isEmpty()) {
-            conditions.put("kms:EncryptionContextKeys", keys);
+            conditions.put(ENCRYPTION_CONTEXT_KEYS, keys);
         }
         return conditions;
     }
@@ -2627,6 +2631,8 @@ public class IamConditionContextResolver {
         if (carried != null) {
             context.putAll(carried);
         }
+        putGrantedEncryptionContext(context, use, request);
+        IamAuthorizedActions.forwardedKeys(use.action()).forEach(key -> context.put(key, List.of("true")));
         putForwardedCallValues(context);
         if (use.calledVia() != null) {
             putCalledVia(context, use.calledVia());
@@ -2637,6 +2643,31 @@ public class IamConditionContextResolver {
             context.put(use.viaService(), List.of(endpoints.regionalHostname(use.endpoint(), region)));
         }
         return withResourceContext(context, use.action(), target);
+    }
+
+    /**
+     * Adds the encryption context keys of a grant {@code request} creates, whose constraints hold the context: the
+     * Service Reference gives {@code kms:CreateGrant} {@code kms:EncryptionContext:${EncryptionContextKey}} and
+     * {@code kms:EncryptionContextKeys}, and its request has no {@code EncryptionContext} of its own for them to be
+     * read from. A context the request sends itself was read with its other members.
+     */
+    private static void putGrantedEncryptionContext(Map<String, List<String>> conditions,
+                                                    IamAuthorizedActions.Forwarded use, JsonNode request) {
+        if (request == null || use.context() == null || !use.context().inConstraints()) {
+            return;
+        }
+        JsonNode held = request;
+        for (String step : use.context().member().split("\\.")) {
+            held = held.path(step);
+        }
+        List<String> keys = new ArrayList<>();
+        held.properties().forEach(pair -> {
+            keys.add(pair.getKey());
+            conditions.put(ENCRYPTION_CONTEXT_PREFIX + pair.getKey(), List.of(JsonNodes.asText(pair.getValue(), "")));
+        });
+        if (!keys.isEmpty()) {
+            conditions.put(ENCRYPTION_CONTEXT_KEYS, List.copyOf(keys));
+        }
     }
 
     /**

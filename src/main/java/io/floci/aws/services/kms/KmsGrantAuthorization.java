@@ -106,13 +106,15 @@ final class KmsGrantAuthorization {
      * So a child keeps its parent's {@code SourceArn}, which one ARN cannot narrow. A child whose constraints give one
      * key, letter case aside, two values ({@link KmsGrantConditions#foldsConsistently}) is not delegated: grant keys
      * match without regard to case, so such a child could otherwise replace a parent's value through the key spelled
-     * another way. A request whose body is not known is not one {@code grant} is seen to allow.
+     * another way. A request whose body is not known, or does not say which operations it grants, which a
+     * {@code CreateGrant} must, is not one {@code grant} is seen to allow.
      */
     static boolean delegates(KmsGrant grant, Map<String, Object> constraints, JsonNode request) {
-        if (request == null) {
+        JsonNode operations = request == null ? null : request.path("Operations");
+        if (operations == null || !operations.isArray() || operations.isEmpty()) {
             return false;
         }
-        for (JsonNode operation : request.path("Operations")) {
+        for (JsonNode operation : operations) {
             if (!operation.isString() || !includes(grant, operation.asString())) {
                 return false;
             }

@@ -35,6 +35,18 @@ class KmsGrantDelegationTest {
                 child("[\"Decrypt\",\"Encrypt\"]", null)));
     }
 
+    /** A child whose operations are not known, as a request a service makes may leave them, could grant any. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"EncryptionContext\":{\"Department\":\"IT\"}}",
+            "{\"Constraints\":{\"EncryptionContextSubset\":{\"Department\":\"IT\"}}}",
+            "{\"Operations\":[]}", "{\"Operations\":\"Decrypt\"}", "{\"Operations\":null}"})
+    void aChildThatDoesNotGiveItsOperationsIsNotDelegated(String request) {
+        JsonNode body = JacksonConfig.jsonMapper().readTree(request);
+        assertFalse(KmsGrantAuthorization.allows(grant(null), "kms:CreateGrant", Map.of(), body));
+        assertFalse(KmsGrantAuthorization.allows(grant(Map.of("EncryptionContextSubset", Map.of("Department", "IT"))),
+                "kms:CreateGrant", Map.of(), body));
+    }
+
     @Test
     void aSubsetParentAllowsStrengtheningButNotDroppingOrChangingPairs() {
         Map<String, Object> constraints = Map.of("EncryptionContextSubset", Map.of("Department", "IT"));

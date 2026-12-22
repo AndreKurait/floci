@@ -159,7 +159,7 @@ public class ForwardedRequestAuthorizer {
             if (target.isEmpty()) {
                 return new Decision.NoSuchKey(name);
             }
-            JsonNode request = use.context() == null ? null : use.context().request(holderArn, contextValues);
+            JsonNode request = use.request(holderArn, contextValues);
             Optional<String> refusal = switch (caller) {
                 case Caller.Signer signer -> iamEnforcementFilter.forwardedRefusal(signer.authorization(), use,
                         target.get(), holder.region(), request);
