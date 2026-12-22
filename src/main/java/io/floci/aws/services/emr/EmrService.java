@@ -3750,18 +3750,30 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * The role of the cluster's EC2 instance profile, its {@code JobFlowRole}, given by name or by the profile's own
-     * ARN, as IAM's passed-role check finds it ({@link IamService#instanceProfileNamed}), or null.
+     * ARN, as IAM's passed-role check finds it ({@link IamService#instanceProfileNamed}), or null for a cluster with
+     * no {@code JobFlowRole}. With IAM enforcement off a profile IAM does not hold, one holding no role or several,
+     * and one whose role is gone are null too. Under enforcement each of those is the profile's name instead, which
+     * names no role a session can be minted for, so each workload of the cluster is refused as one naming a role IAM
+     * does not hold is ({@code LambdaExecutionRoleCredentials.forRole}), rather than given the account's fallback
+     * credentials, which IAM enforcement reads as the account's root. The bare name is deliberate: it is a value
+     * forRole refuses under enforcement, never an ARN that could name another role, so null here would be the bug.
+     * It only reaches the workloads this cluster starts, never a step's own {@code ExecutionRoleArn}, so no
+     * DescribeStep or ListSteps answer shows it.
      */
     private String instanceProfileRole(EmrCluster cluster, String accountId) {
         String profile = cluster.getJobFlowRole();
         if (profile == null || iamService == null) {
             return null;
         }
-        return IamService.instanceProfileNamed(iamService, accountId, profile)
+        String role = IamService.instanceProfileNamed(iamService, accountId, profile)
                 .filter(found -> found.getRoleNames() != null && found.getRoleNames().size() == 1)
                 .flatMap(found -> iamService.findRole(accountId, found.getRoleNames().getFirst()))
                 .map(IamRole::getArn)
                 .orElse(null);
+        if (role != null || !iamEnforced) {
+            return role;
+        }
+        return AwsArnUtils.isArn(profile) ? AwsArnUtils.parse(profile).resourceId() : profile;
     }
 
     /**

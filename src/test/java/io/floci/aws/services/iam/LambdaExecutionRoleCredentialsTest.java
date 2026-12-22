@@ -173,6 +173,27 @@ class LambdaExecutionRoleCredentialsTest {
     }
 
     @Test
+    void aRoleIamDoesNotHoldIsRefusedUnderEnforcementOnly() {
+        String missing = "arn:aws:iam::" + ACCOUNT_ID + ":role/MissingRole";
+        String otherPath = "arn:aws:iam::" + ACCOUNT_ID + ":role/team/" + ROLE_NAME;
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        LambdaExecutionRoleCredentials shared = new LambdaExecutionRoleCredentials(iamService, null, config);
+
+        assertEquals(Optional.empty(), shared.forRole(missing, ACCOUNT_ID, "workload"));
+        assertTrue(shared.forRole(otherPath, ACCOUNT_ID, "workload").isPresent());
+
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        for (String role : new String[]{missing, otherPath, "not-an-arn", "arn:aws:s3:::bucket"}) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> shared.forRole(role, ACCOUNT_ID, "workload", "{}"), role);
+            assertEquals("The role " + role + " does not exist.", refused.getMessage());
+        }
+        assertEquals(Optional.empty(), shared.forRole(null, ACCOUNT_ID, "workload"));
+        assertEquals(Optional.empty(), shared.forRole(" ", ACCOUNT_ID, "workload"));
+        assertTrue(shared.forRole(ROLE_ARN, ACCOUNT_ID, "workload").isPresent());
+    }
+
+    @Test
     void differentFunctionsSharingSameRoleMintDistinctAssumedRoleIds() {
         LambdaFunction func1 = function(ROLE_ARN);
         func1.setFunctionName("func-1");

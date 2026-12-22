@@ -1376,6 +1376,25 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void aClusterGetsNoInstanceSessionOfARoleIamDoesNotHoldUnderEnforcement() {
+        String missingRole = "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole";
+        IamService iam = mock(IamService.class);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        EmrClusterStorage enforcing = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
+                new LambdaExecutionRoleCredentials(iam, null, config), currentContainer, config, s3,
+                Duration.ofSeconds(120), System::nanoTime);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> enforcing.instanceSession("j-1", missingRole, "123456789012"));
+
+        assertEquals("The role " + missingRole + " does not exist.", refused.getMessage());
+        verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
+                any());
+        // A cluster whose instance profile IAM does not hold has no role, and keeps the documented fallback.
+        assertEquals(Optional.empty(), enforcing.instanceSession("j-2", null, "123456789012"));
+    }
+
+    @Test
     void aClustersInstanceSessionGoesWhenFlocisContainersStop() {
         String role = "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole";
         when(roleCredentials.forRole(role, "123456789012", hdfsName))

@@ -98,38 +98,23 @@ public class LambdaExecutionRoleCredentials {
     /**
      * A session for {@code roleArn} assumed on behalf of {@code functionName} in {@code functionAccountId}, its
      * permissions scoped by the inline {@code sessionPolicy} as an assumed role's are by the one it is assumed with;
-     * none where it is null. Under IAM enforcement a role of another account is refused with an
-     * {@link IllegalArgumentException}, before any session is minted, rather than answered with no session, which
-     * would leave the workload its account's fallback credentials: the IAM user guide's "You can only use the
-     * PassRole permission to pass an IAM role to a service that shares the same AWS account".
+     * none where it is null. No role ({@code roleArn} null or blank) is no session. With IAM enforcement off a role
+     * IAM does not hold is no session either, and the workload keeps its account's fallback credentials. Under
+     * enforcement those credentials read as the account's root, so a role the workload cannot have is refused with
+     * an {@link IllegalArgumentException}, before any session is minted: a role of another account, as the IAM user
+     * guide's "You can only use the PassRole permission to pass an IAM role to a service that shares the same AWS
+     * account" has it, and a role IAM does not hold in the workload's account under the path {@code roleArn} names.
      */
     public Optional<SessionCreds> forRole(String roleArn, String functionAccountId, String functionName,
                                           String sessionPolicy) {
-        if (roleArn == null || roleArn.isBlank()
-                || functionAccountId == null || functionAccountId.isBlank()) {
+        if (roleArn == null || roleArn.isBlank()) {
             return Optional.empty();
         }
-
-        String roleName;
-        try {
-            AwsArnUtils.Arn parsed = AwsArnUtils.parse(roleArn);
-            if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
-                return Optional.empty();
-            }
-            roleName = parsed.resourceId();
-        } catch (IllegalArgumentException e) {
-            return Optional.empty();
-        }
-        if (roleName.isBlank()) {
-            return Optional.empty();
-        }
-
-        String roleAccountId = AwsArnUtils.accountOrDefault(roleArn, functionAccountId);
-        if (enforcementEnabled() && !functionAccountId.equals(roleAccountId)) {
-            throw new IllegalArgumentException("The role " + roleArn + " belongs to another account.");
-        }
-        Optional<IamRole> role = iamService.findRole(roleAccountId, roleName);
+        Optional<IamRole> role = heldRole(roleArn, functionAccountId);
         if (role.isEmpty()) {
+            if (enforcementEnabled()) {
+                throw new IllegalArgumentException("The role " + roleArn + " does not exist.");
+            }
             return Optional.empty();
         }
 
@@ -178,6 +163,36 @@ public class LambdaExecutionRoleCredentials {
         iamService.registerWorkloadAccountSession(accountId, credentials.accessKeyId(),
                 credentials.secretAccessKey(), credentials.sessionToken());
         return credentials;
+    }
+
+    /**
+     * The role {@code roleArn} names, looked up in the account its ARN gives; empty for a value naming no role, for no
+     * workload account, and for a role IAM does not hold. Under IAM enforcement the lookup is only in
+     * {@code workloadAccountId}, a role of another account being refused with an {@link IllegalArgumentException},
+     * and a role named under another path than its own is none.
+     */
+    private Optional<IamRole> heldRole(String roleArn, String workloadAccountId) {
+        if (workloadAccountId == null || workloadAccountId.isBlank()) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(roleArn);
+        } catch (IllegalArgumentException ignored) {
+            // A value that is no ARN names no role.
+            return Optional.empty();
+        }
+        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())
+                || parsed.resourceId().isBlank()) {
+            return Optional.empty();
+        }
+        String roleAccountId = AwsArnUtils.accountOrDefault(roleArn, workloadAccountId);
+        boolean enforcing = enforcementEnabled();
+        if (enforcing && !workloadAccountId.equals(roleAccountId)) {
+            throw new IllegalArgumentException("The role " + roleArn + " belongs to another account.");
+        }
+        return iamService.findRole(roleAccountId, parsed.resourceId())
+                .filter(found -> !enforcing || IamService.roleArnMatches(roleArn, found));
     }
 
     private boolean enforcementEnabled() {

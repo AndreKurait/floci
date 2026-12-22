@@ -447,7 +447,8 @@ worker of its own on EMR Serverless (see **Executors** below).
   otherwise the account's placeholder credentials, and `AWS_ENDPOINT_URL` pointing at Floci, so the
   job's own SDK clients reach Floci too. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` an execution role of
   another account gets no session: the run fails without starting, as a role can be passed only to a service of
-  its own account. A run's `executionIamPolicy.policy` scopes that session as an
+  its own account. So does one IAM does not hold in the application's account, which gets no placeholder
+  credentials then. A run's `executionIamPolicy.policy` scopes that session as an
   assumed role's session policy does, so with IAM enforcement on "The resulting job IAM role permissions will be
   an intersection of this policy and the policy associated with your job execution role". Its `policyArns` are
   kept and given back but not applied, as Floci's IAM applies no managed session policy, an assumed role's

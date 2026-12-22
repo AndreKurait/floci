@@ -1425,6 +1425,11 @@ holding the driver and its executors, or a command or a script. The cluster itse
   of the cluster's `JobFlowRole` instance profile, when IAM knows it and the profile holds one role,
   and otherwise the account's placeholder credentials, or under IAM enforcement none, with `AWS_ENDPOINT_URL` pointing
   at Floci.
+  With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` an `ExecutionRoleArn` IAM does not hold in the cluster's
+  account, under the path it names, gets no session either: the step fails without starting. So does a
+  `JobFlowRole` naming an instance profile IAM does not hold, one holding no role or several, or one whose role is
+  gone: the bootstrap actions, the steps without a runtime role and the cluster's own sessions of its instance
+  profile's role fail rather than run without credentials.
   Not yet: with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` an `ExecutionRoleArn` of another account gets no
   session, and the step fails without starting. EMR's API reference has "The runtime role can be a cross-account
   IAM role", which the cluster's instance profile role assumes where the runtime role's trust policy lets it and

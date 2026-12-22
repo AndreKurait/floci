@@ -689,6 +689,27 @@ class EmrServerlessSparkRunnerTest {
                 any());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"emr-serverless", "emr", "emr-containers"})
+    void aRunAsARoleIamDoesNotHoldStartsNoDriverUnderEnforcement(String service) {
+        String missingRole = "arn:aws:iam::123456789012:role/missing";
+        IamService iam = mock(IamService.class);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        EmrServerlessSparkRunner runner = runner(mock(ContainerBuilder.class, RETURNS_DEEP_STUBS),
+                new LambdaExecutionRoleCredentials(iam, null, config));
+        SparkJobRunner.Job job = new SparkJobRunner.Job(service, "run-1", "123456789012", "eu-west-1", "emr-7.5.0",
+                SPARK, null, null, "floci-network", missingRole, Map.of(), List.of("s3://bucket/jobs/app.jar"),
+                null, Duration.ZERO, null, null, Map.of(), List.of(), null, Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of(), null);
+
+        SparkJobRunner.Outcome outcome = runner.run(job, progress);
+
+        assertEquals(SparkJobRunner.Outcome.couldNotStart("The role " + missingRole + " does not exist."), outcome);
+        verify(lifecycle, never()).create(any());
+        verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
+                any());
+    }
+
     @Test
     void aDriverWhoseAddressLookupFailsLeavesItsApplicationsCapacity() {
         String application = "arn:aws:emr-serverless:eu-west-1:123456789012:/app/failed-driver";
