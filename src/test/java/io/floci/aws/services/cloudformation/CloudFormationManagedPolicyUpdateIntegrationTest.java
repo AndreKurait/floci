@@ -214,6 +214,33 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
             .body(containsString(policyArn(policyName)));
     }
 
+    /** The ARN carries the path, which a role or a policy elsewhere names it by, and an update keeps it. */
+    @Test
+    void thePolicyHasTheTemplatesPathAndDescriptionAfterACreateAndAnUpdate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-mp-path-" + suffix;
+        String policyName = "mp-path-" + suffix;
+        String roleName = "mp-path-role-" + suffix;
+        String arn = policyArn("team/deploy/" + policyName);
+
+        createStack(stackName, atPath(managedPolicyTemplate(policyName, roleName, "s3:GetObject")));
+        assertStackStatus(stackName, "CREATE_COMPLETE");
+        updateStack(stackName, atPath(managedPolicyTemplate(policyName, roleName, "s3:PutObject")));
+        assertStackStatus(stackName, "UPDATE_COMPLETE");
+
+        String policy = iam("GetPolicy", "PolicyArn", arn);
+        assertTrue(policy.contains("<Path>/team/deploy/</Path>"), policy);
+        assertTrue(policy.contains("<Description>What a deployment may do</Description>"), policy);
+        assertTrue(policy.contains("<DefaultVersionId>v2</DefaultVersionId>"), policy);
+        String attached = iam("ListAttachedRolePolicies", "RoleName", roleName);
+        assertTrue(attached.contains("<PolicyArn>" + arn + "</PolicyArn>"), attached);
+    }
+
+    private static String atPath(String template) {
+        return template.replace("\"ManagedPolicyName\"",
+                "\"Path\": \"/team/deploy/\", \"Description\": \"What a deployment may do\", \"ManagedPolicyName\"");
+    }
+
     @Test
     void repeatedUpdatesDoNotExhaustThePolicyVersionLimit() {
         String suffix = Long.toString(System.nanoTime(), 36);

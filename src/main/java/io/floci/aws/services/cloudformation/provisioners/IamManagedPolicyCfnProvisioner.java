@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamGroup;
@@ -61,6 +60,7 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         if (policyName == null || policyName.isBlank()) {
             policyName = ctx.generatePhysicalName(r.getLogicalId(), 128, false);
         }
+        String path = ctx.resolveOptional(props, "Path");
         String document = ctx.resolvePolicyDocument(props);
         List<String> roleNames = ctx.resolveStringList(props, "Roles");
         List<String> userNames = ctx.resolveStringList(props, "Users");
@@ -89,7 +89,8 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
         String previousUserTargetIds = r.getAttributes().get("ManagedPolicyUserTargetIds");
         String previousGroupTargetIds = r.getAttributes().get("ManagedPolicyGroupTargetIds");
         try {
-            policy = iamService.createPolicy(policyName, "/", null, document, Map.of());
+            policy = iamService.createPolicy(policyName, path == null ? "/" : path,
+                    ctx.resolveOptional(props, "Description"), document, Map.of());
             createdPolicy = true;
         } catch (AwsException e) {
             // Stack UPDATE with an unchanged policy name: the policy this stack provisioned on a
@@ -97,8 +98,7 @@ public class IamManagedPolicyCfnProvisioner implements CfnResourceProvisioner {
             // updates the policy in place (a new default version) rather than replacing it. Only
             // adopt when the existing physical id is this exact policy: a collision with a policy
             // some other stack owns must still fail like AWS does.
-            boolean stackAlreadyOwnsPolicy = existingArn != null
-                    && existingArn.endsWith(":" + IamResourceType.POLICY.resource(policyName));
+            boolean stackAlreadyOwnsPolicy = existingArn != null && existingArn.endsWith("/" + policyName);
             if (!stackAlreadyOwnsPolicy || !"EntityAlreadyExists".equals(e.getErrorCode())) {
                 throw e;
             }
