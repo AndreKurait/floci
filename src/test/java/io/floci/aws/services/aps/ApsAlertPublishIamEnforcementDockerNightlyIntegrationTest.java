@@ -74,12 +74,6 @@ class ApsAlertPublishIamEnforcementDockerNightlyIntegrationTest {
     /** The secret_key a definition Floci hands Cortex publishes with. */
     private static final Pattern HANDED_SECRET = Pattern.compile("secret_key: ['\"]?([^'\"\\s]+)");
 
-    /** A warning or error line of Cortex's log, in JSON as Floci runs it or in logfmt. */
-    private static final Pattern WARNING = Pattern.compile("level\"?[:=]\"?(warn|error)");
-
-    /** The lines of Cortex's log a failure's message shows at most. */
-    private static final int LOG_LINES = 60;
-
     @TestHTTPResource("/")
     URI endpoint;
 
@@ -272,8 +266,9 @@ class ApsAlertPublishIamEnforcementDockerNightlyIntegrationTest {
     }
 
     /**
-     * For a failure's message: the last {@value #LOG_LINES} warning and error lines of the Cortex container's log, or
-     * its last lines when none is one, so a notification Alertmanager could not deliver shows why.
+     * For a failure's message: the Cortex container's last warning and error lines, or its last lines when none is
+     * one, with any publish key's secret masked ({@link CortexLogLines#shown}), so a notification Alertmanager could not
+     * deliver shows why.
      */
     private String cortexWarnings() {
         String log;
@@ -285,10 +280,7 @@ class ApsAlertPublishIamEnforcementDockerNightlyIntegrationTest {
         } catch (RuntimeException e) {
             return "(the Cortex container's log could not be read: " + e.getMessage() + ")";
         }
-        List<String> lines = log.lines().toList();
-        List<String> warnings = lines.stream().filter(line -> WARNING.matcher(line).find()).toList();
-        List<String> shown = warnings.isEmpty() ? lines : warnings;
-        return String.join("\n", shown.subList(Math.max(0, shown.size() - LOG_LINES), shown.size()));
+        return CortexLogLines.shown(log);
     }
 
     /** The bodies received from the queue within {@code wait}, stopping at the first that holds the alert. */
