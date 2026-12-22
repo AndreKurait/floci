@@ -10,6 +10,7 @@ public class ScramSecretAssociation {
     private String appliedContainerId;
     private boolean credentialsRevoked;
     private boolean disassociating;
+    private boolean secretPolicyAttached;
 
     public String getUsername() {
         return username;
@@ -49,5 +50,14 @@ public class ScramSecretAssociation {
 
     public void setDisassociating(boolean disassociating) {
         this.disassociating = disassociating;
+    }
+
+    /** Whether MSK has attached the resource policy it reads the secret by, which it does once. */
+    public boolean isSecretPolicyAttached() {
+        return secretPolicyAttached;
+    }
+
+    public void setSecretPolicyAttached(boolean secretPolicyAttached) {
+        this.secretPolicyAttached = secretPolicyAttached;
     }
 }

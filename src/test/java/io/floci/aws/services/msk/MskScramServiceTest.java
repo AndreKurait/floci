@@ -87,6 +87,7 @@ class MskScramServiceTest {
     private RedpandaManager redpanda;
     private SecretsManagerService secrets;
     private KmsService kms;
+    private ScramSecretAccess secretAccess;
     private ObjectMapper mapper;
     private MskService clusterService;
     private MskScramSecretsService service;
@@ -112,6 +113,7 @@ class MskScramServiceTest {
         redpanda = mock(RedpandaManager.class);
         secrets = mock(SecretsManagerService.class);
         kms = mock(KmsService.class);
+        secretAccess = mock(ScramSecretAccess.class);
         when(secrets.describeSecret(anyString(), anyString())).thenAnswer(invocation -> {
             Secret metadata = new Secret();
             metadata.setArn(invocation.getArgument(0));
@@ -123,7 +125,8 @@ class MskScramServiceTest {
         mapper = JacksonConfig.jsonMapper();
         clusterService = spy(new MskService(storageFactory, config, regionResolver, redpanda,
                 mock(MskBrokerAddresses.class)));
-        service = new MskScramSecretsService(storageFactory, config, clusterService, redpanda, secrets, kms, mapper);
+        service = new MskScramSecretsService(storageFactory, config, clusterService, redpanda, secrets, kms,
+            secretAccess, mapper);
         cluster = clusterService.createCluster("scram");
         cluster.setContainerId("broker-1");
         when(config.services().msk().mock())
@@ -324,8 +327,8 @@ class MskScramServiceTest {
 
     // The service with its reconciliation scheduled on the timeline of time, its clusters reconciled by workers.
     private MskScramSecretsService onTimeline(TestTime time, ExecutorService workers) {
-        return new MskScramSecretsService(storageFactory, config, clusterService, redpanda, secrets, kms, mapper,
-            time.scheduler(), workers);
+        return new MskScramSecretsService(storageFactory, config, clusterService, redpanda, secrets, kms,
+            secretAccess, mapper, time.scheduler(), workers);
     }
 
     // Waits for the workers to have finished count cluster reconciliations, which is not a matter of time.
@@ -1262,7 +1265,7 @@ class MskScramServiceTest {
         associations.putForAccount(ACCOUNT, cluster.getClusterArn(), restored);
         MskScramSecretsService restarted =
             new MskScramSecretsService(
-                storageFactory, config, clusterService, redpanda, secrets, kms, mapper);
+                storageFactory, config, clusterService, redpanda, secrets, kms, secretAccess, mapper);
         clearInvocations(redpanda, associations);
 
         restarted.reconcileCluster(cluster.getClusterArn(), ACCOUNT);
@@ -1296,7 +1299,7 @@ class MskScramServiceTest {
         associations.putForAccount(ACCOUNT, cluster.getClusterArn(), restored);
         MskScramSecretsService restarted =
             new MskScramSecretsService(
-                storageFactory, config, clusterService, redpanda, secrets, kms, mapper);
+                storageFactory, config, clusterService, redpanda, secrets, kms, secretAccess, mapper);
         doNothing().when(redpanda).deleteUser(cluster, "alice");
         clearInvocations(redpanda);
 
@@ -1602,7 +1605,7 @@ class MskScramServiceTest {
         associations.putForAccount(ACCOUNT, cluster.getClusterArn(), restored);
         MskScramSecretsService restarted =
             new MskScramSecretsService(
-                storageFactory, config, clusterService, redpanda, secrets, kms, mapper);
+                storageFactory, config, clusterService, redpanda, secrets, kms, secretAccess, mapper);
 
         assertEquals(
             List.of(SECRET),

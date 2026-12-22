@@ -262,6 +262,18 @@ current credentials, without requiring reassociation. Permanently deleted secret
 be restored; creating a secret with the same name produces a different ARN and requires
 a new association.
 
+#### Reading the secret under IAM enforcement
+
+Amazon MSK reads an associated secret by the secret's resource policy, not with a role of the customer's: "When you
+associate a secret with a cluster, Amazon MSK attaches a resource policy to the secret that allows your cluster to access
+and read the secret values" ([developer guide](https://docs.aws.amazon.com/msk/latest/developerguide/msk-password-tutorial.html)).
+With IAM enforcement on, Floci does the same. An association adds to the secret's policy a statement that allows
+`kafka.amazonaws.com` `secretsmanager:GetSecretValue`, beside the statements already there, and every later read is
+decided by the policy. An association whose secret the policy denies to MSK is returned in `unprocessedScramSecrets` with
+`InvalidSecretArn`. If the statement is removed or overruled by a `Deny` later, a rotated secret is no longer applied to
+the cluster, whose users keep the credentials applied last. A disassociation leaves the statement in place. With
+enforcement off, no policy is attached or checked.
+
 ## Open monitoring
 
 A cluster created with `openMonitoring.prometheus.nodeExporter.enabledInBroker` set to `true` runs
