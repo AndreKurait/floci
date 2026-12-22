@@ -48,7 +48,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @QuarkusTest
@@ -112,7 +113,11 @@ class CodeDeployTestTrafficIntegrationTest {
                             failure.awsErrorDetails().errorCode());
                     assertTrue(client.listDeployments(request -> request.applicationName(app)
                             .deploymentGroupName("group")).deployments().isEmpty());
-                    verifyNoInteractions(ecs, lambda);
+                    // The lookup of the service the group names is a read; nothing of the deployment has started.
+                    if (targetLookupFails) {
+                        verify(ecs).findServiceTarget("cluster", "service", REGION);
+                    }
+                    verifyNoMoreInteractions(ecs, lambda);
                 } finally {
                     client.deleteDeploymentGroup(request -> request.applicationName(app).deploymentGroupName("group"));
                 }
