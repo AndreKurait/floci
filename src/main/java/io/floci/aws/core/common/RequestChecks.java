@@ -187,7 +187,7 @@ public final class RequestChecks {
                             Map.copyOf(needed.conditions(candidate, tags, tagKeys)), null, group, null));
                 }
                 for (String also : needed.also()) {
-                    checks.add(new Check(also, needed.checkedOn(), Map.copyOf(needed.conditions(also, tags, tagKeys))));
+                    checks.add(new Check(also, needed.alsoOn(), Map.copyOf(needed.conditions(also, tags, tagKeys))));
                 }
             }
         }

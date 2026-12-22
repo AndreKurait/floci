@@ -134,6 +134,28 @@ class TaggingApiActionsTest {
         assertEquals(List.of("apigateway:DELETE"), TaggingApiActions.needed(restApi, Side.UNTAG).candidates());
     }
 
+    /**
+     * Tagging an API Gateway resource also updates it, which API Gateway authorizes on the resource itself: "To update
+     * the tags for a resource, the user must have PATCH permissions for that resource". So both sides also need
+     * {@code apigateway:PATCH}, checked on the ARN, not on the tags resource the method is checked on, and every
+     * other type's also stays where its candidates are checked.
+     */
+    @Test
+    void apiGatewayAlsoNeedsPatchOnTheResourceItself() {
+        String restApi = "arn:aws:apigateway:us-east-1::/restapis/a1b2c3";
+        String httpApi = "arn:aws:apigateway:us-east-1::/apis/d4e5f6";
+        for (String api : List.of(restApi, httpApi)) {
+            for (Side side : Side.values()) {
+                Needed needed = TaggingApiActions.needed(api, side);
+                assertEquals(List.of("apigateway:PATCH"), needed.also(), api + " " + side);
+                assertEquals(api, needed.alsoOn(), api + " " + side);
+            }
+        }
+        Needed bucket = TaggingApiActions.needed(BUCKET, Side.TAG);
+        assertEquals(List.of("s3:GetBucketTagging"), bucket.also());
+        assertEquals(bucket.checkedOn(), bucket.alsoOn());
+    }
+
     /** Cloud Map's tagging actions name no resource type, so they are checked on {@code *} for any of its ARNs. */
     @Test
     void aNamespaceWhoseTaggingNamesNoTypeIsCheckedOnAnyResource() {
@@ -174,6 +196,10 @@ class TaggingApiActionsTest {
                 + " \"notTaggable\": {}}",
         "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"sqs:TagQueue\"], \"untag\": [],"
                 + " \"also\": {\"both\": [\"sqs:GetQueueUrl\"]}}}}, \"notTaggable\": {}}",
+        "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"sqs:TagQueue\"], \"untag\": [], \"alsoOn\": \"arn\"}}},"
+                + " \"notTaggable\": {}}",
+        "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"sqs:TagQueue\"], \"untag\": [],"
+                + " \"also\": {\"tag\": [\"sqs:GetQueueUrl\"]}, \"alsoOn\": \"tags\"}}}, \"notTaggable\": {}}",
         "{\"namespaces\": {\"sqs\": {\"queue\": {\"tag\": [\"sqs:TagQueue\"], \"untag\": []}}}}",
     })
     void aMalformedTableFailsToLoad(String document) {

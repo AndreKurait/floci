@@ -78,7 +78,10 @@ few types need an action on top: an S3 bucket takes `s3:PutBucketTagging` or
 connection also needs `glue:GetConnection`. API Gateway is checked as its own
 `TagResource` is, by method on `arn:aws:apigateway:<region>::/tags/<URL-encoded
 ARN>`: `apigateway:PUT` for a REST API resource, `apigateway:POST` for an HTTP
-or WebSocket API (`/apis/<id>`), and `apigateway:DELETE` to untag.
+or WebSocket API (`/apis/<id>`), and `apigateway:DELETE` to untag. Both also
+need `apigateway:PATCH` on the resource itself, with that resource's own tags as
+`aws:ResourceTag/<key>`, as the API Gateway guide says: "To update the tags for
+a resource, the user must have PATCH permissions for that resource."
 
 Each check carries the condition keys a direct request to the owning service
 would: the resource's own tags as `aws:ResourceTag/<key>`, and, where the

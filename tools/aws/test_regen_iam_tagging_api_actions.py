@@ -193,6 +193,22 @@ def test_api_gateway_is_checked_by_each_client_s_method_on_its_tags_resource(bui
     assert entry["requestKeys"]["apigateway:POST"] == [REQUEST_TAG, TAG_KEYS]
 
 
+def test_api_gateway_also_needs_patch_on_the_resource_itself_to_tag_or_untag_it(built):
+    # "To update the tags for a resource, the user must have PATCH permissions for that resource."
+    entry = built["namespaces"]["apigateway"]["*"]
+    assert entry["also"] == {"tag": ["apigateway:PATCH"], "untag": ["apigateway:PATCH"]}
+    assert entry["alsoOn"] == "arn"
+    assert {"url": g.APIGATEWAY_TAGGING_POLICY,
+            "sentence": "To update the tags for a resource, the user must have PATCH permissions for that resource."} \
+        in entry["sources"]
+
+
+def test_the_check_derives_api_gateway_s_also_from_its_override(built):
+    edited = copy.deepcopy(built)
+    edited["namespaces"]["apigateway"]["*"].pop("alsoOn")
+    assert "apigateway is not what BY_METHOD and rest-routes.json give" in g.derive(edited, INPUTS)
+
+
 def test_the_s3_bucket_is_any_of_its_native_actions_and_also_needs_reading_its_tags(built):
     bucket = built["namespaces"]["s3"]["bucket"]
     assert bucket["tag"] == ["s3:PutBucketTagging", "s3:TagResource"]
@@ -296,6 +312,14 @@ def test_validate_refuses_what_the_loader_cannot_use(built):
     edited = copy.deepcopy(built)
     edited["namespaces"]["sqs"]["queue"] = {"tag": [], "untag": []}
     assert any("gives neither side an action" in problem for problem in g.validate(edited))
+    edited = copy.deepcopy(built)
+    edited["namespaces"]["sqs"]["queue"]["alsoOn"] = "arn"
+    assert any("checks its also on something other than arn, or has no also" in problem
+               for problem in g.validate(edited))
+    edited = copy.deepcopy(built)
+    edited["namespaces"]["apigateway"]["*"]["alsoOn"] = "tags"
+    assert any("checks its also on something other than arn, or has no also" in problem
+               for problem in g.validate(edited))
 
 
 def test_verify_reports_a_hand_edited_entry_and_a_type_aws_has_added_since(built):

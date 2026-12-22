@@ -25,7 +25,10 @@ import java.util.regex.Pattern;
  * fits ({@link IamConditionContextResolver#resourceType}), as its {@code aws:ResourceTag} keys are; a namespace whose
  * tagging actions name no resource type is looked up as its {@code *} type. Each side lists candidates any one of which
  * will do, each an action of the service's own API that tags the resource, and {@code also} the actions it needs on
- * top, every one of them ("to tag an Amazon S3 bucket, you must also have the s3:GetBucketTagging permission"). A type
+ * top, every one of them ("to tag an Amazon S3 bucket, you must also have the s3:GetBucketTagging permission"),
+ * checked where the candidates are unless the entry's {@code alsoOn} is {@code arn}: on the resource itself, with its
+ * own {@code aws:ResourceTag} keys (API Gateway: "To update the tags for a resource, the user must have PATCH
+ * permissions for that resource"). A type
  * the file gives no action for the side is {@link Refusal#UNKNOWN}, and one the tagging API does not tag
  * {@link Refusal#NOT_TAGGABLE}: neither is ever allowed on the {@code tag:} permission alone.
  *
@@ -41,8 +44,9 @@ public final class TaggingApiActions {
     private static final String REQUEST_TAG_PREFIX = "aws:RequestTag/";
     private static final String TAG_KEYS = "aws:TagKeys";
     private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Za-z0-9]+");
-    private static final Set<String> ENTRY_KEYS = Set.of("tag", "untag", "requestKeys", "also", "on", "unmeasured",
-            "byPath", "sources");
+    private static final String ALSO_ON_ARN = "arn";
+    private static final Set<String> ENTRY_KEYS = Set.of("tag", "untag", "requestKeys", "also", "alsoOn", "on",
+            "unmeasured", "byPath", "sources");
 
     /** The side of a resource's tagging a write needs: adding tags, or removing them. */
     public enum Side {
@@ -79,19 +83,22 @@ public final class TaggingApiActions {
 
     /**
      * What a write needs on one side of one resource: any one of {@code candidates}, each checked on
-     * {@code checkedOn}, and every one of {@code also}; or why the file gives none ({@code refusal}).
+     * {@code checkedOn}, and every one of {@code also}, each checked on {@code alsoOn}; or why the file gives none
+     * ({@code refusal}).
      *
-     * @param checkedOn   the resource the actions are checked on: the ARN itself, {@code *} for a namespace whose
+     * @param checkedOn   the resource the candidates are checked on: the ARN itself, {@code *} for a namespace whose
      *                    tagging actions name no resource type, or another resource the service authorizes tagging
      *                    on, API Gateway's {@code /tags/<URL-encoded ARN>}
+     * @param alsoOn      the resource {@code also} is checked on: {@code checkedOn}, or the ARN itself where the
+     *                    service authorizes the update on the resource (API Gateway's {@code PATCH})
      * @param requestKeys the request-tag keys the Service Reference lists for each action, of
      *                    {@code aws:RequestTag/${TagKey}} and {@code aws:TagKeys}
      */
-    public record Needed(Side side, String checkedOn, List<String> candidates, List<String> also,
+    public record Needed(Side side, String checkedOn, List<String> candidates, List<String> also, String alsoOn,
                          Map<String, List<String>> requestKeys, Refusal refusal) {
 
         static Needed refused(Side side, Refusal refusal) {
-            return new Needed(side, null, List.of(), List.of(), Map.of(), refusal);
+            return new Needed(side, null, List.of(), List.of(), null, Map.of(), refusal);
         }
 
         /**
@@ -130,8 +137,11 @@ public final class TaggingApiActions {
                 TaggingApiActions::parse);
     }
 
-    /** One type's entry: each side's candidates, those of each path prefix, and what it is checked on. */
-    record Entry(Map<Side, List<String>> sides, Map<Side, List<String>> also, String on,
+    /**
+     * One type's entry: each side's candidates, those of each path prefix, what they are checked on, and whether
+     * {@code also} is checked on the resource itself ({@code alsoOnArn}) rather than there.
+     */
+    record Entry(Map<Side, List<String>> sides, Map<Side, List<String>> also, boolean alsoOnArn, String on,
                  Map<String, Map<Side, List<String>>> byPath, Map<String, List<String>> requestKeys) {
     }
 
@@ -163,8 +173,9 @@ public final class TaggingApiActions {
             if (candidates.isEmpty()) {
                 return Needed.refused(side, Refusal.UNKNOWN);
             }
-            return new Needed(side, checkedOn(entry.on(), parsed, arn), candidates,
-                    entry.also().getOrDefault(side, List.of()), entry.requestKeys(), null);
+            String checked = checkedOn(entry.on(), parsed, arn);
+            return new Needed(side, checked, candidates, entry.also().getOrDefault(side, List.of()),
+                    entry.alsoOnArn() ? arn : checked, entry.requestKeys(), null);
         }
 
         /**
@@ -237,6 +248,11 @@ public final class TaggingApiActions {
             throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " no action on either side");
         }
         Map<Side, List<String>> also = bySide(where + " also", node.path("also"));
+        JsonNode alsoOn = node.path("alsoOn");
+        if (!alsoOn.isMissingNode() && (!ALSO_ON_ARN.equals(JsonNodes.asText(alsoOn, "")) || also.isEmpty())) {
+            throw new IllegalStateException(RESOURCE_NAME + " checks " + where + "'s also on something other than "
+                    + ALSO_ON_ARN + ", or gives it no also");
+        }
         Map<String, Map<Side, List<String>>> byPath = new LinkedHashMap<>();
         JsonNode paths = node.path("byPath");
         if (!paths.isMissingNode()) {
@@ -271,7 +287,8 @@ public final class TaggingApiActions {
                 requestKeys.put(action.getKey(), listed);
             });
         }
-        return new Entry(Map.copyOf(sides), Map.copyOf(also), checkedOn, Map.copyOf(byPath), Map.copyOf(requestKeys));
+        return new Entry(Map.copyOf(sides), Map.copyOf(also), !alsoOn.isMissingNode(), checkedOn, Map.copyOf(byPath),
+                Map.copyOf(requestKeys));
     }
 
     private static Map<Side, List<String>> bySide(String where, JsonNode node) {

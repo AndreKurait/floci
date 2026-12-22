@@ -322,6 +322,22 @@ class RequestChecksTest {
     }
 
     /**
+     * An API Gateway resource is tagged by method on its tags resource and also needs {@code apigateway:PATCH} on the
+     * resource itself, so the role path checks the PATCH where the resource's own tags decide it.
+     */
+    @Test
+    void aTaggingApiWriteOnAnApiGatewayResourceAlsoChecksPatchOnTheResource() throws Exception {
+        String api = "arn:aws:apigateway:us-east-1::/apis/d4e5f6";
+        String tags = "arn:aws:apigateway:us-east-1::/tags/"
+                + "arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Fapis%2Fd4e5f6";
+        Map<String, List<String>> tagged = Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team"));
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
+                        new RequestChecks.Check("apigateway:POST", tags, tagged, null, "tag " + api, null),
+                        new RequestChecks.Check("apigateway:PATCH", api, tagged)),
+                checks("tag:TagResources", "{\"ResourceARNList\":[\"" + api + "\"],\"Tags\":{\"team\":\"a\"}}"));
+    }
+
+    /**
      * A resource whose tagging permission the tables do not give, or that the tagging API does not tag, is a check
      * the tables cannot resolve, so the call is refused rather than allowed on the write's own action alone.
      */

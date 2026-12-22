@@ -107,7 +107,7 @@ public class ResourceGroupsTaggingAuthorizer {
         }
         for (String also : needed.also()) {
             Optional<IamEnforcementFilter.CallerRefusal> refused = filter.entryRefusal(authorization, also,
-                    needed.checkedOn(), needed.conditions(also, tags, keys));
+                    needed.alsoOn(), needed.conditions(also, tags, keys));
             if (refused.isPresent()) {
                 return refused.map(ResourceGroupsTaggingAuthorizer::accessDenied);
             }

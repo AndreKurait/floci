@@ -12,6 +12,7 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import tools.jackson.databind.JsonNode;
@@ -297,14 +298,56 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     @Test
     void anHttpApiIsTaggedWithApiGatewayPostAndRefusedWithPutAlone() {
         String api = "arn:aws:apigateway:us-east-1::/apis/" + UUID.randomUUID().toString().substring(0, 10);
-        String put = user(ACCOUNT, statement("apigateway:PUT", "*"));
-        String post = user(ACCOUNT, statement("apigateway:POST", "*"));
+        String put = user(ACCOUNT, statement("apigateway:PUT", "*"), statement("apigateway:PATCH", "*"));
+        String post = user(ACCOUNT, statement("apigateway:POST", "*"), statement("apigateway:PATCH", "*"));
 
         assertAccessDenied(tag(put, List.of(api), Map.of("team", "a")), api, "apigateway:POST");
         assertEquals(Map.of(), listedTags(api));
         assertTrue(tag(post, List.of(api), Map.of("team", "a")).isEmpty());
         assertEquals(Map.of("team", "a"), listedTags(api));
         untag(ACCOUNT, List.of(api), List.of("team"));
+    }
+
+    /**
+     * Tagging an API Gateway resource also updates it, so the caller needs {@code apigateway:PATCH} on the resource
+     * itself beside the method on its tags resource ("To update the tags for a resource, the user must have PATCH
+     * permissions for that resource"): a REST API and an HTTP API are refused without it, both to tag and to untag,
+     * and written with it.
+     */
+    @Test
+    void anApiGatewayResourceIsRefusedWithoutPatchOnItselfAndWrittenWithIt() {
+        String id = UUID.randomUUID().toString().substring(0, 10);
+        String methods = user(ACCOUNT, statement("apigateway:PUT", "*"), statement("apigateway:POST", "*"),
+                statement("apigateway:DELETE", "*"));
+        String withPatch = user(ACCOUNT, statement("apigateway:PUT", "*"), statement("apigateway:POST", "*"),
+                statement("apigateway:DELETE", "*"), statement("apigateway:PATCH", "*"));
+        for (String api : List.of("arn:aws:apigateway:us-east-1::/restapis/" + id,
+                "arn:aws:apigateway:us-east-1::/apis/" + id)) {
+            assertAccessDenied(tag(methods, List.of(api), Map.of("team", "a")), api, "apigateway:PATCH");
+            assertEquals(Map.of(), listedTags(api), api);
+            assertTrue(tag(withPatch, List.of(api), Map.of("team", "a")).isEmpty(), api);
+            assertEquals(Map.of("team", "a"), listedTags(api), api);
+            assertAccessDenied(untag(methods, List.of(api), List.of("team")), api, "apigateway:PATCH");
+            assertEquals(Map.of("team", "a"), listedTags(api), api);
+            assertTrue(untag(withPatch, List.of(api), List.of("team")).isEmpty(), api);
+            assertEquals(Map.of(), listedTags(api), api);
+        }
+    }
+
+    /**
+     * The PATCH is checked with the API's own tags as {@code aws:ResourceTag/<key>}, so the API Gateway guide's Deny
+     * on a resource tag refuses tagging and untagging the API through the tagging API, as it refuses its own calls.
+     */
+    @Test
+    void aDenyOnARestApisOwnTagRefusesTaggingAndUntaggingIt() {
+        String api = restApi(Map.of("env", "prod"));
+        String caller = user(ACCOUNT, statement("apigateway:*", "*"), """
+                {"Effect":"Deny","Action":"apigateway:*","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:ResourceTag/env":"prod"}}}""");
+
+        assertAccessDenied(tag(caller, List.of(api), Map.of("team", "a")), api, "apigateway:PATCH");
+        assertAccessDenied(untag(caller, List.of(api), List.of("env")), api, "apigateway:PATCH");
+        assertEquals(Map.of("env", "prod"), listedTags(api));
     }
 
     /** The same answers over rpc-v2-cbor, whose requests reach the same handler. */
@@ -395,6 +438,22 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
             String url = sqs.getQueueUrl(r -> r.queueName(queueArn.substring(queueArn.lastIndexOf(':') + 1)))
                     .queueUrl();
             return sqs.listQueueTags(r -> r.queueUrl(url)).tags();
+        }
+    }
+
+    /** A REST API of the account carrying {@code tags}, by its ARN, deleted after the test. */
+    private String restApi(Map<String, String> tags) {
+        try (ApiGatewayClient apigateway = AwsTestClients.create(ApiGatewayClient.builder(), ACCOUNT, Region.US_EAST_1,
+                baseUri)) {
+            String id = apigateway.createRestApi(r -> r.name("tagging-" + UUID.randomUUID().toString().substring(0, 8))
+                    .tags(tags)).id();
+            cleanup.register(() -> {
+                try (ApiGatewayClient owner = AwsTestClients.create(ApiGatewayClient.builder(), ACCOUNT,
+                        Region.US_EAST_1, baseUri)) {
+                    owner.deleteRestApi(r -> r.restApiId(id));
+                }
+            });
+            return "arn:aws:apigateway:us-east-1::/restapis/" + id;
         }
     }
 

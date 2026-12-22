@@ -83,7 +83,7 @@ ACTION_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9]+$")
 NAMESPACE_RE = re.compile(r"^[a-z0-9-]+$")
 SIDES = ("tag", "untag")
 ANY_TYPE = "*"
-ENTRY_KEYS = {"tag", "untag", "requestKeys", "also", "on", "unmeasured", "byPath", "sources"}
+ENTRY_KEYS = {"tag", "untag", "requestKeys", "also", "alsoOn", "on", "unmeasured", "byPath", "sources"}
 
 SERVICE_AUTHORIZATION = "https://docs.aws.amazon.com/service-authorization/latest/reference/"
 S3_API = "https://docs.aws.amazon.com/AmazonS3/latest/API/"
@@ -136,7 +136,18 @@ OVERRIDES: dict[tuple[str, str], dict] = {
 
 # The actions a type needs on top of its candidates beside those the vendored source's notes give, with what they rest
 # on: the tagging API reads a bucket's tags before it rewrites them, removing as well as adding.
+APIGATEWAY_TAGGING_POLICY = ("https://docs.aws.amazon.com/apigateway/latest/developerguide/"
+                             "apigateway-tagging-iam-policy.html")
+APIGATEWAY_PATCH = {
+    "action": "apigateway:PATCH",
+    "sources": [{"url": APIGATEWAY_TAGGING_POLICY,
+                 "sentence": "To update the tags for a resource, the user must have PATCH permissions for that "
+                             "resource."}],
+}
+
 ALSO_OVERRIDES: dict[tuple[str, str, str], dict] = {
+    ("apigateway", ANY_TYPE, "tag"): APIGATEWAY_PATCH,
+    ("apigateway", ANY_TYPE, "untag"): APIGATEWAY_PATCH,
     ("s3", "bucket", "untag"): {
         "action": "s3:GetBucketTagging",
         "sources": [{"url": TAGGING_API + "API_TagResources.html",
@@ -169,7 +180,8 @@ NOT_TAGGABLE: dict[tuple[str, str], list[dict]] = {
 }
 
 # The namespaces whose tagging is authorized by HTTP method on a resource of its own, with the clients whose routes
-# give the methods and the path prefix naming the second client's resources.
+# give the methods and the path prefix naming the second client's resources. What such a namespace also needs
+# (ALSO_OVERRIDES) is checked on the resource itself (`alsoOn`), with its own tags, not on the tags resource.
 BY_METHOD: dict[str, dict] = {
     "apigateway": {
         "type": "Tags",
@@ -274,9 +286,11 @@ def vendored_also(permissions: dict) -> dict[tuple[str, str, str], list[dict]]:
     return found
 
 
-def by_method(routes: dict, arn_formats: dict[str, dict[str, str]], documents: dict[str, dict]) -> dict[str, dict]:
+def by_method(routes: dict, arn_formats: dict[str, dict[str, str]], documents: dict[str, dict],
+              also: dict[tuple[str, str, str], list[dict]] | None = None) -> dict[str, dict]:
     """The namespaces `BY_METHOD` gives, each with the method its clients' TagResource and UntagResource routes use,
-    by the path prefix naming that client's resources, checked on the namespace's tags resource."""
+    by the path prefix naming that client's resources, checked on the namespace's tags resource, and what it also
+    needs (`also`, by namespace, type and side), checked on the resource itself."""
     found = {}
     for namespace, spec in BY_METHOD.items():
         if namespace not in arn_formats:
@@ -299,6 +313,15 @@ def by_method(routes: dict, arn_formats: dict[str, dict[str, str]], documents: d
                                            if actions != entry[side]}
             else:
                 entry["tag"], entry["untag"] = methods["tag"], methods["untag"]
+        extras: dict[str, list[str]] = {}
+        for side in SIDES:
+            for extra in (also or {}).get((namespace, ANY_TYPE, side), []):
+                extras.setdefault(side, []).append(extra["action"])
+                entry["sources"] = entry["sources"] + [source for source in extra["sources"]
+                                                       if source not in entry["sources"]]
+        if extras:
+            entry["also"] = {side: sorted(set(actions_)) for side, actions_ in extras.items()}
+            entry["alsoOn"] = "arn"
         document = documents.get(namespace) or {}
         actions = {action.get("Name"): action for action in document.get("Actions") or []}
         keys = {}
@@ -308,14 +331,19 @@ def by_method(routes: dict, arn_formats: dict[str, dict[str, str]], documents: d
                                   or set())
             if listed:
                 keys[action] = listed
+        # An action it also needs is checked on the resource itself, so it takes the keys its own action lists.
+        for action in sorted({a for side in extras.values() for a in side}):
+            listed = request_keys(actions.get(action.split(":", 1)[1]) or {}, set())
+            if listed:
+                keys[action] = listed
         if keys:
-            entry["requestKeys"] = keys
+            entry["requestKeys"] = dict(sorted(keys.items()))
         found[namespace] = {ANY_TYPE: _ordered(entry)}
     return found
 
 
 def _ordered(entry: dict) -> dict:
-    order = ("tag", "untag", "also", "on", "byPath", "requestKeys", "unmeasured", "sources")
+    order = ("tag", "untag", "also", "alsoOn", "on", "byPath", "requestKeys", "unmeasured", "sources")
     return {key: entry[key] for key in order if key in entry and entry[key] not in ({}, None)}
 
 
@@ -386,7 +414,7 @@ def build_namespaces(documents: list[dict], arn_formats: dict[str, dict[str, str
             entries[kind] = _ordered(_with_keys(entry, actions, type_keys.get(kind) or set()))
         if entries:
             result[namespace] = entries
-    for namespace, entries in by_method(routes, arn_formats, by_namespace).items():
+    for namespace, entries in by_method(routes, arn_formats, by_namespace, also).items():
         result[namespace] = entries
     for (namespace, kind, side) in also:
         if kind not in (result.get(namespace) or {}):
@@ -497,6 +525,8 @@ def _entry_problems(namespace: str, kind: str, entry: object) -> list[str]:
         problems.append(f"{where} gives request keys other than {list(REQUEST_TAG_KEYS)}")
     if "on" in entry and not (entry["on"] == "*" or isinstance(entry["on"], str) and entry["on"].startswith("arn:")):
         problems.append(f"{where} is checked on neither * nor an ARN format")
+    if "alsoOn" in entry and (entry["alsoOn"] != "arn" or not entry.get("also")):
+        problems.append(f"{where} checks its also on something other than arn, or has no also")
     by_path = entry.get("byPath", {})
     if not isinstance(by_path, dict) or not all(isinstance(prefix, str) and prefix.startswith("/")
                                                 and isinstance(sides, dict) and sides
@@ -541,7 +571,7 @@ def derive(document: dict, inputs: dict | None = None) -> list[str]:
         problems.append("notRead is not what NOT_READ gives")
     if document.get("tagOnCreateExceptions") != dict(sorted(TAG_ON_CREATE_EXCEPTIONS.items())):
         problems.append("tagOnCreateExceptions is not what TAG_ON_CREATE_EXCEPTIONS gives")
-    for namespace, entries in by_method(routes, arn_formats, {}).items():
+    for namespace, entries in by_method(routes, arn_formats, {}, vendored_also(permissions)).items():
         held = {kind: {key: value for key, value in entry.items() if key != "requestKeys"}
                 for kind, entry in (namespaces.get(namespace) or {}).items()}
         given = {kind: {key: value for key, value in entry.items() if key != "requestKeys"}

@@ -76,6 +76,28 @@ class ResourceGroupsTaggingAuthorizerTest {
                 .orElseThrow().getErrorCode());
     }
 
+    /**
+     * An API Gateway resource is tagged by method on its tags resource and also needs {@code apigateway:PATCH} on the
+     * resource itself, where its own tags decide: a PATCH refused there refuses the write, on either side.
+     */
+    @Test
+    void anApiGatewayResourceAlsoNeedsPatchOnItself() {
+        String api = "arn:aws:apigateway:us-east-1::/restapis/a1b2c3";
+        String tags = "arn:aws:apigateway:us-east-1::/tags/"
+                + "arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Frestapis%2Fa1b2c3";
+        assertEquals(Optional.empty(), authorizer.forTagging(AUTHORIZATION, Map.of("k", "v")).refusal(api));
+        verify(filter).entryRefusal(eq(AUTHORIZATION), eq("apigateway:PUT"), eq(tags), any());
+        verify(filter).entryRefusal(eq(AUTHORIZATION), eq("apigateway:PATCH"), eq(api), any());
+        verify(filter, never()).entryRefusal(eq(AUTHORIZATION), eq("apigateway:PATCH"), eq(tags), any());
+
+        when(filter.entryRefusal(eq(AUTHORIZATION), eq("apigateway:PATCH"), eq(api), any()))
+                .thenReturn(Optional.of(REFUSED));
+        assertEquals("AccessDeniedException", authorizer.forTagging(AUTHORIZATION, Map.of("k", "v")).refusal(api)
+                .orElseThrow().getErrorCode());
+        assertEquals("AccessDeniedException", authorizer.forUntagging(AUTHORIZATION, List.of("k")).refusal(api)
+                .orElseThrow().getErrorCode());
+    }
+
     @Test
     void whenEveryCandidateIsRefusedTheFirstRefusalIsTheAnswer() {
         IamEnforcementFilter.CallerRefusal second = new IamEnforcementFilter.CallerRefusal("c", "r", "second");
