@@ -24,6 +24,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -97,6 +98,8 @@ class ElbClassicVpcPacketIntegrationTest {
     @TempDir Path imageContext;
 
     final Deque<Executable> cleanup = new ArrayDeque<>();
+    private static String guestImage;
+    private static DockerClient guestImageDocker;
     Ec2Client ec2;
     ElasticLoadBalancingClient elb;
     IamClient iam;
@@ -104,6 +107,28 @@ class ElbClassicVpcPacketIntegrationTest {
     @BeforeEach
     void prepare() throws Exception {
         assumeTrue(DockerAvailability.isAvailable(), "Docker is required for protected Classic packets");
+        if (guestImage == null) {
+            guestImage = buildGuestImage();
+            guestImageDocker = docker;
+        }
+        when(images.resolveImage("ami-classic-packets")).thenReturn(ResolvedAmiImage.minimal(guestImage));
+        StaticCredentialsProvider credentials = StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"));
+        ec2 = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials).build();
+        elb = ElasticLoadBalancingClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials).build();
+        iam = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials).build();
+        cleanup.addFirst(ec2::close);
+        cleanup.addFirst(elb::close);
+        cleanup.addFirst(iam::close);
+    }
+
+    /**
+     * The guests' image, built by a class's first test and removed after its last. Its unique label gives it an id of
+     * its own, so removing it touches no other class's build.
+     */
+    private String buildGuestImage() throws Exception {
         Files.writeString(imageContext.resolve("Dockerfile"),
                 "FROM " + TestImages.BUSYBOX + "\nRUN mkdir -p /var/lib\n"
                         + "LABEL floci.test.fixture=" + UUID.randomUUID() + "\n");
@@ -122,25 +147,21 @@ class ElbClassicVpcPacketIntegrationTest {
         };
         try (BuildImageResultCallback build = docker.buildImageCmd(imageContext.toFile()).withPull(false)
                 .exec(callback)) {
-            String image;
             try {
-                image = build.awaitImageId(60, TimeUnit.SECONDS);
+                return build.awaitImageId(60, TimeUnit.SECONDS);
             } catch (RuntimeException failure) {
                 throw new IllegalStateException("Cannot prepare the native guest fixture:\n" + buildOutput, failure);
             }
-            cleanup.addFirst(() -> docker.removeImageCmd(image).exec());
-            when(images.resolveImage("ami-classic-packets")).thenReturn(ResolvedAmiImage.minimal(image));
         }
-        StaticCredentialsProvider credentials = StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"));
-        ec2 = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials).build();
-        elb = ElasticLoadBalancingClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials).build();
-        iam = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials).build();
-        cleanup.addFirst(ec2::close);
-        cleanup.addFirst(elb::close);
-        cleanup.addFirst(iam::close);
+    }
+
+    @AfterAll
+    static void removeGuestImage() {
+        if (guestImage != null) {
+            String image = guestImage;
+            guestImage = null;
+            guestImageDocker.removeImageCmd(image).exec();
+        }
     }
 
     @AfterEach
