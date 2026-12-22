@@ -40,7 +40,8 @@ public class KmsKey {
     // are unset while rotation is off, and on an AWS managed key or a key stored before they were recorded.
     private Integer rotationPeriodInDays;
     private long rotationEnabledDate;
-    private Map<String, String> tags = new HashMap<>();
+    /** Replaced whole, never changed in place once stored, so a reader that took it sees one complete set of tags. */
+    private volatile Map<String, String> tags = new HashMap<>();
     private String privateKeyEncoded;
     private String publicKeyEncoded;
     private int onDemandRotationCount;
