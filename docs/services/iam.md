@@ -5660,7 +5660,8 @@ floci populates:
   `tools/aws/regen_request_condition_keys.py` generates and `--check` re-derives; the generator refuses a member it
   cannot join this way rather than leave its key without a value. A member giving the resource by its ID reads the
   same way where a vendored page names the resource (`emr-containers:JobTemplateArn`, below), and one naming another
-  service's resource by its name where a vendored page names that service's resource type (`ecs:namespace`, below).
+  service's resource by its name where a vendored page names that service's resource type (`ecs:namespace` and
+  `secretsmanager:KmsKeyArn`, below).
   This is Floci's reading of the key's type and has not been verified against AWS.
   In CodeBuild, KMS and SageMaker, a key naming a path of members is read from the member at
   that path, from the top of the request: `codebuild:vpcConfig.vpcId` from a `CreateProject`'s `vpcConfig.vpcId`. A
@@ -6004,6 +6005,23 @@ floci populates:
   it: "the job template arn present in the request", the resource type `jobTemplate` whose ARN ends in
   `${JobTemplateId}`, and `jobTemplateId` ("The job template ID to be used to start the job run."). The resource is
   in the `arnKeyResources` section of `request-condition-keys.json`, as for the keys above whose member takes a name.
+- `secretsmanager:KmsKeyArn` and `secretsmanager:KmsKeyId`: the KMS key a `CreateSecret` or `UpdateSecret` gives the
+  secret in its own `KmsKeyId`, `secretsmanager:KmsKeyId` as the request names it and `secretsmanager:KmsKeyArn` as the
+  key's ARN: a key's ARN as it is, and a key ID, an alias name or an alias's ARN as the ARN of the key KMS finds by it
+  in the secret's account and Region, where Secrets Manager reads the key. A request giving no key, an empty one, or a
+  value KMS finds no key by carries no `secretsmanager:KmsKeyArn`, and the key a replica Region is given fills neither.
+  `secretsmanager:AddReplicaRegions` holds each `Region` of a `CreateSecret`'s or `ReplicateSecretToRegions`'s
+  `AddReplicaRegions`, and `secretsmanager:ModifyRotationRules` is `true` on a `RotateSecret` with `RotationRules` and
+  `false` on one without. A vendored source, `tools/aws/sources/secretsmanager-condition-keys.json`, written by
+  `tools/aws/fetch_secretsmanager_conditions.py` from the [Service Authorization
+  Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_secretsmanager.html) and the
+  [Secrets Manager API reference](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_CreateSecret.html),
+  gives them: "the key ARN of the KMS key in the request", "the list of Regions in which to replicate the secret",
+  "whether the rotation rules of the secret are to be modified", and the member holding each. The User Guide's policy
+  requiring a customer managed key denies both operations by `secretsmanager:KmsKeyArn`. `false` without
+  `RotationRules` is Floci's reading and has not been verified against AWS. The keys describing the stored secret
+  (`secretsmanager:SecretPrimaryRegion`, `secretsmanager:resource/AllowRotationLambdaArn`,
+  `secretsmanager:resource/Type`) are not read.
 - `s3tables:namespace` and `s3tables:tableName`: the namespace and the table's name an S3 Tables request names, in
   the labels of its path (`DeleteTable`, `GetTableMetadataLocation`, `RenameTable` and the other table operations) or
   its query (`GetTable`, `ListTables`, `ListTableMigrations`), and on S3 Tables' Iceberg REST endpoint where its

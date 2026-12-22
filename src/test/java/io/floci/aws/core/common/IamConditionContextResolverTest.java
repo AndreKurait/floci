@@ -2064,6 +2064,106 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * A CreateSecret or UpdateSecret naming its secret's KMS key holds the name it gives as
+     * {@code secretsmanager:KmsKeyId} and the key's ARN as {@code secretsmanager:KmsKeyArn}, whichever way it names
+     * the key, and none of the keys its replica Regions name. A key ID or an alias is read where the secret is, as
+     * Secrets Manager reads it: in another account's for that account's secret, and in the caller's for an ARN naming
+     * another account that Secrets Manager reads as the caller's secret of that name.
+     */
+    @Test
+    void aSecretsKmsKeyIsReadByWhatTheRequestGivesAndByItsArn() throws Exception {
+        String mine = "arn:aws:kms:us-east-1:123456789012:key/mine";
+        String theirs = "arn:aws:kms:us-east-1:222222222222:key/theirs";
+        String held = "arn:aws:secretsmanager:us-east-1:222222222222:secret:db-AbCdEf";
+        String misread = "arn:aws:secretsmanager:us-east-1:333333333333:secret:mine";
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "kms";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return findInAccount(type, names, "123456789012", region);
+            }
+
+            @Override
+            public Optional<String> findInAccount(String type, List<String> names, String account, String region) {
+                if (!"key".equals(type) || !"us-east-1".equals(region) || !List.of("alias/team", "mine",
+                        "arn:aws:kms:us-east-1:123456789012:alias/team").contains(names.getFirst())) {
+                    return Optional.empty();
+                }
+                return switch (account) {
+                    case "123456789012" -> Optional.of(mine);
+                    case "222222222222" -> Optional.of(theirs);
+                    default -> Optional.empty();
+                };
+            }
+        }, new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "secretsmanager";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return findInAccount(type, names, "123456789012", region);
+            }
+
+            @Override
+            public Optional<String> findInAccount(String type, List<String> names, String account, String region) {
+                return "123456789012".equals(account) && List.of(misread).equals(names)
+                        ? Optional.of("arn:aws:secretsmanager:us-east-1:123456789012:secret:mine-GhIjKl")
+                        : Optional.empty();
+            }
+        });
+        for (String named : List.of("mine", "alias/team", "arn:aws:kms:us-east-1:123456789012:alias/team", mine)) {
+            Map<String, List<String>> created = reading.resolve("secretsmanager", "secretsmanager:CreateSecret",
+                    webRequest("POST", "/", "{\"Name\":\"db\",\"KmsKeyId\":\"" + named + "\",\"AddReplicaRegions\":["
+                            + "{\"Region\":\"eu-west-1\",\"KmsKeyId\":\"replica\"},{\"Region\":\"us-west-2\"}]}"));
+            assertEquals(List.of(named), created.get("secretsmanager:KmsKeyId"));
+            assertEquals(List.of(mine), created.get("secretsmanager:KmsKeyArn"), named);
+            assertEquals(List.of("eu-west-1", "us-west-2"), created.get("secretsmanager:AddReplicaRegions"));
+        }
+        for (String body : List.of("{\"Name\":\"db\"}", "{\"Name\":\"db\",\"KmsKeyId\":null}",
+                "{\"Name\":\"db\",\"AddReplicaRegions\":[{\"Region\":\"eu-west-1\",\"KmsKeyId\":\"mine\"}]}")) {
+            Map<String, List<String>> unnamed = reading.resolve("secretsmanager", "secretsmanager:CreateSecret",
+                    webRequest("POST", "/", body));
+            assertFalse(unnamed.containsKey("secretsmanager:KmsKeyId"), body);
+            assertFalse(unnamed.containsKey("secretsmanager:KmsKeyArn"), body);
+        }
+        for (Map.Entry<String, String> secret : Map.of("mine", mine, held, theirs, misread, mine).entrySet()) {
+            String update = "{\"SecretId\":\"" + secret.getKey() + "\",\"KmsKeyId\":\"alias/team\"}";
+            assertEquals(List.of(secret.getValue()), reading.resolve("secretsmanager", "secretsmanager:UpdateSecret",
+                    webRequest("POST", "/", update)).get("secretsmanager:KmsKeyArn"), update);
+            assertEquals(List.of(secret.getValue()), reading.jsonRequestConditions("secretsmanager:UpdateSecret",
+                    mapper.readTree(update), "us-east-1", "123456789012").get("secretsmanager:KmsKeyArn"), update);
+        }
+    }
+
+    /**
+     * A RotateSecret holds whether it modifies the secret's rotation rules, as it gives any or none: an empty
+     * structure replaces them, and a JSON null leaves them.
+     */
+    @Test
+    void aRotationHoldsWhetherItModifiesTheRotationRules() throws Exception {
+        IamConditionContextResolver reading = resolverReading();
+        for (Map.Entry<String, String> given : Map.of("{\"SecretId\":\"db\"}", "false",
+                "{\"SecretId\":\"db\",\"RotationRules\":null}", "false",
+                "{\"SecretId\":\"db\",\"RotationRules\":{}}", "true",
+                "{\"SecretId\":\"db\",\"RotationRules\":{\"AutomaticallyAfterDays\":30}}", "true").entrySet()) {
+            assertEquals(List.of(given.getValue()), reading.resolve("secretsmanager", "secretsmanager:RotateSecret",
+                    webRequest("POST", "/", given.getKey())).get("secretsmanager:ModifyRotationRules"), given.getKey());
+            assertEquals(List.of(given.getValue()), reading.jsonRequestConditions("secretsmanager:RotateSecret",
+                    mapper.readTree(given.getKey()), "us-east-1", "123456789012")
+                    .get("secretsmanager:ModifyRotationRules"), given.getKey());
+        }
+        assertNull(reading.jsonRequestConditions("secretsmanager:CancelRotateSecret",
+                mapper.readTree("{\"SecretId\":\"arn:aws:secretsmanager:us-east-1:123456789012:secret:db-AbCdEf\"}"),
+                "us-east-1", "123456789012").get("secretsmanager:ModifyRotationRules"));
+    }
+
+    /**
      * Every resource the request condition key table gives a key holding an ARN reads as the request resources table
      * reads one, of the type it names, as the type of another service it names, which that service finds, or as a type
      * of the action's namespace and the place of the key's format holding its ID; none is of an action whose request is
@@ -2103,7 +2203,7 @@ class IamConditionContextResolverTest {
             }
         }
         assertEquals(49, read);
-        assertEquals(6, found);
+        assertEquals(8, found);
         assertEquals(4, placed);
         assertEquals(new RequestConditionKeys.FoundResource("kms", "key"), RequestConditionKeys.foundResource(
                 "s3:CreateMultipartUpload", "s3:x-amz-server-side-encryption-aws-kms-key-id"));

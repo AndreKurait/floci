@@ -1488,7 +1488,7 @@ public class IamConditionContextResolver {
         Map<String, List<String>> withMembers = new HashMap<>(context);
         Map<String, List<String>> members = requestConditions(action,
                 member -> formValues(form, member.startsWith("?") ? member.substring(1) : member),
-                NOTHING_FILLED, NAMING_NOTHING, FINDING_NOTHING, null);
+                NOTHING_FILLED, member -> false, NAMING_NOTHING, FINDING_NOTHING, null);
         if (members != null) {
             withMembers.putAll(members);
         }
@@ -1521,8 +1521,12 @@ public class IamConditionContextResolver {
             return json == null || unselected.contains(input) ? Map.of()
                     : filledValues(json, input, "boolean".equals(RequestConditionKeys.type(entry, member)));
         };
+        Predicate<String> has = member -> {
+            String input = RequestConditionKeys.inputMember(entry, member);
+            return json != null && !unselected.contains(input) && json.hasNonNull(input);
+        };
         Map<String, List<String>> conditions = requestConditions(entry,
-                member -> formattedValues(entry, member, values), filled, NAMING_NOTHING, FINDING_NOTHING, spelling);
+                member -> formattedValues(entry, member, values), filled, has, NAMING_NOTHING, FINDING_NOTHING, spelling);
         return conditions == null ? Map.of() : Map.copyOf(conditions);
     }
 
@@ -1571,7 +1575,8 @@ public class IamConditionContextResolver {
                     : formValues(form, name);
         };
         Map<String, List<String>> conditions = requestConditions(entry,
-                member -> formattedValues(entry, member, values), NOTHING_FILLED, NAMING_NOTHING, FINDING_NOTHING, spelling);
+                member -> formattedValues(entry, member, values), NOTHING_FILLED, member -> false, NAMING_NOTHING,
+                FINDING_NOTHING, spelling);
         return conditions == null ? Map.of() : Map.copyOf(conditions);
     }
 
@@ -1738,7 +1743,7 @@ public class IamConditionContextResolver {
         return requestConditions(action, member -> {
             String value = parameter.apply(member.startsWith("?") ? member.substring(1) : member);
             return value == null ? List.of() : List.of(value);
-        }, NOTHING_FILLED, NAMING_NOTHING, FINDING_NOTHING, null);
+        }, NOTHING_FILLED, member -> false, NAMING_NOTHING, FINDING_NOTHING, null);
     }
 
     /**
@@ -1842,14 +1847,19 @@ public class IamConditionContextResolver {
         Function<RequestResourceMembers.Resource, List<String>> named = resource -> RequestResources.resourceArns(
                 entry, resource, ctx, regionResolver.partitionForRegion(region), region, requestContext.getAccountId(),
                 storedResourceFinder(namespace), IamActionRegistry.pathLabels(credentialScope, ctx));
-        // Another service's resource is found by that service in the request's account, as the request names it, and
-        // the action's resource named by its ID is the one of that ID in the request's account.
-        ValueArns found = new ValueArns((resource, value) -> foundArn(resource, value, region),
+        // Another service's resource is found by that service in the request's account, a KMS key where the resource the
+        // request acts on is, as the request names it, and the action's resource named by its ID is the one of that ID
+        // in the request's account.
+        AwsArnUtils.Arn owner = keyOwner(entry, values, regionResolver.getAccountId(), region);
+        ValueArns found = new ValueArns((resource, value) -> owner == null ? foundArn(resource, value, region)
+                : foundArnInAccount(resource, value, owner.accountId(), owner.region()),
                 idArns(region, requestContext.getAccountId()));
+        JsonNode sentBody = jsonBody;
+        Predicate<String> has = member -> sentBody != null && sentBody.hasNonNull(member);
         String list = RequestConditionKeys.entryList(entry);
         JsonNode entries = list == null || jsonBody == null ? null : jsonBody.path(list);
         if (entries == null || !entries.isArray() || entries.size() < 2) {
-            return requestConditions(entry, member -> formattedValues(entry, member, values), filled, named, found,
+            return requestConditions(entry, member -> formattedValues(entry, member, values), filled, has, named, found,
                     spelling);
         }
         // Each entry is authorized on its own, so each is read alone: the first's keys are the request's, the others'
@@ -1864,7 +1874,7 @@ public class IamConditionContextResolver {
                             "boolean".equals(RequestConditionKeys.type(entry, member)));
             // An entry giving none of the keys (no Source and no DetailType) is read as giving none of them.
             each.add(Objects.requireNonNullElse(requestConditions(entry, member -> formattedValues(entry, member, own),
-                    filled, named, found, spelling), Map.of()));
+                    filled, has, named, found, spelling), Map.of()));
         }
         ctx.setProperty(ENTRY_CONDITIONS + action, new EntryConditions(entryKeys, List.copyOf(each)));
         return each.getFirst().isEmpty() ? null : each.getFirst();
@@ -2136,11 +2146,14 @@ public class IamConditionContextResolver {
      * ({@code states:StateMachineQualifier}, a state machine's version number or alias name). A key the table gives a
      * value for each of some values of its member
      * ({@link RequestConditionKeys#memberValues}) takes that value for each, and nothing for another
-     * ({@code kms:MultiRegionKeyType}, {@code PRIMARY} on a CreateKey whose MultiRegion is true). A key the request
+     * ({@code kms:MultiRegionKeyType}, {@code PRIMARY} on a CreateKey whose MultiRegion is true). A key holding whether
+     * the request has a member ({@link RequestConditionKeys#presentMembers}) takes what {@code has} says of it, a JSON
+     * null being none ({@code secretsmanager:ModifyRotationRules}). A key the request
      * gives no value for holds the value the table gives it there ({@link RequestConditionKeys#defaults}).
      */
     private static Map<String, List<String>> requestConditions(String action, Function<String, List<String>> values,
                                                                Function<String, Map<String, List<String>>> filled,
+                                                               Predicate<String> has,
                                                                Function<RequestResourceMembers.Resource,
                                                                        List<String>> resourceArns,
                                                                ValueArns valueArns,
@@ -2214,6 +2227,8 @@ public class IamConditionContextResolver {
                 });
             }
         }
+        RequestConditionKeys.presentMembers(action).forEach((key, member) ->
+                conditions.put(key, List.of(Boolean.toString(has.test(member)))));
         RequestConditionKeys.defaults(action).forEach((key, value) -> conditions.putIfAbsent(key, List.of(value)));
         return conditions.isEmpty() ? null : conditions;
     }
@@ -2340,14 +2355,15 @@ public class IamConditionContextResolver {
         // A Query request fills no key from a map's entries, as the filter reads one.
         Function<String, Map<String, List<String>>> filled = form ? NOTHING_FILLED
                 : member -> filledValues(body, member, "boolean".equals(RequestConditionKeys.type(action, member)));
+        AwsArnUtils.Arn owner = keyOwner(action, values, accountId, region);
         Map<String, List<String>> conditions = requestConditions(action,
                 member -> formattedValues(action, member, values),
                 filled,
+                member -> !form && body != null && body.hasNonNull(member),
                 resource -> RequestResources.resourceArns(action, resource, request,
                         regionResolver.partitionForRegion(region), region, accountId, storedResourceFinder(namespace)),
-                new ValueArns((resource, value) -> storedResourceArns(resource.namespace()).stream()
-                        .flatMap(stored -> stored.findNamedByOtherServiceInAccount(resource.type(), value, accountId,
-                                region).stream()).findFirst(),
+                new ValueArns((resource, value) -> owner == null ? foundArnInAccount(resource, value, accountId, region)
+                        : foundArnInAccount(resource, value, owner.accountId(), owner.region()),
                         idArns(region, accountId)),
                 requestConditionSpelling(namespace));
         if (form) {
@@ -2419,8 +2435,7 @@ public class IamConditionContextResolver {
         String where = region == null ? requestRegion() : region;
         BiFunction<RequestConditionKeys.FoundResource, String, Optional<String>> found = accountId == null
                 ? (resource, value) -> foundArn(resource, value, where)
-                : (resource, value) -> storedResourceArns(resource.namespace()).stream().flatMap(stored ->
-                        stored.findNamedByOtherServiceInAccount(resource.type(), value, accountId, where).stream()).findFirst();
+                : (resource, value) -> foundArnInAccount(resource, value, accountId, where);
         Map<String, List<String>> held = new LinkedHashMap<>();
         conditions.forEach((key, values) -> {
             RequestConditionKeys.FoundResource other = RequestConditionKeys.foundResource(operation, key);
@@ -2437,6 +2452,43 @@ public class IamConditionContextResolver {
     private Optional<String> foundArn(RequestConditionKeys.FoundResource resource, String value, String region) {
         return storedResourceArns(resource.namespace()).stream()
                 .flatMap(stored -> stored.findNamedByOtherService(resource.type(), value, region).stream()).findFirst();
+    }
+
+    /** As {@link #foundArn}, {@code accountId}'s resource. */
+    private Optional<String> foundArnInAccount(RequestConditionKeys.FoundResource resource, String value,
+                                               String accountId, String region) {
+        return storedResourceArns(resource.namespace()).stream()
+                .flatMap(stored -> stored.findNamedByOtherServiceInAccount(resource.type(), value, accountId, region)
+                        .stream()).findFirst();
+    }
+
+    /**
+     * The resource a request for {@code entry} acts on, whose account and Region KMS finds the key the request names
+     * in, where a key holds that KMS key's ARN and the request names the resource by an ARN
+     * ({@link RequestConditionKeys#arnResource}): the one of {@code accountId}, the caller's, its service finds by the
+     * ARN, else the one the ARN names. A key ID or an alias in an UpdateSecret of another account's secret names that
+     * account's KMS key, as Secrets Manager reads it. Null for any other request, whose key is found in the caller's
+     * account.
+     */
+    private AwsArnUtils.Arn keyOwner(String entry, Function<String, List<String>> values, String accountId,
+                                     String region) {
+        List<String> keys = RequestConditionKeys.requestKeys(entry);
+        if (keys.stream().map(key -> RequestConditionKeys.foundResource(entry, key))
+                .noneMatch(found -> found != null && "kms".equals(found.namespace()))) {
+            return null;
+        }
+        String namespace = entry.substring(0, entry.indexOf(':'));
+        for (String key : keys) {
+            RequestResourceMembers.Resource resource = RequestConditionKeys.arnResource(entry, key);
+            String named = resource == null ? null : RequestConditionKeys.members(entry, key).stream()
+                    .flatMap(member -> values.apply(member).stream()).filter(AwsArnUtils::isArn).findFirst().orElse(null);
+            if (named != null) {
+                return AwsArnUtils.parse(storedResourceArns(namespace).stream().flatMap(stored -> stored.findInAccount(
+                        resource.types().getFirst(), List.of(named), accountId, region).stream()).findFirst()
+                        .orElse(named));
+            }
+        }
+        return null;
     }
 
     /** The registered spelling of the namespace's request members; null when there is none. */

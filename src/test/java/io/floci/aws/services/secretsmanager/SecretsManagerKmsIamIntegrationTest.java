@@ -529,6 +529,125 @@ class SecretsManagerKmsIamIntegrationTest {
         }
     }
 
+    /**
+     * A Deny on the KMS key a CreateSecret or UpdateSecret names, by {@code secretsmanager:KmsKeyArn}, "the key ARN of
+     * the KMS key in the request", refuses it whichever way it names the key, and by {@code secretsmanager:KmsKeyId},
+     * "the key identifier of the KMS key in the request", as it names it; the same request naming another key is
+     * served.
+     */
+    @Test
+    void aDenyOnTheKeyARequestNamesRefusesCreatingAndUpdatingASecretUnderIt() throws Exception {
+        String key = key();
+        String other = key();
+        String alias = "alias/sm-kms-" + UUID.randomUUID();
+        kms(kms -> kms.createAlias(r -> r.aliasName(alias).targetKeyId(key)));
+        String existing = secret(null);
+        String keyId = key.substring(key.lastIndexOf('/') + 1);
+        for (String named : List.of(key, keyId, alias, key.substring(0, key.indexOf(":key/") + 1) + alias)) {
+            for (String condition : List.of(equal("KmsKeyArn", key), equal("KmsKeyId", named))) {
+                String refused = "cmk-" + UUID.randomUUID();
+                asUser(deniedWhen("secretsmanager:*", condition), user -> {
+                    assertRefused("secretsmanager:CreateSecret",
+                            () -> user.createSecret(r -> r.name(refused).kmsKeyId(named).secretString("value")));
+                    assertRefused("secretsmanager:UpdateSecret",
+                            () -> user.updateSecret(r -> r.secretId(existing).kmsKeyId(named)));
+                    assertEquals("ResourceNotFoundException", assertThrows(SecretsManagerException.class,
+                            () -> user.describeSecret(r -> r.secretId(refused))).awsErrorDetails().errorCode());
+                    assertNull(user.describeSecret(r -> r.secretId(existing)).kmsKeyId());
+
+                    String served = user.createSecret(r -> r.name(refused).kmsKeyId(other).secretString("value")).arn();
+                    user.updateSecret(r -> r.secretId(served).kmsKeyId(other).description("served"));
+                    assertEquals(other, user.describeSecret(r -> r.secretId(served)).kmsKeyId());
+                });
+            }
+        }
+        // The key a replica Region is given is not the secret's.
+        asUser(deniedWhen("secretsmanager:*", equal("KmsKeyArn", key)), user -> user.createSecret(r -> r
+                .name("cmk-" + UUID.randomUUID()).kmsKeyId(other).secretString("value")
+                .addReplicaRegions(to -> to.region(REPLICA.id()).kmsKeyId(key))));
+    }
+
+    /**
+     * The Secrets Manager User Guide's policy requiring secrets to be encrypted with a customer managed key: it denies
+     * naming the AWS managed key, by its ARN, and creating a secret naming none.
+     */
+    @Test
+    void thePolicyRequiringACustomerManagedKeyRefusesTheAwsManagedKeyAndNone() throws Exception {
+        String managed = "alias/aws/secretsmanager";
+        String[] arn = new String[1];
+        kms(kms -> arn[0] = kms.describeKey(r -> r.keyId(managed)).keyMetadata().arn());
+        String key = key();
+        String existing = secret(key);
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[" + ALLOW_ALL
+                + ",{\"Effect\":\"Deny\",\"Action\":[\"secretsmanager:CreateSecret\",\"secretsmanager:UpdateSecret\"],"
+                + "\"Resource\":\"*\",\"Condition\":{\"StringLikeIfExists\":{\"secretsmanager:KmsKeyArn\":\"" + arn[0]
+                + "\"}}},{\"Effect\":\"Deny\",\"Action\":\"secretsmanager:CreateSecret\",\"Resource\":\"*\","
+                + "\"Condition\":{\"Null\":{\"secretsmanager:KmsKeyArn\":\"true\"}}}]}";
+        asUser(policy, user -> {
+            assertRefused("secretsmanager:CreateSecret", () -> user.createSecret(r -> r.name("cmk-" + UUID.randomUUID())
+                    .kmsKeyId(managed).secretString("value")));
+            assertRefused("secretsmanager:CreateSecret", () -> user.createSecret(r -> r.name("cmk-" + UUID.randomUUID())
+                    .secretString("value")));
+            for (String none : List.of(managed, "")) {
+                assertRefused("secretsmanager:UpdateSecret",
+                        () -> user.updateSecret(r -> r.secretId(existing).kmsKeyId(none)));
+            }
+            String created = user.createSecret(r -> r.name("cmk-" + UUID.randomUUID()).kmsKeyId(key)
+                    .secretString("value")).arn();
+            user.updateSecret(r -> r.secretId(created).kmsKeyId(key));
+        });
+    }
+
+    /** An alias names the key of the account the secret is in, which the condition holds the ARN of. */
+    @Test
+    void aDenyOnAnotherAccountsKeyRefusesMovingItsSecretToTheKeyByAlias() throws Exception {
+        AccessKey owner = SignedIamUsers.createUser(iam, cleanup, OWNER,
+                "sm-kms-owner-" + UUID.randomUUID().toString().substring(0, 8), "p", ALLOWED);
+        String alias = "alias/sm-kms-" + UUID.randomUUID();
+        String mine = key();
+        kms(kms -> kms.createAlias(r -> r.aliasName(alias).targetKeyId(mine)));
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), owner.getAccessKeyId(),
+                    owner.getSecretAccessKey(), Region.US_EAST_1, endpoint);
+                SecretsManagerClient secrets = AwsTestClients.create(SecretsManagerClient.builder(),
+                        owner.getAccessKeyId(), owner.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
+            String key = kms.createKey(r -> r.description("shared").policy("{\"Version\":\"2012-10-17\","
+                    + "\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":["
+                    + "\"arn:aws:iam::" + OWNER + ":root\",\"arn:aws:iam::000000000000:root\"]},"
+                    + "\"Action\":\"kms:*\",\"Resource\":\"*\"}]}")).keyMetadata().arn();
+            kms.createAlias(r -> r.aliasName(alias).targetKeyId(key));
+            String shared = shared(secrets, key);
+            asUser(deniedWhen("secretsmanager:UpdateSecret", equal("KmsKeyArn", key)), user -> assertRefused(
+                    "secretsmanager:UpdateSecret", () -> user.updateSecret(r -> r.secretId(shared).kmsKeyId(alias))));
+            asUser(deniedWhen("secretsmanager:UpdateSecret", equal("KmsKeyArn", mine)), user ->
+                    user.updateSecret(r -> r.secretId(shared).kmsKeyId(alias)));
+        }
+    }
+
+    /**
+     * {@code secretsmanager:AddReplicaRegions} holds "the list of Regions in which to replicate the secret", and
+     * {@code secretsmanager:ModifyRotationRules} "whether the rotation rules of the secret are to be modified".
+     */
+    @Test
+    void aDenyOnAReplicaRegionOrOnModifyingTheRotationRulesRefusesTheRequest() throws Exception {
+        String existing = secret(null);
+        asUser(deniedWhen("secretsmanager:*", "{\"ForAnyValue:StringEquals\":{\"secretsmanager:AddReplicaRegions\":\""
+                + REPLICA.id() + "\"}}"), user -> {
+            assertRefused("secretsmanager:CreateSecret", () -> user.createSecret(r -> r.name("cmk-" + UUID.randomUUID())
+                    .secretString("value").addReplicaRegions(to -> to.region("us-west-2"),
+                            to -> to.region(REPLICA.id()))));
+            assertRefused("secretsmanager:ReplicateSecretToRegions", () -> user.replicateSecretToRegions(
+                    r -> r.secretId(existing).addReplicaRegions(to -> to.region(REPLICA.id()))));
+            user.replicateSecretToRegions(r -> r.secretId(existing).addReplicaRegions(to -> to.region("us-west-2")));
+        });
+        asUser(deniedWhen("secretsmanager:*", "{\"Bool\":{\"secretsmanager:ModifyRotationRules\":\"true\"}}"), user -> {
+            assertRefused("secretsmanager:RotateSecret", () -> user.rotateSecret(r -> r.secretId(existing)
+                    .rotationRules(rules -> rules.automaticallyAfterDays(30L))));
+            // One leaving the rules as they are reaches Secrets Manager, which refuses it for want of a function.
+            assertEquals("InvalidRequestException", assertThrows(SecretsManagerException.class,
+                    () -> user.rotateSecret(r -> r.secretId(existing))).awsErrorDetails().errorCode());
+        });
+    }
+
     /** A secret holding "value" under {@code key} that every account may read. */
     private static String shared(SecretsManagerClient owner, String key) {
         String secret = owner.createSecret(r -> r.name("shared-" + UUID.randomUUID()).kmsKeyId(key)
@@ -551,6 +670,25 @@ class SecretsManagerKmsIamIntegrationTest {
                 + "{\"Effect\":\"Allow\",\"Action\":\"kms:*\",\"Resource\":\"" + key + "\","
                 + "\"Condition\":{\"StringEquals\":{\"kms:EncryptionContext:SecretVersionId\":[\""
                 + String.join("\",\"", versions) + "\"]}}}]}";
+    }
+
+    /** A policy allowing every Secrets Manager and KMS action, and denying {@code action} under {@code condition}. */
+    private static String deniedWhen(String action, String condition) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + ALLOW_ALL + ",{\"Effect\":\"Deny\",\"Action\":\""
+                + action + "\",\"Resource\":\"*\",\"Condition\":" + condition + "}]}";
+    }
+
+    /** The condition that Secrets Manager's own key {@code key} is {@code value}. */
+    private static String equal(String key, String value) {
+        return "{\"StringEquals\":{\"secretsmanager:" + key + "\":\"" + value + "\"}}";
+    }
+
+    /** Refused {@code action} by the policy's Deny. */
+    private static void assertRefused(String action, Runnable call) {
+        SecretsManagerException refused = assertThrows(SecretsManagerException.class, call::run);
+        assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
+        assertTrue(refused.getMessage().contains(action) && refused.getMessage().contains("with an explicit deny"),
+                refused.getMessage());
     }
 
     private static void assertDenied(Runnable call) {

@@ -1820,6 +1820,70 @@ def test_a_vendored_page_giving_another_services_type_reads_the_member_botocore_
     assert s3["request"] == {}
 
 
+def test_a_vendored_page_giving_another_services_type_and_a_path_reads_the_member_there():
+    import regen_request_condition_keys as r
+    # Secrets Manager's KmsKeyArn names no member: the page gives the path of the one holding the key's ID or ARN.
+    service = r.vendored_service("secretsmanager")
+    assert service["resources"] == {"secretsmanager:KmsKeyArn": {
+        "type": "key", "arn": "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}", "namespace": "kms"}}
+    named = {"CreateSecret": "KmsKeyId", "UpdateSecret": "KmsKeyId"}
+    assert service["request"] == {
+        "secretsmanager:KmsKeyArn": named, "secretsmanager:KmsKeyId": named, "secretsmanager:AddReplicaRegions": {
+            "CreateSecret": "AddReplicaRegions.*.Region", "ReplicateSecretToRegions": "AddReplicaRegions.*.Region"}}
+    # A key of whether the request has a member is read from no member's value.
+    assert service["present"] == {"secretsmanager:ModifyRotationRules": {
+        "member": "RotationRules", "operations": {"RotateSecret"}}}
+    assert r.page_reads("secretsmanager", "secretsmanager:ModifyRotationRules", "RotateSecret")
+
+
+def test_the_vendored_table_reads_the_secrets_manager_keys_no_one_member_is_named_as():
+    import regen_request_condition_keys as r
+    document = json.loads(OUTPUT.read_text())
+    members = document["members"]
+    for operation in ("CreateSecret", "UpdateSecret"):
+        for key in ("KmsKeyArn", "KmsKeyId"):
+            assert members[f"secretsmanager:{operation}"][f"secretsmanager:{key}"] == ["KmsKeyId"]
+    for operation in ("CreateSecret", "ReplicateSecretToRegions"):
+        assert members[f"secretsmanager:{operation}"]["secretsmanager:AddReplicaRegions"] == [
+            "AddReplicaRegions.*.Region"]
+    assert document["presentMembers"] == {"secretsmanager:RotateSecret": {
+        "secretsmanager:ModifyRotationRules": "RotationRules"}}
+    assert "secretsmanager:ModifyRotationRules" in document["actions"]["secretsmanager:RotateSecret"]
+    assert "secretsmanager:ModifyRotationRules" not in members["secretsmanager:RotateSecret"]
+    unread = {**members, "secretsmanager:CreateSecret": {
+        key: paths for key, paths in members["secretsmanager:CreateSecret"].items() if key != "secretsmanager:KmsKeyId"}}
+    assert any("do not read secretsmanager:KmsKeyArn" in problem
+               for problem in r.validate({**document, "members": unread}))
+    for broken in ({}, {**document["presentMembers"], "secretsmanager:CreateSecret": {
+            "secretsmanager:Name": "Name"}}):
+        assert any("presentMembers is not" in problem
+                   for problem in r.validate({**document, "presentMembers": broken}))
+
+
+def test_a_key_of_whether_a_request_has_a_member_needs_that_member_in_its_json_body(monkeypatch):
+    import regen_request_condition_keys as r
+    key = "svc:ModifyRules"
+    monkeypatch.setitem(r.SERVICES, "svc", {**r.NO_SERVICE, "models": {key: "svc"}, "operations": {},
+                                            "present": {key: {"member": "Rules", "operations": {"Rotate"}}}})
+    model = {"metadata": {"protocol": "json"}, "operations": {"Rotate": {"input": {"shape": "In"}}},
+             "shapes": {"In": {"type": "structure", "members": {"Rules": {"shape": "Rules"}}},
+                        "Rules": {"type": "structure", "members": {}}}}
+    monkeypatch.setattr(r, "_model", lambda data, client: model)
+    taken = {"svc:Rotate": [key]}
+    assert r.present_members(taken, None) == {"svc:Rotate": {key: "Rules"}}
+    # The action takes it only where the reference lists it and the page names its operation.
+    assert r.action_keys("svc", {"Actions": [{"Name": "Rotate", "ActionConditionKeys": [key]},
+                                             {"Name": "Other", "ActionConditionKeys": [key]},
+                                             {"Name": "Unlisted", "ActionConditionKeys": []}]}) == taken
+    assert "svc:ModifyRules on svc:Rotate" in r.unread_operations({})
+    model["shapes"]["In"]["members"]["Rules"]["location"] = "querystring"
+    with pytest.raises(ValueError, match="JSON body does not carry"):
+        r.present_members(taken, None)
+    model["shapes"]["In"]["members"] = {}
+    with pytest.raises(ValueError, match="JSON body does not carry"):
+        r.present_members(taken, None)
+
+
 def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     import regen_request_condition_keys as r
     document = json.loads(OUTPUT.read_text())
@@ -1827,8 +1891,9 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
     assert sorted({key for keys in resources.values() for key in keys}) == [
         "bedrock:GuardrailIdentifier", "ecs:cluster", "ecs:namespace", "ecs:service", "ecs:task",
-        "emr-containers:JobTemplateArn", "s3:x-amz-server-side-encryption-aws-kms-key-id", "secretsmanager:SecretId"]
-    assert sum(len(keys) for keys in resources.values()) == 59
+        "emr-containers:JobTemplateArn", "s3:x-amz-server-side-encryption-aws-kms-key-id", "secretsmanager:KmsKeyArn",
+        "secretsmanager:SecretId"]
+    assert sum(len(keys) for keys in resources.values()) == 61
     # The KMS key a write encrypts with, which its header names by its ID, an alias or an ARN, as KMS finds it.
     sse_kms = "s3:x-amz-server-side-encryption-aws-kms-key-id"
     assert {action: keys[sse_kms] for action, keys in resources.items() if sse_kms in keys} == {
@@ -1861,9 +1926,13 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     assert resources["ecs:ExecuteCommand"]["ecs:task"] == {
         "type": "task", "fill": {"ClusterName": "cluster", "TaskId": "task"}, "arnOf": {"cluster": "cluster"},
         "defaults": {"cluster": "cluster"}}
+    # CreateSecret, whose secret has no ARN yet, takes no SecretId; it and UpdateSecret name the secret's KMS key.
+    secrets = {action: keys for action, keys in resources.items() if action.startswith("secretsmanager:")}
     assert all(keys.get("secretsmanager:SecretId") == {"type": "Secret", "fill": {"SecretId": "SecretId"}}
-               for action, keys in resources.items() if action.startswith("secretsmanager:"))
-    assert len([action for action in resources if action.startswith("secretsmanager:")]) == 22
+               for action, keys in secrets.items() if action != "secretsmanager:CreateSecret")
+    assert len(secrets) == 23
+    assert {action for action, keys in secrets.items() if keys.get("secretsmanager:KmsKeyArn") == {
+        "namespace": "kms", "type": "key"}} == {"secretsmanager:CreateSecret", "secretsmanager:UpdateSecret"}
     assert not r.validate(document)
     broken = {**resources, "ecs:RunTask": {}}
     assert any("ecs:RunTask's cluster" in problem for problem in r.validate({**document, "arnKeyResources": broken}))

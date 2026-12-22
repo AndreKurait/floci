@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_request_condition_keys.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)",
+    "botocore": "botocore 1.45.5 (installed package)",
     "note": "make request-condition-keys-check re-derives members, their SDK input paths, shapes and protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
@@ -2178,9 +2178,12 @@
       "secretsmanager:SecretId"
     ],
     "secretsmanager:CreateSecret": [
+      "secretsmanager:AddReplicaRegions",
       "secretsmanager:CrossAccountPrimaryARN",
       "secretsmanager:Description",
       "secretsmanager:ForceOverwriteReplicaSecret",
+      "secretsmanager:KmsKeyArn",
+      "secretsmanager:KmsKeyId",
       "secretsmanager:Name",
       "secretsmanager:Type"
     ],
@@ -2227,6 +2230,7 @@
       "secretsmanager:SecretId"
     ],
     "secretsmanager:ReplicateSecretToRegions": [
+      "secretsmanager:AddReplicaRegions",
       "secretsmanager:ForceOverwriteReplicaSecret",
       "secretsmanager:SecretId"
     ],
@@ -2235,6 +2239,7 @@
     ],
     "secretsmanager:RotateSecret": [
       "secretsmanager:ExternalSecretRotationRoleArn",
+      "secretsmanager:ModifyRotationRules",
       "secretsmanager:RotateImmediately",
       "secretsmanager:RotationLambdaARN",
       "secretsmanager:SecretId"
@@ -2250,6 +2255,7 @@
     ],
     "secretsmanager:UpdateSecret": [
       "secretsmanager:Description",
+      "secretsmanager:KmsKeyArn",
       "secretsmanager:KmsKeyId",
       "secretsmanager:SecretId",
       "secretsmanager:Type"
@@ -3956,6 +3962,9 @@
     "sagemaker:WorkteamArn": [
       "ARN"
     ],
+    "secretsmanager:AddReplicaRegions": [
+      "ArrayOfString"
+    ],
     "secretsmanager:BlockPublicPolicy": [
       "Bool"
     ],
@@ -3977,8 +3986,14 @@
     "secretsmanager:ForceOverwriteReplicaSecret": [
       "Bool"
     ],
+    "secretsmanager:KmsKeyArn": [
+      "ARN"
+    ],
     "secretsmanager:KmsKeyId": [
       "String"
+    ],
+    "secretsmanager:ModifyRotationRules": [
+      "Bool"
     ],
     "secretsmanager:Name": [
       "String"
@@ -8601,6 +8616,9 @@
       ]
     },
     "secretsmanager:CreateSecret": {
+      "secretsmanager:AddReplicaRegions": [
+        "AddReplicaRegions.*.Region"
+      ],
       "secretsmanager:CrossAccountPrimaryARN": [
         "CrossAccountPrimaryARN"
       ],
@@ -8609,6 +8627,12 @@
       ],
       "secretsmanager:ForceOverwriteReplicaSecret": [
         "ForceOverwriteReplicaSecret"
+      ],
+      "secretsmanager:KmsKeyArn": [
+        "KmsKeyId"
+      ],
+      "secretsmanager:KmsKeyId": [
+        "KmsKeyId"
       ],
       "secretsmanager:Name": [
         "Name"
@@ -8700,6 +8724,9 @@
       ]
     },
     "secretsmanager:ReplicateSecretToRegions": {
+      "secretsmanager:AddReplicaRegions": [
+        "AddReplicaRegions.*.Region"
+      ],
       "secretsmanager:ForceOverwriteReplicaSecret": [
         "ForceOverwriteReplicaSecret"
       ],
@@ -8744,6 +8771,9 @@
     "secretsmanager:UpdateSecret": {
       "secretsmanager:Description": [
         "Description"
+      ],
+      "secretsmanager:KmsKeyArn": [
+        "KmsKeyId"
       ],
       "secretsmanager:KmsKeyId": [
         "KmsKeyId"
@@ -10954,9 +10984,11 @@
       "SecretId": "SecretIdType"
     },
     "secretsmanager:CreateSecret": {
+      "AddReplicaRegions.*.Region": "RegionType",
       "CrossAccountPrimaryARN": "SecretARNType",
       "Description": "DescriptionType",
       "ForceOverwriteReplicaSecret": "BooleanType",
+      "KmsKeyId": "KmsKeyIdType",
       "Name": "NameType",
       "Type": "MedeaTypeType"
     },
@@ -11003,6 +11035,7 @@
       "SecretId": "SecretIdType"
     },
     "secretsmanager:ReplicateSecretToRegions": {
+      "AddReplicaRegions.*.Region": "RegionType",
       "ForceOverwriteReplicaSecret": "BooleanType",
       "SecretId": "SecretIdType"
     },
@@ -13105,9 +13138,11 @@
       "SecretId": "string"
     },
     "secretsmanager:CreateSecret": {
+      "AddReplicaRegions.*.Region": "string",
       "CrossAccountPrimaryARN": "string",
       "Description": "string",
       "ForceOverwriteReplicaSecret": "boolean",
+      "KmsKeyId": "string",
       "Name": "string",
       "Type": "string"
     },
@@ -13154,6 +13189,7 @@
       "SecretId": "string"
     },
     "secretsmanager:ReplicateSecretToRegions": {
+      "AddReplicaRegions.*.Region": "string",
       "ForceOverwriteReplicaSecret": "boolean",
       "SecretId": "string"
     },
@@ -14245,6 +14281,11 @@
       "kms:ReEncryptOnSameKey"
     ]
   },
+  "presentMembers": {
+    "secretsmanager:RotateSecret": {
+      "secretsmanager:ModifyRotationRules": "RotationRules"
+    }
+  },
   "elapsedKeys": {
     "kms:TrailingDaysWithoutKeyUsage": {
       "actions": [
@@ -14635,6 +14676,12 @@
         }
       }
     },
+    "secretsmanager:CreateSecret": {
+      "secretsmanager:KmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
     "secretsmanager:DeleteResourcePolicy": {
       "secretsmanager:SecretId": {
         "type": "Secret",
@@ -14772,6 +14819,10 @@
       }
     },
     "secretsmanager:UpdateSecret": {
+      "secretsmanager:KmsKeyArn": {
+        "namespace": "kms",
+        "type": "key"
+      },
       "secretsmanager:SecretId": {
         "type": "Secret",
         "fill": {

@@ -206,6 +206,18 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys {@code action} takes that hold whether its request has a member, each with that member of the body's top
+     * level: {@code secretsmanager:ModifyRotationRules}, "whether the rotation rules of the secret are to be modified",
+     * with a RotateSecret's {@code RotationRules}. Empty for an action taking none.
+     */
+    static Map<String, String> presentMembers(String action) {
+        Map<String, String> members = new LinkedHashMap<>();
+        TABLE.path("presentMembers").path(action).properties()
+                .forEach(entry -> members.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        return members;
+    }
+
+    /**
      * The protocol a request for {@code action} is read in, the one botocore gives the SDK client whose model gives its
      * members ({@code rest-xml}); null without one.
      */
@@ -286,7 +298,7 @@ final class RequestConditionKeys {
      * request gives it by what that service finds it by: the Cloud Map namespace ECS's {@code ecs:namespace} holds the
      * ARN of, which a Service Connect configuration names by its name, and the KMS key S3's
      * {@code s3:x-amz-server-side-encryption-aws-kms-key-id} holds the ARN of, which a write names by its ID, an alias
-     * or an ARN. Null when the table gives none.
+     * or an ARN, as a CreateSecret or UpdateSecret does {@code secretsmanager:KmsKeyArn}'s. Null when the table gives none.
      */
     static FoundResource foundResource(String action, String key) {
         return ArnResources.FOUND.getOrDefault(action, Map.of()).get(key);
