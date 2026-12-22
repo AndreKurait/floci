@@ -13,6 +13,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -26,7 +28,9 @@ import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -95,6 +99,7 @@ class TlsProxyServerTest {
         when(config.dns()).thenReturn(mock(EmulatorConfig.DnsConfig.class));
         when(config.services()).thenReturn(mock(EmulatorConfig.ServicesConfig.class));
         when(config.services().lambda()).thenReturn(mock(EmulatorConfig.LambdaServiceConfig.class));
+        when(config.services().iot()).thenReturn(mock(EmulatorConfig.IotServiceConfig.class));
         when(config.docker()).thenReturn(mock(EmulatorConfig.DockerConfig.class));
         when(config.tls()).thenReturn(tls);
         when(tls.enabled()).thenReturn(tlsEnabled);
@@ -163,14 +168,19 @@ class TlsProxyServerTest {
 
     @Test
     @Timeout(20)
-    void nonLoopbackHostWithoutConsent_refusesToListen() {
-        Vertx network = mock(Vertx.class);
+    void nonLoopbackHostWithoutConsent_refusesToListen() throws Exception {
+        int publicPort = FreePorts.anyInterfacePort();
+
+        // The proxy can only listen through the Vert.x it is handed. One it never touches proves
+        // that no bind was started, now or later, which a wait could only make likely.
+        Vertx untouched = mock(Vertx.class);
 
         IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> new TlsProxyServer(network, configWith(true, 4566, 0), "0.0.0.0", 4510, 4511, new ProxyPeerAddresses()));
+                () -> new TlsProxyServer(untouched, configWith(true, publicPort, 0), "0.0.0.0", 4510, 4511));
 
         assertTrue(e.getMessage().contains("FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE"), e.getMessage());
-        verifyNoInteractions(network);
+        verifyNoInteractions(untouched);
+        assertFalse(portAccepts(publicPort), "a refused proxy must not listen");
     }
 
     @Test
@@ -319,6 +329,31 @@ class TlsProxyServerTest {
             assertEquals("ALB", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello("alb.example.test").getBytes()));
         } finally {
             closeBackend(albBackend);
+            closeBackend(eksBackend);
+        }
+    }
+
+    /** A route for names a resource owns is not asked for the emulator's own names, as the only route too. */
+    @Test
+    @Timeout(20)
+    void awsHttpsPort_anOwnedRouteIsNeverAskedForTheEmulatorsOwnNames() throws Exception {
+        httpsBackend = startMarkerBackend("TLS");
+        NetServer eksBackend = startMarkerBackend("EKS");
+        try {
+            int[] ports = FreePorts.anyInterfacePorts(2);
+            int awsHttpsPort = ports[1];
+            proxy = new TlsProxyServer(vertx, configWith(true, ports[0], awsHttpsPort), "127.0.0.1",
+                    4510, httpsBackend.actualPort(), new ProxyPeerAddresses());
+            proxy.routeOwnedServerNames(port -> true, (port, name, allowAliases) ->
+                    new ServerNameTarget(eksBackend.actualPort(), "cluster"));
+
+            assertEquals("EKS", roundTrip(awsHttpsPort,
+                    TlsClientHelloTest.clientHello("api.gr7.us-east-1.eks.example.test").getBytes()));
+            for (String endpoint : Set.of("localhost.floci.io", "localhost")) {
+                assertEquals("TLS", roundTrip(awsHttpsPort, TlsClientHelloTest.clientHello(endpoint).getBytes()),
+                        endpoint);
+            }
+        } finally {
             closeBackend(eksBackend);
         }
     }
@@ -479,11 +514,42 @@ class TlsProxyServerTest {
 
     @Test
     @Timeout(20)
-    void tlsDisabled_bindsNothing() {
-        Vertx network = mock(Vertx.class);
+    void tlsDisabled_bindsNothing() throws Exception {
+        int publicPort = FreePorts.anyInterfacePort();
+        Vertx untouched = mock(Vertx.class);
+        proxy = new TlsProxyServer(untouched, configWith(false, publicPort, 443), "127.0.0.1", 4510, 4511);
+        verifyNoInteractions(untouched);
+        assertFalse(portAccepts(publicPort), "no proxy should listen when TLS is disabled");
+        URI direct = URI.create("http://127.0.0.1:4510/");
+        assertEquals(direct, proxy.localApiEndpoint(direct), "without TLS, in-process calls keep the direct listener");
+    }
 
-        proxy = new TlsProxyServer(network, configWith(false, 4566, 443), "127.0.0.1", 4510, 4511, new ProxyPeerAddresses());
-        verifyNoInteractions(network);
+    /**
+     * With TLS on, an in-process API call enters the proxy's bound public port, on a loopback address of the bind
+     * host's family when the bind host is a wildcard, and reaches the plain HTTP backend through it.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "127.0.0.1,127.0.0.1", "0.0.0.0,127.0.0.1",
+            "::1,::1", "::,::1", "0:0:0:0:0:0:0:0,::1"
+    })
+    @Timeout(20)
+    void localEndpointUsesTheBoundPublicPort(String bindHost, String expectedHost) throws Exception {
+        EmulatorConfig config = configWith(true, 0, 0);
+        when(config.security().allowUnsafeNetworkExposure()).thenReturn(true);
+        httpBackend = startMarkerBackend("PLAIN");
+        proxy = new TlsProxyServer(vertx, config, bindHost, httpBackend.actualPort(), 4511, new ProxyPeerAddresses());
+
+        URI endpoint = proxy.localApiEndpoint(URI.create("http://127.0.0.1:4510/"));
+
+        assertEquals("http", endpoint.getScheme());
+        assertEquals(InetAddress.getByName(expectedHost), InetAddress.getByName(endpoint.getHost()));
+        assertTrue(endpoint.getPort() > 0);
+        try (Socket socket = new Socket(endpoint.getHost(), endpoint.getPort())) {
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write('G');
+            assertEquals("PLAIN", new String(socket.getInputStream().readNBytes(5), StandardCharsets.UTF_8));
+        }
     }
 
     // ---- helpers ----
@@ -623,11 +689,25 @@ class TlsProxyServerTest {
     }
 
     private void awaitListening(int port) {
-        InetSocketAddress listener = new InetSocketAddress("127.0.0.1", port);
-        await("TLS proxy on 127.0.0.1:" + port)
-                .pollInterval(50, TimeUnit.MILLISECONDS)
-                .atMost(10, TimeUnit.SECONDS)
-                .until(() -> TcpListenerProbe.accepts(listener));
+        await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(10))
+                .until(() -> portAccepts(port));
+    }
+
+    private boolean portAccepts(int port) {
+        try (Socket s = new Socket("127.0.0.1", port)) {
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static boolean accepts(InetAddress address, int port) {
+        try (Socket s = new Socket()) {
+            s.connect(new InetSocketAddress(address, port), 1000);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private static InetAddress nonLoopbackIpv4() throws SocketException {
