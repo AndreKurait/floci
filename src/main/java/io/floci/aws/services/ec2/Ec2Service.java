@@ -24258,15 +24258,45 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .anyMatch(ip -> ip.isPrimary() && ip.getAssociation() != null
                                 && ip.getAssociation().getPublicIp() != null
                                 && matchesValue(values, ip.getAssociation().getPublicIp()));
-                case "private-ip-address" ->
+                case "association.allocation-id" ->
+                    matchesAssociation(ni, true, NetworkInterfaceAssociation::getAllocationId, values);
+                case "association.association-id" ->
+                    matchesAssociation(ni, true, NetworkInterfaceAssociation::getAssociationId, values);
+                case "association.public-dns-name" ->
+                    matchesAssociation(ni, true, NetworkInterfaceAssociation::getPublicDnsName, values);
+                case "addresses.association.owner-id" ->
+                    matchesAssociation(ni, false, NetworkInterfaceAssociation::getIpOwnerId, values);
+                case "addresses.association.public-ip" ->
+                    matchesAssociation(ni, false, NetworkInterfaceAssociation::getPublicIp, values);
+                case "attachment.attachment-id" ->
+                    matchesAttachment(ni, NetworkInterfaceAttachment::getAttachmentId, values);
+                case "attachment.attach-time" ->
+                    matchesAttachment(ni, NetworkInterfaceAttachment::getAttachTime, values);
+                case "attachment.delete-on-termination" ->
+                    matchesAttachment(ni, attachment -> String.valueOf(attachment.isDeleteOnTermination()), values);
+                case "attachment.device-index" ->
+                    matchesAttachment(ni, attachment -> String.valueOf(attachment.getDeviceIndex()), values);
+                case "attachment.status" -> matchesAttachment(ni, NetworkInterfaceAttachment::getStatus, values);
+                case "private-ip-address", "addresses.private-ip-address" ->
                     matchesValue(values, ni.getPrivateIpAddress()) ||
                     ni.getPrivateIpAddresses().stream()
                         .anyMatch(ip -> matchesValue(values, ip.getPrivateIpAddress()));
+                case "addresses.primary" -> ni.getPrivateIpAddresses().stream()
+                        .anyMatch(ip -> matchesValue(values, String.valueOf(ip.isPrimary())));
+                case "availability-zone" -> ni.getAvailabilityZone() != null
+                        && matchesValue(values, ni.getAvailabilityZone());
+                // The zone id is derived from the zone name, as DescribeVolumes derives its own, and not stored.
+                case "availability-zone-id" -> ni.getAvailabilityZone() != null
+                        && matchesValue(values, AvailabilityZoneIds.forZoneName(region, ni.getAvailabilityZone()));
+                case "requester-id" -> ni.getRequesterId() != null && matchesValue(values, ni.getRequesterId());
+                case "source-dest-check" -> matchesValue(values, String.valueOf(ni.isSourceDestCheck()));
                 case "description" -> matchesValue(values, ni.getDescription());
                 case "owner-id" -> matchesValue(values, ni.getOwnerId());
                 case "mac-address" -> matchesValue(values, ni.getMacAddress());
                 case "private-dns-name" -> matchesValue(values, ni.getPrivateDnsName());
-                default -> true;
+                // operator.managed and operator.principal are documented, but no interface here is managed by
+                // an operator, so a value to look for is never found.
+                default -> false;
             };
         }
         // These are the AWS-documented DescribeAddresses filters this store can back with
@@ -25495,6 +25525,46 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     // ─── Network Interfaces ──────────────────────────────────────────────────────────
 
+    /**
+     * The filter names DescribeNetworkInterfaces documents, with the tag filters. One outside this set is refused
+     * rather than ignored. {@code operator.managed} and {@code operator.principal} are documented but no interface
+     * here has an operator, so they match nothing.
+     */
+    static final Set<String> DESCRIBE_NETWORK_INTERFACES_FILTER_NAMES = Set.of(
+            "addresses.association.owner-id", "addresses.association.public-ip", "addresses.primary",
+            "addresses.private-ip-address", "association.allocation-id", "association.association-id",
+            "association.ip-owner-id", "association.public-dns-name", "association.public-ip",
+            "attachment.attach-time", "attachment.attachment-id", "attachment.delete-on-termination",
+            "attachment.device-index", "attachment.instance-id", "attachment.instance-owner-id",
+            "attachment.status", "availability-zone", "availability-zone-id", "description", "group-id",
+            "interface-type", "ipv6-addresses.ipv6-address", "mac-address", "network-interface-id",
+            "operator.managed", "operator.principal", "owner-id", "private-dns-name", "private-ip-address",
+            "requester-id", "requester-managed", "source-dest-check", "status", "subnet-id", "tag-key",
+            "tag-value", "vpc-id");
+
+    private boolean matchesAttachment(NetworkInterface ni, Function<NetworkInterfaceAttachment, String> property,
+                                      List<String> values) {
+        NetworkInterfaceAttachment attachment = ni.getAttachment();
+        if (attachment == null) {
+            return false;
+        }
+        String value = property.apply(attachment);
+        return value != null && matchesValue(values, value);
+    }
+
+    /**
+     * Whether an Elastic IP association of {@code ni} has {@code property} as one of {@code values}: the primary
+     * private address's alone for the {@code association.*} filters, any private address's for the
+     * {@code addresses.association.*} ones.
+     */
+    private boolean matchesAssociation(NetworkInterface ni, boolean primaryOnly,
+                                       Function<NetworkInterfaceAssociation, String> property, List<String> values) {
+        return ni.getPrivateIpAddresses().stream()
+                .filter(ip -> ip.getAssociation() != null && (ip.isPrimary() || !primaryOnly))
+                .map(ip -> property.apply(ip.getAssociation()))
+                .anyMatch(value -> value != null && matchesValue(values, value));
+    }
+
     public NetworkInterfaceListResult describeNetworkInterfaces(String region, List<String> networkInterfaceIds,
                                                                  Map<String, List<String>> filters) {
         return describeNetworkInterfaces(callerAccountId(), region, networkInterfaceIds, filterList(filters), 0, null);
@@ -25628,6 +25698,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                                  List<Map.Entry<String, List<String>>> filters,
                                                                  int maxResults, String nextToken,
                                                                  boolean readOnly) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_NETWORK_INTERFACES_FILTER_NAMES);
         // Validate pagination parameters
         if (maxResults > 0 && !networkInterfaceIds.isEmpty()) {
             throw new AwsException("InvalidParameterCombination",
