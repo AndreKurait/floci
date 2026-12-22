@@ -3324,6 +3324,27 @@ def test_a_forwarded_context_holds_the_bucket_arn_under_a_bucket_key_and_the_pai
         r.forwarded(documents, rows, "s3", keyless, KMS_REQUESTS)
 
 
+def test_a_forwarded_request_names_the_principal_it_is_called_via():
+    use = {"action": "kms:Decrypt", "type": "key", "endpoint": "dynamodb", "calledVia": "dynamodb.amazonaws.com"}
+
+    def told(used):
+        return [each for each in r._section_problems({"forwarded": {"dynamodb": {"GetItem": [used]}}}, {})
+                if each.startswith("forwarded ")]
+    assert not told(use)
+    assert told({**use, "calledVia": "dynamodb"})
+
+
+def test_a_forwarded_context_of_pairs_holds_what_the_arn_gives_or_the_service_does():
+    # DynamoDB's: "The value is the name of the table", and "The value is the account ID".
+    context = {"member": "EncryptionContext",
+               "pairs": {"aws:dynamodb:tableName": "name", "aws:dynamodb:subscriberId": "account"}}
+    assert r._forwarded_context_holds(context)
+    assert r._forwarded_context_holds({**context, "pairs": {"SecretARN": "arn", "SecretVersionId": "given"}})
+    for changed in ({"pairs": {}}, {"pairs": {"aws:ebs:id": "region"}}, {"pairs": {"": "name"}}, {"key": "aws:ebs:id"},
+                    {"member": None}, {"pairs": ["name"]}):
+        assert not r._forwarded_context_holds({**context, **changed})
+
+
 @pytest.mark.parametrize("rows, kms", [
     # A key's action needed for a key the row does not call customer managed.
     ({"PutObject": {"conditional": [{"actions": ["kms:GenerateDataKey"],

@@ -309,8 +309,23 @@ public class RoleResourceAccessAuthorizer {
     public Optional<String> forwardedRefusal(String roleArn, IamAuthorizedActions.Forwarded use, String name,
                                              String account, String region, JsonNode request) {
         return heldResourceRefusal(roleArn, use.action(), use.type(), name, account, region, request,
-                target -> conditionContext.forwardedConditions(use, target, region,
-                        AwsArnUtils.parse(target).partition(), AwsArnUtils.parse(roleArn).accountId(), request));
+                target -> forwardedKeys(roleArn, use, target, region, request));
+    }
+
+    /**
+     * As {@link #forwardedRefusal(String, IamAuthorizedActions.Forwarded, String, String, String, JsonNode)}, on
+     * {@code target}, the ARN of a resource the caller has found.
+     */
+    public Optional<String> forwardedRefusal(String roleArn, IamAuthorizedActions.Forwarded use, String target,
+                                             String region, JsonNode request) {
+        return refusal(roleArn, use.action(), target, region, forwardedKeys(roleArn, use, target, region, request),
+                request);
+    }
+
+    private Map<String, List<String>> forwardedKeys(String roleArn, IamAuthorizedActions.Forwarded use, String target,
+                                                    String region, JsonNode request) {
+        return conditionContext.forwardedConditions(use, target, region, AwsArnUtils.parse(target).partition(),
+                AwsArnUtils.parse(roleArn).accountId(), request);
     }
 
     /**

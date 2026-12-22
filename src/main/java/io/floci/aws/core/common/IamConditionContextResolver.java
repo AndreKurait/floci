@@ -2611,7 +2611,8 @@ public class IamConditionContextResolver {
     /**
      * The condition keys of the request {@code use} gives, which a service makes on {@code target} for its caller:
      * those its body carries, the ones every such call holds ({@link #putForwardedCallValues}), the service it comes
-     * through under the key the table names for it, and those the resource gives it ({@link #withResourceContext}).
+     * through under the key the table names for it and, where the table gives its principal, the {@code aws:CalledVia}
+     * keys ({@link #putCalledVia}), and those the resource gives it ({@link #withResourceContext}).
      *
      * @param partition     the partition of the caller, whose service endpoint the request comes through
      * @param callerAccount the caller's account, whose resources the request names by name
@@ -2627,6 +2628,9 @@ public class IamConditionContextResolver {
             context.putAll(carried);
         }
         putForwardedCallValues(context);
+        if (use.calledVia() != null) {
+            putCalledVia(context, use.calledVia());
+        }
         if (use.viaService() != null) {
             AwsPartition endpoints = AwsPartitions.find(partition)
                     .orElseGet(() -> AwsPartitions.forRegionOrCommercial(region));
@@ -2641,6 +2645,18 @@ public class IamConditionContextResolver {
      */
     public static void putForwardedCallValues(Map<String, List<String>> conditions) {
         IamGlobalConditionKeys.forwardedCallValues().forEach((key, value) -> conditions.put(key, List.of(value)));
+    }
+
+    /**
+     * Adds the keys naming {@code service}, a principal, as the one service that made the request for the caller:
+     * "When FAS requests are made, aws:CalledVia, aws:CalledViaFirst, and aws:CalledViaLast condition keys are
+     * populated with the service principal of the service that initiated the FAS call" (IAM user guide, "Forward access
+     * sessions").
+     */
+    public static void putCalledVia(Map<String, List<String>> conditions, String service) {
+        conditions.put("aws:CalledVia", List.of(service));
+        conditions.put("aws:CalledViaFirst", List.of(service));
+        conditions.put("aws:CalledViaLast", List.of(service));
     }
 
     /**

@@ -1,0 +1,171 @@
+package io.floci.aws.services.iam;
+
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Decision;
+import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
+import io.floci.aws.services.iam.IamAuthorizedActions.ForwardedContext;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/**
+ * The requests a service makes are decided on what the holding resource's name of the key resolves to in that
+ * resource's own account and Region, for a signer, for the role an integration calls as and for the service itself.
+ */
+class ForwardedRequestAuthorizerTest {
+
+    private static final String OWNER = "222222222222";
+    private static final String REGION = "eu-west-1";
+    private static final String HOLDER = "arn:aws:secretsmanager:" + REGION + ":" + OWNER + ":secret:held-AbCdEf";
+    private static final String KEY = "arn:aws:kms:" + REGION + ":" + OWNER + ":key/1";
+    private static final String ALIAS = "alias/held";
+    private static final String SIGNED = "AWS4-HMAC-SHA256 Credential=AKIA/20260101/" + REGION
+            + "/secretsmanager/aws4_request";
+    private static final String ROLE = "arn:aws:iam::111111111111:role/caller";
+    private static final Forwarded GENERATE = new Forwarded("kms:GenerateDataKey", "key", "kms:ViaService",
+            "secretsmanager", false, null, null, null);
+    private static final Forwarded DECRYPT = new Forwarded("kms:Decrypt", "key", "kms:ViaService", "secretsmanager",
+            false, null, null, new ForwardedContext("EncryptionContext", null, null, null, false,
+                    Map.of("SecretARN", "arn", "SecretVersionId", "given")));
+    private static final Map<String, String> VERSION = Map.of("SecretVersionId", "v1");
+    private static final Decision ALLOWED = new Decision.Allowed();
+    private static final Decision REFUSED = new Decision.Refused("refused");
+
+    private final IamEnforcementFilter filter = mock(IamEnforcementFilter.class);
+    private final RoleResourceAccessAuthorizer roles = mock(RoleResourceAccessAuthorizer.class);
+    private final ServiceCallAuthorizer services = mock(ServiceCallAuthorizer.class);
+    private final IamConditionContextResolver conditions = mock(IamConditionContextResolver.class);
+    private final ResourceArnBuilder arns = mock(ResourceArnBuilder.class);
+    private final StoredResourceArns kms = mock(StoredResourceArns.class);
+    private final ForwardedRequestAuthorizer authorizer = new ForwardedRequestAuthorizer(filter, roles, services,
+            conditions, arns);
+
+    @BeforeEach
+    void setUp() {
+        when(filter.enforces()).thenReturn(true);
+        when(arns.storedResourceArns("kms")).thenReturn(kms);
+        when(kms.findInAccount("key", List.of(ALIAS), OWNER, REGION)).thenReturn(Optional.of(KEY));
+        when(filter.forwardedRefusal(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(roles.forwardedRefusal(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+    }
+
+    @Test
+    void aSignerIsCheckedForEachRequestOnTheHoldersKey() {
+        when(filter.forwardedRefusal(eq(SIGNED), eq(DECRYPT), eq(KEY), eq(REGION), any()))
+                .thenReturn(Optional.of("refused"));
+
+        assertEquals(REFUSED, authorizer.decide(Caller.signer(SIGNED), List.of(GENERATE, DECRYPT), ALIAS, HOLDER,
+                VERSION));
+
+        verify(filter).forwardedRefusal(eq(SIGNED), eq(GENERATE), eq(KEY), eq(REGION), isNull());
+        verifyNoInteractions(roles, services);
+    }
+
+    @Test
+    void aRoleIsCheckedAsASignerIs() {
+        when(roles.forwardedRefusal(eq(ROLE), eq(DECRYPT), eq(KEY), eq(REGION), any()))
+                .thenReturn(Optional.of("refused"));
+
+        assertEquals(REFUSED, authorizer.decide(Caller.role(ROLE), List.of(DECRYPT), ALIAS, HOLDER, VERSION));
+        assertEquals(ALLOWED, authorizer.decide(Caller.role(ROLE), List.of(GENERATE), ALIAS, HOLDER));
+    }
+
+    /** The key's policy alone decides a service's own request, with the encryption context and the source it names. */
+    @Test
+    void aServiceIsDecidedByTheKeysPolicyWithTheRequestsKeys() {
+        Map<String, List<String>> carried = Map.of("kms:EncryptionContext:SecretVersionId", List.of("v1"));
+        Map<String, List<String>> keys = Map.of("kms:EncryptionContext:SecretVersionId", List.of("v1"),
+                "aws:ResourceTag/team", List.of("a"));
+        when(conditions.jsonRequestConditions("kms:Decrypt", DECRYPT.context().request(HOLDER, VERSION), REGION, OWNER))
+                .thenReturn(carried);
+        when(conditions.withResourceContext(carried, "kms:Decrypt", KEY)).thenReturn(keys);
+        when(services.authorize("events", "kms:Decrypt", KEY, "arn:source", OWNER, keys))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+
+        assertEquals(ALLOWED, authorizer.decide(Caller.service("events", "arn:source", OWNER), List.of(DECRYPT), ALIAS,
+                HOLDER, VERSION));
+        assertEquals("User: sns.amazonaws.com is not authorized to perform: kms:Decrypt on resource: " + KEY
+                        + " because no resource-based policy allows the kms:Decrypt action",
+                assertInstanceOf(Decision.Refused.class, authorizer.decide(Caller.service("sns", "arn:source", OWNER),
+                        List.of(DECRYPT), ALIAS, HOLDER, VERSION)).message());
+        verifyNoInteractions(roles);
+    }
+
+    @Test
+    void theRequestCarriesTheHoldersArnAndTheValueItsServiceGives() {
+        authorizer.decide(Caller.signer(SIGNED), List.of(DECRYPT), ALIAS, HOLDER, VERSION);
+
+        JsonNode request = DECRYPT.context().request(HOLDER, VERSION);
+        assertEquals(HOLDER, request.path("EncryptionContext").path("SecretARN").asString());
+        assertEquals("v1", request.path("EncryptionContext").path("SecretVersionId").asString());
+        verify(filter).forwardedRefusal(SIGNED, DECRYPT, KEY, REGION, request);
+    }
+
+    /** With enforcement off too, so that no test passes over one. */
+    @Test
+    void valuesOtherThanThePairsTheTableLeavesToTheServiceAreAnError() {
+        when(filter.enforces()).thenReturn(false);
+        Caller caller = Caller.signer(SIGNED);
+        assertThrows(IllegalStateException.class, () -> authorizer.decide(caller, List.of(DECRYPT), ALIAS, HOLDER));
+        assertThrows(IllegalStateException.class,
+                () -> authorizer.decide(caller, List.of(GENERATE), ALIAS, HOLDER, VERSION));
+        assertThrows(IllegalStateException.class, () -> authorizer.decide(caller, List.of(DECRYPT), ALIAS, HOLDER,
+                Map.of("SecretVersionId", "v1", "SecretArn", HOLDER)));
+        when(filter.enforces()).thenReturn(true);
+        assertThrows(IllegalStateException.class, () -> authorizer.decide(caller, List.of(DECRYPT), ALIAS, HOLDER,
+                Map.of("SecretVersionId", " ")));
+    }
+
+    /** A request nobody signed among them. */
+    @Test
+    void aCallerNamingNobodyIsRefused() {
+        for (Caller caller : Arrays.asList(null, Caller.signer(null), Caller.signer(" "), Caller.role(null),
+                Caller.role(""), Caller.service(null, HOLDER, OWNER))) {
+            assertInstanceOf(Decision.Refused.class,
+                    authorizer.decide(caller, List.of(DECRYPT), ALIAS, HOLDER, VERSION), String.valueOf(caller));
+        }
+
+        verifyNoInteractions(roles, services, kms);
+    }
+
+    @Test
+    void nothingIsCheckedWithEnforcementOff() {
+        when(filter.enforces()).thenReturn(false);
+        assertEquals(ALLOWED, authorizer.decide(null, List.of(DECRYPT), ALIAS, HOLDER, VERSION));
+
+        verifyNoInteractions(roles, services, kms);
+    }
+
+    /** What a missing key means is the calling service's to answer, so it is told apart from an allowed one. */
+    @Test
+    void aNameTheServiceHoldsNothingUnderIsNoSuchKey() {
+        when(kms.findInAccount("key", List.of("alias/gone"), OWNER, REGION)).thenReturn(Optional.empty());
+
+        assertEquals(new Decision.NoSuchKey("alias/gone"), authorizer.decide(Caller.role(ROLE), List.of(DECRYPT),
+                "alias/gone", HOLDER, VERSION));
+        assertEquals(new Decision.NoSuchKey(null), authorizer.decide(Caller.role(ROLE), List.of(DECRYPT), null, HOLDER,
+                VERSION));
+
+        verifyNoInteractions(roles);
+    }
+}
