@@ -634,7 +634,7 @@ def tag_on_create_problems(namespaces: dict[str, dict[str, dict]], table: dict,
 
 def _page_text(page: str) -> str:
     """A page as text, read as the vendored source's pages are (`fetch_tagging_api_permissions.text`), with no space
-    left before a stop or a comma a link ended at."""
+    left before a stop, a comma or a colon a link ended at."""
     return re.sub(r" ([.,:])", r"\1", fetch_tagging_api_permissions.text(page))
 
 
@@ -653,8 +653,10 @@ def all_sources(document: dict) -> list[dict]:
     return unique
 
 
-def source_problems(document: dict, fetch=fetch_tagging_api_permissions.fetch_url) -> list[str]:
-    """A quoted sentence its page no longer carries."""
+def source_problems(document: dict, fetch=None) -> list[str]:
+    """A quoted sentence its page no longer carries, each page read with `fetch` (the vendored source's fetcher when
+    none is given)."""
+    fetch = fetch or fetch_tagging_api_permissions.fetch_url
     pages: dict[str, str] = {}
     problems = []
     for source in all_sources(document):

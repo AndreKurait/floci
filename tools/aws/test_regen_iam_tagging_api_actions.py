@@ -341,3 +341,37 @@ def test_the_vendored_file_is_well_formed_and_matches_its_vendored_inputs():
     assert namespaces["route53"]["hostedzone"]["untag"] == ["route53:ChangeTagsForResource"]
     assert namespaces["s3"]["bucket"]["also"] == {"tag": ["s3:GetBucketTagging"], "untag": ["s3:GetBucketTagging"]}
     assert set(vendored["notTaggable"]["s3"]) == {"object", "accesspointobject"}
+
+
+PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/tagging.html"
+PAGE_HTML = ("<p>To tag an Amazon S3 bucket, you must also have the"
+             " <a href=\"#p\"><code>s3:GetBucketTagging</code></a> permission."
+             " See <a href=\"#t\">Tagging</a>, then <a href=\"#l\">Limits</a>: <a href=\"#n\">none</a>.</p>")
+
+
+def quoting(*sentences: str) -> dict:
+    sources = [{"url": PAGE, "sentence": sentence} for sentence in sentences]
+    return {"namespaces": {"s3": {"bucket": {"sources": sources}}}, "notTaggable": {}}
+
+
+def test_a_link_leaves_no_space_before_the_stop_comma_or_colon_it_ends_at():
+    assert g._page_text(PAGE_HTML) == ("To tag an Amazon S3 bucket, you must also have the s3:GetBucketTagging"
+                                       " permission. See Tagging, then Limits: none.")
+
+
+def test_each_quoted_sentence_its_page_still_carries_is_no_problem_and_each_page_is_read_once():
+    fetched = []
+
+    def fetch(url: str) -> str:
+        fetched.append(url)
+        return PAGE_HTML
+
+    document = quoting("To tag an Amazon S3 bucket, you must also have the s3:GetBucketTagging permission.",
+                       "See Tagging, then Limits: none.")
+    assert g.source_problems(document, fetch=fetch) == []
+    assert fetched == [PAGE]
+
+
+def test_a_quoted_sentence_its_page_no_longer_carries_is_reported():
+    dropped = "To tag an Amazon S3 bucket, you must also have the s3:PutBucketTagging permission."
+    assert g.source_problems(quoting(dropped), fetch=lambda url: PAGE_HTML) == [f"{PAGE} no longer says '{dropped}'"]
