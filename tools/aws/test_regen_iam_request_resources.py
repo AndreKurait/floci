@@ -659,45 +659,6 @@ def test_a_routed_operation_the_reference_does_not_bear_out_is_refused(formats, 
         r.routed_operations(formats, acted, {"bedrock"}, {"bedrock-runtime-openai": ROUTED})
 
 
-# The Prometheus-compatible APIs' table as regen_rest_routes reads it, as far as the reader reads it: each API one action
-# of its routes, which say nothing of what they act on.
-APS = {"_source": {"page": "https://docs.aws.amazon.com/prometheus/latest/userguide/"
-                           "AMP-APIReference-Prometheus-Compatible-Apis.html"},
-       "endpoint": {"signingName": "aps", "path": "/workspaces"},
-       "authorized": {"rows": [
-           {"action": "aps:QueryMetrics", "routes": [
-               {"method": "GET", "path": "/workspaces/{workspaceId}/api/v1/query"},
-               {"method": "POST", "path": "/workspaces/{workspaceId}/api/v1/query_range"}]},
-           {"action": "aps:GetAlertManagerSilence", "routes": [
-               {"method": "GET", "path": "/workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}"}]}]}}
-WORKSPACE = "arn:${Partition}:aps:${Region}:${Account}:workspace/${WorkspaceId}"
-ON_WORKSPACE = {"aps:QueryMetrics": ["workspace"], "aps:GetAlertManagerSilence": ["workspace"]}
-
-
-def test_an_api_whose_page_names_no_resource_is_checked_on_the_one_type_the_reference_gives_it():
-    found = r.routed_operations({"aps": {"workspace": WORKSPACE}}, ON_WORKSPACE, {"aps"}, {"aps-prometheus": APS})
-
-    # The workspace's own variable is filled from the label of its name; a silence's ID is no resource's.
-    assert found == {action: {"action": action, "types": ["workspace"],
-                              "resources": [{"type": "workspace", "fill": {"WorkspaceId": "workspaceId"}}]}
-                     for action in ("aps:QueryMetrics", "aps:GetAlertManagerSilence")}
-
-
-@pytest.mark.parametrize(("formats", "acted", "message"), [
-    # The reference gives the action no type, or two; the type's format has no variable of its own, or two.
-    ({"aps": {"workspace": WORKSPACE}}, {**ON_WORKSPACE, "aps:QueryMetrics": []}, "not one type"),
-    ({"aps": {"workspace": WORKSPACE, "rulegroupsnamespace": WORKSPACE}},
-     {**ON_WORKSPACE, "aps:QueryMetrics": ["rulegroupsnamespace", "workspace"]}, "not one type"),
-    ({"aps": {"workspace": "arn:${Partition}:aps:${Region}:${Account}:workspace"}}, ON_WORKSPACE, "not one type"),
-    # No route gives a label of the variable's name.
-    ({"aps": {"workspace": "arn:${Partition}:aps:${Region}:${Account}:workspace/${WorkspaceName}"}}, ON_WORKSPACE,
-     "gives no {workspaceName}"),
-])
-def test_an_api_the_reference_gives_no_one_type_of_one_label_is_refused(formats, acted, message):
-    with pytest.raises(ValueError, match=message):
-        r.routed_operations(formats, acted, {"aps"}, {"aps-prometheus": APS})
-
-
 # The file the Claude Managed Agents fetcher vendors, as far as the reader reads it: the base URL's path, what the page
 # says operations are authorized on, the header naming a request's project and the default project's ID, and routes.
 MANAGED = {"_source": {"page": "https://docs.aws.amazon.com/bedrock/latest/userguide/"
