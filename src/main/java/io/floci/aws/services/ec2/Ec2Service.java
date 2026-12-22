@@ -678,6 +678,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 () -> vpcNetworkManager.attachContainer(callerAccountId(), region, vpcId, containerId));
     }
 
+    /**
+     * The VPC's Docker network, made if it is missing and joined by Floci, for a container created with Floci's
+     * address on it; empty when the VPC has none ({@link VpcNetworkManager#ensureNetwork}).
+     */
+    public Optional<String> ensureVpcNetwork(String accountId, String region, String vpcId) {
+        return operationAdmission.call(() -> vpcNetworkManager == null ? Optional.<String>empty()
+                : RequestScopes.callAs(accountId, region,
+                        () -> vpcNetworkManager.ensureNetwork(callerAccountId(), region, vpcId)));
+    }
+
     /** Attaches a container to the VPC's Docker network at {@code address}; empty when it stays off it. */
     public Optional<String> attachContainerToVpc(String accountId, String region, String vpcId, String subnetId,
                                                  String containerId, String address) {

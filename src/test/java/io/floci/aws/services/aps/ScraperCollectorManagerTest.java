@@ -50,6 +50,7 @@ import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -330,10 +331,11 @@ class ScraperCollectorManagerTest {
     }
 
     // Catches: a VPC source's refusal that names an EKS cluster it does not have, or an EKS source's that loses its
-    // cluster. The limits are the same for both, for now: dns_sd_configs is still refused for a VPC source.
+    // cluster. The limits are the same for both but for dns_sd_configs, which only a VPC source may use.
     @Test
     void aScopeRefusalNamesTheClusterOfAnEksSourceAndTheVpcOfAVpcSource() {
         String discovery = job("dns_sd_configs:\n      - names: [broker.internal]\n");
+        String ec2Discovery = job("ec2_sd_configs:\n      - {}\n");
         String apiServer = job("kubernetes_sd_configs:\n      - role: pod\n"
                 + "        api_server: https://10.0.9.9:6443\n");
         String kubeconfig = job("kubernetes_sd_configs:\n      - role: pod\n"
@@ -347,16 +349,71 @@ class ScraperCollectorManagerTest {
         assertEquals(Optional.of("The scrape job j names a kubeconfig_file: an AWS managed collector discovers in its"
                 + " own Amazon EKS cluster, at kubernetes.default.svc."), refusal(kubeconfig));
 
-        assertEquals(Optional.of("The scrape job j uses dns_sd_configs: an AWS managed collector discovers targets"
-                + " with kubernetes_sd_configs only, in the scraper's VPC, the VPC of its subnets."),
-                vpcRefusal(discovery));
+        assertEquals(Optional.of("The scrape job j uses ec2_sd_configs: an AWS managed collector discovers targets"
+                + " with kubernetes_sd_configs and dns_sd_configs only, in the scraper's VPC, the VPC of its subnets."),
+                vpcRefusal(ec2Discovery));
         assertEquals(Optional.of("The scrape job j discovers through the API server https://10.0.9.9:6443: an AWS"
                 + " managed collector discovers in the scraper's VPC, the VPC of its subnets."), vpcRefusal(apiServer));
         assertEquals(Optional.of("The scrape job j names a kubeconfig_file: an AWS managed collector discovers in the"
                 + " scraper's VPC, the VPC of its subnets."), vpcRefusal(kubeconfig));
-        for (String reason : List.of(vpcRefusal(discovery).orElseThrow(), vpcRefusal(apiServer).orElseThrow(),
+        for (String reason : List.of(vpcRefusal(ec2Discovery).orElseThrow(), vpcRefusal(apiServer).orElseThrow(),
                 vpcRefusal(kubeconfig).orElseThrow())) {
             assertFalse(reason.contains("EKS") || reason.contains(ScraperCollectorManager.API_SERVER_HOST), reason);
+        }
+    }
+
+    // Catches: a VPC source's dns_sd_configs refused, which the Amazon MSK user guide gives a scraper of a VPC: the
+    // cluster's DNS name or a broker's, type A, on port 11001 or 11002, and an EKS source's taking it.
+    @Test
+    void aVpcSourceTakesTheMskGuidesDnsDiscoveryAndAnEksSourceDoesNot() {
+        String cluster = "myTestCluster.123z8u.c2.kafka.us-east-1.amazonaws.com";
+        for (String name : List.of(cluster, "b-1." + cluster, cluster + ".", "B-2." + cluster.toUpperCase(Locale.ROOT),
+                "b-1.c.123z8u.c1.kafka.cn-north-1.amazonaws.com.cn", "c.123z8u.c1.kafka.eu-west-1.amazonaws.com")) {
+            String dns = job("dns_sd_configs:\n      - names: ['" + name + "']\n        type: A\n        port: 11002\n");
+
+            assertEquals(Optional.empty(), vpcRefusal(dns), name);
+        }
+        assertEquals(Optional.empty(), vpcRefusal(job("dns_sd_configs:\n      - names: ['" + cluster + "', 'b-1."
+                + cluster + "']\n        type: A\n        port: 11001\n")));
+        assertEquals(Optional.of("The scrape job j uses dns_sd_configs: an AWS managed collector discovers targets"
+                + " with kubernetes_sd_configs only, in its own Amazon EKS cluster."),
+                refusal(job("dns_sd_configs:\n      - names: ['" + cluster + "']\n        type: A\n")));
+        Scraper eks = scraperConfigured(job("dns_sd_configs:\n      - names: ['" + cluster + "']\n        type: A\n"));
+        eks.setSource("{\"eksConfiguration\": {\"clusterArn\": \"" + CLUSTER_ARN + "\"}}");
+        assertTrue(ScraperCollectorManager.configurationRefusal(eks).orElseThrow().contains("uses dns_sd_configs"));
+    }
+
+    // Catches: a VPC source's dns_sd_configs that discovers by a name Floci answers for no Amazon MSK cluster, such as
+    // Floci's own names or a host's, or by a record type other than A, which Floci does not answer.
+    @Test
+    void aVpcSourceRefusesDnsDiscoveryOfAnythingButAnMskClusterOrBrokerByItsARecords() {
+        String cluster = "myTestCluster.123z8u.c2.kafka.us-east-1.amazonaws.com";
+        for (String name : List.of("broker.internal", "localhost", "169.254.169.254", "host.docker.internal",
+                "localhost.floci.io", "kafka.us-east-1.amazonaws.com", ".kafka.us-east-1.amazonaws.com",
+                "b-1.c.kafka.us-east-1.amazonaws.com.evil.example", "b-1.c.kafka.us-east-1.evil.example",
+                "b-1.c.kafka.us-east-1.amazonaws.com.cn", "c.kafka.kafka.us-east-1.amazonaws.com",
+                "b-1.c.kafka.us-east-1.amazonaws.com\\.evil.example")) {
+            Optional<String> refused = vpcRefusal(job("dns_sd_configs:\n      - names: ['" + name
+                    + "']\n        type: A\n"));
+
+            assertTrue(refused.orElseThrow().startsWith("The scrape job j uses dns_sd_configs with the name " + name),
+                    name + " " + refused);
+        }
+        assertTrue(vpcRefusal(job("dns_sd_configs:\n      - names: ['" + cluster + "', 'broker.internal']\n"
+                + "        type: A\n")).orElseThrow().contains("the name broker.internal"));
+        for (String type : List.of("type: SRV\n", "type: MX\n", "type: AAAA\n", "")) {
+            Optional<String> refused = vpcRefusal(job("dns_sd_configs:\n      - names: ['" + cluster + "']\n        "
+                    + type));
+
+            assertTrue(refused.orElseThrow().startsWith("The scrape job j uses dns_sd_configs of type "),
+                    type + " " + refused);
+        }
+        assertEquals("The scrape job j uses dns_sd_configs of type SRV, the default: an AWS managed collector of a VPC"
+                + " finds Amazon MSK brokers by their A records, type: A.",
+                vpcRefusal(job("dns_sd_configs:\n      - names: ['" + cluster + "']\n")).orElseThrow());
+        for (String names : List.of("", "        names: []\n", "        names: " + cluster + "\n",
+                "        names: [[x]]\n")) {
+            assertTrue(vpcRefusal(job("dns_sd_configs:\n      - type: A\n" + names)).isPresent(), names);
         }
     }
 
@@ -620,6 +677,62 @@ class ScraperCollectorManagerTest {
         verify(start.spec).withEnv("AWS_ACCESS_KEY_ID", "ASIAFIRST");
         verify(start.spec).withEnv("AWS_ACCESS_KEY_ID", "ASIANEXT");
         assertTrue(start.runs());
+    }
+
+    // DNS discovery: Floci's DNS server is on Floci's own network, out of the reach of a collector on its VPC network
+    // alone, so a collector whose configuration discovers by DNS is given Floci's resolver at Floci's address there.
+
+    // Catches: a collector made without that resolver, which finds no Amazon MSK broker's name.
+    @Test
+    void aCollectorDiscoveringByDnsIsGivenFlocisResolverOnItsVpcNetworkAlone() {
+        Start start = dnsDiscovery();
+        when(start.ec2.ensureVpcNetwork("000000000000", "eu-west-1", "vpc-1")).thenReturn(Optional.of(VPC_NETWORK));
+
+        assertEquals(Optional.empty(), start.run());
+
+        verify(start.spec).withResolverOnLocalAddress("10.0.0.2");
+        verify(start.spec, never()).withEmbeddedDns();
+        verify(start.spec, never()).withDnsServer(anyString());
+        assertTrue(start.runs());
+    }
+
+    // Catches: a collector started with the resolver it has by default where Floci cannot serve DNS on its network.
+    @Test
+    void aCollectorDiscoveringByDnsIsNotStartedWhereFlociHasNoAddressOnItsVpcNetwork() {
+        Start start = dnsDiscovery();
+
+        Optional<String> reason = start.run();
+
+        assertTrue(reason.orElseThrow().startsWith("Floci has no address on its VPC's Docker network to serve the DNS"
+                + " names of the scrape configuration at"), reason.toString());
+        verify(start.spec, never()).withResolverOnLocalAddress(anyString());
+        verify(start.docker, never()).createAndStart(any(), Mockito.<Consumer<String>>any());
+        assertFalse(start.runs());
+    }
+
+    // Catches: a collector that joined another network than the one its resolver's address is on, which it cannot reach.
+    @Test
+    void aCollectorDiscoveringByDnsIsNotStartedOnAnotherNetworkThanItsResolversIsOn() {
+        Start start = dnsDiscovery();
+        when(start.ec2.ensureVpcNetwork("000000000000", "eu-west-1", "vpc-1")).thenReturn(Optional.of(VPC_NETWORK));
+        when(start.networks.flociAddressOn(VPC_NETWORK)).thenReturn(Optional.of("10.0.0.2"), Optional.of("10.0.0.9"));
+
+        Optional<String> reason = start.run();
+
+        assertEquals(Optional.of("The collector joined a Docker network other than the one Floci serves its DNS names"
+                + " on, so it is not started."), reason);
+        assertFalse(start.runs());
+    }
+
+    // Catches: a collector of a configuration without DNS discovery made to depend on Floci's resolver.
+    @Test
+    void aCollectorNotDiscoveringByDnsIsGivenNoResolverOfFloci() {
+        Start start = targeting(true, "10.0.1.5:9100");
+
+        assertEquals(Optional.empty(), start.run());
+
+        verify(start.spec, never()).withResolverOnLocalAddress(anyString());
+        verify(start.ec2, never()).ensureVpcNetwork(anyString(), anyString(), anyString());
     }
 
     // Static targets: an IP in the VPC's range, 10.0.0.0/16 as EC2 holds it, that is neither the VPC network's gateway
@@ -1033,6 +1146,7 @@ class ScraperCollectorManagerTest {
         final ContainerBuilder containers = Mockito.mock(ContainerBuilder.class);
         final ContainerBuilder.Builder spec = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
         final Ec2Service ec2 = Mockito.mock(Ec2Service.class);
+        final BackendNetworks networks = Mockito.mock(BackendNetworks.class);
         final EcsTaskRoleCredentials sessions;
         final ContainerCredentialsEndpoint endpoint = Mockito.mock(ContainerCredentialsEndpoint.class);
         final Clock clock = Mockito.mock(Clock.class);
@@ -1119,7 +1233,6 @@ class ScraperCollectorManagerTest {
                 return copy;
             });
 
-            BackendNetworks networks = Mockito.mock(BackendNetworks.class);
             when(networks.flociJoinsItsNetworks()).thenReturn(true);
             when(networks.flociAddressOn(VPC_NETWORK)).thenReturn(Optional.of("10.0.0.2"));
             ContainerReachableEndpoint floci = Mockito.mock(ContainerReachableEndpoint.class);
@@ -1230,6 +1343,12 @@ class ScraperCollectorManagerTest {
             return null;
         }).when(iam).unregisterSession(anyString(), anyString());
         return iam;
+    }
+
+    /** A start of an AMP scraper of a VPC source whose one job, {@code j}, finds an Amazon MSK cluster's brokers. */
+    private static Start dnsDiscovery() {
+        return new Start(job("dns_sd_configs:\n      - names: ['myTestCluster.123z8u.c2.kafka.eu-west-1.amazonaws.com']\n"
+                + "        type: A\n        port: 11002\n")).toTheWorkspace().ofAVpcSource();
     }
 
     /** A start of an AMP scraper whose one job, {@code j}, scrapes {@code target}: of a VPC source, or the cluster. */
