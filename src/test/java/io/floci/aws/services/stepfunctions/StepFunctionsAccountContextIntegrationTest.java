@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 
+import static io.floci.aws.testing.StepFunctionsExecutions.quote;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
@@ -261,15 +262,5 @@ class StepFunctionsAccountContextIntegrationTest {
             fail("Execution " + status + ": " + resp.body().asString());
         }
         return status;
-    }
-
-    private static String quote(String raw) {
-        return "\"" + raw
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t")
-                + "\"";
     }
 }

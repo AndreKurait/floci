@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 
+import static io.floci.aws.testing.StepFunctionsExecutions.quote;
 import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -74,10 +75,5 @@ class StepFunctionsChoiceIsPresentIntegrationTest {
         Response d = waitForTerminalState(execArn, Duration.ofSeconds(5));
         assertEquals("SUCCEEDED", d.jsonPath().getString("status"), "Execution failed: " + d.body().asString());
         return d.jsonPath().getString("output");
-    }
-
-    private static String quote(String raw) {
-        return "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"")
-                .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "\"";
     }
 }

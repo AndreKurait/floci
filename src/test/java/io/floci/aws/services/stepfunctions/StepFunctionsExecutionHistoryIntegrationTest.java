@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.testing.StepFunctionsExecutions.quote;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
@@ -527,15 +528,5 @@ class StepFunctionsExecutionHistoryIntegrationTest {
         List<String> names = new ArrayList<>();
         node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
-    }
-
-    private static String quote(String raw) {
-        return "\"" + raw
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t")
-                + "\"";
     }
 }

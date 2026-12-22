@@ -18,6 +18,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 
+import static io.floci.aws.testing.StepFunctionsExecutions.quote;
 import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -232,15 +233,5 @@ class StepFunctionsRdsDataIntegrationTest {
                 .when().post("/");
         response.then().statusCode(200);
         return response.jsonPath().getString("executionArn");
-    }
-
-    private static String quote(String raw) {
-        return "\"" + raw
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t")
-                + "\"";
     }
 }

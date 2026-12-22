@@ -20,6 +20,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 
+import static io.floci.aws.testing.StepFunctionsExecutions.quote;
+import static io.floci.aws.testing.StepFunctionsExecutions.startExecution;
 import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.*;
@@ -4345,22 +4347,6 @@ class StepFunctionsJsonataIntegrationTest {
         return resp.jsonPath().getString("stateMachineArn");
     }
 
-    private String startExecution(String smArn, String input) {
-        Response resp = given()
-                .header("X-Amz-Target", "AWSStepFunctions.StartExecution")
-                .contentType(SFN_CONTENT_TYPE)
-                .body(String.format("""
-                        {
-                            "stateMachineArn": "%s",
-                            "input": %s
-                        }
-                        """, smArn, quote(input)))
-                .when()
-                .post("/");
-        resp.then().statusCode(200);
-        return resp.jsonPath().getString("executionArn");
-    }
-
     private String waitForExecution(String execArn) {
         return waitForExecution(execArn, 50);
     }
@@ -4422,14 +4408,4 @@ class StepFunctionsJsonataIntegrationTest {
     /**
      * JSON-encode a string value (escape and wrap in quotes) for embedding
      * inside a JSON body where the field expects a string.
-     */
-    private static String quote(String raw) {
-        return "\"" + raw
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t")
-                + "\"";
-    }
-}
+     */}

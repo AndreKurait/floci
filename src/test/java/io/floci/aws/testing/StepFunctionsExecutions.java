@@ -26,6 +26,34 @@ public final class StepFunctionsExecutions {
 
     private StepFunctionsExecutions() {}
 
+    /** {@code raw} as a JSON string literal, in quotes, for a request body built from a text block. */
+    public static String quote(String raw) {
+        return "\"" + raw
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\n", "\\n")
+                .replace("\r", "\\r")
+                .replace("\t", "\\t")
+                + "\"";
+    }
+
+    /** Starts an execution of {@code smArn} on {@code input}, a JSON document, and returns its ARN. */
+    public static String startExecution(String smArn, String input) {
+        Response resp = given()
+                .header("X-Amz-Target", "AWSStepFunctions.StartExecution")
+                .contentType(SFN_CONTENT_TYPE)
+                .body("""
+                        {
+                            "stateMachineArn": "%s",
+                            "input": %s
+                        }
+                        """.formatted(smArn, quote(input)))
+                .when()
+                .post("/");
+        resp.then().statusCode(200);
+        return resp.jsonPath().getString("executionArn");
+    }
+
     public static Response describeExecution(String executionArn) {
         return describeExecution(executionArn, given());
     }

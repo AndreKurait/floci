@@ -15,6 +15,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.List;
 
+import static io.floci.aws.testing.StepFunctionsExecutions.quote;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -156,15 +157,5 @@ class StepFunctionsAwsSdkQueryIntegrationTest {
         String status = resp.jsonPath().getString("status");
         assertEquals("SUCCEEDED", status, "Execution " + status + ": " + resp.body().asString());
         return resp.jsonPath().getString("output");
-    }
-
-    private static String quote(String raw) {
-        return "\"" + raw
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t")
-                + "\"";
     }
 }

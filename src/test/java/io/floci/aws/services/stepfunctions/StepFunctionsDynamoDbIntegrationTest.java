@@ -10,6 +10,8 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 
+import static io.floci.aws.testing.StepFunctionsExecutions.quote;
+import static io.floci.aws.testing.StepFunctionsExecutions.startExecution;
 import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
@@ -667,22 +669,6 @@ class StepFunctionsDynamoDbIntegrationTest {
         return resp.jsonPath().getString("stateMachineArn");
     }
 
-    private String startExecution(String smArn, String input) {
-        Response resp = given()
-                .header("X-Amz-Target", "AWSStepFunctions.StartExecution")
-                .contentType(SFN_CONTENT_TYPE)
-                .body("""
-                        {
-                            "stateMachineArn": "%s",
-                            "input": %s
-                        }
-                        """.formatted(smArn, quote(input)))
-                .when()
-                .post("/");
-        resp.then().statusCode(200);
-        return resp.jsonPath().getString("executionArn");
-    }
-
     private String waitForExecution(String execArn) {
         Response resp = await("execution " + execArn + " to succeed with an output, or to fail")
                 .atMost(Duration.ofSeconds(5))
@@ -711,15 +697,5 @@ class StepFunctionsDynamoDbIntegrationTest {
         Response resp = waitForTerminalState(execArn, Duration.ofSeconds(5));
         assertEquals("FAILED", resp.jsonPath().getString("status"),
                 "Execution should have failed but succeeded: " + resp.body().asString());
-    }
-
-    private static String quote(String raw) {
-        return "\"" + raw
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t")
-                + "\"";
     }
 }

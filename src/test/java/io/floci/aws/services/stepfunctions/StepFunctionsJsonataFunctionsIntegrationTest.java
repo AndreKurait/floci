@@ -11,6 +11,8 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 
+import static io.floci.aws.testing.StepFunctionsExecutions.quote;
+import static io.floci.aws.testing.StepFunctionsExecutions.startExecution;
 import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.floci.aws.testing.TestPatterns.UUID_V4_PATTERN;
 import static io.restassured.RestAssured.given;
@@ -307,21 +309,6 @@ class StepFunctionsJsonataFunctionsIntegrationTest {
         return resp.jsonPath().getString("stateMachineArn");
     }
 
-    private String startExecution(String smArn, String input) {
-        Response resp = given()
-                .header("X-Amz-Target", "AWSStepFunctions.StartExecution")
-                .contentType(SFN_CONTENT_TYPE)
-                .body(String.format("""
-                        {
-                            "stateMachineArn": "%s",
-                            "input": %s
-                        }
-                        """, smArn, quote(input)))
-                .when()
-                .post("/");
-        resp.then().statusCode(200);
-        return resp.jsonPath().getString("executionArn");
-    }
 
     private String waitForExecution(String execArn) {
         Response resp = waitForTerminalState(execArn, Duration.ofSeconds(5));
@@ -341,14 +328,4 @@ class StepFunctionsJsonataFunctionsIntegrationTest {
     /**
      * JSON-encode a string value (escape and wrap in quotes) for embedding
      * inside a JSON body where the field expects a string.
-     */
-    private static String quote(String raw) {
-        return "\"" + raw
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t")
-                + "\"";
-    }
-}
+     */}
