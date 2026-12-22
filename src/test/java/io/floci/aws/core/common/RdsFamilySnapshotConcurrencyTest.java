@@ -88,7 +88,7 @@ class RdsFamilySnapshotConcurrencyTest {
                 release.countDown();
             }
             assertEquals(200, first.get(5, TimeUnit.SECONDS).getStatus());
-            verify(rdsHandler, never()).handle(anyString(), any(), anyString());
+            verify(rdsHandler, never()).handle(anyString(), any(), anyString(), anyString());
         }
     }
 
@@ -104,7 +104,7 @@ class RdsFamilySnapshotConcurrencyTest {
         Response failed = controller.dispatch("signed", uriInfo, request("graph"));
         assertEquals(400, failed.getStatus());
         assertTrue(failed.getEntity().toString().contains("InvalidDBClusterStateFault"));
-        when(rdsHandler.handle(eq("CreateDBClusterSnapshot"), any(), eq("us-east-1")))
+        when(rdsHandler.handle(eq("CreateDBClusterSnapshot"), any(), eq("us-east-1"), eq("signed")))
                 .thenReturn(Response.ok("created").build());
         assertEquals(200, controller.dispatch("signed", uriInfo, request("relational")).getStatus());
     }
