@@ -81,6 +81,9 @@ class EcsBridgeTaskAwsEndpointDockerNightlyIntegrationTest {
                     Map.entry("floci.network.vpc-routing.enabled", "true"),
                     Map.entry("floci.network.vpc-routing.public-aws-api", "true"),
                     Map.entry("floci.dns.spoof-aws-endpoints", "true"),
+                    // A Floci that runs on the host learns which names it answers when it opens a DNS listener of
+                    // its own, and tests keep the one on the Docker bridge closed.
+                    Map.entry("floci.dns.host-port", String.valueOf(freePort())),
                     Map.entry("floci.services.ecs.docker-network", NAMESPACE + "-it"),
                     Map.entry("floci.docker.resource-namespace", NAMESPACE),
                     Map.entry("floci.port", API_PORT),
@@ -148,10 +151,12 @@ class EcsBridgeTaskAwsEndpointDockerNightlyIntegrationTest {
         DnsTestQuery.assertAddress(DnsTestQuery.queryGuest(docker, container, SERVICE_NAME, floci, dnsPort), floci,
                 SERVICE_NAME);
         ContainerExec.Result answer = ContainerExec.run(docker, container, new String[] {"python", "-c",
-                "import sys, urllib.request; print(urllib.request.urlopen(urllib.request.Request("
-                        + "'http://' + sys.argv[1] + '/?Action=GetCallerIdentity&Version=2011-06-15', "
-                        + "headers={'Host': sys.argv[2]}), timeout=10).status)", floci + ":" + apiPort, SERVICE_NAME}, 20);
-        assertEquals("200", answer.stdout().trim(), answer.summary());
+                "import sys, urllib.request; answer = urllib.request.urlopen(urllib.request.Request("
+                        + "'http://' + sys.argv[1] + '/', b'Action=GetCallerIdentity&Version=2011-06-15', "
+                        + "{'Host': sys.argv[2]}), timeout=10); "
+                        + "print(answer.status, b'GetCallerIdentityResult' in answer.read())",
+                floci + ":" + apiPort, SERVICE_NAME}, 20);
+        assertEquals("200 True", answer.stdout().trim(), answer.summary());
     }
 
     /** Only the VPC of a running instance counts here, so none is started. */
