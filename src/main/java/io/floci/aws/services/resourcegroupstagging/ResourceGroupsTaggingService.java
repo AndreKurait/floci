@@ -73,8 +73,9 @@ public class ResourceGroupsTaggingService implements Resettable {
                 regionResolver);
     }
 
-    public ResourceGroupsTaggingService(StorageFactory storageFactory) {
-        this(storageFactory, List.of(), List.of(), null);
+    /** A service with no resource providers or tag handlers, reading the caller's account from the resolver. */
+    public ResourceGroupsTaggingService(StorageFactory storageFactory, RegionResolver regionResolver) {
+        this(storageFactory, List.of(), List.of(), regionResolver);
     }
 
     ResourceGroupsTaggingService(StorageFactory storageFactory,
@@ -287,17 +288,14 @@ public class ResourceGroupsTaggingService implements Resettable {
         return failures;
     }
 
-    /** The caller's account, none for a service built without a {@link RegionResolver}. */
+    /** The caller's account, which the refusal, the owner lookup and the read path all read here. */
     private String callerAccountId() {
-        return regionResolver != null ? regionResolver.getAccountId() : null;
+        return regionResolver.getAccountId();
     }
 
     // ponytail: AWS returns the owner's own error code per ARN; Floci uses AccessDeniedException 403 for all.
     private void rejectOtherAccounts(List<String> resourceArns, Map<String, AwsException> failures) {
         String accountId = callerAccountId();
-        if (accountId == null) {
-            return;
-        }
         for (String arn : resourceArns) {
             if (!AwsArnUtils.accountOrDefault(arn, accountId).equals(accountId)) {
                 failures.put(arn, new AwsException("AccessDeniedException",
@@ -607,7 +605,7 @@ public class ResourceGroupsTaggingService implements Resettable {
         if (!parsed.region().isEmpty() && !parsed.region().equals(region)) {
             return false;
         }
-        return accountId == null || parsed.accountId().isEmpty() || parsed.accountId().equals(accountId);
+        return parsed.accountId().isEmpty() || parsed.accountId().equals(accountId);
     }
 
     // A provider resource's region is its ARN's, else the owner's region for it. Null means it has none,

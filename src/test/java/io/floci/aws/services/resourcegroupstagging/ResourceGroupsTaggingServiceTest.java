@@ -1034,7 +1034,8 @@ class ResourceGroupsTaggingServiceTest {
 
     @Test
     void moveResourceTagsMovesTheMappingAndHoldsTheLockTagWritesTake() throws Exception {
-        ResourceGroupsTaggingService service = new ResourceGroupsTaggingService(null);
+        ResourceGroupsTaggingService service =
+                new ResourceGroupsTaggingService(null, new RegionResolver(REGION, ACCOUNT));
         service.tagResources(List.of("arn:old"), Map.of("a", "1"), "us-east-1");
         service.tagResources(List.of("arn:new"), Map.of("b", "2"), "us-east-1");
 
