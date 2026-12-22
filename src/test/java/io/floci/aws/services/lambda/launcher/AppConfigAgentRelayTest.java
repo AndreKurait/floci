@@ -1,5 +1,10 @@
 package io.floci.aws.services.lambda.launcher;
 
+import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.services.appconfig.AppConfigAgentRegistry;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -11,10 +16,18 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 // Starts a child shell, which holds a copy of every socket the JVM has open until it execs.
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
@@ -83,5 +96,32 @@ class AppConfigAgentRelayTest {
                   if [ -z "$line" ] || [ "$line" = "$cr" ]; then start=1; fi
                 done | socat - OPENSSL:floci:443,cafile=/etc/floci-ca-bundle.pem,verify=1
                 """, AppConfigAgentRelay.forwardScript("tok", "floci", 443, "https", "/etc/floci-ca-bundle.pem"));
+    }
+
+    /**
+     * A started relay's token serves its function, with the function's ARN and execution role session, until the relay
+     * is stopped, which unregisters the token and removes the relay's container: a launch that stops its relay on
+     * failure leaves no token behind.
+     */
+    @Test
+    void startRegistersTheFunctionsTokenAndStopUnregistersIt() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        when(lifecycle.createAndStart(any()))
+                .thenReturn(new ContainerLifecycleManager.ContainerInfo("relay-1", Map.of(), Map.of()));
+        AppConfigAgentRegistry registry = new AppConfigAgentRegistry();
+        AppConfigAgentRelay relays = new AppConfigAgentRelay(mock(DockerClient.class),
+                mock(ContainerBuilder.class, RETURNS_DEEP_STUBS), lifecycle, registry,
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
+        String function = "arn:aws:lambda:us-east-1:111122223333:function:f";
+
+        AppConfigAgentRelay.Relay relay = relays.start("fn-1", "fn-1", "111122223333", "us-east-1", function,
+                "ASIAEXAMPLE", "http://floci:4566", null);
+
+        assertNotNull(relay);
+        assertEquals(Optional.of(new AppConfigAgentRegistry.Scope("111122223333", "us-east-1", function, "ASIAEXAMPLE")),
+                registry.find(relay.token()));
+        relays.stop(relay);
+        assertEquals(Optional.empty(), registry.find(relay.token()));
+        verify(lifecycle).removeIfExists("relay-1");
     }
 }
