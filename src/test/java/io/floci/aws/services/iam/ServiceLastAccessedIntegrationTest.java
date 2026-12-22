@@ -4,6 +4,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -41,10 +42,6 @@ class ServiceLastAccessedIntegrationTest {
 
     /** Well formed at the 36 characters jobIDType declares, and carried by no job. */
     private static final String UNKNOWN_JOB_ID = "00000000-0000-4000-8000-000000000000";
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
-    }
 
     private static String createUser(String userName) {
         iam("CreateUser").formParam("UserName", userName)

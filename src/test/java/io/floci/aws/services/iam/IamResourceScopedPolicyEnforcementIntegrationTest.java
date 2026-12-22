@@ -20,8 +20,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 
@@ -423,10 +423,6 @@ class IamResourceScopedPolicyEnforcementIntegrationTest {
 
     private static String adminAuth() {
         return auth(ACCOUNT_ID);
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 
     /** An IAM user in {@link #ACCOUNT_ID} carrying {@code policy} inline. */

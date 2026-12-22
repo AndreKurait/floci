@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -272,9 +273,5 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
 
     private static String name() {
         return "apigw-keys-" + suffix();
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 }

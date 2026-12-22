@@ -25,11 +25,11 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -243,10 +243,6 @@ class WebSocketConnectIamIntegrationTest {
     /** A session of {@code roleArn}, assumed by the root of the role's own account. */
     private static SignedSession session(String roleArn) {
         return EnforcementFixtures.assumeRoleForSigning(RestAssured.port, roleArn, SESSION);
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 
     private static RequestSpecification apiGateway() {

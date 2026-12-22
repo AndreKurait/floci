@@ -20,8 +20,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.util.Map;
-import java.util.UUID;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
@@ -260,10 +260,6 @@ class SnsTopicPolicyEnforcementIntegrationTest {
 
     private void setTopicPolicy(String account, String topicArn, String policy) {
         EnforcementFixtures.setTopicPolicy(baseUri.getPort(), EnforcementFixtures.auth(account, "sns"), topicArn, policy);
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 
     /** Publishes through SNS's JSON protocol, or its Query protocol, which carries the topic in a form body. */

@@ -25,9 +25,9 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static io.floci.aws.testing.EcsTaskWaits.awaitLastStatus;
+import static io.floci.aws.testing.UniqueNames.Hex8.unique;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -136,9 +136,5 @@ class EcsLeftoverContainersDockerIntegrationTest {
         } catch (NotFoundException e) {
             return false;
         }
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
     }
 }

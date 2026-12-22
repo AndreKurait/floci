@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -1848,10 +1849,6 @@ class CloudFrontDistributionServingTest {
                 "Header", name,
                 "Value", value,
                 "Override", Boolean.toString(override)));
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 
     private record SignerResources(

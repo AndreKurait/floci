@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -357,9 +358,5 @@ class ApiGatewayAuthorizationControlsIntegrationTest {
                 .accessKeyId();
         keys.put(userName, accessKeyId);
         return userName;
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 }

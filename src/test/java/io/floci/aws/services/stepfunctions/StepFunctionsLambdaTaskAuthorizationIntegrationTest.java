@@ -22,8 +22,8 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.UUID;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -303,10 +303,6 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
         .when()
                 .post("/")
         .then();
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 
     private static ArgumentMatcher<LambdaFunction> isFunction(String functionArn) {

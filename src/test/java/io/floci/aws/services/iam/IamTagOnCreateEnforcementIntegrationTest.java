@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -1462,10 +1463,6 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
     private static RequestSpecification admin(String service, String region) {
         return given().header("Authorization", auth(ADMIN, region, service));
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 
     /** An IAM user whose one inline policy each test replaces. */

@@ -8,6 +8,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.util.Locale;
 
+import static io.floci.aws.testing.UniqueNames.DecimalNanos.unique;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -46,10 +47,6 @@ class IamMalformedPolicyArnIntegrationTest {
 
     private static RequestSpecification iam(String action) {
         return given().header("Authorization", IAM_AUTH).formParam("Action", action);
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + System.nanoTime();
     }
 
     /** The trust policy a role needs to exist at all, which is the only extra any of these take. */

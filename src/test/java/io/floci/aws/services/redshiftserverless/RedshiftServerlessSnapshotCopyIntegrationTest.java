@@ -16,8 +16,8 @@ import software.amazon.awssdk.services.redshiftserverless.model.Snapshot;
 
 import java.net.URI;
 import java.time.Instant;
-import java.util.UUID;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.unique;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -49,10 +49,6 @@ class RedshiftServerlessSnapshotCopyIntegrationTest {
         return RedshiftServerlessClient.builder().endpointOverride(endpoint).region(region)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
                 .build();
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
     }
 
     /** The application is shared with other tests, so what a test made is removed, not left for later sweeps. */

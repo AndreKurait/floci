@@ -14,8 +14,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.UUID;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.unique;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -211,10 +211,6 @@ class DelegationRoleBoundaryIntegrationTest {
             request = request.formParam(params[i], params[i + 1]);
         }
         request.when().post("/").then().statusCode(status);
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
     }
 
     @Test

@@ -55,6 +55,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
@@ -586,9 +587,5 @@ class EventBridgeV2WebhookIntegrationTest {
 
     private static SqsClient sqs() {
         return AwsTestClients.create(SqsClient.builder(), "000000000000", Region.US_EAST_1);
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 }

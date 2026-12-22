@@ -15,6 +15,7 @@ import java.util.stream.Collectors;
 import static io.floci.aws.testing.IamSimulationRequests.answer;
 import static io.floci.aws.testing.IamSimulationRequests.level;
 import static io.floci.aws.testing.IamSimulationRequests.strings;
+import static io.floci.aws.testing.UniqueNames.DecimalNanos.unique;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -76,10 +77,6 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
 
     private static RequestSpecification iam(String action) {
         return given().header("Authorization", IAM_AUTH).formParam("Action", action);
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + System.nanoTime();
     }
 
     private static String document(String effect, String action) {

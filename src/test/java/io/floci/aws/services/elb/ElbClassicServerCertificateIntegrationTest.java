@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -33,10 +34,6 @@ class ElbClassicServerCertificateIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/acm/aws4_request";
     private static final String CLASSIC_VERSION = "2012-06-01";
     private static final CertificateGenerator GENERATOR = new CertificateGenerator();
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
-    }
 
     private static String uploadCertificate(String name) {
         CertificateGenerator.GeneratedCertificate pair = GENERATOR.generateSelfSignedCertificate(

@@ -15,9 +15,9 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 
 import java.net.URI;
-import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -136,9 +136,5 @@ class ConnectionConditionKeysIntegrationTest {
         AwsServiceException error = assertThrows(AwsServiceException.class, operation::run);
         assertEquals(403, error.statusCode());
         assertEquals("AccessDenied", error.awsErrorDetails().errorCode());
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }

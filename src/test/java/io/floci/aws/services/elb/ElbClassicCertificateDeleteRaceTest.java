@@ -15,6 +15,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -37,10 +38,6 @@ class ElbClassicCertificateDeleteRaceTest {
     private static final String CLASSIC_VERSION = "2012-06-01";
     private static final CertificateGenerator GENERATOR = new CertificateGenerator();
     private static final int TRIALS = 60;
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
-    }
 
     private static String uploadCertificate(String name) {
         CertificateGenerator.GeneratedCertificate pair = GENERATOR.generateSelfSignedCertificate(

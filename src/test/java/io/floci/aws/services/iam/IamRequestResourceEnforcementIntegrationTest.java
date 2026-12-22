@@ -52,6 +52,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
@@ -6191,10 +6192,6 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     private static RequestSpecification admin(String service) {
         return given().header("Authorization", auth(ADMIN, service));
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 
     /** An IAM user of the account whose root key is {@code root}, whose one inline policy each test replaces. */

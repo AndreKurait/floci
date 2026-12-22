@@ -7,6 +7,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.unique;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
@@ -230,9 +231,5 @@ class SsmSecretsManagerReferenceIntegrationTest {
             .contentType(JSON)
             .body("{\"SecretId\": \"" + name + "\", \"SecretString\": \"" + value + "\"}")
         .when().post("/").then().statusCode(200);
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + Long.toString(System.nanoTime(), 36);
     }
 }

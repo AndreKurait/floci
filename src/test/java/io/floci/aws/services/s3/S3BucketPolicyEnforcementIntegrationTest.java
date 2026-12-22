@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.CloudTrailRequests.invokeCloudTrail;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -1555,10 +1556,6 @@ class S3BucketPolicyEnforcementIntegrationTest {
                    "Condition":{"StringEquals":{"%s":"%s"}}}]}
                 """.formatted(fixture.user().userArn(), fixture.bucket(), key, value), fixture.owner());
         return fixture;
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 
     private Credentials encryptionUser(String userName, String policy) {

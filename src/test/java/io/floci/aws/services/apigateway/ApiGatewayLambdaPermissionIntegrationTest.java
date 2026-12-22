@@ -26,13 +26,13 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.ACCOUNT;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.REGION;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.apiGateway;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.createLambdaRestApi;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.signed;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.mockito.ArgumentMatchers.any;
@@ -404,10 +404,6 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     private static String rolePolicy(String action, String resource) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":["
                 + EnforcementFixtures.statement("Allow", action, resource) + "]}";
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 
     private static ValidatableResponse execute(String apiId) {

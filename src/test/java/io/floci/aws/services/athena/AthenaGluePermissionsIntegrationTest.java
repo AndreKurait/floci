@@ -17,6 +17,7 @@ import java.net.URI;
 import java.util.Locale;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -178,10 +179,6 @@ class AthenaGluePermissionsIntegrationTest {
     private static ValidatableResponse glue(String operation, String body) {
         return given().header("Authorization", auth(ADMIN, "glue")).header("X-Amz-Target", "AWSGlue." + operation)
                 .contentType("application/x-amz-json-1.1").body(body).when().post("/").then();
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 
     /** An IAM user whose one inline policy each step replaces. */

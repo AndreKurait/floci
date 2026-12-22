@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -64,10 +65,6 @@ class ElbV2CertificateDeleteRaceTest {
                     .body("{\"CertificateArn\":\"" + defaultCertificateArn + "\"}")
                     .when().post("/").then().statusCode(200);
         }
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 
     private static String uploadCertificate(String name) {

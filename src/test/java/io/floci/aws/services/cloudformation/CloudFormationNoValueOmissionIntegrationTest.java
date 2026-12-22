@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.QueryRequests.postUnsignedQuery;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.unique;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -199,10 +200,6 @@ class CloudFormationNoValueOmissionIntegrationTest {
                 .body("{\"SecretId\": \"" + name + "\"}")
                 .when().post("/").then().statusCode(200)
                 .extract().jsonPath().getString("Description");
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + Long.toString(System.nanoTime(), 36);
     }
 
     private static void createStack(String stackName, String template) {

@@ -45,6 +45,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -734,9 +735,5 @@ class EventBridgeV2SubscriberIntegrationTest {
 
     private static URI endpoint() {
         return URI.create("http://localhost:" + RestAssured.port);
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 }

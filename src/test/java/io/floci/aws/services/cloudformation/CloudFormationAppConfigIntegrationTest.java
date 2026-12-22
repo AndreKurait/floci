@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.unique;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
@@ -396,10 +397,6 @@ class CloudFormationAppConfigIntegrationTest {
 
     private static Map<String, String> ref(String logicalId) {
         return Map.of("Ref", logicalId);
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + Long.toString(System.nanoTime(), 36);
     }
 
     private static void deploy(String action, String stack, String template) {

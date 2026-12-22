@@ -18,10 +18,10 @@ import software.amazon.awssdk.services.lambda.model.LambdaException;
 
 import java.net.URI;
 import java.util.Map;
-import java.util.UUID;
 
 import static io.floci.aws.services.lambda.LambdaLayerFixtures.publishLayerVersion;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -139,9 +139,5 @@ class LambdaFunctionLayersIamIntegrationTest {
         assertEquals(403, e.statusCode());
         String message = e.awsErrorDetails().errorMessage();
         assertTrue(message.contains("is not authorized to perform: lambda:GetLayerVersion"), message);
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }
