@@ -17813,6 +17813,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private boolean matchesSnapshotFilter(Snapshot snapshot, String name, List<String> values) {
+        if (values == null || values.isEmpty()) {
+            return false;
+        }
         if (name != null && (name.startsWith("tag:") || "tag-key".equals(name))) {
             return matchesTagFilter(snapshot.getTags(), name, values, Ec2Service::matchesFilterValue);
         }

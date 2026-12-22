@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.AbstractMap.SimpleEntry;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -123,6 +124,24 @@ class Ec2DescribeSnapshotsFilterServiceTest {
         assertEquals(List.of(), matchingEverything);
     }
 
+    @Test
+    void aFilterWithoutValuesMatchesNoSnapshotWhateverItsName() {
+        Volume volume = volume(true);
+        service.createSnapshot(REGION, volume.getVolumeId(), "first", List.of(new Tag("Name", "nightly")), false);
+        snapshotOf(volume);
+        Set<String> names = new TreeSet<>(Ec2Service.DESCRIBE_SNAPSHOTS_FILTER_NAMES);
+        names.add("tag:Name");
+
+        List<String> matchingSome = new ArrayList<>();
+        for (String name : names) {
+            if (!describedWithValues(name, List.of()).isEmpty() || !describedWithValues(name, null).isEmpty()) {
+                matchingSome.add(name);
+            }
+        }
+
+        assertEquals(List.of(), matchingSome);
+    }
+
     private Volume volume(boolean encrypted) {
         return service.createVolume(REGION, ZONE, "gp3", 8, encrypted, 0, null, null, List.of());
     }
@@ -132,7 +151,12 @@ class Ec2DescribeSnapshotsFilterServiceTest {
     }
 
     private Set<String> described(String filterName, String value) {
-        return service.describeSnapshots(REGION, List.of(), List.of(), Map.of(filterName, List.of(value))).stream()
+        return describedWithValues(filterName, List.of(value));
+    }
+
+    private Set<String> describedWithValues(String filterName, List<String> values) {
+        List<Map.Entry<String, List<String>>> filters = List.of(new SimpleEntry<>(filterName, values));
+        return service.describeSnapshots(REGION, List.of(), List.of(), filters).stream()
                 .map(Snapshot::getSnapshotId).collect(Collectors.toSet());
     }
 
