@@ -35,8 +35,8 @@ public final class VpcRoutes {
     /** The {@code proto} of every route Floci programs: unassigned in iproute2's {@code rt_protos}. */
     public static final int ROUTE_PROTOCOL = 252;
     private static final Cidr4 LINK_LOCAL = Cidr4.parse("169.254.0.0/16").orElseThrow();
-    /** A host name or IPv4 address, nothing a shell would read otherwise. */
-    private static final Pattern HOST = Pattern.compile("[A-Za-z0-9.-]+");
+    /** A host name, IPv4 address or container name, which may have underscores; nothing a shell reads otherwise. */
+    private static final Pattern HOST = Pattern.compile("[A-Za-z0-9._-]+");
     /**
      * The prefix of the IP-in-IP devices the script gives a namespace for its routes through a VPC peering
      * connection's or a transit gateway's router, one per router, named after its address.
