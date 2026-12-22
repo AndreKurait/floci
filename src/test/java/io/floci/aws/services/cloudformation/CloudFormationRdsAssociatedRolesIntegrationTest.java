@@ -378,8 +378,9 @@ class CloudFormationRdsAssociatedRolesIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {", \"VpcSecurityGroupIds\": [\"sg-second\"]", ""})
+    @ValueSource(strings = {", \"VpcSecurityGroupIds\": [\"sg-second\"]", "", ", \"VpcSecurityGroupIds\": [\"sg-first\"]"})
     void aGroupChangeIsUndoneWhenALaterResourceFailsTheUpdate(String updatedGroups) {
+        // The groups changed, were dropped, or were left alone.
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-rds-sg-undo-" + suffix;
         String clusterId = "cfn-sg-undo-" + suffix;
