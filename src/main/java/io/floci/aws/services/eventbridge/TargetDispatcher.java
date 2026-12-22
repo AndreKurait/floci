@@ -19,6 +19,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.PriorityBlockingQueue;
@@ -48,6 +49,7 @@ public class TargetDispatcher implements Resettable {
     private static final Set<String> RETRYABLE_ERROR_CODES = Set.of("THROTTLING", "ERROR_FROM_TARGET", "INTERNAL_ERROR");
 
     private final EventBridgeInvoker invoker;
+    private final EventBridgeTargetAccess targetAccess;
     private final SqsService sqsService;
     private final String baseUrl;
     private final Clock clock;
@@ -56,18 +58,22 @@ public class TargetDispatcher implements Resettable {
             new PriorityBlockingQueue<>(11, Comparator.comparing(Delivery::nextAttemptAt));
     private final AtomicLong generation = new AtomicLong();
 
+    /** {@code targetAccess} decides whether a target's dead-letter queue may take the events it did not. */
     @Inject
-    public TargetDispatcher(EventBridgeInvoker invoker, SqsService sqsService, EmulatorConfig config, Clock clock) {
-        this(invoker, sqsService, config.baseUrl(), clock, Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = new Thread(runnable, "eventbridge-target-retry");
-            thread.setDaemon(true);
-            return thread;
-        }));
+    public TargetDispatcher(EventBridgeInvoker invoker, EventBridgeTargetAccess targetAccess, SqsService sqsService,
+                            EmulatorConfig config, Clock clock) {
+        this(invoker, targetAccess, sqsService, config.baseUrl(), clock,
+                Executors.newSingleThreadScheduledExecutor(runnable -> {
+                    Thread thread = new Thread(runnable, "eventbridge-target-retry");
+                    thread.setDaemon(true);
+                    return thread;
+                }));
     }
 
-    TargetDispatcher(EventBridgeInvoker invoker, SqsService sqsService, String baseUrl, Clock clock,
-                     ScheduledExecutorService executor) {
+    TargetDispatcher(EventBridgeInvoker invoker, EventBridgeTargetAccess targetAccess, SqsService sqsService,
+                     String baseUrl, Clock clock, ScheduledExecutorService executor) {
         this.invoker = invoker;
+        this.targetAccess = Objects.requireNonNull(targetAccess);
         this.sqsService = sqsService;
         this.baseUrl = baseUrl;
         this.clock = clock;
@@ -256,6 +262,10 @@ public class TargetDispatcher implements Resettable {
         }
         attributes.put("RETRY_ATTEMPTS", stringAttribute(String.valueOf(delivery.retryAttempts())));
         try {
+            String ruleArn = delivery.ruleArn();
+            targetAccess.requireDeadLetterAllowed(ruleArn,
+                    AwsArnUtils.isArn(ruleArn) ? AwsArnUtils.parse(ruleArn).accountId() : null, queueArn,
+                    delivery.region());
             sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), delivery.eventJson(), null, null, null,
                     attributes, delivery.region());
         } catch (RuntimeException e) {

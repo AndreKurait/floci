@@ -362,7 +362,8 @@ class RuleSchedulerTest {
     }
 
     private static RuleScheduler newScheduler(Vertx vertx, EventBridgeInvoker invoker, Clock clock) {
-        TargetDispatcher dispatcher = new TargetDispatcher(invoker, null, "http://localhost:4566", Clock.systemUTC(), null);
+        TargetDispatcher dispatcher = new TargetDispatcher(invoker, EventBridgeTargetAccess.withoutIam(testConfig()), null,
+                "http://localhost:4566", Clock.systemUTC(), null);
         return new RuleScheduler(vertx, testConfig(), JacksonConfig.jsonMapper(), dispatcher, clock);
     }
 

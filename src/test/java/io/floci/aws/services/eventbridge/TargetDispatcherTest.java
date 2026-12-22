@@ -57,6 +57,7 @@ class TargetDispatcherTest {
     private EventBridgeInvoker invoker;
     private Clock clock;
     private TargetDispatcher dispatcher;
+    private EventBridgeTargetAccess targetAccess;
 
     @BeforeEach
     void setUp() {
@@ -66,9 +67,10 @@ class TargetDispatcherTest {
         when(config.baseUrl()).thenReturn(BASE_URL);
         invoker = new EventBridgeInvoker(
                 lambdaService, sqsService, mock(SnsService.class), JacksonConfig.jsonMapper(), config);
+        targetAccess = EventBridgeTargetAccess.withoutIam(config);
         time = TestTime.startingAt(T0);
         clock = time.clock();
-        dispatcher = new TargetDispatcher(invoker, sqsService, BASE_URL, clock, null);
+        dispatcher = new TargetDispatcher(invoker, targetAccess, sqsService, BASE_URL, clock, null);
     }
 
     @ParameterizedTest
@@ -121,7 +123,8 @@ class TargetDispatcherTest {
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION))
                 .thenThrow(unavailable())
                 .thenReturn(null);
-        TargetDispatcher scheduled = new TargetDispatcher(invoker, sqsService, BASE_URL, clock, time.scheduler());
+        TargetDispatcher scheduled = new TargetDispatcher(invoker, targetAccess, sqsService, BASE_URL, clock,
+                time.scheduler());
         Target target = sqsTarget(null, DLQ_ARN);
 
         scheduled.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
@@ -141,7 +144,7 @@ class TargetDispatcherTest {
     @Test
     void retriesRunFromOnePeriodicTickRatherThanATimerEach() {
         ScheduledExecutorService executor = mock(ScheduledExecutorService.class);
-        TargetDispatcher scheduled = new TargetDispatcher(invoker, sqsService, BASE_URL, clock, executor);
+        TargetDispatcher scheduled = new TargetDispatcher(invoker, targetAccess, sqsService, BASE_URL, clock, executor);
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION)).thenThrow(unavailable());
         Target target = sqsTarget(null, DLQ_ARN);
 
@@ -259,7 +262,7 @@ class TargetDispatcherTest {
     @Test
     void appSyncDeliveryAndRetryKeepTheCurrentGraphqlOperation() {
         invoker = mock(EventBridgeInvoker.class);
-        dispatcher = new TargetDispatcher(invoker, sqsService, BASE_URL, clock, null);
+        dispatcher = new TargetDispatcher(invoker, targetAccess, sqsService, BASE_URL, clock, null);
         doThrow(unavailable()).doNothing().when(invoker)
                 .invokeTarget(any(Target.class), eq(EVENT), eq(REGION), eq(RULE_ARN));
         String endpoint = "arn:aws:appsync:us-east-1:000000000000:endpoints/graphql-api/orders";

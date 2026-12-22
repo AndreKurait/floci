@@ -184,6 +184,32 @@ public class EventBridgeTargetAccess {
         };
     }
 
+    /**
+     * Refuses, under IAM enforcement, sending a rule's undelivered event to its target's dead-letter queue
+     * {@code queueArn}, unless the queue's resource-based policy allows {@code events.amazonaws.com}
+     * {@code sqs:SendMessage} for the rule {@code ruleArn} of {@code ruleAccount}, its {@code aws:SourceArn} and
+     * {@code aws:SourceAccount}, and the queue is of the rule's partition, or of {@code region}'s. The user guide says
+     * "To successfully deliver events to the queue, EventBridge must have permission to do so", and "If you specify a
+     * DLQ using the API, or use a queue that is in a different AWS account, you must manually create a resource-based
+     * policy that grants the required permissions".
+     *
+     * @throws AwsException {@code AccessDeniedException} when the queue is of another partition or its policy does not
+     *                      allow it
+     */
+    public void requireDeadLetterAllowed(String ruleArn, String ruleAccount, String queueArn, String region) {
+        if (!enforced()) {
+            return;
+        }
+        if (ruleArn == null || !AwsArnUtils.isArn(ruleArn) || ruleAccount == null || ruleAccount.isBlank()) {
+            refuse(ruleArn, queueArn, "No rule names " + queueArn + " as its dead-letter queue.");
+        }
+        if (!inPartition(queueArn, ruleArn, region)) {
+            refuse(ruleArn, queueArn, "The dead-letter queue " + queueArn + " is not of the rule's partition.");
+        }
+        policyDecision.refusal(ruleArn, ruleAccount, queueArn, "sqs:SendMessage")
+                .ifPresent(reason -> refuse(ruleArn, queueArn, reason));
+    }
+
     /** The decision IAM makes for a target with no role: its resource-based policy allows EventBridge the action. */
     private static PolicyDecision policyDecision(ServiceCallAuthorizer serviceCalls) {
         return (ruleArn, ruleAccount, targetArn, action) ->

@@ -63,6 +63,9 @@ class EventBridgeLambdaPermissionTest {
     private static final String EVENT = "{\"account\":\"999999999999\",\"resources\":[\"spoofed\"],\"detail\":{}}";
 
     private static final String ROLE = "arn:aws:iam::" + SOURCE + ":role/execution";
+    private static final String DLQ_GRANT = """
+            {"Statement":{"Effect":"Allow","Principal":{"Service":"events.amazonaws.com"},"Action":"sqs:SendMessage",
+            "Resource":"%s","Condition":{"ArnEquals":{"aws:SourceArn":"%s"}}}}""".formatted(DLQ, RULE);
     private static final String ALLOW = """
             {"Statement":{"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*"}}""";
     private static final String TRUST = """
@@ -93,9 +96,12 @@ class EventBridgeLambdaPermissionTest {
         when(iam.enforcementEnabled()).thenReturn(true);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         ResourcePolicyProvider provider = new LambdaResourcePolicyProvider(lambda, mock(LambdaLayerPolicyService.class), mapper);
+        // The dead-letter queue grants EventBridge for the rule, as the user guide has its owner do.
+        ResourcePolicyProvider deadLetterQueue = (scope, resourceArn) -> DLQ.equals(resourceArn)
+                ? List.of(new ResourcePolicyProvider.ResourcePolicy(DLQ_GRANT, SOURCE)) : List.of();
         @SuppressWarnings("unchecked")
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
-        when(providers.iterator()).thenAnswer(invocation -> List.of(provider).iterator());
+        when(providers.iterator()).thenAnswer(invocation -> List.of(provider, deadLetterQueue).iterator());
         ServiceCallAuthorizer authorizer = new ServiceCallAuthorizer(config, new IamPolicyEvaluator(mapper), providers);
         Clock clock = mock(Clock.class);
         now = new AtomicReference<>(Instant.parse("2026-01-01T00:00:00Z"));
@@ -147,7 +153,7 @@ class EventBridgeLambdaPermissionTest {
         EventBridgeInvoker invoker = new EventBridgeInvoker(lambda, sqs, mock(SnsService.class), null, null, null,
                 null, null, null, null, mock(RedshiftDataService.class), null, mock(ServiceRegistry.class),
                 mock(RegionResolver.class), mapper, config, null, null, access);
-        dispatcher = new TargetDispatcher(invoker, sqs, config.baseUrl(), clock, null);
+        dispatcher = new TargetDispatcher(invoker, access, sqs, config.baseUrl(), clock, null);
     }
 
     @ParameterizedTest
