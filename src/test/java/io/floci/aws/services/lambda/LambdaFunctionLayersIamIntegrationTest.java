@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
@@ -119,7 +118,7 @@ class LambdaFunctionLayersIamIntegrationTest {
     }
 
     private String create(LambdaClient owner, LambdaClient caller, String name, String layer, String team) {
-        String role = AwsArnUtils.Arn.global("aws", "iam", ACCOUNT, "role/layers").toString();
+        String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
         caller.createFunction(r -> {
             r.functionName(name).runtime("nodejs22.x").handler("index.handler").role(role)
                     .code(code -> code.zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip(

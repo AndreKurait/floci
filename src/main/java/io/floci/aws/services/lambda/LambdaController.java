@@ -599,7 +599,8 @@ public class LambdaController {
     public Response listVersionsByFunction(@Context HttpHeaders headers,
                                            @PathParam("functionName") String functionName) {
         String region = regionResolver.resolveRegion(headers);
-        List<LambdaFunction> versions = lambdaService.listVersionsByFunction(region, functionName);
+        List<LambdaFunction> versions = lambdaService.readInNamedAccount(region, functionName,
+                () -> lambdaService.listVersionsByFunction(region, functionName));
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Versions");
         for (LambdaFunction v : versions) {
@@ -639,7 +640,8 @@ public class LambdaController {
                              @PathParam("functionName") String functionName,
                              @PathParam("aliasName") String aliasName) {
         String region = regionResolver.resolveRegion(headers);
-        LambdaAlias alias = lambdaService.getAlias(region, functionName, aliasName);
+        LambdaAlias alias = lambdaService.readInNamedAccount(region, functionName,
+                () -> lambdaService.getAlias(region, functionName, aliasName));
         return Response.ok(buildAliasResponse(alias)).build();
     }
 
@@ -648,7 +650,8 @@ public class LambdaController {
     public Response listAliases(@Context HttpHeaders headers,
                                 @PathParam("functionName") String functionName) {
         String region = regionResolver.resolveRegion(headers);
-        List<LambdaAlias> aliases = lambdaService.listAliases(region, functionName);
+        List<LambdaAlias> aliases = lambdaService.readInNamedAccount(region, functionName,
+                () -> lambdaService.listAliases(region, functionName));
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Aliases");
         for (LambdaAlias alias : aliases) {
@@ -721,7 +724,8 @@ public class LambdaController {
                               @QueryParam("Qualifier") String qualifier) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            Map<String, Object> data = lambdaService.getPolicy(region, functionName, qualifier);
+            Map<String, Object> data = lambdaService.readInNamedAccount(region, functionName,
+                    () -> lambdaService.getPolicy(region, functionName, qualifier));
             @SuppressWarnings("unchecked")
             Map<String, Object> policy = (Map<String, Object>) data.get("policy");
             String policyJson = objectMapper.writeValueAsString(policy);
@@ -771,7 +775,7 @@ public class LambdaController {
         if (rc == null) return null;
         Object weights = rc.get("AdditionalVersionWeights");
         if (weights != null && !(weights instanceof Map)) {
-            throw new AwsException("InvalidParameterValueException", "AdditionalVersionWeights must be an object", 400);
+            throw new AwsException("InvalidParameterValueException", "AdditionalVersionWeights must be an object.", 400);
         }
         // A present RoutingConfig without weights is the SDK's spelling of "clear": it skips a nil map.
         Map<String, Object> raw = weights instanceof Map ? (Map<String, Object>) weights : Map.of();
@@ -979,7 +983,8 @@ public class LambdaController {
 
     private String runtimeVersionArn(LambdaFunction fn) {
         String region = regionResolver.regionOf(fn.getFunctionArn());
-        return AwsArnUtils.Arn.of("lambda", region, "", "runtime:" + runtimeVersionId(fn.getRuntime())).toString();
+        return AwsArnUtils.Arn.of("lambda", region, "",
+                LambdaResourceType.RUNTIME_VERSION.prefix() + runtimeVersionId(fn.getRuntime())).toString();
     }
 
     /**

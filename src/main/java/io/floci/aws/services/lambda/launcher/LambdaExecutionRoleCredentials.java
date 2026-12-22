@@ -1,9 +1,13 @@
 package io.floci.aws.services.lambda.launcher;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.iam.model.LambdaExecutionBinding;
 import io.floci.aws.services.iam.model.SessionCreds;
+import io.floci.aws.services.lambda.LambdaExecutionRoleTrust;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -26,10 +30,25 @@ public class LambdaExecutionRoleCredentials {
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final IamService iamService;
+    // null in unit tests, which check no execution role's trust policy
+    private final LambdaExecutionRoleTrust executionRoleTrust;
+    // null in unit tests that run without IAM enforcement
+    private final EmulatorConfig config;
+
+    public LambdaExecutionRoleCredentials(IamService iamService) {
+        this(iamService, null, null);
+    }
+
+    public LambdaExecutionRoleCredentials(IamService iamService, LambdaExecutionRoleTrust executionRoleTrust) {
+        this(iamService, executionRoleTrust, null);
+    }
 
     @Inject
-    public LambdaExecutionRoleCredentials(IamService iamService) {
+    public LambdaExecutionRoleCredentials(IamService iamService, LambdaExecutionRoleTrust executionRoleTrust,
+                                          EmulatorConfig config) {
         this.iamService = iamService;
+        this.executionRoleTrust = executionRoleTrust;
+        this.config = config;
     }
 
     /**
@@ -49,11 +68,26 @@ public class LambdaExecutionRoleCredentials {
     }
 
     /**
-     * Mints a non-expiring session for a known execution role. Unknown or malformed roles retain
-     * the existing container credential fallback rather than becoming an implicit deny-all caller.
+     * Mints a non-expiring session for a known execution role. With IAM enforcement off, unknown or
+     * malformed roles retain the existing container credential fallback rather than becoming an
+     * implicit deny-all caller. Under enforcement a role Lambda cannot assume for the function, one
+     * IAM does not hold or whose trust policy does not admit Lambda, is refused
+     * ({@link LambdaExecutionRoleTrust}), so the environment is not started rather than given that
+     * fallback: the role is read again each time a session is minted.
      */
     public Optional<SessionCreds> forFunction(LambdaFunction function) {
-        return forRole(function.getRole(), sessionAccountId(function), function.getFunctionName());
+        if (executionRoleTrust != null) {
+            executionRoleTrust.requireAssumable(function.getRole(), function.getFunctionArn());
+        }
+        Optional<SessionCreds> credentials = forRole(
+                function.getRole(), sessionAccountId(function), function.getFunctionName());
+        if (credentials.isPresent()) {
+            LambdaExecutionBinding binding = binding(function);
+            if (binding != null) {
+                iamService.bindLambdaExecution(sessionAccountId(function), credentials.get().accessKeyId(), binding);
+            }
+        }
+        return credentials;
     }
 
     /** A session for {@code roleArn} assumed on behalf of {@code functionName} in {@code functionAccountId}. */
@@ -64,7 +98,10 @@ public class LambdaExecutionRoleCredentials {
     /**
      * A session for {@code roleArn} assumed on behalf of {@code functionName} in {@code functionAccountId}, its
      * permissions scoped by the inline {@code sessionPolicy} as an assumed role's are by the one it is assumed with;
-     * none where it is null.
+     * none where it is null. Under IAM enforcement a role of another account is refused with an
+     * {@link IllegalArgumentException}, before any session is minted, rather than answered with no session, which
+     * would leave the workload its account's fallback credentials: the IAM user guide's "You can only use the
+     * PassRole permission to pass an IAM role to a service that shares the same AWS account".
      */
     public Optional<SessionCreds> forRole(String roleArn, String functionAccountId, String functionName,
                                           String sessionPolicy) {
@@ -76,7 +113,7 @@ public class LambdaExecutionRoleCredentials {
         String roleName;
         try {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(roleArn);
-            if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")) {
+            if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
                 return Optional.empty();
             }
             roleName = parsed.resourceId();
@@ -88,6 +125,9 @@ public class LambdaExecutionRoleCredentials {
         }
 
         String roleAccountId = AwsArnUtils.accountOrDefault(roleArn, functionAccountId);
+        if (enforcementEnabled() && !functionAccountId.equals(roleAccountId)) {
+            throw new IllegalArgumentException("The role " + roleArn + " belongs to another account.");
+        }
         Optional<IamRole> role = iamService.findRole(roleAccountId, roleName);
         if (role.isEmpty()) {
             return Optional.empty();
@@ -99,6 +139,32 @@ public class LambdaExecutionRoleCredentials {
                 functionAccountId, credentials.accessKeyId(), credentials.secretAccessKey(),
                 credentials.sessionToken(), roleArn, functionName, assumedRoleId, sessionPolicy);
         return Optional.of(credentials);
+    }
+
+    /** Bind before start so init-time AssumeRole can retain provenance; verification still requires running. */
+    public void bindContainer(LambdaFunction function, String accessKey, String containerId) {
+        LambdaExecutionBinding binding = binding(function);
+        if (binding != null) {
+            iamService.bindLambdaExecution(sessionAccountId(function), accessKey, binding.withContainer(containerId));
+        }
+    }
+
+    public void bindStartedContainer(LambdaFunction function, String accessKey, String containerId, String startedAt) {
+        LambdaExecutionBinding binding = binding(function);
+        if (binding != null) {
+            iamService.bindLambdaExecution(sessionAccountId(function), accessKey,
+                    binding.withContainer(containerId).withStartedAt(startedAt));
+        }
+    }
+
+    private static LambdaExecutionBinding binding(LambdaFunction function) {
+        if (function.isHotReload() || function.getFunctionArn() == null || function.getCodeSha256() == null) {
+            return null;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(function.getFunctionArn());
+        return new LambdaExecutionBinding(sessionAccountId(function), arn.region(), function.getFunctionName(),
+                function.getFunctionArn(), function.getVersion() == null ? "$LATEST" : function.getVersion(),
+                function.getRole(), function.getCodeSha256(), function.getRevisionId(), null, null);
     }
 
     /**
@@ -114,11 +180,16 @@ public class LambdaExecutionRoleCredentials {
         return credentials;
     }
 
+    private boolean enforcementEnabled() {
+        return config != null && config.services().iam().enforcementEnabled();
+    }
+
     private static SessionCreds mint() {
         return new SessionCreds(
                 "ASIA" + random(UPPER_ALPHANUMERIC, 16),
                 random(SECRET_CHARACTERS, 40),
                 random(SECRET_CHARACTERS, 200));
+
     }
 
     public void unregister(String accountId, String accessKeyId) {

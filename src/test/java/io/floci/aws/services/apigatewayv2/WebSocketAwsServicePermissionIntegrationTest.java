@@ -18,11 +18,14 @@ import tools.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -172,6 +175,94 @@ class WebSocketAwsServicePermissionIntegrationTest {
     }
 
     @Test
+    void aMetricNamespaceConditionAllowsItsMatchingRequest() throws Exception {
+        metricRoute(role(metricNamespaceStatement("Allow", "StringEquals", name)));
+
+        assertMetricSucceededAndWritten();
+    }
+
+    @Test
+    void aMetricNamespaceConditionDenyPreventsTheWrite() throws Exception {
+        metricRoute(role(statement("cloudwatch:PutMetricData", "*"),
+                metricNamespaceStatement("Deny", "StringEquals", name)));
+
+        assertMetricRefusedWithoutWriting();
+    }
+
+    @Test
+    void aMetricNamespacePresenceDenyPreventsTheWrite() throws Exception {
+        metricRoute(role(statement("cloudwatch:PutMetricData", "*"),
+                metricNamespaceStatement("Deny", "Null", "false")));
+
+        assertMetricRefusedWithoutWriting();
+    }
+
+    @Test
+    void aMetricNamespaceGrantForAnotherNamespaceIsRefused() throws Exception {
+        metricRoute(role(metricNamespaceStatement("Allow", "StringEquals", name + "-other")));
+
+        assertMetricRefusedWithoutWriting();
+    }
+
+    @Test
+    void aMetricNamespaceDenyForAnotherNamespaceAllowsTheWrite() throws Exception {
+        metricRoute(role(statement("cloudwatch:PutMetricData", "*"),
+                metricNamespaceStatement("Deny", "StringEquals", name + "-other")));
+
+        assertMetricSucceededAndWritten();
+    }
+
+    private void metricRoute(String credentials) {
+        route("monitoring:action/PutMetricData", credentials,
+                "{\"Namespace\":\"" + name + "\",\"MetricData\":[{\"MetricName\":\"condition\",\"Value\":1}]}");
+    }
+
+    private static String metricNamespaceStatement(String effect, String operator, String value) {
+        return """
+                {"Effect":"%s","Action":"cloudwatch:PutMetricData","Resource":"*",
+                 "Condition":{"%s":{"cloudwatch:namespace":"%s"}}}
+                """.formatted(effect, operator, value);
+    }
+
+    private void assertMetricSucceededAndWritten() throws Exception {
+        String reply = send();
+        int count = metricCount();
+        double sum = metricSum();
+        assertAll(() -> assertTrue(reply.startsWith("ok:"), reply),
+                () -> assertEquals(1, count, "stored metric identities"),
+                () -> assertEquals(1.0, sum, "stored metric values"));
+    }
+
+    private void assertMetricRefusedWithoutWriting() throws Exception {
+        String reply = send();
+        String message = reply.stripLeading().startsWith("{")
+                ? MAPPER.readTree(reply).path("message").asString() : reply;
+        int count = metricCount();
+        double sum = metricSum();
+        assertAll(() -> assertEquals("Internal server error", message),
+                () -> assertEquals(0, count, "stored metric identities"),
+                () -> assertEquals(0.0, sum, "stored metric values"));
+    }
+
+    private int metricCount() {
+        return signed("monitoring").contentType("application/x-www-form-urlencoded")
+                .formParams(Map.of("Action", "ListMetrics", "Namespace", name, "MetricName", "condition"))
+                .when().post("/").then().statusCode(200).extract().xmlPath()
+                .getList("ListMetricsResponse.ListMetricsResult.Metrics.member").size();
+    }
+
+    private double metricSum() {
+        List<Double> values = signed("monitoring").contentType("application/x-www-form-urlencoded")
+                .formParams(Map.of("Action", "GetMetricStatistics", "Namespace", name, "MetricName", "condition",
+                        "StartTime", Instant.now().minusSeconds(3600).toString(),
+                        "EndTime", Instant.now().plusSeconds(3600).toString(), "Period", "60",
+                        "Statistics.member.1", "Sum"))
+                .when().post("/").then().statusCode(200).extract().xmlPath()
+                .getList("GetMetricStatisticsResponse.GetMetricStatisticsResult.Datapoints.member.Sum", Double.class);
+        return values.stream().mapToDouble(Double::doubleValue).sum();
+    }
+
+    @Test
     void aPassedRoleNeedsPassRole() throws Exception {
         createRule();
         route("events:action/PutTargets", role(statement("events:PutTargets", "*")), putTargets());
@@ -219,6 +310,96 @@ class WebSocketAwsServicePermissionIntegrationTest {
         route("dynamodb:action/PutItem", role(statement("dynamodb:PutItem", other)), putItem());
 
         assertRefused();
+    }
+
+    @Test
+    void transactionDeleteDenyPreventsEveryItemFromExecuting() throws Exception {
+        seedTransaction();
+        route("dynamodb:action/TransactWriteItems", role(statement("dynamodb:*", "*"), """
+                {"Effect":"Deny","Action":"dynamodb:DeleteItem","Resource":"%s"}
+                """.formatted(transactionTableArn())), transactionWrite());
+
+        assertRefusedTransaction();
+    }
+
+    @Test
+    void transactionItemPermissionsAllowTheWholeTransaction() throws Exception {
+        seedTransaction();
+        route("dynamodb:action/TransactWriteItems", role(statement("dynamodb:PutItem", transactionTableArn()),
+                statement("dynamodb:DeleteItem", transactionTableArn())), transactionWrite());
+
+        assertSucceeded("ok");
+        assertTransactionItems(true);
+    }
+
+    @Test
+    void transactionConditionDenialSeesLeadingKeysAndEnclosingOperation() throws Exception {
+        seedTransaction();
+        route("dynamodb:action/TransactWriteItems", role(statement("dynamodb:*", "*"), """
+                {"Effect":"Deny","Action":"dynamodb:DeleteItem","Resource":"%s",
+                 "Condition":{"StringEquals":{"dynamodb:LeadingKeys":"keep",
+                   "dynamodb:EnclosingOperation":"TransactWriteItems"}}}
+                """.formatted(transactionTableArn())), transactionWrite());
+
+        assertRefusedTransaction();
+    }
+
+    @Test
+    void transactionConditionalItemGrantSeesLeadingKeysAndEnclosingOperation() throws Exception {
+        seedTransaction();
+        route("dynamodb:action/TransactWriteItems", role(statement("dynamodb:PutItem", transactionTableArn()), """
+                {"Effect":"Allow","Action":"dynamodb:DeleteItem","Resource":"%s",
+                 "Condition":{"StringEquals":{"dynamodb:LeadingKeys":"keep",
+                   "dynamodb:EnclosingOperation":"TransactWriteItems"}}}
+                """.formatted(transactionTableArn())), transactionWrite());
+
+        assertSucceeded("ok");
+        assertTransactionItems(true);
+    }
+
+    @Test
+    void transactionWithBroadPermissionExecutesBothItems() throws Exception {
+        seedTransaction();
+        route("dynamodb:action/TransactWriteItems", role(statement("dynamodb:*", "*")), transactionWrite());
+
+        assertSucceeded("ok");
+        assertTransactionItems(true);
+    }
+
+    private void assertRefusedTransaction() throws Exception {
+        String reply = send();
+        String message = reply.stripLeading().startsWith("{")
+                ? MAPPER.readTree(reply).path("message").asString() : reply;
+        assertAll(() -> assertEquals("Internal server error", message), () -> assertTransactionItems(false));
+    }
+
+    private void seedTransaction() {
+        createTable();
+        json("dynamodb", "DynamoDB_20120810.PutItem", """
+                {"TableName":"%s","Item":{"id":{"S":"keep"}}}""".formatted(name));
+    }
+
+    private String transactionTableArn() {
+        return "arn:aws:dynamodb:" + REGION + ":" + ACCOUNT + ":table/" + name;
+    }
+
+    private String transactionWrite() {
+        return """
+                {"TransactItems":[
+                  {"Put":{"TableName":"%s","Item":{"id":{"S":"created"}}}},
+                  {"Delete":{"TableName":"%s","Key":{"id":{"S":"keep"}}}}]}
+                """.formatted(name, name);
+    }
+
+    private void assertTransactionItems(boolean applied) {
+        String kept = sendJson("dynamodb", "DynamoDB_20120810.GetItem", """
+                {"TableName":"%s","Key":{"id":{"S":"keep"}}}""".formatted(name))
+                .then().statusCode(200).extract().jsonPath().getString("Item.id.S");
+        String created = sendJson("dynamodb", "DynamoDB_20120810.GetItem", """
+                {"TableName":"%s","Key":{"id":{"S":"created"}}}""".formatted(name))
+                .then().statusCode(200).extract().jsonPath().getString("Item.id.S");
+        assertAll(() -> assertEquals(applied ? null : "keep", kept),
+                () -> assertEquals(applied ? "created" : null, created));
     }
 
     /**
@@ -427,6 +608,78 @@ class WebSocketAwsServicePermissionIntegrationTest {
     private void assertSucceeded(String expected) throws Exception {
         String reply = send();
         assertTrue(reply.startsWith(expected) || reply.contains(expected), reply);
+    }
+
+    @Test
+    void formTagsNeedTheSameTaggingPermissionAsJsonTags() throws Exception {
+        taggedFormRoute(role(statement("sns:CreateTopic", "*")));
+
+        assertTaggedFormRefusedWithoutCreatingTopic();
+    }
+
+    @Test
+    void aFormTagGrantWithTheWrongRequestTagIsRefused() throws Exception {
+        taggedFormRoute(role(statement("sns:CreateTopic", "*"), tagCondition("sns:TagResource", "other")));
+
+        assertTaggedFormRefusedWithoutCreatingTopic();
+    }
+
+    @Test
+    void aFormCreateGrantSeesTheSameRequestTagsAsTheHandler() throws Exception {
+        taggedFormRoute(role(tagCondition("sns:CreateTopic", "ws"),
+                statement("sns:TagResource", topicArn + "-tagged")));
+
+        assertSucceeded("ok");
+        assertFormTopicHasTags();
+    }
+
+    @Test
+    void aFormCreateGrantForAnotherTagDoesNotCreateTheTopic() throws Exception {
+        taggedFormRoute(role(tagCondition("sns:CreateTopic", "other"), statement("sns:TagResource", "*")));
+
+        assertTaggedFormRefusedWithoutCreatingTopic();
+    }
+
+    @Test
+    void aFormCreateWithBothPermissionsPreservesItsNativeTags() throws Exception {
+        taggedFormRoute(role(statement("sns:CreateTopic", "*"),
+                statement("sns:TagResource", topicArn + "-tagged")));
+
+        assertSucceeded("ok");
+        assertFormTopicHasTags();
+    }
+
+    private void taggedFormRoute(String credentials) {
+        route("sns:action/CreateTopic", credentials,
+                Map.of("integration.request.header.Content-Type", "'application/x-www-form-urlencoded'"),
+                "Name=" + name + "-tagged&Tags.member.1.Key=team&Tags.member.1.Value=ws", "ok:$input.body");
+    }
+
+    private static String tagCondition(String action, String value) {
+        return """
+                {"Effect":"Allow","Action":"%s","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:RequestTag/team":"%s"}}}
+                """.formatted(action, value);
+    }
+
+    private void assertTaggedFormRefusedWithoutCreatingTopic() throws Exception {
+        String reply = send();
+        String message = reply.stripLeading().startsWith("{")
+                ? MAPPER.readTree(reply).path("message").asString() : reply;
+        Response attributes = signed("sns").contentType("application/x-www-form-urlencoded")
+                .formParams(Map.of("Action", "GetTopicAttributes", "TopicArn", topicArn + "-tagged"))
+                .when().post("/");
+        assertAll(() -> assertEquals("Internal server error", message),
+                () -> assertEquals(404, attributes.statusCode(), attributes.asString()));
+    }
+
+    private void assertFormTopicHasTags() {
+        String value = signed("sns").contentType("application/x-www-form-urlencoded")
+                .formParams(Map.of("Action", "ListTagsForResource", "ResourceArn", topicArn + "-tagged"))
+                .when().post("/").then().statusCode(200)
+                .extract().xmlPath().getString("ListTagsForResourceResponse.ListTagsForResourceResult"
+                        + ".Tags.member.find { it.Key == 'team' }.Value");
+        assertEquals("ws", value);
     }
 
     private void assertRefused() throws Exception {
