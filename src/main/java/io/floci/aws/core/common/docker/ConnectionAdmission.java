@@ -4,8 +4,10 @@ import io.vertx.core.Context;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.net.NetSocket;
 import io.vertx.core.net.SocketAddress;
+import io.vertx.core.net.impl.ConnectionBase;
 import io.vertx.ext.web.RoutingContext;
 import org.jboss.logging.Logger;
 
@@ -130,7 +132,7 @@ public interface ConnectionAdmission {
                     } else {
                         next.handle(admitted);
                     }
-                }, request::pause, request::resume);
+                }, () -> hold(request), () -> release(request));
     }
 
     /**
@@ -148,7 +150,29 @@ public interface ConnectionAdmission {
                     } else {
                         admitted.next();
                     }
-                }, ctx.request()::pause, ctx.request()::resume);
+                }, () -> hold(ctx.request()), () -> release(ctx.request()));
+    }
+
+    /**
+     * Pauses a request, and its connection with it. A client may end its side once it has sent its request; a server
+     * that reads that closes the connection, and the answer is lost. HTTP/2 ends the request's stream instead.
+     */
+    private static void hold(HttpServerRequest request) {
+        request.pause();
+        readConnection(request, false);
+    }
+
+    private static void release(HttpServerRequest request) {
+        request.resume();
+        readConnection(request, true);
+    }
+
+    /** Vert.x has no public way to stop reading a connection: pausing a request goes on reading what follows it. */
+    private static void readConnection(HttpServerRequest request, boolean read) {
+        boolean http1 = request.version() == HttpVersion.HTTP_1_1 || request.version() == HttpVersion.HTTP_1_0;
+        if (http1 && request.connection() instanceof ConnectionBase connection) {
+            connection.channel().config().setAutoRead(read);
+        }
     }
 
     /** {@link #requests} for raw TCP connections. */

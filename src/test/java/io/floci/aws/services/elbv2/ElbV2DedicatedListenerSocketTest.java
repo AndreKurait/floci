@@ -7,6 +7,8 @@ import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.docker.BridgeGatewayRelay;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
@@ -57,6 +59,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.publishRuntime;
@@ -554,6 +557,51 @@ class ElbV2DedicatedListenerSocketTest {
             out.flush();
             InputStream in = socket.getInputStream();
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    // Catches: no answer to a client that ends its side after its request, as `printf ... | socat` does, while the
+    // listener waits to learn which VPC it is in.
+    @Test
+    void aClientThatEndedItsSideIsAnsweredOnceItsVpcIsKnown() throws Exception {
+        when(plane.elbV2Service.dedicatedListenerHost()).thenReturn("127.0.0.1");
+        plane.listenerAddresses = new HostListenerAddresses(null, () -> "127.0.0.1", null, null, address -> false) {
+            @Override
+            public List<String> resolve(Optional<String> configured, HostListenerAddresses.Listener listener) {
+                return List.of("127.0.0.1");
+            }
+
+            @Override
+            public ConnectionAdmission forVpc(Supplier<VpcResource> resource) {
+                return new ConnectionAdmission() {
+                    @Override
+                    public Verdict verdict(InetAddress local, InetAddress peer) {
+                        return Verdict.READ_DOCKER;
+                    }
+
+                    @Override
+                    public boolean admits(InetAddress local, InetAddress peer) {
+                        try {
+                            Thread.sleep(200);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return true;
+                    }
+                };
+            }
+        };
+        Listener selected = listener("waits", "HTTP");
+        publishRuntime(plane, selected, REGION, null, List.of(fixedResponse(selected, "waits")));
+
+        try (Socket client = new Socket(InetAddress.getLoopbackAddress(),
+                plane.dedicatedPort(selected.getListenerArn(), candidate -> false))) {
+            client.setSoTimeout(5000);
+            client.getOutputStream().write("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+                    .getBytes(StandardCharsets.US_ASCII));
+            client.shutdownOutput();
+            String answer = new String(client.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(answer.startsWith("HTTP/1.1 200") && answer.endsWith("waits"), answer);
         }
     }
 

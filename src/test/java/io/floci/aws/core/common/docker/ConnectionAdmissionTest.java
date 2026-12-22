@@ -4,13 +4,17 @@ import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetSocket;
 import io.vertx.core.net.SocketAddress;
+import io.vertx.ext.web.Router;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -101,6 +105,69 @@ class ConnectionAdmissionTest {
 
         assertEquals("got:payload", post(port));
         assertEquals(1, reads.get());
+    }
+
+    // Catches: a waiting request's connection closed, and its answer lost, because its client has nothing more to send,
+    // as `printf ... | nc` has not.
+    @Test
+    void aRequestThatWaitsIsAnsweredToAClientThatEndedItsSide() throws Exception {
+        ConnectionAdmission slow = admission(ConnectionAdmission.Verdict.READ_DOCKER, true, new AtomicInteger());
+        Router router = Router.router(vertx);
+        router.route().handler(ConnectionAdmission.routing(vertx, slow));
+        router.route().handler(ctx -> ctx.response().end("answered"));
+
+        for (Handler<HttpServerRequest> handler : List.<Handler<HttpServerRequest>>of(router,
+                ConnectionAdmission.requests(vertx, slow, request -> request.response().end("answered")))) {
+            int port = vertx.createHttpServer().requestHandler(handler).listen(0, "127.0.0.1").toCompletionStage()
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS).actualPort();
+            try (Socket client = new Socket("127.0.0.1", port)) {
+                client.setSoTimeout(5000);
+                client.getOutputStream().write("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+                        .getBytes(StandardCharsets.US_ASCII));
+                client.shutdownOutput();
+                String answer = new String(client.getInputStream().readAllBytes(), StandardCharsets.US_ASCII);
+                assertTrue(answer.startsWith("HTTP/1.1 200") && answer.endsWith("answered"), answer);
+            }
+        }
+    }
+
+    // Catches: a connection that is not read while its request waits kept open for good, by a refusal or by a client
+    // that went away meanwhile.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aClientThatGoesAwayWhileItsRequestWaitsLeavesNoConnection(boolean admits) throws Exception {
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch gone = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        ConnectionAdmission slow = new ConnectionAdmission() {
+            @Override
+            public Verdict verdict(InetAddress local, InetAddress peer) {
+                return Verdict.READ_DOCKER;
+            }
+
+            @Override
+            public boolean admits(InetAddress local, InetAddress peer) {
+                waiting.countDown();
+                try {
+                    gone.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return admits;
+            }
+        };
+        int port = vertx.createHttpServer()
+                .connectionHandler(connection -> connection.closeHandler(ignored -> closed.countDown()))
+                .requestHandler(ConnectionAdmission.requests(vertx, slow, unanswered -> { }))
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS).actualPort();
+
+        try (Socket client = new Socket("127.0.0.1", port)) {
+            client.getOutputStream().write("GET / HTTP/1.1\r\nHost: x\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            assertTrue(waiting.await(10, TimeUnit.SECONDS));
+        }
+        gone.countDown();
+
+        assertTrue(closed.await(10, TimeUnit.SECONDS));
     }
 
     @Test
