@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for fetch_tagging_api_exceptions.py, on pages in the markdown of AWS's API references, guides and Service
-Authorization Reference."""
+"""Tests for fetch_tagging_api_exceptions.py, on pages in the markdown of AWS's API references and guides."""
 from __future__ import annotations
 
 import json
@@ -24,17 +23,15 @@ GUIDE = ("# Using tags to control access to API Gateway REST API resources\n\nTh
          "user to change tags for those resources. To get the tags for a resource, the user must have `GET` "
          "permissions for that resource. To update the tags for a resource, the user must have `PATCH` permissions "
          "for that resource.\n")
-STS_URL = f.AUTHORIZATION_PAGE.format(page="list_sts")
-STS = ("# Actions, resources, and condition keys for AWS Security Token Service\n\nAWS Security Token Service "
-       "(service prefix: `sts`) provides the following service-specific resources.\n\n## Actions defined by AWS "
-       "Security Token Service\n\n- **   [TagSession](https://docs.aws.amazon.com/IAM/latest/UserGuide/id.html)  **\n"
-       "  - **Description:** Grants permission to add tags to a STS session\n  - **Resource types (\\*required):** "
-       "[role](#r)\n  - **Access level:** Tagging\n\n## Resource types defined by AWS Security Token Service\n")
-SPECS = (next(spec for spec in f.SPECS if spec["url"] == KVS_URL),
-         next(spec for spec in f.SPECS if spec["url"] == DELETE_URL),
-         next(spec for spec in f.SPECS if spec["url"] == f.APIGATEWAY_GUIDE),
-         next(spec for spec in f.SPECS if spec.get("described") == "sts:TagSession"))
-PAGES = {KVS_URL: KVS, DELETE_URL: DELETE, f.APIGATEWAY_GUIDE: GUIDE, STS_URL: STS}
+LOGS_URL = f.LOGS_API.format("API_UntagLogGroup")
+LOGS = ("# UntagLogGroup\n\n**Important**  \nThe UntagLogGroup operation is on the path to deprecation. We recommend "
+        "that you use [UntagResource](API_UntagResource.md) instead.\n\nRemoves the specified tags from the specified "
+        "log group.\n\nTo list the tags for a log group, use [ListTagsForResource](API_ListTagsForResource.md).\n")
+OPERATION_URL = f.APIGATEWAY_API.format("API_UntagResource")
+OPERATION = "# UntagResource\n\nRemoves a tag from a given resource.\n\n## Request Syntax\n"
+SPECS = tuple(next(spec for spec in f.SPECS if spec["url"] == url)
+              for url in (KVS_URL, DELETE_URL, f.APIGATEWAY_GUIDE, LOGS_URL, OPERATION_URL))
+PAGES = {KVS_URL: KVS, DELETE_URL: DELETE, f.APIGATEWAY_GUIDE: GUIDE, LOGS_URL: LOGS, OPERATION_URL: OPERATION}
 
 
 @pytest.fixture
@@ -62,8 +59,13 @@ def test_each_record_copies_its_sentences_and_the_actions_they_name(specs):
         {"kind": "also", "namespace": "apigateway", "type": "*", "sides": ["tag", "untag"],
          "action": "apigateway:PATCH", "url": f.APIGATEWAY_GUIDE,
          "sentences": ["To update the tags for a resource, the user must have PATCH permissions for that resource."]},
-        {"kind": "notRead", "actions": ["sts:TagSession"], "url": STS_URL,
-         "sentences": ["Grants permission to add tags to a STS session"]}]
+        {"kind": "anyOf", "namespace": "logs", "type": "log-group", "side": "untag",
+         "actions": ["logs:UntagLogGroup", "logs:UntagResource"], "url": LOGS_URL,
+         "sentences": ["Removes the specified tags from the specified log group.",
+                       "The UntagLogGroup operation is on the path to deprecation. We recommend that you use "
+                       "UntagResource instead."]},
+        {"kind": "operation", "namespace": "apigateway", "side": "untag", "operation": "UntagResource",
+         "url": OPERATION_URL, "sentences": ["Removes a tag from a given resource."]}]
 
 
 @pytest.mark.parametrize("url, changed, refusal", [
@@ -76,8 +78,9 @@ def test_each_record_copies_its_sentences_and_the_actions_they_name(specs):
      "says 0 times, not once"),
     (f.APIGATEWAY_GUIDE, lambda page: page.replace("`PATCH` permissions", "`patch` permissions"),
      "says 0 times, not once"),
-    (STS_URL, lambda page: page.replace("to a STS session", "to an STS session"), "says 0 times, not once"),
-    (STS_URL, lambda page: page.replace("[TagSession]", "[TagSessions]"), "no longer describes sts:TagSession"),
+    (LOGS_URL, lambda page: page.replace("Removes the specified tags", "Removes tags"), "says 0 times, not once"),
+    (OPERATION_URL, lambda page: page.replace("# UntagResource", "# Untag a resource"),
+     "no longer titled with its operation"),
 ])
 def test_a_page_worded_otherwise_is_refused(specs, url, changed, refusal):
     with pytest.raises(ValueError, match=refusal):
@@ -107,10 +110,15 @@ def test_every_spec_is_of_a_known_kind_and_names_what_its_kind_needs():
     for spec in f.SPECS:
         assert spec["kind"] in f.KINDS
         assert spec["patterns"] and spec["url"].endswith(".md")
-        if spec["kind"] != "notRead":
-            assert spec["namespace"] and spec["type"]
+        assert spec["namespace"]
+        # Every kind but `also`, whose action a type needs on each of `sides`, says which side its actions are.
+        assert (spec["sides"] if spec["kind"] == "also" else [spec["side"]]) in (["tag"], ["untag"], ["tag", "untag"])
+        if spec["kind"] == "operation":
+            assert spec.get("own") and "type" not in spec
+        else:
+            assert spec["type"]
         if spec["kind"] in ("notCandidate", "candidate"):
-            assert spec["side"] in ("tag", "untag") and spec.get("own")
+            assert spec.get("own")
 
 
 def test_the_vendored_file_holds_a_record_of_each_spec():

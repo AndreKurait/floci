@@ -11,61 +11,56 @@ table gives ARN formats for (`arnFormats` in src/main/resources/aws/iam-request-
 service segment and the type whose format the ARN fits, as Floci reads `aws:ResourceTag` from it.
 
 A type's candidates are the actions the Service Reference marks as only tagging (`IsTaggingOnly`) and lists for the
-type, each on the side its description in the Service Authorization Reference gives
-(tools/aws/sources/service-authorization-tagging-actions.json, which tools/aws/fetch_service_authorization_tagging.py
-copies): `tag` where the verbs it starts with add tags ("Grants permission to add or update the specified tags"),
-`untag` where they remove them ("Grants permission to remove one or more tags"), both for "add, edit, or delete". A
-description read as neither stops the sync, and so does an action whose name reads otherwise than its description, a
-name read as tag when it starts with Tag, Add, Create, Put or Change, and as untag when it starts with Untag, Remove,
-Delete or Change, in any case: the name is a second reading that catches a misread description.
+type. The reference does not say whether one tags or untags, so an action takes its side from the vendored sources that
+say it (`action_sides`), and from nothing else:
 
-What the Service Reference does not decide comes from AWS's pages (tools/aws/sources/tagging-api-exceptions.json,
-which tools/aws/fetch_tagging_api_exceptions.py copies), each a record of one kind: the tagging-only actions read as
-neither side (`notRead`), an action the reference lists for a type it does not tag (`notCandidate`) and one that tags
-a type beside those it marks (`candidate`), the actions a page says each tag or untag a type (`anyOf`), an action a type
-also needs (`also`), and a type the service does not tag (`notTaggable`).
+- the example of each of the tagging API's own pages: "to tag an Amazon EC2 instance", `ec2:CreateTags`;
+- AWS's Smithy API models (tools/aws/sources/smithy-tagging-operations.json, which
+  tools/aws/fetch_smithy_tagging_operations.py copies): the operations that tag and untag the resources of a service
+  with the `aws.api#tagEnabled` trait, those the trait names or, where it names none and does not disable them, the
+  default ones the Smithy specification names;
+- the pages of tools/aws/sources/tagging-api-exceptions.json, which tools/aws/fetch_tagging_api_exceptions.py copies.
+
+A type none of whose actions has a side is listed with them in `undecided`: Floci checks a write on it for the `tag:`
+permission alone, as it does for a type or namespace the reference lists no tagging action for. A type with some of its
+actions sided and some not stops the sync, so a type is never checked for part of what lets a caller tag it.
+
+What the Service Reference does not decide otherwise comes from the same exceptions file, each a record of one kind: an
+action the reference lists for a type it does not tag (`notCandidate`) and one that tags a type beside those it marks
+(`candidate`), the actions a page says each tag or untag a type (`anyOf`), an action a type also needs (`also`), and
+the operations that tag and untag the resources of a namespace authorized by HTTP method (`operation`).
 
 Each side is a list of candidates any one of which will do: each is an action that, on its own, lets the caller tag
 that resource through the service's own API, so allowing any one of them never lets the tagging API reach further than
-the service's API does. A type with several candidates on a side must have every one of them named by an `anyOf`
-record, so a type that gains a candidate is decided rather than widened unseen. `also` lists the actions a type needs
-on top, every one of them, from the vendored sources' notes ("to tag an Amazon S3 bucket, you must also have the
-s3:GetBucketTagging permission") and `also` records. `requestKeys` gives
-each action the request-tag keys the reference lists for it or for the type (`aws:RequestTag/${TagKey}`,
-`aws:TagKeys`), which Floci gives that action alone: the tags of a TagResources request, and the keys an UntagResources
-request removes as `aws:TagKeys`.
+the service's API does. A type with several candidates on a side must have every one of them named by an `anyOf` or
+`candidate` record, so a type that gains a candidate is decided rather than widened unseen. `also` lists the actions a
+type with a candidate on the side needs on top, every one of them, from the vendored sources' notes ("to tag an Amazon
+S3 bucket, you must also have the s3:GetBucketTagging permission") and `also` records. `requestKeys` gives each action
+the request-tag keys the reference lists for it or for the type (`aws:RequestTag/${TagKey}`, `aws:TagKeys`;
+tools/aws/sources/tagging-api-request-keys.json, which tools/aws/fetch_tagging_api_request_keys.py copies), which Floci
+gives that action alone: the tags of a TagResources request, and the keys an UntagResources request removes as
+`aws:TagKeys`.
 
 A namespace whose tagging actions name no resource type at all, as Cloud Map's do, has them under the type `*`, checked
 on `*` (`on`) for every ARN of the namespace, as the reference's actions are. A namespace whose ARN formats give one
 resource named by a URL-encoded ARN (`${UrlEncodedResourceARN}`), API Gateway's `/tags/<URL-encoded ARN>`, authorizes
-its tagging by HTTP method on that resource, with the method of each client's own TagResource and UntagResource route in
-src/main/resources/aws/rest-routes.json, each client iam-tag-on-create.json gives the namespace naming its resources by
-the path prefixes its routes alone use (`other_clients`): apigatewayv2's `/apis/`, `/portals/` and `/portalproducts/`.
-`notTaggable` lists the types the tagging API does not tag: those a `notTaggable` record
-names, and those whose every tagging-only action read is a data-plane action (`IsDataPlane`: S3's objects, tagged with
-PutObjectTagging), each with what decides it. Floci answers one with InternalServiceException, which FailureInfo gives
-for "the resource type in the request is not supported". `tagOnCreateExceptions` lists the tagging actions
-iam-tag-on-create.json gives a namespace that are none of its tag candidates here, each with why: it tags only types
-the tagging API does not tag, or the reference lists it with no resource type in a namespace whose actions name types.
-
-A type of a namespace the file does not give, or one whose needed side is empty, has no known permission: Floci refuses
-it under IAM enforcement rather than fall back to the `tag:` permission alone.
+its tagging by HTTP method on that resource, with the method each client's own tagging and untagging operation (the
+`operation` records', TagResource and UntagResource) has in src/main/resources/aws/rest-routes.json, each client
+iam-tag-on-create.json gives the namespace naming its resources by the path prefixes its routes alone use
+(`other_clients`): apigatewayv2's `/apis/`, `/portals/` and `/portalproducts/`.
 
 The Service Reference is live rather than a pinned dependency, so the gates split as the other IAM tables' do:
 
 - `--check` is offline. The file must be well-formed; every type must still be one the request resources table gives;
-  what the file takes from the vendored sources and rest-routes.json (`also`, the `notTaggable` records, each record's
-  candidates, the method namespace) must be what they give now; every described action's description and name must
-  read alike; every candidate must be one its description or a `candidate` record gives that side; every entry's
-  `requestKeys` must be, in full, what the request-tag keys the descriptions file vendors for its actions and its type
-  give (`request_key_problems`); the vendored source's examples must hold (EC2's instance needs `ec2:CreateTags` and
-  `ec2:DeleteTags`); and every tagging action
-  iam-tag-on-create.json gives a namespace must be one of the namespace's tag candidates here, but those the file's
-  `tagOnCreateExceptions` names.
-- `--verify` is online and stdlib-only. Every entry, `notTaggable` and `tagOnCreateExceptions` must be what the
-  reference gives now with the vendored sources, and the tagging API permissions source must still say what its pages
-  do; the other two sources are verified by their own fetchers. A type AWS has given tagging actions since is reported
-  without failing: until the next sync it is refused, which is where it was before.
+  what the file takes from the vendored sources and rest-routes.json (`also`, each record's candidates, the method
+  namespace) must be what they give now; every candidate must be one an action's side or a `candidate` record gives
+  that side, and no action of an `undecided` type may have a side; every entry's `requestKeys` must be, in full, what
+  the request-tag keys vendored for its actions and its type give (`request_key_problems`); and the tagging API pages'
+  examples must hold (EC2's instance needs `ec2:CreateTags` and `ec2:DeleteTags`).
+- `--verify` is online and stdlib-only. Every entry and every `undecided` type must be what the reference gives now with
+  the vendored sources, and the tagging API permissions source must still say what its pages do; the other sources are
+  verified by their own fetchers. A type AWS has given tagging actions since is reported without failing: until the
+  next sync it is checked for the `tag:` permission alone, which is where it was before.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_iam_tagging_api_actions.py           # rewrite the vendored file in place
@@ -83,9 +78,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-import fetch_service_authorization_tagging
+import fetch_smithy_tagging_operations
 import fetch_tagging_api_exceptions
 import fetch_tagging_api_permissions
+import fetch_tagging_api_request_keys
 from regen_iam_authorized_actions import fetch_references
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -94,20 +90,11 @@ REQUEST_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-request-resources.js
 TAG_ON_CREATE = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
 REST_ROUTES = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
 PERMISSIONS = fetch_tagging_api_permissions.OUTPUT
-DESCRIPTIONS = fetch_service_authorization_tagging.OUTPUT
+SMITHY = fetch_smithy_tagging_operations.OUTPUT
+REQUEST_KEYS = fetch_tagging_api_request_keys.OUTPUT
 EXCEPTIONS = fetch_tagging_api_exceptions.OUTPUT
 
-TAG_RE = re.compile(r"^(tag|add|create|put|change)", re.IGNORECASE)
-UNTAG_RE = re.compile(r"^(untag|remove|delete|change)", re.IGNORECASE)
-# The verbs a description starts with, after "Grants permission to" and any "use <something> to" (S3's "use the
-# tagging subresource to remove"), joined by commas, "or" and "and".
-GRANTS_RE = re.compile(r"^(?:Grants|Controls) permissions? to (?:use [^,]+? to )?"
-                       r"(?P<verbs>[A-Za-z]+(?:(?:, or |, | or | and )[A-Za-z]+)*) ")
-VERB_SEPARATOR_RE = re.compile(r", or |, | or | and ")
-TAG_VERBS = frozenset({"add", "apply", "assign", "associate", "attach", "create", "edit", "overwrite", "overwrites",
-                       "put", "replace", "set", "tag", "update"})
-UNTAG_VERBS = frozenset({"delete", "disassociate", "remove", "untag"})
-REQUEST_TAG_KEYS = fetch_service_authorization_tagging.REQUEST_TAG_KEYS
+REQUEST_TAG_KEYS = fetch_tagging_api_request_keys.REQUEST_TAG_KEYS
 ACTION_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9]+$")
 NAMESPACE_RE = re.compile(r"^[a-z0-9-]+$")
 SIDES = ("tag", "untag")
@@ -116,36 +103,15 @@ URL_ENCODED_ARN = "${UrlEncodedResourceARN}"
 ENTRY_KEYS = {"tag", "untag", "requestKeys", "also", "alsoOn", "on", "byPath"}
 
 # The tagging API's own namespace is no owning service: an ARN that names it is a resource of no service the API tags,
-# so the file gives it no entry, and Floci refuses it under IAM enforcement rather than write it on `tag:` alone.
+# so the file gives it no entry.
 TAGGING_API_NAMESPACE = "tag"
 
 
 # --------------------------------------------------------------------------- #
-# Reading the descriptions and the exceptions
+# Reading the vendored sources
 # --------------------------------------------------------------------------- #
 def _tagging_only(action: dict) -> bool:
     return bool(((action.get("Annotations") or {}).get("Properties") or {}).get("IsTaggingOnly"))
-
-
-def _data_plane(action: dict) -> bool:
-    return bool(((action.get("Annotations") or {}).get("Properties") or {}).get("IsDataPlane"))
-
-
-def side_of(name: str) -> tuple[str, ...]:
-    """The sides an action of this name reads as, both for a Change action: the second reading of a description."""
-    return tuple(side for side, pattern in (("tag", TAG_RE), ("untag", UNTAG_RE)) if pattern.match(name))
-
-
-def side_of_description(description: str) -> tuple[str, ...]:
-    """The sides the verbs a description starts with give, both where some add tags and some remove them; none where it
-    starts otherwise or with a verb read as neither."""
-    found = GRANTS_RE.match(description)
-    if found is None:
-        return ()
-    verbs = set(VERB_SEPARATOR_RE.split(found.group("verbs").lower()))
-    if verbs - TAG_VERBS - UNTAG_VERBS:
-        return ()
-    return tuple(side for side, known in (("tag", TAG_VERBS), ("untag", UNTAG_VERBS)) if verbs & known)
 
 
 def exceptions_of(vendored: dict) -> dict[str, list[dict]]:
@@ -156,39 +122,52 @@ def exceptions_of(vendored: dict) -> dict[str, list[dict]]:
     return found
 
 
-def not_read(exceptions: dict[str, list[dict]]) -> set[str]:
-    return {action for record in exceptions["notRead"] for action in record["actions"]}
-
-
-def described_sides(descriptions: dict, unread: set[str]) -> tuple[dict[str, tuple[str, ...]], list[str]]:
-    """Each described action's sides, not-read ones aside, and the problems that stop a sync: a description read as
-    neither side, descriptions of one action giving different sides, or a name reading otherwise than its
-    description."""
-    readings: dict[str, set[tuple[str, ...]]] = {}
-    problems = []
-    for record in descriptions["actions"]:
-        action = record["action"]
-        if action in unread:
-            continue
-        sides = side_of_description(record["description"])
-        if not sides:
-            problems.append(f"{action} only tags, but its description on {record['page']} ('{record['description']}') "
-                            f"reads as neither tagging nor untagging: name it notRead or widen the verbs read")
-        readings.setdefault(action, set()).add(sides)
+def smithy_operations(service: dict, operations: list[dict]) -> dict[str, str]:
+    """The operation a service of the Smithy models tags its resources with and the one it untags them with, by side:
+    the one its `aws.api#tagEnabled` trait's `apiConfig` names, or else the specification's default, which a service
+    whose trait disables the default operations does not have."""
+    trait = service["tagEnabled"]
+    named = trait.get("apiConfig") or {}
     found = {}
-    for action, read in sorted(readings.items()):
-        read.discard(())
-        if len(read) > 1:
-            problems.append(f"{action}'s descriptions read as different sides ({sorted(read)})")
-            continue
-        if read:
-            sides = next(iter(read))
-            named = side_of(action.split(":", 1)[1])
-            if named != sides:
-                problems.append(f"{action}'s description reads as {list(sides)}, but its name as {list(named)}: "
-                                f"check the description, then the verbs read or the name rule")
-            found[action] = sides
-    return found, problems
+    for operation in operations:
+        if operation["member"] in named:
+            found[operation["side"]] = named[operation["member"]].split("#", 1)[1]
+        elif not trait.get("disableDefaultOperations"):
+            found[operation["side"]] = operation["default"]
+    return found
+
+
+def action_sides(permissions: dict, smithy: dict, exceptions: dict[str, list[dict]]) -> tuple[dict[str, str],
+                                                                                              list[str]]:
+    """The side of each action a vendored source gives one, and the actions the sources give both: the tagging API
+    pages' examples, the operations of the Smithy models' services, and the `anyOf` and `notCandidate` records. A
+    `candidate` record gives its action a side for its own type alone."""
+    given: dict[str, set[str]] = {}
+    for operation in permissions["operations"]:
+        given.setdefault(operation["example"]["permissions"][1], set()).add(operation["side"])
+    for service in smithy["services"]:
+        for side, name in smithy_operations(service, smithy["operations"]).items():
+            given.setdefault(f"{service['namespace']}:{name}", set()).add(side)
+    for record in exceptions["anyOf"]:
+        for action in record["actions"]:
+            given.setdefault(action, set()).add(record["side"])
+    for record in exceptions["notCandidate"]:
+        for action in (record["action"], record["instead"]):
+            given.setdefault(action, set()).add(record["side"])
+    problems = [f"the vendored sources give {action} both sides, so which one it is a candidate for is not known"
+                for action, sides in sorted(given.items()) if len(sides) > 1]
+    return {action: next(iter(sides)) for action, sides in given.items() if len(sides) == 1}, problems
+
+
+def tagging_operations(exceptions: dict[str, list[dict]], namespace: str) -> dict[str, str]:
+    """The operation that tags the resources of a namespace authorized by method and the one that untags them, by
+    side, as the `operation` records give them."""
+    found = {record["side"]: record["operation"] for record in exceptions["operation"]
+             if record["namespace"] == namespace}
+    if set(found) != set(SIDES):
+        raise ValueError(f"no operation record gives the operation that tags {namespace}'s resources and the one that "
+                         f"untags them: add the pages that do to {_shown(EXCEPTIONS)}")
+    return found
 
 
 # --------------------------------------------------------------------------- #
@@ -208,7 +187,7 @@ def entry_request_keys(entry: dict, type_keys: set[str], action_keys: Callable[[
     """Each action of an entry with the request-tag keys Floci gives it (`requestKeys`): those the reference lists for
     the action (`action_keys`) or for the entry's type (`type_keys`), but for an action a namespace authorized by
     method also needs, which is checked on the resource itself and takes its own action's alone. The sync reads the
-    keys from the reference and the offline check from the vendored descriptions' `requestKeys`, both through here."""
+    keys from the reference and the offline check from the vendored request keys, both through here."""
     sided = {*entry["tag"], *entry["untag"], *(action for path in (entry.get("byPath") or {}).values()
                                                for side in path.values() for action in side)}
     also = {action for side in (entry.get("also") or {}).values() for action in side}
@@ -226,41 +205,32 @@ def _reference_keys(actions: dict[str, dict]) -> Callable[[str], set[str]]:
     return lambda action: set((actions.get(action.split(":", 1)[1]) or {}).get("ActionConditionKeys") or [])
 
 
-def candidates(namespace: str, document: dict, sides: dict[str, tuple[str, ...]], described: set[str],
-               unread: set[str]) -> tuple[dict[str, dict[str, list[str]]], dict[str, dict], list[str]]:
-    """Each type's tag and untag candidates by the sides their descriptions give, the reference's actions by name, and
-    the tagging-only actions no description is vendored for."""
-    actions = {action.get("Name"): action for action in document.get("Actions") or []}
-    by_type: dict[str, dict[str, list[str]]] = {}
-    undescribed = []
-    for name, action in sorted(actions.items(), key=lambda item: str(item[0])):
-        if not isinstance(name, str) or not _tagging_only(action):
-            continue
-        full = f"{namespace}:{name}"
-        if full in unread:
-            continue
-        if full not in sides:
-            if full not in described:
-                undescribed.append(full)
-            continue
-        types = [resource.get("Name") for resource in action.get("Resources") or []] or [ANY_TYPE]
-        for kind in types:
-            for side in sides[full]:
-                by_type.setdefault(kind, {"tag": [], "untag": []})[side].append(full)
-    return by_type, actions, undescribed
-
-
-def data_plane_types(namespace: str, document: dict, unread: set[str]) -> dict[str, list[str]]:
-    """The types whose every tagging-only action, not-read ones aside, is a data-plane action, each with them."""
-    listed: dict[str, list[tuple[str, bool]]] = {}
+def candidates(namespace: str, document: dict, sides: dict[str, str],
+               kinds: set[str]) -> tuple[dict[str, dict[str, list[str]]], dict[str, list[str]], list[str]]:
+    """Each type of `kinds` the reference lists a tagging-only action for: its tag and untag candidates, by the side
+    each action has, or, where none of its actions has one, those actions (undecided); and the types whose actions
+    have one only in part. A tagging-only action listed with no type is one of the type `*`, which a namespace has
+    only where none of its tagging-only actions names a type."""
+    listed: dict[str, list[str]] = {}
     for action in document.get("Actions") or []:
-        full = f"{namespace}:{action.get('Name')}"
-        if not _tagging_only(action) or full in unread:
+        if _tagging_only(action):
+            for kind in [resource.get("Name") for resource in action.get("Resources") or []] or [ANY_TYPE]:
+                listed.setdefault(kind, []).append(f"{namespace}:{action['Name']}")
+    if set(listed) != {ANY_TYPE}:
+        listed.pop(ANY_TYPE, None)
+    by_type, undecided, problems = {}, {}, []
+    for kind, actions in sorted(listed.items()):
+        if kind != ANY_TYPE and kind not in kinds:
             continue
-        for resource in action.get("Resources") or []:
-            listed.setdefault(resource.get("Name"), []).append((full, _data_plane(action)))
-    return {kind: sorted(name for name, _ in actions) for kind, actions in sorted(listed.items())
-            if all(plane for _, plane in actions)}
+        unsided = sorted(action for action in actions if action not in sides)
+        if len(unsided) == len(actions):
+            undecided[kind] = unsided
+        elif unsided:
+            problems.append(f"{namespace} {kind} lists {unsided}, which no vendored source gives a side, beside "
+                            f"{sorted(set(actions) - set(unsided))}: add the page that says which it is")
+        else:
+            by_type[kind] = {side: sorted(action for action in actions if sides[action] == side) for side in SIDES}
+    return by_type, undecided, problems
 
 
 def _type_keys(document: dict) -> dict[str, set[str]]:
@@ -338,21 +308,22 @@ def other_clients(namespace: str, routes: dict, clients_of: dict[str, list[str]]
 
 
 def by_method(routes: dict, arn_formats: dict[str, dict[str, str]], documents: dict[str, dict],
-              also: dict[tuple[str, str, str], list[str]],
+              exceptions: dict[str, list[dict]], also: dict[tuple[str, str, str], list[str]],
               clients_of: dict[str, list[str]]) -> tuple[dict[str, dict], list[str]]:
-    """The namespaces authorized by method (`method_types`), each with the method its clients' TagResource and
-    UntagResource routes use, by the path prefix naming that client's resources (`other_clients`), checked on the
-    namespace's resource named by a URL-encoded ARN, and what it also needs (`also`, by namespace, type and side),
-    checked on the resource itself; and the problems with them: where `documents` hold the namespace, clients or an
-    also the reference's TagResource and UntagResource do not list."""
+    """The namespaces authorized by method (`method_types`), each with the method the routes of its clients'
+    tagging and untagging operations (`tagging_operations`) use, by the path prefix naming that client's resources
+    (`other_clients`), checked on the namespace's resource named by a URL-encoded ARN, and what it also needs (`also`,
+    by namespace, type and side), checked on the resource itself; and the problems with them: where `documents` hold
+    the namespace, clients or an also the reference does not list for those operations."""
     found, problems = {}, []
     for namespace, kind in method_types(arn_formats).items():
         clients = {"": namespace, **other_clients(namespace, routes, clients_of)}
+        tagging = tagging_operations(exceptions, namespace)
         entry: dict = {"tag": [], "untag": [], "on": arn_formats[namespace][kind], "byPath": {}}
         for prefix, client in clients.items():
             operations = _operations(routes, client)
             methods = {}
-            for side, operation in (("tag", "TagResource"), ("untag", "UntagResource")):
+            for side, operation in tagging.items():
                 route = operations.get(operation)
                 if not route or not route.get("method"):
                     raise ValueError(f"rest-routes.json gives {client} no {operation} route")
@@ -369,15 +340,14 @@ def by_method(routes: dict, arn_formats: dict[str, dict[str, str]], documents: d
             entry["alsoOn"] = "arn"
         document = documents.get(namespace)
         if document is not None:
-            listed = _clients(document, "TagResource")
+            listed = _clients(document, tagging["tag"])
             if listed != set(clients.values()):
-                problems.append(f"the reference lists {namespace}'s TagResource for the clients {sorted(listed)}, not "
-                                f"{sorted(set(clients.values()))}, which it is read for")
+                problems.append(f"the reference lists {namespace}'s {tagging['tag']} for the clients {sorted(listed)}, "
+                                f"not {sorted(set(clients.values()))}, which it is read for")
             for action in sorted({a for side in extras.values() for a in side}):
-                if not all(action in _authorizing(document, operation) for operation in ("TagResource",
-                                                                                         "UntagResource")):
+                if not all(action in _authorizing(document, operation) for operation in tagging.values()):
                     problems.append(f"{namespace} also needs {action}, which the reference does not list for both its "
-                                    f"TagResource and its UntagResource")
+                                    f"{' and its '.join(tagging.values())}")
         actions = {action.get("Name"): action for action in (document or {}).get("Actions") or []}
         # An action it also needs is checked on the resource itself, so it takes the keys its own action lists.
         keys = entry_request_keys(entry, _type_keys(document or {}).get(kind) or set(), _reference_keys(actions),
@@ -400,45 +370,39 @@ def _by_type_side(records: list[dict]) -> dict[tuple[str, str, str], list[dict]]
     return found
 
 
-def any_of(exceptions: dict[str, list[dict]]) -> dict[tuple[str, str], set[str]]:
-    """The actions the `anyOf` records say each tag or untag a type, by namespace and type."""
-    found: dict[tuple[str, str], set[str]] = {}
-    for record in exceptions["anyOf"]:
-        found.setdefault((record["namespace"], record["type"]), set()).update(record["actions"])
+def named_candidates(exceptions: dict[str, list[dict]]) -> dict[tuple[str, str, str], set[str]]:
+    """The actions the `anyOf` and `candidate` records say each tag or untag a type, by namespace, type and side."""
+    found: dict[tuple[str, str, str], set[str]] = {}
+    for record in [*exceptions["anyOf"], *exceptions["candidate"]]:
+        found.setdefault((record["namespace"], record["type"], record["side"]), set()).update(
+            record.get("actions") or [record["action"]])
     return found
 
 
-def build_namespaces(documents: list[dict], inputs: dict) -> tuple[dict[str, dict[str, dict]], dict, list[str]]:
-    """Every mapped type of every namespace, the types the tagging API does not tag, and the problems that stop a
-    sync."""
+def build_namespaces(documents: list[dict], inputs: dict) -> tuple[dict[str, dict[str, dict]],
+                                                                  dict[str, dict[str, list[str]]], list[str]]:
+    """Every type of every namespace with a candidate, the types whose actions no vendored source gives a side, and the
+    problems that stop a sync."""
     arn_formats, exceptions = inputs["arnFormats"], exceptions_of(inputs["exceptions"])
     by_namespace = _documents_by_namespace(documents)
-    unread = not_read(exceptions)
-    sides, problems = described_sides(inputs["descriptions"], unread)
-    described = {record["action"] for record in inputs["descriptions"]["actions"]}
+    sides, problems = action_sides(inputs["permissions"], inputs["smithy"], exceptions)
     also = vendored_also(inputs["permissions"], exceptions)
-    removed, added, decided = (_by_type_side(exceptions["notCandidate"]), _by_type_side(exceptions["candidate"]),
-                               any_of(exceptions))
-    untaggable = not_taggable(documents, arn_formats, exceptions)
+    removed, added = _by_type_side(exceptions["notCandidate"]), _by_type_side(exceptions["candidate"])
+    named = named_candidates(exceptions)
     methods = method_types(arn_formats)
     result: dict[str, dict[str, dict]] = {}
-    for namespace in sorted(arn_formats):
+    undecided: dict[str, dict[str, list[str]]] = {}
+    for namespace in sorted(set(arn_formats) & set(by_namespace)):
         if namespace in methods or namespace == TAGGING_API_NAMESPACE:
             continue
-        document = by_namespace.get(namespace)
-        if document is None:
-            continue
-        by_type, actions, undescribed = candidates(namespace, document, sides, described, unread)
-        problems += [f"{action} only tags, but no description of it is vendored: run "
-                     f"tools/aws/fetch_service_authorization_tagging.py" for action in undescribed]
+        document = by_namespace[namespace]
+        by_type, unsided, partly = candidates(namespace, document, sides, set(arn_formats[namespace]))
+        problems += partly
+        if unsided:
+            undecided[namespace] = unsided
+        actions = {action.get("Name"): action for action in document.get("Actions") or []}
         type_keys = _type_keys(document)
-        entries: dict[str, dict] = {}
-        for kind in sorted(set(arn_formats[namespace]) | ({ANY_TYPE} if ANY_TYPE in by_type
-                                                          and not set(by_type) - {ANY_TYPE} else set())):
-            if kind in untaggable.get(namespace, {}):
-                continue
-            found = by_type.get(kind) or {"tag": [], "untag": []}
-            entry = {"tag": list(found["tag"]), "untag": list(found["untag"])}
+        for kind, entry in by_type.items():
             for side in SIDES:
                 for record in removed.get((namespace, kind, side), []):
                     if record["action"] not in entry[side] or record["instead"] not in entry[side]:
@@ -455,103 +419,55 @@ def build_namespaces(documents: list[dict], inputs: dict) -> tuple[dict[str, dic
                         problems.append(f"{record['url']} says {record['operation']} needs {record['action']}, which "
                                         f"the reference does not list for it")
                     entry[side] = sorted({*entry[side], record["action"]})
-                entry[side] = sorted(entry[side])
-            if not entry["tag"] and not entry["untag"]:
-                continue
-            for side in SIDES:
-                if len(entry[side]) > 1 and not set(entry[side]) <= decided.get((namespace, kind), set()):
+                if len(entry[side]) > 1 and not set(entry[side]) <= named.get((namespace, kind, side), set()):
                     problems.append(f"{namespace} {kind} has several {side} candidates ({entry[side]}), not every "
                                     f"one of which an anyOf record names: add the page that says each does")
-            extras = {side: sorted(set(also[(namespace, kind, side)])) for side in SIDES
-                      if also.get((namespace, kind, side))}
+            extras = also_of(also, namespace, kind, entry)
             if extras:
                 entry["also"] = extras
             if kind == ANY_TYPE:
                 entry["on"] = "*"
-            entries[kind] = _ordered(_with_keys(entry, actions, type_keys.get(kind) or set()))
-        if entries:
-            result[namespace] = entries
-    entries, method_problems = by_method(inputs["routes"], arn_formats, by_namespace, also,
+            result.setdefault(namespace, {})[kind] = _ordered(_with_keys(entry, actions, type_keys.get(kind) or set()))
+    entries, method_problems = by_method(inputs["routes"], arn_formats, by_namespace, exceptions, also,
                                          inputs["tagOnCreate"].get("namespaces") or {})
     result.update(entries)
-    problems += method_problems
-    for (namespace, kind, side) in also:
-        if kind not in (result.get(namespace) or {}):
-            problems.append(f"{namespace} {kind} also needs an action on {side}, but has no entry of its own")
-    listed = {f"{namespace}:{action.get('Name')}" for namespace, document in by_namespace.items()
-              for action in document.get("Actions") or []}
-    problems += [f"a notRead record names {action}, which the reference no longer lists" for action in sorted(unread)
-                 if action.split(":", 1)[0] in by_namespace and action not in listed]
-    return dict(sorted(result.items())), untaggable, problems
+    return dict(sorted(result.items())), undecided, problems + method_problems
 
 
-def not_taggable(documents: list[dict], arn_formats: dict[str, dict[str, str]],
-                 exceptions: dict[str, list[dict]]) -> dict[str, dict[str, dict]]:
-    """The types the tagging API does not tag: those a `notTaggable` record names, with its page and sentences, and
-    those whose every tagging-only action read is a data-plane action, with those actions."""
-    found: dict[str, dict[str, dict]] = {}
-    for record in exceptions["notTaggable"]:
-        found.setdefault(record["namespace"], {})[record["type"]] = {"url": record["url"],
-                                                                     "sentences": record["sentences"]}
-    unread = not_read(exceptions)
-    for namespace, document in sorted(_documents_by_namespace(documents).items()):
-        for kind, actions in data_plane_types(namespace, document, unread).items():
-            if kind in arn_formats.get(namespace, {}):
-                found.setdefault(namespace, {}).setdefault(kind, {})["dataPlane"] = actions
-    return {namespace: dict(sorted(kinds.items())) for namespace, kinds in sorted(found.items())}
-
-
-def tag_on_create_exceptions(documents: list[dict], namespaces: dict[str, dict[str, dict]], inputs: dict,
-                             untaggable: dict) -> tuple[dict[str, str], list[str]]:
-    """Each tagging action the tag-on-create table gives a mapped namespace that is no tag candidate of it here, with
-    why: it tags only types the tagging API does not tag, or the reference lists it with no resource type in a
-    namespace whose entries are by type; and the problems: any other."""
-    by_namespace = _documents_by_namespace(documents)
-    unread = not_read(exceptions_of(inputs["exceptions"]))
-    found, problems = {}, []
-    for action in missing_tag_on_create(namespaces, inputs["tagOnCreate"], inputs["arnFormats"], unread):
-        namespace, name = action.split(":", 1)
-        listed = next((a for a in (by_namespace.get(namespace) or {}).get("Actions") or [] if a.get("Name") == name
-                       and _tagging_only(a)), None)
-        types = sorted(resource.get("Name") for resource in (listed or {}).get("Resources") or [])
-        if listed is not None and types and set(types) <= set(untaggable.get(namespace, {})):
-            found[action] = f"tags only {', '.join(types)}, which the tagging API does not tag (notTaggable)"
-        elif listed is not None and not types and ANY_TYPE not in (namespaces.get(namespace) or {}):
-            found[action] = (f"is listed with no resource type, and {namespace}'s tagging actions name types, so no "
-                             f"type here has it as a candidate")
-        else:
-            problems.append(f"iam-tag-on-create.json gives {namespace} ['{action}'], which is none of its tag "
-                            f"candidates here: check its description and the exceptions")
-    return dict(sorted(found.items())), problems
+def also_of(also: dict[tuple[str, str, str], list[str]], namespace: str, kind: str, entry: dict) -> dict[str,
+                                                                                                         list[str]]:
+    """What the vendored sources say a type also needs (`also`), on each side its entry has a candidate for."""
+    return {side: sorted(set(also[(namespace, kind, side)])) for side in SIDES
+            if entry.get(side) and also.get((namespace, kind, side))}
 
 
 def build(documents: list[dict], provenance: str, inputs: dict | None = None) -> tuple[dict, list[str]]:
     inputs = inputs or load_inputs()
-    namespaces, untaggable, problems = build_namespaces(documents, inputs)
-    excepted, unexcepted = tag_on_create_exceptions(documents, namespaces, inputs, untaggable)
+    namespaces, undecided, problems = build_namespaces(documents, inputs)
     document = {
         "_source": {
             "generator": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "reference": provenance,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "inputs": [str(path.relative_to(REPO_ROOT)) for path in (REQUEST_RESOURCES, PERMISSIONS, REST_ROUTES,
-                                                                       TAG_ON_CREATE, DESCRIPTIONS, EXCEPTIONS)],
+            "inputs": [str(path.relative_to(REPO_ROOT)) for path in (REQUEST_RESOURCES, PERMISSIONS, SMITHY,
+                                                                       EXCEPTIONS, REQUEST_KEYS, REST_ROUTES,
+                                                                       TAG_ON_CREATE)],
             "note": "Each type's tag and untag candidates, any one of which will do, the actions it also needs, every "
-                    "one, and the request-tag keys each action takes. make iam-tagging-api-actions-verify checks "
-                    "every entry against AWS.",
+                    "one, and the request-tag keys each action takes; and, undecided, each type whose tagging-only "
+                    "actions no vendored source says tag or untag, with them. make iam-tagging-api-actions-verify "
+                    "checks every entry against AWS.",
         },
         "namespaces": namespaces,
-        "notTaggable": untaggable,
-        "tagOnCreateExceptions": excepted,
+        "undecided": undecided,
     }
-    return document, problems + unexcepted
+    return document, problems
 
 
 # --------------------------------------------------------------------------- #
 # Rendering and the gates
 # --------------------------------------------------------------------------- #
 def render(document: dict) -> str:
-    """The file, each type's entry on a line of its own."""
+    """The file, each type's entry and each namespace's undecided types on a line of their own."""
     lines = ["{", f'  "_source": {json.dumps(document["_source"])},', '  "namespaces": {']
     namespaces = list(document["namespaces"].items())
     for index, (namespace, entries) in enumerate(namespaces):
@@ -562,10 +478,9 @@ def render(document: dict) -> str:
             lines.append(f"      {json.dumps(kind)}: {json.dumps(entry)}{comma}")
         lines.append("    }" + ("," if index < len(namespaces) - 1 else ""))
     lines.append("  },")
-    for key in ("notTaggable", "tagOnCreateExceptions"):
-        comma = "," if key != "tagOnCreateExceptions" else ""
-        lines.append(f"  {json.dumps(key)}: {json.dumps(document[key])}{comma}")
-    lines.append("}")
+    undecided = ",\n".join(f"    {json.dumps(namespace)}: {json.dumps(kinds)}"
+                          for namespace, kinds in document["undecided"].items())
+    lines += ['  "undecided": {', *([undecided] if undecided else []), "  }", "}"]
     return "\n".join(lines) + "\n"
 
 
@@ -574,9 +489,8 @@ def validate(document: dict) -> list[str]:
     problems: list[str] = []
     if not isinstance(document, dict) or not isinstance(document.get("namespaces"), dict):
         return ["the file has no namespaces"]
-    for key in ("notTaggable", "tagOnCreateExceptions"):
-        if not isinstance(document.get(key), dict):
-            problems.append(f"the file has no {key}")
+    if not isinstance(document.get("undecided"), dict):
+        problems.append("the file has no undecided")
     for namespace, entries in document["namespaces"].items():
         if namespace == TAGGING_API_NAMESPACE:
             problems.append(f"{namespace} is the tagging API's own namespace, which owns no taggable resource")
@@ -586,15 +500,10 @@ def validate(document: dict) -> list[str]:
             continue
         for kind, entry in entries.items():
             problems += _entry_problems(namespace, kind, entry)
-    for namespace, kinds in (document.get("notTaggable") or {}).items():
-        for kind, entry in (kinds.items() if isinstance(kinds, dict) else []):
-            if not isinstance(entry, dict) or not (entry.get("dataPlane") or entry.get("url") and entry.get(
-                    "sentences")):
-                problems.append(f"notTaggable {namespace} {kind} gives neither a page's sentences nor data-plane "
-                                f"actions")
-    for action, why in (document.get("tagOnCreateExceptions") or {}).items():
-        if not ACTION_RE.match(action) or not isinstance(why, str) or not why:
-            problems.append(f"tagOnCreateExceptions gives {action} no reason")
+    for namespace, kinds in (document.get("undecided") or {}).items():
+        for kind, actions in (kinds.items() if isinstance(kinds, dict) else [("types", None)]):
+            if not _actions_of(actions) or not actions:
+                problems.append(f"undecided {namespace} {kind} gives no list of actions")
     return problems
 
 
@@ -640,45 +549,43 @@ def load_inputs() -> dict:
             "permissions": json.loads(PERMISSIONS.read_text(encoding="utf-8")),
             "routes": json.loads(REST_ROUTES.read_text(encoding="utf-8")),
             "tagOnCreate": json.loads(TAG_ON_CREATE.read_text(encoding="utf-8")),
-            "descriptions": json.loads(DESCRIPTIONS.read_text(encoding="utf-8")),
+            "smithy": json.loads(SMITHY.read_text(encoding="utf-8")),
+            "requestKeys": json.loads(REQUEST_KEYS.read_text(encoding="utf-8")),
             "exceptions": json.loads(EXCEPTIONS.read_text(encoding="utf-8"))}
 
 
 def derive(document: dict, inputs: dict | None = None) -> list[str]:
     """What the file takes from the vendored sources and tables (`inputs`, `load_inputs`) and is no longer what they
-    give; and the cross-checks with the descriptions, the vendored source's examples and the tag-on-create table."""
+    give, and the examples of the tagging API's pages it does not bear out."""
     inputs = inputs or load_inputs()
-    arn_formats, permissions, routes = inputs["arnFormats"], inputs["permissions"], inputs["routes"]
-    exceptions = exceptions_of(inputs["exceptions"])
-    unread = not_read(exceptions)
-    sides, problems = described_sides(inputs["descriptions"], unread)
-    namespaces = document["namespaces"]
+    arn_formats, permissions, exceptions = (inputs["arnFormats"], inputs["permissions"],
+                                            exceptions_of(inputs["exceptions"]))
+    sides, problems = action_sides(permissions, inputs["smithy"], exceptions)
+    namespaces, undecided = document["namespaces"], document["undecided"]
     methods = method_types(arn_formats)
     also = vendored_also(permissions, exceptions)
-    for namespace, entries in namespaces.items():
-        for kind in entries:
+    for namespace, kinds in [*namespaces.items(), *undecided.items()]:
+        for kind in kinds:
             if kind != ANY_TYPE and kind not in arn_formats.get(namespace, {}):
                 problems.append(f"{namespace} {kind} is no type the request resources table gives: run make "
                                 f"iam-tagging-api-actions-sync")
-    for record in exceptions["notTaggable"]:
-        if record["type"] not in arn_formats.get(record["namespace"], {}):
-            problems.append(f"{record['url']} says {record['namespace']} {record['type']} is not tagged, which is no "
-                            f"type the request resources table gives")
-        if record["type"] not in (document["notTaggable"].get(record["namespace"]) or {}):
-            problems.append(f"notTaggable does not give {record['namespace']} {record['type']}, as {record['url']} "
-                            f"says")
-    for namespace, kinds in document["notTaggable"].items():
-        for kind in kinds:
+    for namespace, kinds in undecided.items():
+        for kind, actions in kinds.items():
             if kind in (namespaces.get(namespace) or {}):
-                problems.append(f"{namespace} {kind} is notTaggable but has an entry")
-    entries, method_problems = by_method(routes, arn_formats, {}, also, inputs["tagOnCreate"].get("namespaces") or {})
+                problems.append(f"{namespace} {kind} is undecided but has an entry")
+            sided = sorted(action for action in actions if action in sides)
+            if sided:
+                problems.append(f"{namespace} {kind} is undecided, but the vendored sources give {sided} a side: run "
+                                f"make iam-tagging-api-actions-sync")
+    entries, method_problems = by_method(inputs["routes"], arn_formats, {}, exceptions, also,
+                                         inputs["tagOnCreate"].get("namespaces") or {})
     problems += method_problems
     for namespace, given in entries.items():
         held = {kind: {key: value for key, value in entry.items() if key != "requestKeys"}
                 for kind, entry in (namespaces.get(namespace) or {}).items()}
         if held != {kind: {key: value for key, value in entry.items() if key != "requestKeys"}
                     for kind, entry in given.items()}:
-            problems.append(f"{namespace} is not what its ARN formats, rest-routes.json and the vendored also give")
+            problems.append(f"{namespace} is not what its ARN formats, rest-routes.json and the vendored records give")
     added = _by_type_side(exceptions["candidate"])
     for (namespace, kind, side), records in sorted(added.items()):
         for record in records:
@@ -689,30 +596,24 @@ def derive(document: dict, inputs: dict | None = None) -> list[str]:
             if record["action"] in ((namespaces.get(namespace) or {}).get(kind) or {}).get(side, []):
                 problems.append(f"{namespace} {kind} {side} gives {record['action']}, which {record['url']} says it is "
                                 f"not")
-    decided = any_of(exceptions)
+    named = named_candidates(exceptions)
     for namespace, kinds in namespaces.items():
         for kind, entry in kinds.items():
-            for side, extra in (entry.get("also") or {}).items():
-                if sorted(set(also.get((namespace, kind, side), []))) != extra:
-                    problems.append(f"{namespace} {kind} also needs {extra} on {side}, not what the vendored sources "
-                                    f"give")
+            wanted = also_of(also, namespace, kind, entry)
+            if (entry.get("also") or {}) != wanted:
+                problems.append(f"{namespace} {kind} also needs {entry.get('also') or {}}, not {wanted}, which the "
+                                f"vendored sources give")
             if namespace in methods:
                 continue
             for side in SIDES:
-                if len(entry.get(side) or []) > 1 and not set(entry[side]) <= decided.get((namespace, kind), set()):
+                records = named.get((namespace, kind, side), set())
+                if len(entry[side]) > 1 and not set(entry[side]) <= records:
                     problems.append(f"{namespace} {kind} has several {side} candidates, not every one of which an "
                                     f"anyOf record names")
-                for action in entry.get(side) or []:
-                    if action in unread or side not in sides.get(action, ()) and action not in {
-                            record["action"] for record in added.get((namespace, kind, side), [])}:
-                        problems.append(f"{namespace} {kind} gives {action} to {side}, which neither its description "
-                                        f"nor a candidate record gives that side")
-    problems += request_key_problems(namespaces, inputs["descriptions"]["requestKeys"], methods)
-    for (namespace, kind, side), wanted in sorted(also.items()):
-        entry = (namespaces.get(namespace) or {}).get(kind) or {}
-        if sorted(set(wanted)) != sorted((entry.get("also") or {}).get(side, [])):
-            problems.append(f"{namespace} {kind} does not also need {sorted(set(wanted))} on {side}, as the vendored "
-                            f"sources give")
+                problems += [f"{namespace} {kind} gives {action} to {side}, a side no vendored source gives it"
+                             for action in entry[side] if sides.get(action) != side and action not in {
+                                 record["action"] for record in added.get((namespace, kind, side), [])}]
+    problems += request_key_problems(namespaces, inputs["requestKeys"], methods)
     for operation in permissions["operations"]:
         example = operation["example"]
         needed = example["permissions"][1]
@@ -720,11 +621,6 @@ def derive(document: dict, inputs: dict | None = None) -> list[str]:
         if needed not in entry.get(operation["side"], []):
             problems.append(f"{example['namespace']} {example['type']} does not give {needed} to "
                             f"{operation['side']}, which the {operation['operation']} page's example needs")
-    excepted = set(document.get("tagOnCreateExceptions") or {})
-    problems += [f"iam-tag-on-create.json gives {action.split(':', 1)[0]} ['{action}'], which is none of its tag "
-                 f"candidates here and no tagOnCreateExceptions entry: run make iam-tagging-api-actions-sync"
-                 for action in missing_tag_on_create(namespaces, inputs["tagOnCreate"], arn_formats, unread)
-                 if action not in excepted]
     return problems
 
 
@@ -735,8 +631,8 @@ def _entry_actions(entry: dict) -> set[str]:
 
 
 def request_key_problems(namespaces: dict[str, dict[str, dict]], vendored: dict, methods: dict[str, str]) -> list[str]:
-    """Each entry whose `requestKeys` are not, in full, what the vendored descriptions' `requestKeys` give its actions
-    and type (`entry_request_keys`), so a key dropped from or added to an action fails the offline check; and each
+    """Each entry whose `requestKeys` are not, in full, what the vendored request keys give its actions and type
+    (`entry_request_keys`), so a key dropped from or added to an action fails the offline check; and each
     entry naming an action whose keys are not vendored. A namespace authorized by method (`methods`) takes the keys of
     the type its URL-encoded ARN names."""
     listed, typed = vendored["actions"], vendored["types"]
@@ -746,8 +642,8 @@ def request_key_problems(namespaces: dict[str, dict[str, dict]], vendored: dict,
             unlisted = sorted(_entry_actions(entry) - set(listed))
             if unlisted:
                 problems.append(f"{namespace} {kind} names {unlisted}, whose request keys "
-                                f"{_shown(DESCRIPTIONS)} does not hold: run "
-                                f"tools/aws/fetch_service_authorization_tagging.py")
+                                f"{_shown(REQUEST_KEYS)} does not hold: run "
+                                f"tools/aws/fetch_tagging_api_request_keys.py")
                 continue
             type_keys = set(((typed.get(namespace) or {}).get(methods.get(namespace, kind))) or [])
             wanted = entry_request_keys(entry, type_keys, lambda action: set(listed[action]),
@@ -755,45 +651,23 @@ def request_key_problems(namespaces: dict[str, dict[str, dict]], vendored: dict,
             given = entry.get("requestKeys") or {}
             if given != wanted:
                 problems.append(f"{namespace} {kind} gives the request keys {given}, not {wanted}, which the Service "
-                                f"Reference lists for its actions and its type ({_shown(DESCRIPTIONS)})")
+                                f"Reference lists for its actions and its type ({_shown(REQUEST_KEYS)})")
     return problems
-
-
-def missing_tag_on_create(namespaces: dict[str, dict[str, dict]], table: dict, formatted: dict[str, dict[str, str]],
-                          unread: set[str]) -> list[str]:
-    """Each tagging action the tag-on-create table gives a namespace the request resources table gives ARN formats for
-    (`formatted`) that is no tag candidate of it here and not read. A namespace with no ARN formats is not mapped at
-    all, so every ARN of it is refused."""
-    given: dict[str, set[str]] = {}
-    for operation, entry in table["operations"].items():
-        for action in entry.get("tagging", []):
-            given.setdefault(operation.split(":", 1)[0], set()).add(action)
-    missing = []
-    for namespace, actions in sorted(given.items()):
-        if namespace not in formatted:
-            continue
-        held = {action for entry in (namespaces.get(namespace) or {}).values()
-                for action in [*entry.get("tag", []), *(a for path in (entry.get("byPath") or {}).values()
-                                                         for a in path.get("tag", []))]}
-        missing += sorted(actions - held - unread)
-    return missing
 
 
 def verify_against(vendored: dict, upstream: dict) -> tuple[list[str], list[str]]:
     """What the file gives and the reference does not, and the types the reference has given actions since."""
     untrue, added = [], []
-    for namespace, entries in vendored["namespaces"].items():
-        for kind, entry in entries.items():
-            actual = (upstream["namespaces"].get(namespace) or {}).get(kind)
-            if actual != entry:
-                untrue.append(f"AWS gives {namespace} {kind} {actual}, not {entry}")
-    for key in ("notTaggable", "tagOnCreateExceptions"):
-        if vendored.get(key) != upstream[key]:
-            untrue.append(f"AWS gives {key} {upstream[key]}, not {vendored.get(key)}")
-    for namespace, entries in upstream["namespaces"].items():
-        for kind in entries:
-            if kind not in (vendored["namespaces"].get(namespace) or {}):
-                added.append(f"{namespace} {kind}")
+    for key in ("namespaces", "undecided"):
+        for namespace, kinds in vendored[key].items():
+            for kind, entry in kinds.items():
+                actual = (upstream[key].get(namespace) or {}).get(kind)
+                if actual != entry:
+                    untrue.append(f"AWS gives {namespace} {kind} {actual} in {key}, not {entry}")
+    for key in ("namespaces", "undecided"):
+        for namespace, kinds in upstream[key].items():
+            added += [f"{namespace} {kind}" for kind in kinds if not any(
+                kind in (vendored[held].get(namespace) or {}) for held in ("namespaces", "undecided"))]
     return untrue, added
 
 
@@ -805,8 +679,8 @@ def _shown(path: Path) -> Path:
 
 
 def _counted(document: dict) -> str:
-    types = sum(len(entries) for entries in document["namespaces"].values())
-    return f"{types} types over {len(document['namespaces'])} namespaces"
+    types, undecided = (sum(len(kinds) for kinds in document[key].values()) for key in ("namespaces", "undecided"))
+    return f"{types} types over {len(document['namespaces'])} namespaces, {undecided} undecided"
 
 
 def main(argv: list[str] | None = None) -> int:

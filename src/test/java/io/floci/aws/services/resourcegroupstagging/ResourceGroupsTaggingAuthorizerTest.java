@@ -29,11 +29,12 @@ class ResourceGroupsTaggingAuthorizerTest {
 
     private static final String AUTHORIZATION = "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261220/us-east-1/tagging/"
             + "aws4_request, SignedHeaders=host, Signature=0";
-    private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:q1";
+    private static final String CLUSTER = "arn:aws:ecs:us-east-1:000000000000:cluster/c1";
     private static final String BUCKET = "arn:aws:s3:::my-bucket";
     private static final IamEnforcementFilter.CallerRefusal REFUSED = new IamEnforcementFilter.CallerRefusal(
             "arn:aws:iam::000000000000:user/u", "because no identity-based policy allows the action",
-            "User: arn:aws:iam::000000000000:user/u is not authorized to perform: sqs:TagQueue on resource: " + QUEUE);
+            "User: arn:aws:iam::000000000000:user/u is not authorized to perform: ecs:TagResource on resource: "
+                    + CLUSTER);
 
     private IamEnforcementFilter filter;
     private ResourceGroupsTaggingAuthorizer authorizer;
@@ -47,18 +48,18 @@ class ResourceGroupsTaggingAuthorizerTest {
     }
 
     @Test
-    void aQueueIsCheckedForSqsTagQueueWithTheTagsItWrites() {
-        assertEquals(Optional.empty(), authorizer.forTagging(AUTHORIZATION, Map.of("team", "a")).refusal(QUEUE));
-        verify(filter).entryRefusal(AUTHORIZATION, "sqs:TagQueue", QUEUE,
+    void aClusterIsCheckedForEcsTagResourceWithTheTagsItWrites() {
+        assertEquals(Optional.empty(), authorizer.forTagging(AUTHORIZATION, Map.of("team", "a")).refusal(CLUSTER));
+        verify(filter).entryRefusal(AUTHORIZATION, "ecs:TagResource", CLUSTER,
                 Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team")));
     }
 
     @Test
     void aRefusedCandidateIsTheArnsAccessDeniedWithIamsSentence() {
-        when(filter.entryRefusal(AUTHORIZATION, "sqs:UntagQueue", QUEUE, Map.of("aws:TagKeys", List.of("team"))))
+        when(filter.entryRefusal(AUTHORIZATION, "ecs:UntagResource", CLUSTER, Map.of("aws:TagKeys", List.of("team"))))
                 .thenReturn(Optional.of(REFUSED));
 
-        AwsException refused = authorizer.forUntagging(AUTHORIZATION, List.of("team")).refusal(QUEUE).orElseThrow();
+        AwsException refused = authorizer.forUntagging(AUTHORIZATION, List.of("team")).refusal(CLUSTER).orElseThrow();
 
         assertEquals("AccessDeniedException", refused.getErrorCode());
         assertEquals(403, refused.getHttpStatus());
@@ -114,11 +115,14 @@ class ResourceGroupsTaggingAuthorizerTest {
     }
 
     /**
-     * A resource the table gives no action for needs only the operation's own action, which the filter has checked: one
-     * of a namespace the table does not have, and an S3 object.
+     * A resource the table gives no action for needs only the operation's own action, which the filter has checked: a
+     * queue and a Glue connection, whose tagging actions no vendored source says tag or untag it, one of a namespace
+     * the table does not have, and an S3 object.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"arn:aws:nosuchservice:us-east-1:000000000000:thing/t1", "arn:aws:s3:::my-bucket/key.txt"})
+    @ValueSource(strings = {"arn:aws:sqs:us-east-1:000000000000:q1",
+            "arn:aws:glue:us-east-1:000000000000:connection/c1",
+            "arn:aws:nosuchservice:us-east-1:000000000000:thing/t1", "arn:aws:s3:::my-bucket/key.txt"})
     void aResourceTheTableHasNoActionForIsNotRefused(String arn) {
         when(filter.entryRefusal(eq(AUTHORIZATION), anyString(), anyString(), any())).thenReturn(Optional.of(REFUSED));
 
@@ -135,7 +139,7 @@ class ResourceGroupsTaggingAuthorizerTest {
         ResourceGroupsTaggingService.ArnAuthorizer unchecked = authorizer.forTagging(AUTHORIZATION, Map.of("k", "v"));
 
         assertTrue(unchecked.refusal("arn:aws:nosuchservice:us-east-1:000000000000:thing/t1").isEmpty());
-        assertTrue(unchecked.refusal(QUEUE).isEmpty());
+        assertTrue(unchecked.refusal(CLUSTER).isEmpty());
         verify(filter, never()).entryRefusal(anyString(), anyString(), anyString(), any());
     }
 

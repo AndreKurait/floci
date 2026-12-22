@@ -300,8 +300,8 @@ class IamDataVerifyTest(unittest.TestCase):
                                                  "fetch_tagging_api_permissions")
 
     def test_the_tagging_api_actions_check_covers_the_tables_its_generator_reads(self):
-        """The generator keys on the request resources table, takes API Gateway's methods from the REST routes and
-        cross-checks the tag-on-create table, so a change to one of them selects its check."""
+        """The generator keys on the request resources table, takes API Gateway's methods from the REST routes and its
+        clients from the tag-on-create table, so a change to one of them selects its check."""
         for path in ("src/main/resources/aws/iam-request-resources.json", "src/main/resources/aws/rest-routes.json",
                      "src/main/resources/aws/iam-tag-on-create.json", "tools/aws/regen_iam_authorized_actions.py"):
             self.calls.unlink(missing_ok=True)
@@ -434,52 +434,26 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(["scheduler-templated-targets-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
-    def test_the_smithy_tagging_operations_check_covers_its_fetcher(self):
+    def test_the_sources_of_the_tagging_api_actions_have_checks_covering_their_files_and_each_starts_the_workflow(self):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
-        for path in ("tools/aws/sources/smithy-tagging-operations.json", "tools/aws/fetch_smithy_tagging_operations.py",
-                     "tools/aws/test_fetch_smithy_tagging_operations.py"):
-            self.calls.unlink(missing_ok=True)
-            result, calls = self.run_gate(self.changed_file(path + "\n"))
-            self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["smithy-tagging-operations-verify"], calls, path)
-            self.assertIn(f"      - '{path}'\n", workflow, path)
+        for name in ("smithy-tagging-operations", "tagging-api-request-keys", "tagging-api-exceptions"):
+            fetcher = f"fetch_{name.replace('-', '_')}"
+            for path in (f"tools/aws/sources/{name}.json", f"tools/aws/{fetcher}.py", f"tools/aws/test_{fetcher}.py"):
+                self.calls.unlink(missing_ok=True)
+                result, calls = self.run_gate(self.changed_file(path + "\n"))
+                self.assertEqual(0, result.returncode, result.stderr)
+                # The request keys fetcher reads the exceptions file for the actions a type also needs, whose keys it
+                # holds.
+                readers = ["tagging-api-request-keys-verify"] if path.endswith("/tagging-api-exceptions.json") else []
+                self.assertEqual(["iam-tagging-api-actions-verify", *readers, f"{name}-verify"], calls, path)
+                self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_smithy_tagging_operations_check_covers_the_fetcher_its_fetcher_reads_the_models_with(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_smithy_required_actions.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("smithy-tagging-operations-verify", calls)
-
-    def test_the_service_authorization_tagging_check_covers_its_fetcher_and_the_table_read_from_it(self):
-        root = Path(__file__).resolve().parents[2]
-        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
-        for path in ("tools/aws/sources/service-authorization-tagging-actions.json",
-                     "tools/aws/fetch_service_authorization_tagging.py",
-                     "tools/aws/test_fetch_service_authorization_tagging.py"):
-            self.calls.unlink(missing_ok=True)
-            result, calls = self.run_gate(self.changed_file(path + "\n"))
-            self.assertEqual(0, result.returncode, result.stderr)
-            # The exceptions fetcher reads a description with this fetcher's reader, so a change to it is one to both.
-            fetcher = path == "tools/aws/fetch_service_authorization_tagging.py"
-            importers = ["tagging-api-exceptions-verify"] if fetcher else []
-            self.assertEqual(["iam-tagging-api-actions-verify", "service-authorization-tagging-verify", *importers],
-                             calls, path)
-            self.assertIn(f"      - '{path}'\n", workflow, path)
-
-    def test_the_tagging_api_exceptions_check_covers_its_fetcher_and_the_table_read_from_it(self):
-        root = Path(__file__).resolve().parents[2]
-        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
-        for path in ("tools/aws/sources/tagging-api-exceptions.json",
-                     "tools/aws/fetch_tagging_api_exceptions.py",
-                     "tools/aws/test_fetch_tagging_api_exceptions.py"):
-            self.calls.unlink(missing_ok=True)
-            result, calls = self.run_gate(self.changed_file(path + "\n"))
-            self.assertEqual(0, result.returncode, result.stderr)
-            # The descriptions fetcher reads the file for the actions a type also needs, whose request keys it holds.
-            readers = ["service-authorization-tagging-verify"] if path.endswith(".json") else []
-            self.assertEqual(["iam-tagging-api-actions-verify", *readers, "tagging-api-exceptions-verify"], calls,
-                             path)
-            self.assertIn(f"      - '{path}'\n", workflow, path)
+        self.assertIn("iam-tagging-api-actions-verify", calls)
 
 
 if __name__ == "__main__":

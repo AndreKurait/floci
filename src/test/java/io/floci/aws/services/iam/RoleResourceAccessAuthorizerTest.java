@@ -10,6 +10,8 @@ import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
@@ -364,7 +366,7 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(refusal, equalTo(Optional.of("the generated IAM tables read no lambda:NoSuchOperation request")));
     }
 
-    private static final String QUEUE = "arn:aws:sqs:us-east-1:" + ACCOUNT + ":q1";
+    private static final String CLUSTER = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/c1";
     private static final String BUCKET = "arn:aws:s3:::tagged-bucket";
     private static final String TAGGING_ONLY = """
             {"Version":"2012-10-17","Statement":[
@@ -373,27 +375,27 @@ class RoleResourceAccessAuthorizerTest {
     /**
      * A Resource Groups Tagging API write sent as a role needs, beside {@code tag:TagResources}, the tagging permission
      * of the service owning each resource it names, as the same request made directly does: a role allowed only the
-     * tagging API's own actions is refused for a queue, naming the queue's action.
+     * tagging API's own actions is refused for an ECS cluster, naming the cluster's action.
      */
     @Test
     void aTaggingApiWriteAsARoleIsRefusedWithoutTheOwningServicesTagAction() {
         when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY)));
 
-        String refusal = taggingRefusal("tag:TagResources", QUEUE, "\"Tags\":{\"team\":\"a\"}").orElseThrow();
+        String refusal = taggingRefusal("tag:TagResources", CLUSTER, "\"Tags\":{\"team\":\"a\"}").orElseThrow();
 
-        assertThat(refusal, containsString("sqs:TagQueue"));
-        assertThat(refusal, containsString(QUEUE));
-        assertThat(taggingRefusal("tag:UntagResources", QUEUE, "\"TagKeys\":[\"team\"]").orElseThrow(),
-                containsString("sqs:UntagQueue"));
+        assertThat(refusal, containsString("ecs:TagResource"));
+        assertThat(refusal, containsString(CLUSTER));
+        assertThat(taggingRefusal("tag:UntagResources", CLUSTER, "\"TagKeys\":[\"team\"]").orElseThrow(),
+                containsString("ecs:UntagResource"));
     }
 
     @Test
     void aTaggingApiWriteAsARoleIsAllowedWithTheOwningServicesTagAction() {
         when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY, """
                 {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"sqs:TagQueue","Resource":"%s"}]}""".formatted(QUEUE))));
+                  {"Effect":"Allow","Action":"ecs:TagResource","Resource":"%s"}]}""".formatted(CLUSTER))));
 
-        assertThat(taggingRefusal("tag:TagResources", QUEUE, "\"Tags\":{\"team\":\"a\"}"),
+        assertThat(taggingRefusal("tag:TagResources", CLUSTER, "\"Tags\":{\"team\":\"a\"}"),
                 equalTo(Optional.empty()));
     }
 
@@ -465,16 +467,17 @@ class RoleResourceAccessAuthorizerTest {
      * A resource the table gives no action for needs only the write's own action, as the same request made directly
      * does: a role allowed the tagging API's own actions tags it, and one that is not is refused.
      */
-    @Test
-    void aTaggingApiWriteAsARoleNeedsItsOwnActionAloneForAResourceTheTableHasNoActionFor() {
-        String unmapped = "arn:aws:nosuchservice:us-east-1:" + ACCOUNT + ":thing/t1";
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:sqs:us-east-1:" + ACCOUNT + ":q1",
+            "arn:aws:nosuchservice:us-east-1:" + ACCOUNT + ":thing/t1"})
+    void aTaggingApiWriteAsARoleNeedsItsOwnActionAloneForAResourceTheTableHasNoActionFor(String unmapped) {
         when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY)));
         assertThat(taggingRefusal("tag:TagResources", unmapped, "\"Tags\":{\"k\":\"v\"}"),
                 equalTo(Optional.empty()));
 
         when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"nosuchservice:*","Resource":"*"}]}""")));
+                  {"Effect":"Allow","Action":["sqs:*","nosuchservice:*"],"Resource":"*"}]}""")));
         assertThat(taggingRefusal("tag:TagResources", unmapped, "\"Tags\":{\"k\":\"v\"}").orElseThrow(),
                 containsString("tag:TagResources"));
     }

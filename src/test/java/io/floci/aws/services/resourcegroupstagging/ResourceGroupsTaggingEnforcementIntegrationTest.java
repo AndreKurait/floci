@@ -18,6 +18,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.core.SdkClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sqs.SqsClient;
@@ -77,128 +78,128 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     }
 
     @Test
-    void aCallerAllowedTheQueuesTagActionTagsIt() {
-        String queue = queue(ACCOUNT);
-        String caller = user(ACCOUNT, statement("sqs:TagQueue", queue));
+    void aCallerAllowedTheLogGroupsTagActionTagsIt() {
+        String logGroup = logGroup(ACCOUNT);
+        String caller = user(ACCOUNT, statement("logs:TagResource", logGroup));
 
-        assertTrue(tag(caller, List.of(queue), Map.of("team", "a")).isEmpty());
+        assertTrue(tag(caller, List.of(logGroup), Map.of("team", "a")).isEmpty());
 
-        assertEquals(Map.of("team", "a"), queueTags(ACCOUNT, queue));
+        assertEquals(Map.of("team", "a"), logGroupTags(ACCOUNT, logGroup));
     }
 
-    /** The negative control: before this check, the same call tagged the queue with an empty FailedResourcesMap. */
+    /** The negative control: before this check, the same call tagged the group with an empty FailedResourcesMap. */
     @Test
-    void aCallerAllowedOnlyTheTaggingApiIsRefusedForTheQueueAndTheQueueIsLeftAlone() {
-        String queue = queue(ACCOUNT);
+    void aCallerAllowedOnlyTheTaggingApiIsRefusedForTheLogGroupAndItIsLeftAlone() {
+        String logGroup = logGroup(ACCOUNT);
         String caller = user(ACCOUNT);
 
-        JsonNode failed = tag(caller, List.of(queue), Map.of("team", "a"));
+        JsonNode failed = tag(caller, List.of(logGroup), Map.of("team", "a"));
 
-        assertAccessDenied(failed, queue, "sqs:TagQueue");
-        assertEquals(Map.of(), queueTags(ACCOUNT, queue));
+        assertAccessDenied(failed, logGroup, "logs:TagLogGroup");
+        assertEquals(Map.of(), logGroupTags(ACCOUNT, logGroup));
     }
 
     @Test
     void anUntagByACallerAllowedOnlyTheTaggingApiIsRefusedAndTheTagStays() {
-        String queue = queue(ACCOUNT);
-        tag(ACCOUNT, List.of(queue), Map.of("team", "a"));
+        String logGroup = logGroup(ACCOUNT);
+        tag(ACCOUNT, List.of(logGroup), Map.of("team", "a"));
         String caller = user(ACCOUNT);
 
-        JsonNode failed = untag(caller, List.of(queue), List.of("team"));
+        JsonNode failed = untag(caller, List.of(logGroup), List.of("team"));
 
-        assertAccessDenied(failed, queue, "sqs:UntagQueue");
-        assertEquals(Map.of("team", "a"), queueTags(ACCOUNT, queue));
+        assertAccessDenied(failed, logGroup, "logs:UntagLogGroup");
+        assertEquals(Map.of("team", "a"), logGroupTags(ACCOUNT, logGroup));
     }
 
     /** A call naming one allowed and one refused resource succeeds, writing the first and reporting the second. */
     @Test
-    void aMixedCallWritesTheAllowedQueueAndReportsTheRefusedOne() {
-        String allowed = queue(ACCOUNT);
-        String refused = queue(ACCOUNT);
-        String caller = user(ACCOUNT, statement("sqs:TagQueue", allowed));
+    void aMixedCallWritesTheAllowedLogGroupAndReportsTheRefusedOne() {
+        String allowed = logGroup(ACCOUNT);
+        String refused = logGroup(ACCOUNT);
+        String caller = user(ACCOUNT, statement("logs:TagResource", allowed));
 
         JsonNode failed = tag(caller, List.of(allowed, refused), Map.of("team", "a"));
 
         assertEquals(List.of(refused), fieldNames(failed));
-        assertAccessDenied(failed, refused, "sqs:TagQueue");
-        assertEquals(Map.of("team", "a"), queueTags(ACCOUNT, allowed));
-        assertEquals(Map.of(), queueTags(ACCOUNT, refused));
+        assertAccessDenied(failed, refused, "logs:TagLogGroup");
+        assertEquals(Map.of("team", "a"), logGroupTags(ACCOUNT, allowed));
+        assertEquals(Map.of(), logGroupTags(ACCOUNT, refused));
     }
 
     /** The owning action is checked with the tags the request writes as {@code aws:RequestTag/<key>}. */
     @Test
     void aGrantConditionedOnTheRequestsTagsRefusesAnotherValue() {
-        String queue = queue(ACCOUNT);
+        String logGroup = logGroup(ACCOUNT);
         String caller = user(ACCOUNT, """
-                {"Effect":"Allow","Action":"sqs:TagQueue","Resource":"%s",
-                 "Condition":{"StringEquals":{"aws:RequestTag/team":"a"}}}""".formatted(queue));
+                {"Effect":"Allow","Action":"logs:TagResource","Resource":"%s",
+                 "Condition":{"StringEquals":{"aws:RequestTag/team":"a"}}}""".formatted(logGroup));
 
-        assertAccessDenied(tag(caller, List.of(queue), Map.of("team", "b")), queue, "sqs:TagQueue");
-        assertEquals(Map.of(), queueTags(ACCOUNT, queue));
-        assertTrue(tag(caller, List.of(queue), Map.of("team", "a")).isEmpty());
-        assertEquals(Map.of("team", "a"), queueTags(ACCOUNT, queue));
+        assertAccessDenied(tag(caller, List.of(logGroup), Map.of("team", "b")), logGroup, "logs:TagLogGroup");
+        assertEquals(Map.of(), logGroupTags(ACCOUNT, logGroup));
+        assertTrue(tag(caller, List.of(logGroup), Map.of("team", "a")).isEmpty());
+        assertEquals(Map.of("team", "a"), logGroupTags(ACCOUNT, logGroup));
     }
 
     /** The owning action is checked with the resource's own tags as {@code aws:ResourceTag/<key>}. */
     @Test
     void aDenyConditionedOnTheResourcesTagRefusesTheUntag() {
-        String queue = queue(ACCOUNT);
-        tag(ACCOUNT, List.of(queue), Map.of("env", "prod", "team", "a"));
-        String caller = user(ACCOUNT, statement("sqs:UntagQueue", "*"), """
-                {"Effect":"Deny","Action":"sqs:UntagQueue","Resource":"*",
+        String logGroup = logGroup(ACCOUNT);
+        tag(ACCOUNT, List.of(logGroup), Map.of("env", "prod", "team", "a"));
+        String caller = user(ACCOUNT, statement("logs:UntagResource", "*"), """
+                {"Effect":"Deny","Action":"logs:Untag*","Resource":"*",
                  "Condition":{"StringEquals":{"aws:ResourceTag/env":"prod"}}}""");
 
-        assertAccessDenied(untag(caller, List.of(queue), List.of("team")), queue, "sqs:UntagQueue");
-        assertEquals(Map.of("env", "prod", "team", "a"), queueTags(ACCOUNT, queue));
+        assertAccessDenied(untag(caller, List.of(logGroup), List.of("team")), logGroup, "logs:UntagLogGroup");
+        assertEquals(Map.of("env", "prod", "team", "a"), logGroupTags(ACCOUNT, logGroup));
     }
 
     /** The keys a request writes are {@code aws:TagKeys}, so an allowlist of keys holds through the tagging API. */
     @Test
     void anAllowlistOfTagKeysIsHonoured() {
-        String queue = queue(ACCOUNT);
+        String logGroup = logGroup(ACCOUNT);
         String caller = user(ACCOUNT, """
-                {"Effect":"Allow","Action":"sqs:TagQueue","Resource":"*",
+                {"Effect":"Allow","Action":"logs:TagResource","Resource":"*",
                  "Condition":{"ForAllValues:StringEquals":{"aws:TagKeys":["team"]}}}""");
 
-        assertAccessDenied(tag(caller, List.of(queue), Map.of("owner", "x")), queue, "sqs:TagQueue");
-        assertTrue(tag(caller, List.of(queue), Map.of("team", "a")).isEmpty());
-        assertEquals(Map.of("team", "a"), queueTags(ACCOUNT, queue));
+        assertAccessDenied(tag(caller, List.of(logGroup), Map.of("owner", "x")), logGroup, "logs:TagLogGroup");
+        assertTrue(tag(caller, List.of(logGroup), Map.of("team", "a")).isEmpty());
+        assertEquals(Map.of("team", "a"), logGroupTags(ACCOUNT, logGroup));
     }
 
     /**
-     * A resource only the tagging store holds is checked too: Glue reads a job's tags, and its ABAC keys, from that
-     * store, and a refused untag leaves the store's copy alone.
+     * A resource only the tagging store holds is checked too, an ECS cluster here, and a refused untag leaves the
+     * store's copy alone.
      */
     @Test
-    void aGlueJobIsRefusedToACallerAllowedOnlyTheTaggingApiAndItsStoredTagsStay() {
-        String job = glueJob();
+    void aResourceOnlyTheTaggingStoreHoldsIsRefusedToACallerAllowedOnlyTheTaggingApiAndItsStoredTagsStay() {
+        String cluster = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/" + uniqueName(12);
         String caller = user(ACCOUNT);
 
-        assertAccessDenied(tag(caller, List.of(job), Map.of("team", "a")), job, "glue:TagResource");
-        assertEquals(Map.of(), glueTags(job));
+        assertAccessDenied(tag(caller, List.of(cluster), Map.of("team", "a")), cluster, "ecs:TagResource");
+        assertEquals(Map.of(), listedTags(cluster));
 
-        tag(ACCOUNT, List.of(job), Map.of("team", "a"));
-        assertAccessDenied(untag(caller, List.of(job), List.of("team")), job, "glue:UntagResource");
-        assertEquals(Map.of("team", "a"), glueTags(job));
-        untag(ACCOUNT, List.of(job), List.of("team"));
+        tag(ACCOUNT, List.of(cluster), Map.of("team", "a"));
+        assertAccessDenied(untag(caller, List.of(cluster), List.of("team")), cluster, "ecs:UntagResource");
+        assertEquals(Map.of("team", "a"), listedTags(cluster));
+        untag(ACCOUNT, List.of(cluster), List.of("team"));
     }
 
     /** An explicit deny of the owning action in the caller's permissions boundary refuses the resource. */
     @Test
     void aPermissionsBoundaryDenyOfTheOwningActionRefusesTheResource() {
-        String queue = queue(ACCOUNT);
+        String logGroup = logGroup(ACCOUNT);
         String name = "tagging-boundary-" + UUID.randomUUID().toString().substring(0, 8);
-        String caller = namedUser(ACCOUNT, name, statement("sqs:TagQueue", queue));
+        String caller = namedUser(ACCOUNT, name, statement("logs:TagResource", logGroup));
         String boundary = iam(ACCOUNT, "CreatePolicy", Map.of("PolicyName", name, "PolicyDocument", policy(TAGGING,
-                "{\"Effect\":\"Deny\",\"Action\":\"sqs:TagQueue\",\"Resource\":\"*\"}")))
+                "{\"Effect\":\"Deny\",\"Action\":\"logs:Tag*\",\"Resource\":\"*\"}")))
                 .then().statusCode(200).extract().xmlPath().getString("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
         cleanup.register(() -> iam(ACCOUNT, "DeletePolicy", Map.of("PolicyArn", boundary)));
         iam(ACCOUNT, "PutUserPermissionsBoundary", Map.of("UserName", name, "PermissionsBoundary", boundary))
                 .then().statusCode(200);
         cleanup.register(() -> iam(ACCOUNT, "DeleteUserPermissionsBoundary", Map.of("UserName", name)));
 
-        assertAccessDenied(tag(caller, List.of(queue), Map.of("team", "a")), queue, "sqs:TagQueue");
-        assertEquals(Map.of(), queueTags(ACCOUNT, queue));
+        assertAccessDenied(tag(caller, List.of(logGroup), Map.of("team", "a")), logGroup, "logs:TagLogGroup");
+        assertEquals(Map.of(), logGroupTags(ACCOUNT, logGroup));
     }
 
     /** An explicit deny of the owning action in a service control policy refuses the resource. */
@@ -214,37 +215,38 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
                 "Email", UUID.randomUUID() + "@example.com")).then().statusCode(200).extract()
                 .path("CreateAccountStatus.AccountId");
         cleanup.register(() -> org(management, "RemoveAccountFromOrganization", Map.of("AccountId", member)));
-        String queue = queue(member);
-        String caller = user(member, statement("sqs:TagQueue", queue));
-        String policyId = org(management, "CreatePolicy", Map.of("Name", "deny-tag-queue",
-                "Type", "SERVICE_CONTROL_POLICY", "Description", "Deny tagging queues", "Content",
-                policy("{\"Effect\":\"Deny\",\"Action\":\"sqs:TagQueue\",\"Resource\":\"*\"}")))
+        String logGroup = logGroup(member);
+        String caller = user(member, statement("logs:TagResource", logGroup));
+        String policyId = org(management, "CreatePolicy", Map.of("Name", "deny-tag-log-group",
+                "Type", "SERVICE_CONTROL_POLICY", "Description", "Deny tagging log groups", "Content",
+                policy("{\"Effect\":\"Deny\",\"Action\":\"logs:Tag*\",\"Resource\":\"*\"}")))
                 .then().statusCode(200).extract().path("Policy.PolicySummary.Id");
         cleanup.register(() -> org(management, "DeletePolicy", Map.of("PolicyId", policyId)));
         org(management, "AttachPolicy", Map.of("PolicyId", policyId, "TargetId", member)).then().statusCode(200);
         cleanup.register(() -> org(management, "DetachPolicy", Map.of("PolicyId", policyId, "TargetId", member)));
 
-        assertAccessDenied(tag(caller, List.of(queue), Map.of("team", "a")), queue, "sqs:TagQueue");
-        assertEquals(Map.of(), queueTags(member, queue));
+        assertAccessDenied(tag(caller, List.of(logGroup), Map.of("team", "a")), logGroup, "logs:TagLogGroup");
+        assertEquals(Map.of(), logGroupTags(member, logGroup));
     }
 
     /**
-     * A resource whose tagging action the table does not give is written on the tagging API's own permission alone: an
-     * Auto Scaling group, of a namespace the table does not have, and an S3 object.
+     * A resource whose tagging action the table does not give is written on the tagging API's own permission alone: a
+     * queue and a Glue job, whose tagging actions no vendored source says tag or untag it, an Auto Scaling group, of a
+     * namespace the table does not have, and an S3 object.
      */
     @Test
     void aResourceTheTableHasNoActionForIsWrittenOnTheTaggingApisOwnPermission() {
-        String group = "arn:aws:autoscaling:us-east-1:" + ACCOUNT + ":autoScalingGroup:" + UUID.randomUUID()
-                + ":autoScalingGroupName/tagging";
-        String object = "arn:aws:s3:::tagging-" + UUID.randomUUID() + "/key.txt";
+        List<String> arns = List.of(queue(), glueJob(), "arn:aws:autoscaling:us-east-1:" + ACCOUNT
+                + ":autoScalingGroup:" + UUID.randomUUID() + ":autoScalingGroupName/tagging",
+                "arn:aws:s3:::tagging-" + UUID.randomUUID() + "/key.txt");
         String caller = user(ACCOUNT);
 
-        assertTrue(tag(caller, List.of(group, object), Map.of("team", "a")).isEmpty());
-        for (String arn : List.of(group, object)) {
+        assertTrue(tag(caller, arns, Map.of("team", "a")).isEmpty());
+        for (String arn : arns) {
             assertEquals(Map.of("team", "a"), listedTags(arn), arn);
         }
-        assertTrue(untag(caller, List.of(group, object), List.of("team")).isEmpty());
-        for (String arn : List.of(group, object)) {
+        assertTrue(untag(caller, arns, List.of("team")).isEmpty());
+        for (String arn : arns) {
             assertEquals(Map.of(), listedTags(arn), arn);
         }
     }
@@ -252,14 +254,14 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     /** A caller without the tagging API's own permission is refused the whole call, as before. */
     @Test
     void aCallerWithoutTagTagResourcesIsRefusedTheWholeCall() {
-        String queue = queue(ACCOUNT);
-        String caller = userWithout(ACCOUNT, statement("sqs:TagQueue", queue));
+        String logGroup = logGroup(ACCOUNT);
+        String caller = userWithout(ACCOUNT, statement("logs:TagResource", logGroup));
 
-        Response response = tagRequest(caller, List.of(queue), Map.of("team", "a"));
+        Response response = tagRequest(caller, List.of(logGroup), Map.of("team", "a"));
 
         assertEquals(400, response.statusCode(), response.asString());
         assertThat(response.asString(), containsString("AccessDeniedException"));
-        assertEquals(Map.of(), queueTags(ACCOUNT, queue));
+        assertEquals(Map.of(), logGroupTags(ACCOUNT, logGroup));
     }
 
     /** S3's classic grant, PutBucketTagging and GetBucketTagging without s3:TagResource, tags a bucket. */
@@ -445,9 +447,9 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     /** The same answers over rpc-v2-cbor, whose requests reach the same handler. */
     @Test
     void theSameAnswersHoldOverRpcV2Cbor() throws Exception {
-        String allowed = queue(ACCOUNT);
-        String refused = queue(ACCOUNT);
-        String caller = user(ACCOUNT, statement("sqs:TagQueue", allowed));
+        String allowed = logGroup(ACCOUNT);
+        String refused = logGroup(ACCOUNT);
+        String caller = user(ACCOUNT, statement("logs:TagResource", allowed));
         ObjectNode body = JSON.createObjectNode();
         body.putArray("ResourceARNList").add(allowed).add(refused);
         body.putObject("Tags").put("team", "a");
@@ -462,9 +464,9 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         assertEquals(200, response.statusCode());
         JsonNode failed = CBOR.readTree(response.asByteArray()).path("FailedResourcesMap");
         assertEquals(List.of(refused), fieldNames(failed));
-        assertAccessDenied(failed, refused, "sqs:TagQueue");
-        assertEquals(Map.of("team", "a"), queueTags(ACCOUNT, allowed));
-        assertEquals(Map.of(), queueTags(ACCOUNT, refused));
+        assertAccessDenied(failed, refused, "logs:TagLogGroup");
+        assertEquals(Map.of("team", "a"), logGroupTags(ACCOUNT, allowed));
+        assertEquals(Map.of(), logGroupTags(ACCOUNT, refused));
     }
 
     private static void assertAccessDenied(JsonNode failed, String arn, String action) {
@@ -512,21 +514,32 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
                 .post("/");
     }
 
-    private String queue(String account) {
+    private String logGroup(String account) {
         String name = uniqueName(12);
-        try (SqsClient sqs = sqs(account)) {
-            String url = sqs.createQueue(r -> r.queueName(name)).queueUrl();
-            registerDelete(() -> sqs(account), owner -> owner.deleteQueue(r -> r.queueUrl(url)));
+        try (CloudWatchLogsClient logs = logs(account)) {
+            logs.createLogGroup(r -> r.logGroupName(name));
         }
-        return "arn:aws:sqs:us-east-1:" + account + ":" + name;
+        registerDelete(() -> logs(account), owner -> owner.deleteLogGroup(r -> r.logGroupName(name)));
+        return "arn:aws:logs:us-east-1:" + account + ":log-group:" + name;
     }
 
-    private Map<String, String> queueTags(String account, String queueArn) {
-        try (SqsClient sqs = sqs(account)) {
-            String url = sqs.getQueueUrl(r -> r.queueName(queueArn.substring(queueArn.lastIndexOf(':') + 1)))
-                    .queueUrl();
-            return sqs.listQueueTags(r -> r.queueUrl(url)).tags();
+    private Map<String, String> logGroupTags(String account, String logGroupArn) {
+        try (CloudWatchLogsClient logs = logs(account)) {
+            return logs.listTagsForResource(r -> r.resourceArn(logGroupArn)).tags();
         }
+    }
+
+    private CloudWatchLogsClient logs(String account) {
+        return AwsTestClients.create(CloudWatchLogsClient.builder(), account, Region.US_EAST_1, baseUri);
+    }
+
+    private String queue() {
+        String name = uniqueName(12);
+        try (SqsClient sqs = sqs()) {
+            String url = sqs.createQueue(r -> r.queueName(name)).queueUrl();
+            registerDelete(this::sqs, owner -> owner.deleteQueue(r -> r.queueUrl(url)));
+        }
+        return "arn:aws:sqs:us-east-1:" + ACCOUNT + ":" + name;
     }
 
     /** A REST API of the account carrying {@code tags}, by its ARN, deleted after the test. */
@@ -541,8 +554,8 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         }
     }
 
-    private SqsClient sqs(String account) {
-        return AwsTestClients.create(SqsClient.builder(), account, Region.US_EAST_1, baseUri);
+    private SqsClient sqs() {
+        return AwsTestClients.create(SqsClient.builder(), ACCOUNT, Region.US_EAST_1, baseUri);
     }
 
     private String bucket() {
@@ -609,15 +622,6 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
 
     private Response glue(String action, ObjectNode body) {
         return GlueRequests.call(action, ACCOUNT, "us-east-1", body.toString()).extract().response();
-    }
-
-    private Map<String, String> glueTags(String arn) {
-        Response response = glue("GetTags", JSON.createObjectNode().put("ResourceArn", arn));
-        assertEquals(200, response.statusCode(), response.asString());
-        Map<String, String> tags = new LinkedHashMap<>();
-        JSON.readTree(response.asByteArray()).path("Tags").properties()
-                .forEach(tag -> tags.put(tag.getKey(), tag.getValue().asString()));
-        return tags;
     }
 
     /** A user of {@code account} allowed the tagging API's own actions and {@code statements} beside them. */

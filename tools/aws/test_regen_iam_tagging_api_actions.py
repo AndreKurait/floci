@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for regen_iam_tagging_api_actions.py, on Service Reference documents, descriptions and records in AWS's
-shape."""
+"""Tests for regen_iam_tagging_api_actions.py, on Service Reference documents and vendored records in AWS's shape."""
 from __future__ import annotations
 
 import copy
@@ -8,14 +7,12 @@ import json
 
 import pytest
 
-import fetch_service_authorization_tagging as f
+import fetch_tagging_api_request_keys as f
 import regen_iam_tagging_api_actions as g
 
 REQUEST_TAG = "aws:RequestTag/${TagKey}"
 TAG_KEYS = "aws:TagKeys"
 TAGS_FORMAT = "arn:${Partition}:apigateway:${Region}::/tags/${UrlEncodedResourceARN}"
-ADD = "Grants permission to add tags to a resource"
-REMOVE = "Grants permission to remove tags from a resource"
 
 
 def action(name: str, *resources: str, keys: tuple[str, ...] = (), tagging: bool = True, plane: bool = False) -> dict:
@@ -38,6 +35,9 @@ def document(name: str, actions: list[dict], resources: dict[str, list[str]] | N
 
 
 DOCUMENTS = [
+    document("ecs", [action("TagResource", "cluster", keys=(REQUEST_TAG, TAG_KEYS)),
+                     action("UntagResource", "cluster", keys=(TAG_KEYS,)),
+                     action("RunTask", "cluster", tagging=False)]),
     document("sqs", [action("TagQueue", "queue", keys=(REQUEST_TAG, TAG_KEYS)),
                      action("UntagQueue", "queue", keys=(TAG_KEYS,)),
                      action("SendMessage", "queue", tagging=False)]),
@@ -53,7 +53,8 @@ DOCUMENTS = [
              operations=[operation("DeleteBucketTagging", "s3:PutBucketTagging")]),
     document("logs", [action("TagLogGroup", "log-group"), action("TagResource", "log-group"),
                       action("UntagLogGroup", "log-group"), action("UntagResource", "log-group")]),
-    document("memorydb", [action("TagResource", "cluster", "reservednode"), action("UntagResource", "cluster")]),
+    document("lambda", [action("TagResource", "function"), action("UntagResource", "function")]),
+    document("media", [action("LabelResource", "flow", "output"), action("UntagResource", "flow")]),
     document("servicediscovery", [action("TagResource", keys=(REQUEST_TAG, TAG_KEYS)),
                                   action("UntagResource", keys=(TAG_KEYS,))]),
     document("apigateway", [action("PUT", "Tags", keys=(REQUEST_TAG, TAG_KEYS), tagging=False),
@@ -68,8 +69,6 @@ DOCUMENTS = [
     document("glue", [action("TagResource", "connection", "job"), action("UntagResource", "connection", "job"),
                       action("GetConnection", "connection", tagging=False)]),
     document("scheduler", [action("TagResource", "schedule-group"), action("UntagResource", "schedule-group")]),
-    document("route53", [action("ChangeTagsForResource", "hostedzone")]),
-    document("sts", [action("TagSession", "role"), action("TagGetWebIdentityToken")]),
     document("elasticloadbalancing", [action("AddTags", "loadbalancer/app/"), action("RemoveTags", "loadbalancer/app/"),
                                       action("TagResource", "proxy"), action("UntagResource", "proxy")]),
     document("kinesisvideo", [action("TagResource", "channel", "stream"), action("TagStream", "stream"),
@@ -79,6 +78,7 @@ DOCUMENTS = [
 ]
 
 ARN_FORMATS = {
+    "ecs": {"cluster": "arn:${Partition}:ecs:${Region}:${Account}:cluster/${ClusterName}"},
     "sqs": {"queue": "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}"},
     "ec2": {"instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}"},
     "s3": {"bucket": "arn:${Partition}:s3:::${BucketName}",
@@ -86,8 +86,9 @@ ARN_FORMATS = {
            "accesspointobject": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/"
                                 "${ObjectName}"},
     "logs": {"log-group": "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}"},
-    "memorydb": {"cluster": "arn:${Partition}:memorydb:${Region}:${Account}:cluster/${ClusterName}",
-                 "reservednode": "arn:${Partition}:memorydb:${Region}:${Account}:reservednode/${ReservationID}"},
+    "lambda": {"function": "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}"},
+    "media": {"flow": "arn:${Partition}:media:${Region}:${Account}:flow:${FlowId}",
+              "output": "arn:${Partition}:media:${Region}:${Account}:output:${OutputId}"},
     "servicediscovery": {"namespace": "arn:${Partition}:servicediscovery:${Region}:${Account}:namespace/${Id}"},
     "apigateway": {"Tags": TAGS_FORMAT, "RestApi": "arn:${Partition}:apigateway:${Region}::/restapis/${RestApiId}",
                    "Api": "arn:${Partition}:apigateway:${Region}::/apis/${ApiId}"},
@@ -95,8 +96,6 @@ ARN_FORMATS = {
              "job": "arn:${Partition}:glue:${Region}:${Account}:job/${JobName}"},
     "scheduler": {"schedule": "arn:${Partition}:scheduler:${Region}:${Account}:schedule/${GroupName}/${ScheduleName}",
                   "schedule-group": "arn:${Partition}:scheduler:${Region}:${Account}:schedule-group/${GroupName}"},
-    "route53": {"hostedzone": "arn:${Partition}:route53:::hostedzone/${Id}"},
-    "sts": {"role": "arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}"},
     "elasticloadbalancing": {
         "loadbalancer/app/": "arn:${Partition}:elasticloadbalancing:${Region}:${Account}:loadbalancer/app/${Name}/${Id}",
         "proxy": "arn:${Partition}:elasticloadbalancing:${Region}:${Account}:proxy/${Name}"},
@@ -129,33 +128,21 @@ PERMISSIONS = {"operations": [
                            "permission."}]},
 ]}
 
-# Each tagging-only action's description, as the Service Authorization Reference words it.
-SAID = {
-    "route53:ChangeTagsForResource": "Grants permission to add, edit, or delete tags for a health check or hosted zone",
-    "logs:TagLogGroup": "Grants permission to add or update the specified tags for the specified log group",
-    "s3:DeleteObjectTagging": "Grants permission to use the tagging subresource to remove the entire tag set from the "
-                              "specified object",
-    "s3:PutObjectTagging": "Grants permission to set the supplied tag-set to an object that already exists in a bucket",
-    "s3:ReplicateTags": "Grants permission to replicate object tags to the destination bucket",
-    "sts:TagSession": "Grants permission to add tags to a STS session",
-    "sts:TagGetWebIdentityToken": "Grants permission to add tags to the JSON Web Token (JWT) generated by the "
-                                  "GetWebIdentityToken API",
-}
-
-
-def described(documents: list[dict]) -> dict:
-    """The descriptions of every tagging-only action of `documents`: `SAID`'s, or one adding or removing tags; and the
-    request-tag keys of the actions and types of the mapped ones, as the fetcher vendors them."""
-    actions = []
-    for each in documents:
-        for listed in each["Actions"]:
-            if listed["Annotations"]["Properties"]["IsTaggingOnly"]:
-                full = f"{each['Name']}:{listed['Name']}"
-                words = SAID.get(full) or (REMOVE if listed["Name"].startswith(("Untag", "Remove", "Delete")) else ADD)
-                actions.append({"action": full, "page": f"list_{each['Name']}", "description": words})
+def request_keys(documents: list[dict]) -> dict:
+    """The request-tag keys of the actions and types of the mapped ones of `documents`, as the fetcher vendors them."""
     mapped = {each["Name"]: each for each in documents if each["Name"] in ARN_FORMATS}
-    keys = f.request_keys(mapped, f.also_actions(PERMISSIONS, EXCEPTIONS), set(g.method_types(ARN_FORMATS)))
-    return {"pages": [], "actions": actions, "requestKeys": keys}
+    return f.request_keys(mapped, f.also_actions(PERMISSIONS, EXCEPTIONS), set(g.method_types(ARN_FORMATS)))
+
+
+# The Smithy specification's default operations and the services whose models carry the trait: with the default names,
+# with one the trait names itself, and with the default ones disabled.
+SMITHY = {"operations": [{"side": "tag", "member": "tagApi", "default": "TagResource"},
+                         {"side": "untag", "member": "untagApi", "default": "UntagResource"}],
+          "services": [{"namespace": "ecs", "tagEnabled": {}},
+                       {"namespace": "servicediscovery", "tagEnabled": {"tagOnCreate": True}},
+                       {"namespace": "elasticloadbalancing", "tagEnabled": {}},
+                       {"namespace": "lambda", "tagEnabled": {"disableDefaultOperations": True}},
+                       {"namespace": "media", "tagEnabled": {"apiConfig": {"tagApi": "com.example#LabelResource"}}}]}
 
 
 def record(kind: str, **fields) -> dict:
@@ -163,13 +150,12 @@ def record(kind: str, **fields) -> dict:
 
 
 EXCEPTIONS = {"exceptions": [
-    record("notRead", actions=["sts:TagSession"]),
-    record("notRead", actions=["sts:TagGetWebIdentityToken"]),
-    record("notRead", actions=["s3:ReplicateTags"]),
-    record("anyOf", namespace="s3", type="bucket", actions=["s3:PutBucketTagging", "s3:TagResource",
-                                                            "s3:UntagResource"]),
-    record("anyOf", namespace="logs", type="log-group", actions=["logs:TagResource", "logs:TagLogGroup"]),
-    record("anyOf", namespace="logs", type="log-group", actions=["logs:UntagLogGroup", "logs:UntagResource"]),
+    record("anyOf", namespace="s3", type="bucket", side="tag", actions=["s3:PutBucketTagging"]),
+    record("anyOf", namespace="s3", type="bucket", side="tag", actions=["s3:TagResource"]),
+    record("anyOf", namespace="s3", type="bucket", side="untag", actions=["s3:UntagResource"]),
+    record("anyOf", namespace="logs", type="log-group", side="tag", actions=["logs:TagResource", "logs:TagLogGroup"]),
+    record("anyOf", namespace="logs", type="log-group", side="untag",
+           actions=["logs:UntagLogGroup", "logs:UntagResource"]),
     record("notCandidate", namespace="kinesisvideo", type="stream", side="tag", action="kinesisvideo:TagResource",
            instead="kinesisvideo:TagStream"),
     record("notCandidate", namespace="kinesisvideo", type="stream", side="untag", action="kinesisvideo:UntagResource",
@@ -177,18 +163,14 @@ EXCEPTIONS = {"exceptions": [
     record("candidate", namespace="s3", type="bucket", side="untag", action="s3:PutBucketTagging",
            operation="DeleteBucketTagging"),
     record("also", namespace="apigateway", type="*", sides=["tag", "untag"], action="apigateway:PATCH"),
-    record("notTaggable", namespace="scheduler", type="schedule"),
+    record("operation", namespace="apigateway", side="tag", operation="TagResource"),
+    record("operation", namespace="apigateway", side="untag", operation="UntagResource"),
 ]}
 
-TAG_ON_CREATE = {"operations": {"sqs:CreateQueue": {"tagging": ["sqs:TagQueue"]},
-                                "s3:PutObject": {"tagging": ["s3:PutObjectTagging"]},
-                                "sts:AssumeRole": {"tagging": ["sts:TagSession"]},
-                                "rds:CreateDataGroup": {"tagging": ["rds:AddTagsToDataGroup"]},
-                                "autoscaling:CreateAutoScalingGroup": {"tagging": ["autoscaling:CreateOrUpdateTags"]}},
-                 "namespaces": {"apigateway": ["apigateway", "apigatewayv2"]}}
+TAG_ON_CREATE = {"namespaces": {"apigateway": ["apigateway", "apigatewayv2"]}}
 
 INPUTS = {"arnFormats": ARN_FORMATS, "permissions": PERMISSIONS, "routes": ROUTES, "tagOnCreate": TAG_ON_CREATE,
-          "descriptions": described(DOCUMENTS), "exceptions": EXCEPTIONS}
+          "smithy": SMITHY, "requestKeys": request_keys(DOCUMENTS), "exceptions": EXCEPTIONS}
 
 
 def inputs(**changes) -> dict:
@@ -202,99 +184,97 @@ def built() -> dict:
     return document
 
 
-def test_the_name_rule_reads_tagging_and_untagging_actions_in_any_case():
-    assert g.side_of("TagQueue") == ("tag",)
-    assert g.side_of("AddTagsToStream") == ("tag",)
-    assert g.side_of("CreateTags") == ("tag",)
-    assert g.side_of("PutBucketTagging") == ("tag",)
-    assert g.side_of("UntagResource") == ("untag",)
-    assert g.side_of("UnTagResource") == ("untag",)
-    assert g.side_of("RemoveTagsFromResource") == ("untag",)
-    assert g.side_of("DeleteTags") == ("untag",)
-    assert g.side_of("ChangeTagsForResource") == ("tag", "untag")
-    assert g.side_of("SetCapacityTags") == ()
-    assert g.side_of("ReplicateTags") == ()
+def sides(**changes) -> tuple[dict[str, str], list[str]]:
+    given = inputs(**changes)
+    return g.action_sides(given["permissions"], given["smithy"], g.exceptions_of(given["exceptions"]))
 
 
-@pytest.mark.parametrize("description, sides", [
-    ("Grants permission to add tags to a resource", ("tag",)),
-    ("Grants permission to Tag a Bedrock resource", ("tag",)),
-    ("Grants permission to add or update the specified tags for the specified log group", ("tag",)),
-    ("Grants permission to add or overwrites one or more tags for the specified resource", ("tag",)),
-    ("Grants permission to put or replace tags on an existing Amazon S3 Storage Lens configuration", ("tag",)),
-    ("Controls permission to create or update tags that are attached to an AWS KMS key", ("tag",)),
-    ("Grants permission to remove one or more tags from your Kinesis video streams", ("untag",)),
-    ("Grants permissions to remove the tags identified by the TagKeys list from a resource", ("untag",)),
-    ("Grants permission to disassociate tags from an AWS resource", ("untag",)),
-    ("Grants permission to use the tagging subresource to remove the entire tag set from the specified object",
-     ("untag",)),
-    ("Grants permission to add, edit, or delete tags for a health check, health check source, or hosted zone",
-     ("tag", "untag")),
-    ("Grants permission to add tags to an Elastic Beanstalk resource and to update tag values", ("tag",)),
-    ("Grants permission to return a list of tags for a resource", ()),
-    ("Grants permission to replicate object tags to the destination bucket", ()),
-    ("Doesn't grant permission to update tags. To grant permission to add tags, specify elasticbeanstalk:AddTags", ()),
-])
-def test_a_description_is_read_as_the_sides_its_verbs_give(description, sides):
-    assert g.side_of_description(description) == sides
+def test_an_action_takes_its_side_from_the_vendored_sources_alone():
+    """The tagging API pages' examples, the operations the Smithy models give, and the page records: no name or
+    description decides one, so SQS's, Glue's and Lambda's, which no source names, have none."""
+    found, problems = sides()
+    assert problems == []
+    assert found == {
+        "ec2:CreateTags": "tag", "ec2:DeleteTags": "untag",
+        "ecs:TagResource": "tag", "ecs:UntagResource": "untag",
+        "servicediscovery:TagResource": "tag", "servicediscovery:UntagResource": "untag",
+        "elasticloadbalancing:TagResource": "tag", "elasticloadbalancing:UntagResource": "untag",
+        "media:LabelResource": "tag", "media:UntagResource": "untag",
+        "s3:PutBucketTagging": "tag", "s3:TagResource": "tag", "s3:UntagResource": "untag",
+        "logs:TagResource": "tag", "logs:TagLogGroup": "tag", "logs:UntagLogGroup": "untag",
+        "logs:UntagResource": "untag",
+        "kinesisvideo:TagResource": "tag", "kinesisvideo:TagStream": "tag", "kinesisvideo:UntagResource": "untag",
+        "kinesisvideo:UntagStream": "untag"}
 
 
-def test_not_read_actions_are_read_as_neither_side():
-    assert {"sts:TagSession", "sts:TagGetWebIdentityToken"} <= g.not_read(g.exceptions_of(EXCEPTIONS))
-    unread = g.not_read(g.exceptions_of(EXCEPTIONS))
-    sides, problems = g.described_sides(described(DOCUMENTS), unread)
-    assert problems == [] and "sts:TagSession" not in sides
-    by_type, _, undescribed = g.candidates("sts", DOCUMENTS[10], sides, set(), unread)
-    assert by_type == {} and undescribed == []
+def test_a_service_s_default_operations_are_the_ones_the_specification_names():
+    """The generator holds no default name of its own: another name in the vendored specification is another action."""
+    smithy = copy.deepcopy(SMITHY)
+    smithy["operations"][0]["default"] = "TagIt"
+    found, _ = sides(smithy=smithy)
+    assert found["ecs:TagIt"] == "tag" and "ecs:TagResource" not in found
+    assert found["media:LabelResource"] == "tag"  # its trait's own
 
 
-def test_a_description_read_as_neither_side_stops_the_sync_unless_not_read():
-    descriptions = described(DOCUMENTS)
-    descriptions["actions"].append({"action": "sqs:RelabelQueue", "page": "list_sqs",
-                                    "description": "Grants permission to relabel a queue"})
-    unread = g.not_read(g.exceptions_of(EXCEPTIONS))
-    _, problems = g.described_sides(descriptions, unread)
-    assert problems == [f"sqs:RelabelQueue only tags, but its description on list_sqs ('Grants permission to relabel a "
-                        f"queue') reads as neither tagging nor untagging: name it notRead or widen the verbs read"]
-    assert g.described_sides(descriptions, unread | {"sqs:RelabelQueue"})[1] == []
+def test_a_service_whose_trait_disables_the_default_operations_has_none_but_those_it_names():
+    assert g.smithy_operations({"tagEnabled": {"disableDefaultOperations": True}}, SMITHY["operations"]) == {}
+    assert g.smithy_operations({"tagEnabled": {"disableDefaultOperations": True,
+                                               "apiConfig": {"untagApi": "com.example#Unlabel"}}},
+                               SMITHY["operations"]) == {"untag": "Unlabel"}
 
 
-def test_a_name_reading_otherwise_than_its_description_stops_the_sync_and_the_check(built):
-    descriptions = described(DOCUMENTS)
-    for each in descriptions["actions"]:
-        if each["action"] == "sqs:TagQueue":
-            each["description"] = REMOVE
-    _, problems = g.build(DOCUMENTS, "test", inputs(descriptions=descriptions))
-    wanted = "sqs:TagQueue's description reads as ['untag'], but its name as ['tag']"
+def test_an_action_two_sources_give_different_sides_stops_the_sync_and_the_check(built):
+    exceptions = copy.deepcopy(EXCEPTIONS)
+    exceptions["exceptions"].append(record("anyOf", namespace="ecs", type="cluster", side="untag",
+                                           actions=["ecs:TagResource"]))
+    wanted = "the vendored sources give ecs:TagResource both sides"
+    _, problems = g.build(DOCUMENTS, "test", inputs(exceptions=exceptions))
     assert any(problem.startswith(wanted) for problem in problems)
-    assert any(problem.startswith(wanted) for problem in g.derive(built, inputs(descriptions=descriptions)))
+    assert any(problem.startswith(wanted) for problem in g.derive(built, inputs(exceptions=exceptions)))
 
 
-def test_descriptions_of_one_action_on_several_pages_must_read_alike():
-    descriptions = described(DOCUMENTS)
-    descriptions["actions"].append({"action": "sqs:TagQueue", "page": "list_sqs2", "description": REMOVE})
-    assert any("sqs:TagQueue's descriptions read as different sides" in problem
-               for problem in g.described_sides(descriptions, set())[1])
+def test_a_type_none_of_whose_actions_has_a_side_is_undecided_and_has_no_entry(built):
+    assert built["undecided"] == {
+        "elasticloadbalancing": {"loadbalancer/app/": ["elasticloadbalancing:AddTags",
+                                                       "elasticloadbalancing:RemoveTags"]},
+        "glue": {"connection": ["glue:TagResource", "glue:UntagResource"],
+                 "job": ["glue:TagResource", "glue:UntagResource"]},
+        "lambda": {"function": ["lambda:TagResource", "lambda:UntagResource"]},
+        "rds": {"db": ["rds:AddTagsToResource", "rds:RemoveTagsFromResource"]},
+        "s3": {"accesspointobject": ["s3:DeleteObjectTagging", "s3:PutObjectTagging"],
+               "object": ["s3:DeleteObjectTagging", "s3:PutObjectTagging", "s3:ReplicateTags"]},
+        "scheduler": {"schedule-group": ["scheduler:TagResource", "scheduler:UntagResource"]},
+        "sqs": {"queue": ["sqs:TagQueue", "sqs:UntagQueue"]}}
+    for namespace, kinds in built["undecided"].items():
+        assert not set(kinds) & set(built["namespaces"].get(namespace) or {})
+    # A type the reference lists no tagging action for, a schedule or RDS's data group, is in neither.
+    assert "schedule" not in built["undecided"]["scheduler"] and "data-group" not in built["undecided"]["rds"]
 
 
-def test_a_tagging_only_action_with_no_vendored_description_stops_the_sync():
-    descriptions = described(DOCUMENTS)
-    descriptions["actions"] = [each for each in descriptions["actions"] if each["action"] != "sqs:UntagQueue"]
-    _, problems = g.build(DOCUMENTS, "test", inputs(descriptions=descriptions))
-    assert any(problem.startswith("sqs:UntagQueue only tags, but no description of it is vendored")
-               for problem in problems)
+def test_a_type_with_only_some_actions_sided_stops_the_sync():
+    """Checked for the sided one alone, it would refuse a caller allowed another action that tags it too."""
+    documents = [d for d in DOCUMENTS if d["Name"] != "ecs"] + [
+        document("ecs", [action("TagResource", "cluster"), action("UntagResource", "cluster"),
+                         action("LabelCluster", "cluster")])]
+    _, problems = g.build(documents, "test", inputs())
+    assert problems == ["ecs cluster lists ['ecs:LabelCluster'], which no vendored source gives a side, beside "
+                        "['ecs:TagResource', 'ecs:UntagResource']: add the page that says which it is"]
+
+
+def test_the_check_fails_once_a_vendored_source_gives_an_undecided_type_s_action_a_side(built):
+    smithy = copy.deepcopy(SMITHY)
+    smithy["services"].append({"namespace": "glue", "tagEnabled": {}})
+    problems = g.derive(built, inputs(smithy=smithy))
+    assert "glue job is undecided, but the vendored sources give ['glue:TagResource', 'glue:UntagResource'] a side: " \
+           "run make iam-tagging-api-actions-sync" in problems
 
 
 def test_each_type_is_keyed_on_its_own_candidates(built):
-    elb = built["namespaces"]["elasticloadbalancing"]
-    assert elb["loadbalancer/app/"]["tag"] == ["elasticloadbalancing:AddTags"]
-    assert elb["proxy"]["tag"] == ["elasticloadbalancing:TagResource"]
-    assert built["namespaces"]["sqs"]["queue"] == {
-        "tag": ["sqs:TagQueue"], "untag": ["sqs:UntagQueue"],
-        "requestKeys": {"sqs:TagQueue": [REQUEST_TAG, TAG_KEYS], "sqs:UntagQueue": [TAG_KEYS]}}
-    assert built["namespaces"]["route53"]["hostedzone"] == {"tag": ["route53:ChangeTagsForResource"],
-                                                             "untag": ["route53:ChangeTagsForResource"]}
-    assert "role" not in built["namespaces"].get("sts", {})
+    assert built["namespaces"]["elasticloadbalancing"] == {
+        "proxy": {"tag": ["elasticloadbalancing:TagResource"], "untag": ["elasticloadbalancing:UntagResource"]}}
+    assert built["namespaces"]["ecs"]["cluster"] == {
+        "tag": ["ecs:TagResource"], "untag": ["ecs:UntagResource"],
+        "requestKeys": {"ecs:TagResource": [REQUEST_TAG, TAG_KEYS], "ecs:UntagResource": [TAG_KEYS]}}
 
 
 def test_request_keys_come_from_the_action_or_its_type(built):
@@ -313,19 +293,19 @@ def test_an_action_api_gateway_also_needs_takes_its_own_request_keys_alone(built
 def test_the_check_fails_when_an_entry_drops_an_action_s_request_keys(built):
     # Without aws:TagKeys, a ForAllValues condition on the keys an UntagResources request removes would pass.
     edited = copy.deepcopy(built)
-    edited["namespaces"]["sqs"]["queue"]["requestKeys"].pop("sqs:UntagQueue")
-    assert any(problem.startswith("sqs queue gives the request keys") for problem in g.derive(edited, inputs()))
+    edited["namespaces"]["ecs"]["cluster"]["requestKeys"].pop("ecs:UntagResource")
+    assert any(problem.startswith("ecs cluster gives the request keys") for problem in g.derive(edited, inputs()))
 
 
 @pytest.mark.parametrize("action, keys", [
-    ("sqs:TagQueue", [REQUEST_TAG]),  # aws:TagKeys dropped from one action
-    ("sqs:UntagQueue", [REQUEST_TAG]),  # a key replaced by another
-    ("sqs:UntagQueue", [REQUEST_TAG, TAG_KEYS]),  # a key the reference does not list added
+    ("ecs:TagResource", [REQUEST_TAG]),  # aws:TagKeys dropped from one action
+    ("ecs:UntagResource", [REQUEST_TAG]),  # a key replaced by another
+    ("ecs:UntagResource", [REQUEST_TAG, TAG_KEYS]),  # a key the reference does not list added
 ])
 def test_the_check_fails_when_an_entry_alters_a_request_key(built, action, keys):
     edited = copy.deepcopy(built)
-    edited["namespaces"]["sqs"]["queue"]["requestKeys"][action] = keys
-    assert any(problem.startswith("sqs queue gives the request keys") for problem in g.derive(edited, inputs()))
+    edited["namespaces"]["ecs"]["cluster"]["requestKeys"][action] = keys
+    assert any(problem.startswith("ecs cluster gives the request keys") for problem in g.derive(edited, inputs()))
 
 
 def test_the_check_fails_on_the_request_keys_of_an_action_api_gateway_also_needs(built):
@@ -335,17 +315,17 @@ def test_the_check_fails_on_the_request_keys_of_an_action_api_gateway_also_needs
 
 
 def test_the_check_fails_on_an_action_whose_request_keys_are_not_vendored(built):
-    descriptions = described(DOCUMENTS)
-    del descriptions["requestKeys"]["actions"]["sqs:UntagQueue"]
-    assert any("names ['sqs:UntagQueue'], whose request keys" in problem
-               for problem in g.derive(built, inputs(descriptions=descriptions)))
+    keys = request_keys(DOCUMENTS)
+    del keys["actions"]["ecs:UntagResource"]
+    assert any("names ['ecs:UntagResource'], whose request keys" in problem
+               for problem in g.derive(built, inputs(requestKeys=keys)))
 
 
 def test_the_check_derives_request_keys_from_the_type_too(built):
-    descriptions = described(DOCUMENTS)
-    descriptions["requestKeys"]["types"]["ec2"]["instance"] = [TAG_KEYS]
+    keys = request_keys(DOCUMENTS)
+    keys["types"]["ec2"]["instance"] = [TAG_KEYS]
     assert any(problem.startswith("ec2 instance gives the request keys")
-               for problem in g.derive(built, inputs(descriptions=descriptions)))
+               for problem in g.derive(built, inputs(requestKeys=keys)))
 
 
 def test_a_type_with_several_candidates_is_any_of_them_where_a_page_says_each_does(built):
@@ -356,14 +336,11 @@ def test_a_type_with_several_candidates_is_any_of_them_where_a_page_says_each_do
 
 
 def test_a_type_with_a_candidate_no_any_of_record_names_stops_the_sync():
-    documents = DOCUMENTS + [document("kinesisanalytics", [action("TagResource", "application"),
-                                                           action("AddTagsToApplication", "application")])]
-    formats = {**ARN_FORMATS, "kinesisanalytics": {
-        "application": "arn:${Partition}:kinesisanalytics:${Region}:${Account}:application/${ApplicationName}"}}
-    _, _, problems = g.build_namespaces(documents, inputs(arnFormats=formats, descriptions=described(documents)))
-    assert any("kinesisanalytics application has several tag candidates" in problem for problem in problems)
     exceptions = copy.deepcopy(EXCEPTIONS)
-    exceptions["exceptions"][4]["actions"].remove("logs:TagLogGroup")
+    # Another type's record gives TagLogGroup its side, and none says that it tags a log group beside TagResource.
+    exceptions["exceptions"][3]["actions"].remove("logs:TagLogGroup")
+    exceptions["exceptions"].append(record("anyOf", namespace="logs", type="destination", side="tag",
+                                           actions=["logs:TagLogGroup"]))
     _, _, problems = g.build_namespaces(DOCUMENTS, inputs(exceptions=exceptions))
     assert any("logs log-group has several tag candidates" in problem for problem in problems)
 
@@ -378,14 +355,15 @@ def test_a_kinesis_video_stream_takes_only_the_stream_actions_its_api_reference_
 def test_a_not_candidate_record_the_reference_no_longer_bears_out_stops_the_sync():
     documents = [d for d in DOCUMENTS if d["Name"] != "kinesisvideo"] + [
         document("kinesisvideo", [action("TagResource", "channel", "stream"), action("UntagResource", "channel")])]
-    _, _, problems = g.build_namespaces(documents, inputs(descriptions=described(documents)))
+    _, _, problems = g.build_namespaces(documents, inputs())
     assert any("says kinesisvideo:TagResource is no tag candidate of kinesisvideo stream" in problem
                for problem in problems)
 
 
 def test_a_one_sided_type_is_unmapped_on_its_missing_side(built):
-    assert built["namespaces"]["memorydb"]["reservednode"]["untag"] == []
-    assert built["namespaces"]["memorydb"]["cluster"]["untag"] == ["memorydb:UntagResource"]
+    assert built["namespaces"]["media"] == {
+        "flow": {"tag": ["media:LabelResource"], "untag": ["media:UntagResource"]},
+        "output": {"tag": ["media:LabelResource"], "untag": []}}
 
 
 def test_a_namespace_whose_tagging_actions_name_no_type_is_checked_on_any_resource(built):
@@ -428,7 +406,8 @@ def test_api_gateway_also_needs_patch_on_the_resource_itself_to_tag_or_untag_it(
 
 
 def test_api_gateway_s_clients_and_also_must_be_what_the_reference_lists_for_its_tagging_operations():
-    documents = [d for d in DOCUMENTS if d["Name"] != "apigateway"] + [document("apigateway", DOCUMENTS[6]["Actions"],
+    documents = [d for d in DOCUMENTS if d["Name"] != "apigateway"] + [document("apigateway", next(
+        d for d in DOCUMENTS if d["Name"] == "apigateway")["Actions"],
                                                                                 operations=[
         operation("TagResource", "apigateway:POST", "apigateway:PUT", clients=("apigateway",)),
         operation("UntagResource", "apigateway:DELETE", "apigateway:PATCH", clients=("apigateway",))])]
@@ -438,10 +417,22 @@ def test_api_gateway_s_clients_and_also_must_be_what_the_reference_lists_for_its
                for problem in problems)
 
 
+def test_api_gateway_s_operations_are_the_ones_its_records_name():
+    """The method is that of the operation a page says tags or untags its resources; with no such page it stops."""
+    exceptions = copy.deepcopy(EXCEPTIONS)
+    exceptions["exceptions"][-2]["operation"] = "GetRestApi"
+    exceptions["exceptions"][-1]["operation"] = "GetRestApi"
+    entries, _ = g.by_method(ROUTES, ARN_FORMATS, {}, g.exceptions_of(exceptions), {}, {})
+    assert entries["apigateway"]["*"]["tag"] == ["apigateway:GET"]
+    exceptions["exceptions"].pop()
+    with pytest.raises(ValueError, match="no operation record gives the operation that tags apigateway's resources"):
+        g.build(DOCUMENTS, "test", inputs(exceptions=exceptions))
+
+
 def test_the_check_derives_api_gateway_s_also_from_its_record(built):
     edited = copy.deepcopy(built)
     edited["namespaces"]["apigateway"]["*"].pop("alsoOn")
-    assert "apigateway is not what its ARN formats, rest-routes.json and the vendored also give" in g.derive(
+    assert "apigateway is not what its ARN formats, rest-routes.json and the vendored records give" in g.derive(
         edited, inputs())
 
 
@@ -466,39 +457,24 @@ def test_a_candidate_record_naming_an_action_the_reference_does_not_mark_as_tagg
                         action("PutBucketTagging", "bucket", tagging=False),
                         action("GetBucketTagging", "bucket", tagging=False)],
                  operations=[operation("DeleteBucketTagging", "s3:UntagResource")])]
-    _, _, problems = g.build_namespaces(documents, inputs(descriptions=described(documents)))
+    _, _, problems = g.build_namespaces(documents, inputs())
     assert any("makes s3:PutBucketTagging a untag candidate of s3 bucket, which the reference does not list" in problem
                for problem in problems)
     assert any("says DeleteBucketTagging needs s3:PutBucketTagging, which the reference does not list" in problem
                for problem in problems)
 
 
-def test_a_glue_connection_also_needs_reading_it_to_untag(built):
-    assert built["namespaces"]["glue"]["connection"]["also"] == {"untag": ["glue:GetConnection"]}
-    assert "also" not in built["namespaces"]["glue"]["job"]
-
-
-def test_types_the_tagging_api_does_not_tag_have_no_entry(built):
-    assert built["notTaggable"]["s3"] == {
-        "accesspointobject": {"dataPlane": ["s3:DeleteObjectTagging", "s3:PutObjectTagging"]},
-        "object": {"dataPlane": ["s3:DeleteObjectTagging", "s3:PutObjectTagging"]}}
-    assert built["notTaggable"]["scheduler"] == {"schedule": {"url": "https://docs.aws.amazon.com/notTaggable.md",
-                                                              "sentences": ["notTaggable says so."]}}
-    assert "object" not in built["namespaces"]["s3"] and "schedule" not in built["namespaces"]["scheduler"]
-
-
-def test_a_type_with_a_tagging_action_of_the_control_plane_is_taggable():
-    documents = [d for d in DOCUMENTS if d["Name"] != "s3"] + [
-        document("s3", [action("PutObjectTagging", "object", "accesspointobject", plane=True),
-                        action("TagResource", "object")])]
-    assert g.data_plane_types("s3", documents[-1], set()) == {"accesspointobject": ["s3:PutObjectTagging"]}
-
-
-def test_tag_on_create_exceptions_are_the_actions_of_untaggable_types_or_of_no_type(built):
-    assert built["tagOnCreateExceptions"] == {
-        "rds:AddTagsToDataGroup": "is listed with no resource type, and rds's tagging actions name types, so no type "
-                                  "here has it as a candidate",
-        "s3:PutObjectTagging": "tags only accesspointobject, object, which the tagging API does not tag (notTaggable)"}
+def test_an_action_a_type_also_needs_is_given_only_where_the_type_has_a_candidate(built):
+    """The UntagResources page says untagging a Glue connection also needs glue:GetConnection, but no vendored source
+    says which of Glue's actions untags one, so the connection is undecided and checked for neither. Once a source says
+    so, it needs both."""
+    assert "glue" not in built["namespaces"] and g.derive(built, inputs()) == []
+    smithy = copy.deepcopy(SMITHY)
+    smithy["services"].append({"namespace": "glue", "tagEnabled": {}})
+    document_, problems = g.build(DOCUMENTS, "test", inputs(smithy=smithy))
+    assert problems == [] and "glue" not in document_["undecided"]
+    assert document_["namespaces"]["glue"]["connection"]["also"] == {"untag": ["glue:GetConnection"]}
+    assert "also" not in document_["namespaces"]["glue"]["job"]
 
 
 def test_the_built_file_passes_its_offline_check(built):
@@ -515,15 +491,15 @@ def test_check_fails_on_a_hand_edited_entry(built):
     edited["namespaces"]["s3"]["bucket"]["also"]["tag"] = []
     assert g.validate(edited)
     edited["namespaces"]["s3"]["bucket"]["also"].pop("tag")
-    assert any("s3 bucket does not also need ['s3:GetBucketTagging'] on tag" in problem
-               for problem in g.derive(edited, inputs()))
+    assert any("s3 bucket also needs {}, not {'tag': ['s3:GetBucketTagging']}, which the vendored sources give"
+               in problem for problem in g.derive(edited, inputs()))
     edited = copy.deepcopy(built)
     edited["namespaces"]["s3"]["bucket"]["also"]["untag"] = ["s3:GetBucketTagging"]
-    assert any("s3 bucket also needs ['s3:GetBucketTagging'] on untag, not what the vendored sources give" in problem
+    assert any(problem.startswith("s3 bucket also needs {'tag': ['s3:GetBucketTagging'], 'untag': ")
                for problem in g.derive(edited, inputs()))
     edited = copy.deepcopy(built)
     edited["namespaces"]["apigateway"]["*"]["byPath"]["/apis/"]["tag"] = ["apigateway:PUT"]
-    assert "apigateway is not what its ARN formats, rest-routes.json and the vendored also give" in g.derive(
+    assert "apigateway is not what its ARN formats, rest-routes.json and the vendored records give" in g.derive(
         edited, inputs())
     edited = copy.deepcopy(built)
     edited["namespaces"]["s3"]["bucket"]["untag"] = ["s3:UntagResource"]
@@ -534,27 +510,22 @@ def test_check_fails_on_a_hand_edited_entry(built):
     assert any("kinesisvideo stream tag gives kinesisvideo:TagResource, which" in problem for problem in problems)
     assert any("kinesisvideo stream has several tag candidates" in problem for problem in problems)
     edited = copy.deepcopy(built)
-    edited["notTaggable"].pop("scheduler")
-    assert any("notTaggable does not give scheduler schedule" in problem for problem in g.derive(edited, inputs()))
+    edited["undecided"]["ecs"] = {"cluster": ["ecs:LabelCluster"]}
+    assert "ecs cluster is undecided but has an entry" in g.derive(edited, inputs())
     edited = copy.deepcopy(built)
-    edited["namespaces"]["sqs"]["queue"]["tag"] = ["sqs:UntagQueue"]
-    assert any("sqs queue gives sqs:UntagQueue to tag, which neither its description nor a candidate record gives"
-               in problem for problem in g.derive(edited, inputs()))
+    edited["namespaces"]["ecs"]["cluster"]["tag"] = ["ecs:UntagResource"]
+    assert "ecs cluster gives ecs:UntagResource to tag, a side no vendored source gives it" in g.derive(edited,
+                                                                                                          inputs())
 
 
 def test_check_fails_on_a_type_the_request_resources_table_dropped(built):
     changed = inputs()
     changed["arnFormats"]["logs"].pop("log-group")
-    assert any(problem.startswith("logs log-group is no type the request resources table gives")
-               for problem in g.derive(built, changed))
-
-
-def test_check_fails_on_a_tag_on_create_action_that_is_no_tag_candidate_and_no_exception(built):
-    changed = inputs()
-    changed["tagOnCreate"]["operations"]["sqs:CreateQueue"]["tagging"].append("sqs:LabelQueue")
-    assert any("iam-tag-on-create.json gives sqs ['sqs:LabelQueue']" in problem for problem in g.derive(built, changed))
-    _, problems = g.build(DOCUMENTS, "test", changed)
-    assert any("iam-tag-on-create.json gives sqs ['sqs:LabelQueue']" in problem for problem in problems)
+    changed["arnFormats"]["glue"].pop("job")
+    problems = g.derive(built, changed)
+    for dropped in ("logs log-group", "glue job"):
+        wanted = f"{dropped} is no type the request resources table gives"
+        assert any(problem.startswith(wanted) for problem in problems)
 
 
 def test_check_fails_when_the_vendored_source_s_example_no_longer_holds(built):
@@ -565,7 +536,7 @@ def test_check_fails_when_the_vendored_source_s_example_no_longer_holds(built):
 
 def test_the_tagging_api_s_own_namespace_is_no_owning_service(built):
     """An ARN in the tagging API's own namespace names no service the API tags, so the file gives it no entry, and a
-    file that does is refused: Floci would otherwise write it on the `tag:` permission alone."""
+    file that does is refused."""
     assert g.TAGGING_API_NAMESPACE not in built["namespaces"]
     edited = copy.deepcopy(built)
     edited["namespaces"]["tag"] = {"*": {"tag": ["tag:TagResources"], "untag": ["tag:UntagResources"], "on": "*"}}
@@ -577,16 +548,16 @@ def test_validate_refuses_what_the_loader_cannot_use(built):
     edited["namespaces"]["logs"]["log-group"]["unmeasured"] = True
     assert any("logs log-group is no entry of" in problem for problem in g.validate(edited))
     edited = copy.deepcopy(built)
-    edited["namespaces"]["sqs"]["queue"]["requestKeys"]["sqs:TagQueue"] = ["sqs:QueueName"]
+    edited["namespaces"]["ecs"]["cluster"]["requestKeys"]["ecs:TagResource"] = ["ecs:cluster"]
     assert any("request keys other than" in problem for problem in g.validate(edited))
     edited = copy.deepcopy(built)
-    edited["namespaces"]["sqs"]["queue"]["on"] = "queue"
+    edited["namespaces"]["ecs"]["cluster"]["on"] = "queue"
     assert any("checked on neither" in problem for problem in g.validate(edited))
     edited = copy.deepcopy(built)
-    edited["namespaces"]["sqs"]["queue"] = {"tag": [], "untag": []}
+    edited["namespaces"]["ecs"]["cluster"] = {"tag": [], "untag": []}
     assert any("gives neither side an action" in problem for problem in g.validate(edited))
     edited = copy.deepcopy(built)
-    edited["namespaces"]["sqs"]["queue"]["alsoOn"] = "arn"
+    edited["namespaces"]["ecs"]["cluster"]["alsoOn"] = "arn"
     assert any("checks its also on something other than arn, or has no also" in problem
                for problem in g.validate(edited))
     edited = copy.deepcopy(built)
@@ -594,54 +565,50 @@ def test_validate_refuses_what_the_loader_cannot_use(built):
     assert any("checks its also on something other than arn, or has no also" in problem
                for problem in g.validate(edited))
     edited = copy.deepcopy(built)
-    edited["notTaggable"]["scheduler"]["schedule"] = {}
-    assert any("notTaggable scheduler schedule gives neither" in problem for problem in g.validate(edited))
+    edited["undecided"]["glue"]["job"] = []
+    assert "undecided glue job gives no list of actions" in g.validate(edited)
+    edited.pop("undecided")
+    assert "the file has no undecided" in g.validate(edited)
 
 
 def test_verify_reports_a_hand_edited_entry_and_a_type_aws_has_added_since(built):
     edited = copy.deepcopy(built)
-    edited["namespaces"]["sqs"]["queue"]["tag"] = ["sqs:SendMessage"]
-    edited["namespaces"]["glue"].pop("job")
+    edited["namespaces"]["ecs"]["cluster"]["tag"] = ["ecs:RunTask"]
+    edited["undecided"]["glue"].pop("job")
+    edited["namespaces"]["media"].pop("flow")
     untrue, added = g.verify_against(edited, built)
-    assert len(untrue) == 1 and untrue[0].startswith("AWS gives sqs queue")
-    assert added == ["glue job"]
+    assert len(untrue) == 1 and untrue[0].startswith("AWS gives ecs cluster")
+    assert added == ["media flow", "glue job"]
+    # A type held in the other list than AWS gives it is untrue, not added.
     edited = copy.deepcopy(built)
-    edited["tagOnCreateExceptions"].pop("s3:PutObjectTagging")
-    assert any(claim.startswith("AWS gives tagOnCreateExceptions") for claim in g.verify_against(edited, built)[0])
+    edited["undecided"]["ecs"] = {"cluster": ["ecs:TagResource"]}
+    edited["namespaces"].pop("ecs")
+    assert g.verify_against(edited, built) == (["AWS gives ecs cluster None in undecided, not ['ecs:TagResource']"], [])
 
 
 def test_the_vendored_file_is_well_formed_and_matches_its_vendored_inputs():
     vendored = json.loads(g.OUTPUT.read_text(encoding="utf-8"))
     assert g.validate(vendored) == []
     assert g.derive(vendored) == []
-    namespaces = vendored["namespaces"]
-    assert namespaces["sqs"]["queue"]["tag"] == ["sqs:TagQueue"]
+    namespaces, undecided = vendored["namespaces"], vendored["undecided"]
+    assert namespaces["ecs"]["cluster"]["tag"] == ["ecs:TagResource"]
     assert namespaces["ec2"]["instance"]["tag"] == ["ec2:CreateTags"]
-    assert namespaces["route53"]["hostedzone"]["untag"] == ["route53:ChangeTagsForResource"]
     assert namespaces["s3"]["bucket"]["also"] == {"tag": ["s3:GetBucketTagging"]}
     assert set(namespaces["apigateway"]["*"]["byPath"]) == {"/apis/", "/portals/", "/portalproducts/"}
     assert namespaces["kinesisvideo"]["stream"]["tag"] == ["kinesisvideo:TagStream"]
     assert namespaces["kinesisvideo"]["stream"]["untag"] == ["kinesisvideo:UntagStream"]
-    assert set(vendored["notTaggable"]["s3"]) == {"object", "accesspointobject"}
-    assert not any("unmeasured" in entry or "sources" in entry for kinds in namespaces.values()
-                   for entry in kinds.values())
+    assert undecided["sqs"]["queue"] == ["sqs:TagQueue", "sqs:UntagQueue"]
+    assert undecided["servicediscovery"] == {"*": ["servicediscovery:TagResource", "servicediscovery:UntagResource"]}
+    # Lambda's model disables the default operations, so Smithy gives its actions no side.
+    assert "function" in undecided["lambda"] and "lambda" not in namespaces
 
 
-def test_the_vendored_descriptions_read_as_the_names_do_so_only_the_records_change_a_side():
-    """Every described action's description gives the side its name does, so the sides read from the descriptions are
-    those the name rule gave; the only candidates a record removes are Kinesis Video Streams' on its stream, and the
-    only one it adds is S3's PutBucketTagging to untag a bucket."""
-    inputs_ = g.load_inputs()
-    exceptions = g.exceptions_of(inputs_["exceptions"])
-    sides, problems = g.described_sides(inputs_["descriptions"], g.not_read(exceptions))
-    assert problems == []
-    assert all(g.side_of(action.split(":", 1)[1]) == read for action, read in sides.items())
+def test_the_vendored_records_give_no_side_but_what_their_pages_say():
+    """The only candidates a record removes are Kinesis Video Streams' on its stream, and the only one it adds is S3's
+    PutBucketTagging to untag a bucket."""
+    exceptions = g.exceptions_of(g.load_inputs()["exceptions"])
     assert [(r["namespace"], r["type"], r["side"], r["action"]) for r in exceptions["notCandidate"]] == [
         ("kinesisvideo", "stream", "tag", "kinesisvideo:TagResource"),
         ("kinesisvideo", "stream", "untag", "kinesisvideo:UntagResource")]
     assert [(r["namespace"], r["type"], r["side"], r["action"]) for r in exceptions["candidate"]] == [
         ("s3", "bucket", "untag", "s3:PutBucketTagging")]
-    assert g.not_read(exceptions) == {
-        "sts:TagSession", "sts:TagGetWebIdentityToken", "batch:SetCapacityTags",
-        "elasticbeanstalk:UpdateTagsForResource", "s3:ReplicateTags", "lakeformation:AddLFTagsToResource",
-        "lakeformation:RemoveLFTagsFromResource", "bcm-pricing-calculator:ListTagsForResource"}

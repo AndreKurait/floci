@@ -60,48 +60,57 @@ resource"):
 - `tag:TagResources` (or `tag:UntagResources`) on `*`, checked for the whole
   call. A caller without it is refused with `AccessDeniedException` and nothing
   is written.
-- For each ARN, the tagging permission of the service that owns it, such as
-  `sqs:TagQueue` for a queue or `ec2:CreateTags` for an instance, checked on
-  that ARN. An ARN the caller may not tag is reported in `FailedResourcesMap`
-  with `AccessDeniedException`, status 403 and IAM's own message, and nothing
-  is written for it, while the other ARNs of the call are written and the call
+- For each ARN of a resource type whose tagging permission Floci knows, that
+  permission of the service that owns it, such as `ecs:TagResource` for an ECS
+  cluster or `ec2:CreateTags` for an instance, checked on that ARN. An ARN the
+  caller may not tag is reported in `FailedResourcesMap` with
+  `AccessDeniedException`, status 403 and IAM's own message, and nothing is
+  written for it, while the other ARNs of the call are written and the call
   returns HTTP 200. A refused `UntagResources` leaves the tagging store's copy
-  of the tags as well, which is where Glue reads its resources' tags from.
+  of the tags as well.
 
 The permission each resource type needs comes from
-`src/main/resources/aws/iam-tagging-api-actions.json`, generated from AWS's
-Service Authorization Reference by `make iam-tagging-api-actions-sync`. A type
-whose service lists several tagging actions, such as a CloudWatch Logs log
-group (`logs:TagLogGroup`, `logs:TagResource`), takes any one of them, and a
-few types need an action on top: an S3 bucket takes `s3:PutBucketTagging` or
-`s3:TagResource` and also needs `s3:GetBucketTagging` to tag it, and untagging
-a Glue connection also needs `glue:GetConnection`. API Gateway is checked as its own
-`TagResource` is, by method on `arn:aws:apigateway:<region>::/tags/<URL-encoded
-ARN>`: `apigateway:PUT` for a REST API resource, `apigateway:POST` for an
-apigatewayv2 resource (`/apis/<id>`, `/portals/<id>`, `/portalproducts/<id>`),
-and `apigateway:DELETE` to untag. Both also
-need `apigateway:PATCH` on the resource itself, with that resource's own tags as
-`aws:ResourceTag/<key>`, as the API Gateway guide says: "To update the tags for
-a resource, the user must have PATCH permissions for that resource."
+`src/main/resources/aws/iam-tagging-api-actions.json`, which
+`make iam-tagging-api-actions-sync` generates. AWS's Service Reference lists
+the tagging actions of each type but not whether one tags or untags, so a type
+is checked only where another AWS source says which: the tagging API's own
+pages, AWS's Smithy models, or the service's API reference. A type whose service
+lists several tagging actions, such as a CloudWatch Logs log group
+(`logs:TagLogGroup`, `logs:TagResource`), takes any one of them, and an S3 bucket
+takes `s3:PutBucketTagging` or `s3:TagResource` and also needs
+`s3:GetBucketTagging` to tag it.
+
+Every other type needs `tag:TagResources` (or `tag:UntagResources`) alone, where
+AWS also requires the owning service's permission. The file lists the ones the
+Service Reference gives tagging actions as `undecided`, SQS queues, Lambda
+functions, Glue resources and KMS keys among them; the rest are the types it
+lists none for and every ARN of a service the generated IAM tables give no ARN
+formats, such as Auto Scaling.
+
+API Gateway is checked as its own `TagResource` is, by method on
+`arn:aws:apigateway:<region>::/tags/<URL-encoded ARN>`: `apigateway:PUT` for a
+REST API resource, `apigateway:POST` for an apigatewayv2 resource
+(`/apis/<id>`, `/portals/<id>`, `/portalproducts/<id>`), and
+`apigateway:DELETE` to untag. Both also need `apigateway:PATCH` on the resource
+itself, with that resource's own tags as `aws:ResourceTag/<key>`, as the API
+Gateway guide says: "To update the tags for a resource, the user must have
+PATCH permissions for that resource."
 
 Each check carries the condition keys a direct request to the owning service
 would: the resource's own tags as `aws:ResourceTag/<key>`, and, where the
-Service Authorization Reference lists them for the action or the resource
-type, the tags being written as `aws:RequestTag/<key>` and their keys, or the
-keys being removed, as `aws:TagKeys`. Tagging through this API creates
-nothing, so `ec2:CreateAction` is not set, and a grant of `ec2:CreateTags`
-conditioned on it does not apply. Identity policies, resource policies,
-permissions boundaries, session policies and service control policies all
-apply to each check, as they do to the owning service's own request.
+Service Reference lists them for the action or the resource type, the tags
+being written as `aws:RequestTag/<key>` and their keys, or the keys being
+removed, as `aws:TagKeys`. Tagging through this API creates nothing, so
+`ec2:CreateAction` is not set, and a grant of `ec2:CreateTags` conditioned on
+it does not apply. Identity policies, resource policies, permissions
+boundaries, session policies and service control policies all apply to each
+check, as they do to the owning service's own request.
 
 An ARN is checked whether or not an emulated service holds it, and before the
 owning service sees it, so an unauthorized caller gets `AccessDeniedException`
-rather than that service's validation error. An ARN whose resource type the
-table gives no tagging action for needs `tag:TagResources` (or
-`tag:UntagResources`) alone; that includes every ARN of a service the generated
-IAM tables give no ARN formats, such as Auto Scaling. With IAM enforcement off,
-or for a caller IAM does not evaluate (the default `test` credentials), none of
-this is checked. An account's root is checked even where no service control policy
+rather than that service's validation error. With IAM enforcement off, or for a
+caller IAM does not evaluate (the default `test` credentials), none of this is
+checked. An account's root is checked even where no service control policy
 limits it: its identity allows every action, and a resource's own policy, such
 as a bucket policy, still refuses it an ARN by an explicit Deny.
 
@@ -244,9 +253,9 @@ print(resources["ResourceTagMappingList"])
 
 - Validation that a `TagResources` ARN names an existing resource: an ARN that
   no emulated service lists is accepted and kept in the tagging store.
-- Checking, under IAM enforcement, the owning service's tagging permission of a
-  resource type `src/main/resources/aws/iam-tagging-api-actions.json` gives no
-  action for: such a type needs the tagging API's own permission alone.
+- Checking, under IAM enforcement, the owning service's tagging permission of the
+  types `src/main/resources/aws/iam-tagging-api-actions.json` gives no action for
+  (see [IAM enforcement](#iam-enforcement)).
 - Restricting `TagResources` and `UntagResources` to the resource types AWS
   lists as supported by the tagging API: an S3 object or an EventBridge
   Scheduler schedule is accepted too.

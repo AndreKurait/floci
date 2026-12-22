@@ -7,6 +7,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -21,14 +22,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 class TaggingApiActionsTest {
 
-    private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:q1";
+    private static final String CLUSTER = "arn:aws:ecs:us-east-1:000000000000:cluster/c1";
     private static final String INSTANCE = "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0";
     private static final String BUCKET = "arn:aws:s3:::my-bucket";
 
+    /** AWS's Smithy models give ECS's tagging operations: its {@code aws.api#tagEnabled} takes the default ones. */
     @Test
-    void aQueueNeedsSqsTagQueueOrUntagQueue() {
-        assertNeeds(QUEUE, Side.TAG, List.of("sqs:TagQueue"), List.of());
-        assertNeeds(QUEUE, Side.UNTAG, List.of("sqs:UntagQueue"), List.of());
+    void anEcsClusterNeedsEcsTagResourceOrUntagResource() {
+        assertNeeds(CLUSTER, Side.TAG, List.of("ecs:TagResource"), List.of());
+        assertNeeds(CLUSTER, Side.UNTAG, List.of("ecs:UntagResource"), List.of());
     }
 
     /** As the TagResources page's example says: "tag:TagResources, ec2:CreateTags". */
@@ -38,19 +40,13 @@ class TaggingApiActionsTest {
         assertNeeds(INSTANCE, Side.UNTAG, List.of("ec2:DeleteTags"), List.of());
     }
 
+    /** Only a proxy is tagged with {@code elasticloadbalancing:TagResource}, so only it has an action. */
     @Test
-    void eachLoadBalancingTypeHasItsOwnAction() {
-        assertNeeds("arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/web/50dc6c495c0c9188",
-                Side.TAG, List.of("elasticloadbalancing:AddTags"), List.of());
+    void eachLoadBalancingTypeIsReadOnItsOwn() {
         assertNeeds("arn:aws:elasticloadbalancing:us-east-1:000000000000:proxy/db:0123", Side.TAG,
                 List.of("elasticloadbalancing:TagResource"), List.of());
-    }
-
-    @Test
-    void aHostedZoneNeedsChangeTagsForResourceOnBothSides() {
-        String zone = "arn:aws:route53:::hostedzone/Z123";
-        assertNeeds(zone, Side.TAG, List.of("route53:ChangeTagsForResource"), List.of());
-        assertNeeds(zone, Side.UNTAG, List.of("route53:ChangeTagsForResource"), List.of());
+        assertEquals(Optional.empty(), TaggingApiActions.needed(
+                "arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/web/50dc6c495c0c9188", Side.TAG));
     }
 
     /**
@@ -64,21 +60,21 @@ class TaggingApiActionsTest {
         assertNeeds(BUCKET, Side.UNTAG, List.of("s3:PutBucketTagging", "s3:UntagResource"), List.of());
     }
 
-    /** "to untag AWS Glue Connection, you must also have the glue:GetConnection permission" */
-    @Test
-    void untaggingAGlueConnectionAlsoNeedsGetConnection() {
-        String connection = "arn:aws:glue:us-east-1:000000000000:connection/c1";
-        assertNeeds(connection, Side.UNTAG, List.of("glue:UntagResource"), List.of("glue:GetConnection"));
-        assertNeeds(connection, Side.TAG, List.of("glue:TagResource"), List.of());
-    }
-
     /**
      * The table gives nothing for a resource it has no action for, so the write needs its own {@code tag:} permission
-     * alone: a type of a namespace the table does not have, one the tagging API does not tag (an S3 object, a
-     * schedule), an ARN of the tagging API's own namespace, and what is no ARN.
+     * alone: a type whose tagging actions no vendored source says tag or untag it ({@code undecided}: a queue, a
+     * function, a hosted zone, a KMS key, a Cloud Map namespace, and a Glue connection, whose
+     * {@code glue:GetConnection} is not checked on its own either), a type of a namespace the table does not have, one
+     * the tagging API does not tag (an S3 object, a schedule), an ARN of the tagging API's own namespace, and what is
+     * no ARN.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"arn:aws:nosuchservice:us-east-1:000000000000:x/y", "arn:aws:s3:::my-bucket/key.txt",
+    @ValueSource(strings = {"arn:aws:sqs:us-east-1:000000000000:q1",
+            "arn:aws:lambda:us-east-1:000000000000:function:f1", "arn:aws:route53:::hostedzone/Z123",
+            "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+            "arn:aws:servicediscovery:us-east-1:000000000000:namespace/ns-1",
+            "arn:aws:glue:us-east-1:000000000000:connection/c1",
+            "arn:aws:nosuchservice:us-east-1:000000000000:x/y", "arn:aws:s3:::my-bucket/key.txt",
             "arn:aws:scheduler:us-east-1:000000000000:schedule/default/nightly",
             "arn:aws:tag:us-east-1:000000000000:anything", "not-an-arn"})
     void aResourceTheTableHasNoActionForNeedsNothingBesideTheWritesOwn(String arn) {
@@ -87,24 +83,25 @@ class TaggingApiActionsTest {
         }
     }
 
-    /** A type with no untag action, MemoryDB's reserved node, needs nothing on that side alone. */
+    /** A type with an action for one side alone needs nothing on the other. */
     @Test
-    void aOneSidedTypeNeedsNothingOnItsMissingSide() {
+    void aOneSidedTypeNeedsNothingOnItsMissingSide() throws IOException {
+        TaggingApiActions.Table table = parse("""
+                {"namespaces": {"memorydb": {"reservednode": {"tag": ["memorydb:TagResource"], "untag": []}}}}""");
         String node = "arn:aws:memorydb:us-east-1:000000000000:reservednode/r1";
-        assertNeeds(node, Side.TAG, List.of("memorydb:TagResource"), List.of());
-        assertEquals(Optional.empty(), TaggingApiActions.needed(node, Side.UNTAG));
+        assertEquals(List.of("memorydb:TagResource"), table.needed(node, Side.TAG).orElseThrow().candidates());
+        assertEquals(Optional.empty(), table.needed(node, Side.UNTAG));
     }
 
     /**
-     * The events namespace carries KMS's alias format, but an alias ARN's service segment is KMS's, whose alias the
-     * table gives no tagging action, so no EventBridge action is ever checked for it; a key is KMS's to tag.
+     * The events namespace carries KMS's alias format, but an alias ARN's service segment is KMS's, so an EventBridge
+     * action is never checked for it.
      */
     @Test
-    void aKmsAliasIsNotMatchedUnderEvents() {
-        assertEquals(Optional.empty(),
-                TaggingApiActions.needed("arn:aws:kms:us-east-1:000000000000:alias/app", Side.TAG));
-        assertNeeds("arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab", Side.TAG,
-                List.of("kms:TagResource"), List.of());
+    void aKmsAliasIsNotMatchedUnderEvents() throws IOException {
+        TaggingApiActions.Table table = parse("""
+                {"namespaces": {"events": {"alias": {"tag": ["events:TagResource"], "untag": []}}}}""");
+        assertEquals(Optional.empty(), table.needed("arn:aws:kms:us-east-1:000000000000:alias/app", Side.TAG));
     }
 
     /**
@@ -151,10 +148,16 @@ class TaggingApiActionsTest {
         assertEquals(bucket.checkedOn(), bucket.alsoOn());
     }
 
-    /** Cloud Map's tagging actions name no resource type, so they are checked on {@code *} for any of its ARNs. */
+    /**
+     * The tagging actions of a namespace whose own name no resource type, as Cloud Map's do, are checked on {@code *}
+     * for any of its ARNs.
+     */
     @Test
-    void aNamespaceWhoseTaggingNamesNoTypeIsCheckedOnAnyResource() {
-        Needed needed = need("arn:aws:servicediscovery:us-east-1:000000000000:namespace/ns-1", Side.TAG);
+    void aNamespaceWhoseTaggingNamesNoTypeIsCheckedOnAnyResource() throws IOException {
+        Needed needed = parse("""
+                {"namespaces": {"servicediscovery": {"*": {"tag": ["servicediscovery:TagResource"], "untag": [],
+                  "on": "*"}}}}""").needed("arn:aws:servicediscovery:us-east-1:000000000000:namespace/ns-1", Side.TAG)
+                .orElseThrow();
         assertEquals(List.of("servicediscovery:TagResource"), needed.candidates());
         assertEquals("*", needed.checkedOn());
     }
@@ -168,9 +171,9 @@ class TaggingApiActionsTest {
     void eachActionTakesTheRequestTagKeysListedForIt() {
         Map<String, String> tags = Map.of("team", "a");
         assertEquals(Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team")),
-                need(QUEUE, Side.TAG).conditions("sqs:TagQueue", tags, null));
+                need(CLUSTER, Side.TAG).conditions("ecs:TagResource", tags, null));
         assertEquals(Map.of("aws:TagKeys", List.of("team")),
-                need(QUEUE, Side.UNTAG).conditions("sqs:UntagQueue", null, List.of("team")));
+                need(CLUSTER, Side.UNTAG).conditions("ecs:UntagResource", null, List.of("team")));
         assertEquals(Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team")),
                 need(INSTANCE, Side.TAG).conditions("ec2:CreateTags", tags, null));
         assertEquals(Map.of(), need(BUCKET, Side.TAG).conditions("s3:PutBucketTagging", tags, null));
@@ -193,8 +196,11 @@ class TaggingApiActionsTest {
                 + " \"also\": {\"tag\": [\"sqs:GetQueueUrl\"]}, \"alsoOn\": \"tags\"}}}}",
     })
     void aMalformedTableFailsToLoad(String document) {
-        assertThrows(IllegalStateException.class, () -> TaggingApiActions.parse(
-                new ByteArrayInputStream(document.getBytes(StandardCharsets.UTF_8))));
+        assertThrows(IllegalStateException.class, () -> parse(document));
+    }
+
+    private static TaggingApiActions.Table parse(String document) throws IOException {
+        return TaggingApiActions.parse(new ByteArrayInputStream(document.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static void assertNeeds(String arn, Side side, List<String> candidates, List<String> also) {

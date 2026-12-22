@@ -421,20 +421,20 @@ scheduler-templated-targets-verify: ## Fail when the EventBridge Scheduler guide
 	$(PYTHON) tools/aws/fetch_scheduler_templated_targets.py --verify
 
 .PHONY: smithy-tagging-operations-fetch
-smithy-tagging-operations-fetch: ## Read the operations AWS's Smithy models and the Smithy specification say tag and untag each service's resources into tools/aws/sources/smithy-tagging-operations.json (network; commit the result)
+smithy-tagging-operations-fetch: ## Read the operations AWS's Smithy models and the Smithy specification say tag and untag each service's resources into tools/aws/sources/smithy-tagging-operations.json (network; commit the result, then make iam-tagging-api-actions-sync)
 	$(PYTHON) tools/aws/fetch_smithy_tagging_operations.py
 
 .PHONY: smithy-tagging-operations-verify
 smithy-tagging-operations-verify: ## Fail when AWS's Smithy models or the Smithy specification no longer say what tools/aws/sources/smithy-tagging-operations.json does (network)
 	$(PYTHON) tools/aws/fetch_smithy_tagging_operations.py --verify
 
-.PHONY: service-authorization-tagging-fetch
-service-authorization-tagging-fetch: ## Read the Service Authorization Reference's description of each tagging-only action into tools/aws/sources/service-authorization-tagging-actions.json (network; commit the result, then make iam-tagging-api-actions-sync)
-	$(PYTHON) tools/aws/fetch_service_authorization_tagging.py
+.PHONY: tagging-api-request-keys-fetch
+tagging-api-request-keys-fetch: ## Read the request-tag keys the Service Reference lists for the actions and types of the tagging API action table into tools/aws/sources/tagging-api-request-keys.json (network; commit the result, then make iam-tagging-api-actions-sync)
+	$(PYTHON) tools/aws/fetch_tagging_api_request_keys.py
 
-.PHONY: service-authorization-tagging-verify
-service-authorization-tagging-verify: ## Fail when the Service Authorization Reference or the Service Reference no longer says what tools/aws/sources/service-authorization-tagging-actions.json does (network)
-	$(PYTHON) tools/aws/fetch_service_authorization_tagging.py --verify
+.PHONY: tagging-api-request-keys-verify
+tagging-api-request-keys-verify: ## Fail when the Service Reference no longer lists the request-tag keys tools/aws/sources/tagging-api-request-keys.json does (network)
+	$(PYTHON) tools/aws/fetch_tagging_api_request_keys.py --verify
 
 .PHONY: tagging-api-exceptions-fetch
 tagging-api-exceptions-fetch: ## Read what AWS's pages say of the types and actions the Service Reference does not decide for the tagging API action table into tools/aws/sources/tagging-api-exceptions.json (network; commit the result, then make iam-tagging-api-actions-sync)
@@ -1089,15 +1089,17 @@ IAM_TAG_ON_CREATE_PATHS := src/main/resources/aws/iam-tag-on-create.json tools/a
 	tools/aws/test_fetch_tag_member_descriptions.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/sources/query-member-names.json tools/aws/fetch_query_member_names.py \
 	tools/aws/test_fetch_query_member_names.py tools/aws/regen_rest_routes.py tools/aws/regen_iam_request_resources.py
-# The generator keys on the request resources table's ARN formats, takes API Gateway's methods from rest-routes.json,
-# cross-checks the tag-on-create table and reads the Service Reference through the authorized-actions generator, so
-# those are its sources too.
+# The generator keys on the request resources table's ARN formats, takes API Gateway's methods from rest-routes.json and
+# its clients from the tag-on-create table, and reads the Service Reference through the authorized-actions generator,
+# so those are its sources too.
 IAM_TAGGING_API_ACTIONS_PATHS := src/main/resources/aws/iam-tagging-api-actions.json \
 	tools/aws/regen_iam_tagging_api_actions.py tools/aws/test_regen_iam_tagging_api_actions.py \
 	tools/aws/sources/tagging-api-permissions.json tools/aws/fetch_tagging_api_permissions.py \
 	tools/aws/test_fetch_tagging_api_permissions.py tools/aws/vendored_sources.py \
-	tools/aws/sources/service-authorization-tagging-actions.json tools/aws/fetch_service_authorization_tagging.py \
-	tools/aws/test_fetch_service_authorization_tagging.py \
+	tools/aws/sources/smithy-tagging-operations.json tools/aws/fetch_smithy_tagging_operations.py \
+	tools/aws/test_fetch_smithy_tagging_operations.py tools/aws/fetch_smithy_required_actions.py \
+	tools/aws/sources/tagging-api-request-keys.json tools/aws/fetch_tagging_api_request_keys.py \
+	tools/aws/test_fetch_tagging_api_request_keys.py \
 	tools/aws/sources/tagging-api-exceptions.json tools/aws/fetch_tagging_api_exceptions.py \
 	tools/aws/test_fetch_tagging_api_exceptions.py tools/aws/fetch_eks_conditions.py \
 	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/rest-routes.json \
@@ -1324,8 +1326,10 @@ SCHEDULER_TEMPLATED_TARGETS_PATHS := tools/aws/sources/scheduler-templated-targe
 SMITHY_TAGGING_OPERATIONS_PATHS := tools/aws/sources/smithy-tagging-operations.json \
 	tools/aws/fetch_smithy_tagging_operations.py tools/aws/test_fetch_smithy_tagging_operations.py \
 	tools/aws/fetch_smithy_required_actions.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
-SERVICE_AUTHORIZATION_TAGGING_PATHS := tools/aws/sources/service-authorization-tagging-actions.json \
-	tools/aws/fetch_service_authorization_tagging.py tools/aws/test_fetch_service_authorization_tagging.py \
+# The fetcher reads the namespaces the request resources table maps and the actions the other two sources say a type
+# also needs.
+TAGGING_API_REQUEST_KEYS_PATHS := tools/aws/sources/tagging-api-request-keys.json \
+	tools/aws/fetch_tagging_api_request_keys.py tools/aws/test_fetch_tagging_api_request_keys.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py src/main/resources/aws/iam-request-resources.json \
 	tools/aws/sources/tagging-api-permissions.json tools/aws/sources/tagging-api-exceptions.json
 TAGGING_API_EXCEPTIONS_PATHS := tools/aws/sources/tagging-api-exceptions.json \
@@ -1336,7 +1340,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; principaltypes=0; sfnintegrations=0; schedulertargets=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; taggingapi=0; smithytagging=0; sartagging=0; taggingexceptions=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; principaltypes=0; sfnintegrations=0; schedulertargets=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; taggingapi=0; smithytagging=0; taggingrequestkeys=0; taggingexceptions=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -1463,8 +1467,8 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(SMITHY_TAGGING_OPERATIONS_PATHS)" "the tagging operations AWS's Smithy models name"; then \
 		$(MAKE) --no-print-directory smithy-tagging-operations-verify || smithytagging=$$?; \
 	fi; \
-	if covers "$(SERVICE_AUTHORIZATION_TAGGING_PATHS)" "the Service Authorization Reference's descriptions of the tagging-only actions"; then \
-		$(MAKE) --no-print-directory service-authorization-tagging-verify || sartagging=$$?; \
+	if covers "$(TAGGING_API_REQUEST_KEYS_PATHS)" "the request-tag keys of the tagging API action table"; then \
+		$(MAKE) --no-print-directory tagging-api-request-keys-verify || taggingrequestkeys=$$?; \
 	fi; \
 	if covers "$(TAGGING_API_EXCEPTIONS_PATHS)" "what AWS's pages say of the types and actions of the tagging API action table"; then \
 		$(MAKE) --no-print-directory tagging-api-exceptions-verify || taggingexceptions=$$?; \
@@ -1482,7 +1486,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$snssourceowner -ne 0 ] || [ $$lambdaconditions -ne 0 ] \
 			|| [ $$snsdefaultpolicy -ne 0 ] \
 			|| [ $$taggingapi -ne 0 ] \
-			|| [ $$smithytagging -ne 0 ] || [ $$sartagging -ne 0 ] || [ $$taggingexceptions -ne 0 ]; then \
+			|| [ $$smithytagging -ne 0 ] || [ $$taggingrequestkeys -ne 0 ] || [ $$taggingexceptions -ne 0 ]; then \
 		echo ""; \
 		echo "error: vendored IAM data does not match upstream:"; \
 		if [ $$namespaces -ne 0 ]; then \
@@ -1536,7 +1540,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$snsdefaultpolicy -ne 0 ]; then echo "       the policy SNS gives a new topic, see its message above"; fi; \
 		if [ $$taggingapi -ne 0 ]; then echo "       the tagging actions each resource needs through the tagging API, see its message above"; fi; \
 		if [ $$smithytagging -ne 0 ]; then echo "       the tagging operations AWS's Smithy models name, see its message above"; fi; \
-		if [ $$sartagging -ne 0 ]; then echo "       the Service Authorization Reference's descriptions of the tagging-only actions, see its message above"; fi; \
+		if [ $$taggingrequestkeys -ne 0 ]; then echo "       the request-tag keys of the tagging API action table, see its message above"; fi; \
 		if [ $$taggingexceptions -ne 0 ]; then echo "       what AWS's pages say of the types and actions of the tagging API action table, see its message above"; fi; \
 		exit 1; \
 	fi
