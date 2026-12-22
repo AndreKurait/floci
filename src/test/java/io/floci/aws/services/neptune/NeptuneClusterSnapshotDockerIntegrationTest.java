@@ -5,6 +5,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.neptune.model.NeptuneCluster;
 import io.floci.aws.services.neptune.model.NeptuneClusterSnapshot;
+import io.floci.aws.testing.BoundedClose;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -117,7 +118,7 @@ class NeptuneClusterSnapshotDockerIntegrationTest {
                             "count", 12, "active", false)), "edges", List.of()), evaluate(client, READ));
                     assertEquals(storedArchive, service.getDbClusterSnapshot(snapshotId).archiveBase64());
                 } finally {
-                    sourceConnection.close();
+                    BoundedClose.close(sourceConnection);
                 }
                 api.deleteDBCluster(request -> request.dbClusterIdentifier(source).skipFinalSnapshot(true));
                 assertGone(sourceCluster.getContainerId());
@@ -141,7 +142,7 @@ class NeptuneClusterSnapshotDockerIntegrationTest {
                             () -> api.describeDBClusterSnapshots(request -> request.dbClusterSnapshotIdentifier(snapshotId)))
                             .awsErrorDetails().errorCode());
                 } finally {
-                    targetConnection.close();
+                    BoundedClose.close(targetConnection);
                 }
             } finally {
                 for (String id : List.of(snapshotId, secondId)) {
@@ -184,7 +185,7 @@ class NeptuneClusterSnapshotDockerIntegrationTest {
                 try {
                     assertEquals(Map.of("vertices", List.of(), "edges", List.of()), evaluate(connection.connect(), READ));
                 } finally {
-                    connection.close();
+                    BoundedClose.close(connection);
                 }
             } finally {
                 if (service.hasClusterSnapshot(snapshot)) {
@@ -240,7 +241,7 @@ class NeptuneClusterSnapshotDockerIntegrationTest {
                     assertTrue(containers.getDockerClient().listContainersCmd().withShowAll(true)
                             .withNameFilter(List.of(target)).exec().isEmpty(), "The partially loaded target must be removed");
                 } finally {
-                    connection.close();
+                    BoundedClose.close(connection);
                 }
             } finally {
                 if (service.hasClusterSnapshot(snapshotId)) {
