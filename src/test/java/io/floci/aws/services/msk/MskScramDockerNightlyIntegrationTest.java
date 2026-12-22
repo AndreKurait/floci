@@ -27,6 +27,7 @@ import java.net.http.HttpResponse;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -34,8 +35,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * A cluster whose clients sign in with SASL/SCRAM and in no other way. At its broker's address in the VPC and at its
  * host listener, a Kafka client with the credentials of an associated secret produces and consumes, and one with a
- * wrong password or with none is refused at the same address. Floci's own Kafka REST bridge still reads the broker,
- * through the listener on MSK's backend network.
+ * wrong password or with none is refused at the same address. The broker's listeners that ask for no credentials, its
+ * admin API first, answer only inside its container. Floci's own Kafka REST bridge still reads the broker, through the
+ * listener on MSK's backend network.
  */
 @QuarkusTest
 @TestProfile(EksVpcNetworksProfile.class)
@@ -84,7 +86,8 @@ class MskScramDockerNightlyIntegrationTest {
         checks.addScramUser(cluster, USER);
         InspectContainerResponse broker = checks.broker(cluster);
 
-        String vpc = checks.vpcNetwork(cluster, backendNetworks.networkName(RedpandaManager.SERVICE));
+        String backend = backendNetworks.networkName(RedpandaManager.SERVICE);
+        String vpc = checks.vpcNetwork(cluster, backend);
         List<String> brokerInVpc = List.of(cluster.brokerName() + ":" + cluster.brokerAddress());
         String inVpc = cluster.brokerName() + ":" + RedpandaManager.KAFKA_PORT;
         checks.assertProducesAndConsumes(vpc, brokerInVpc, inVpc, USER, "orders", "paid");
@@ -96,6 +99,12 @@ class MskScramDockerNightlyIntegrationTest {
         checks.assertProducesAndConsumes("host", List.of(), onHost, USER, "refunds", "sent");
         checks.assertRefused("host", List.of(), onHost, null, "refunds");
         checks.assertRefused("host", List.of(), onHost, WRONG_PASSWORD, "refunds");
+
+        // What could change its users answers nowhere outside its container, not even to the Docker host.
+        assertNull(broker.getNetworkSettings().getPorts().getBindings()
+                .get(ExposedPort.tcp(RedpandaManager.ADMIN_PORT)), "the admin API is not published");
+        checks.assertConnects(false, "host", null, MskNetworkChecks.uncheckedListeners(broker, backend));
+        checks.assertConnects(true, "host", null, List.of(MskNetworkChecks.internalListener(broker, backend)));
 
         URI rest = karapaceManager.ensureStartedForMsk(broker.getName().substring(1) + ":"
                 + RedpandaManager.KAFKA_PORT);

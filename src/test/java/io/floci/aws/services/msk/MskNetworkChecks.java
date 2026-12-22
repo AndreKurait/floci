@@ -170,8 +170,17 @@ final class MskNetworkChecks {
     }
 
     String bootstrapBrokers(Cluster cluster) {
+        return bootstrapBrokers(cluster, "bootstrapBrokerString");
+    }
+
+    /** What a client of a cluster that takes only SCRAM ones is given. */
+    String scramBootstrapBrokers(Cluster cluster) {
+        return bootstrapBrokers(cluster, "bootstrapBrokerStringSaslScram");
+    }
+
+    private String bootstrapBrokers(Cluster cluster, String member) {
         return msk(cluster.account()).get("/v1/clusters/{clusterArn}/bootstrap-brokers", cluster.arn())
-                .then().statusCode(200).extract().path("bootstrapBrokerString");
+                .then().statusCode(200).extract().path(member);
     }
 
     /** The cluster's broker. */
@@ -240,9 +249,25 @@ final class MskNetworkChecks {
     /** The listeners every {@code broker} has on {@code network}: two for Kafka clients and its admin API. */
     static List<Target> listeners(InspectContainerResponse broker, String network) {
         String address = address(broker, network);
-        return List.of(new Target("the broker's internal listener", address, RedpandaManager.KAFKA_PORT),
+        return List.of(internalListener(broker, network),
                 new Target("the broker's VPC listener", address, RedpandaManager.KAFKA_VPC_LISTENER_PORT),
-                new Target("the broker's admin API", address, RedpandaManager.ADMIN_PORT));
+                adminApi(broker, network));
+    }
+
+    static Target internalListener(InspectContainerResponse broker, String network) {
+        return new Target("the broker's internal listener", address(broker, network), RedpandaManager.KAFKA_PORT);
+    }
+
+    static Target adminApi(InspectContainerResponse broker, String network) {
+        return new Target("the broker's admin API", address(broker, network), RedpandaManager.ADMIN_PORT);
+    }
+
+    /** The broker's listeners that ask for no credentials whatever its cluster asks of Kafka clients. */
+    static List<Target> uncheckedListeners(InspectContainerResponse broker, String network) {
+        String address = address(broker, network);
+        return List.of(adminApi(broker, network), new Target("the brokers' own RPC", address, 33145),
+                new Target("the broker's HTTP proxy", address, 8082),
+                new Target("the broker's schema registry", address, 8081));
     }
 
     /** The listener for clients on the Docker host, of a broker that has one. */
