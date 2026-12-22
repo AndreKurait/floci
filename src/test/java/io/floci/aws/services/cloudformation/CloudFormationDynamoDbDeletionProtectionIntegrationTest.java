@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -56,6 +57,15 @@ class CloudFormationDynamoDbDeletionProtectionIntegrationTest {
     @AfterEach
     void cleanUp() {
         try {
+            // A table that is still protected cannot be deleted, so its stack's deletion would end in DELETE_FAILED, as
+            // on AWS. Protection is switched off first, and only when the table exists and has it on.
+            try {
+                if (dynamoDb.describeTable(r -> r.tableName(tableName)).table().deletionProtectionEnabled()) {
+                    dynamoDb.updateTable(r -> r.tableName(tableName).deletionProtectionEnabled(false));
+                }
+            } catch (ResourceNotFoundException absent) {
+                // The stack never created the table, or already removed it.
+            }
             CfnStackWaits.deleteStack(cfn, stackName);
         } finally {
             cfn.close();

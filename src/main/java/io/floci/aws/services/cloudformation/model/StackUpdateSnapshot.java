@@ -11,7 +11,7 @@ import java.util.Map;
  * update that took it has returned, or after a restart.
  *
  * @param tags prior tags, or null when a legacy snapshot did not capture them
- * @param storedByFailedUpdate true when the failed update stored this snapshot for a retry
+ * @param storedByFailedUpdate true when the failed update stored this snapshot for a retry, null for legacy JSON
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -25,7 +25,7 @@ public record StackUpdateSnapshot(
         Map<String, String> outputExportNames,
         Map<String, StackResource> resources,
         Map<String, String> tags,
-        boolean storedByFailedUpdate) {
+        Boolean storedByFailedUpdate) {
 
     public StackUpdateSnapshot(String templateBody, String originalTemplateBody,
                                Map<String, String> parameters, Map<String, String> resolvedParameters,
