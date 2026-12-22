@@ -423,6 +423,7 @@ RDS_DATA_SECRET_PERMISSIONS = REPO_ROOT / "tools/aws/sources/rds-data-secret-per
 # sentences on the parameter a read decrypts with and on the encryption context Parameter Store sends, as
 # tools/aws/fetch_ssm_kms_permissions.py copies them.
 SSM_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ssm-kms-permissions.json"
+SECRETSMANAGER_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-kms-permissions.json"
 # The Systems Manager user guide's and the Amazon ECS developer guide's sentences on a parameter referencing a Secrets
 # Manager secret: tools/aws/fetch_ssm_secret_references.py copies them.
 SSM_SECRET_REFERENCES = REPO_ROOT / "tools/aws/sources/ssm-secret-references.json"
@@ -1427,6 +1428,13 @@ def load_stepfunctions_task_permissions(source: Path = STEPFUNCTIONS_TASK_PERMIS
 def load_rds_data_secret_permissions(source: Path = RDS_DATA_SECRET_PERMISSIONS) -> dict:
     """The vendored Aurora user guide's sentences on the secret a Data API request names and its minimum policy. The
     file is required: without it a request would be served a secret its caller may not read."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_secretsmanager_kms_permissions(source: Path = SECRETSMANAGER_KMS_PERMISSIONS) -> dict:
+    """The vendored Secrets Manager pages' sentences on the AWS KMS permissions a caller needs for a secret encrypted
+    with a customer managed key (`fetch_secretsmanager_kms_permissions`). The file is required: without it a read of
+    such a secret would need nothing beside its operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -3380,6 +3388,82 @@ def stepfunctions_forwarded(documents: list[dict], source: dict, model: dict | N
     return {"states": dict(sorted(found.items()))} if found else {}
 
 
+# What each Secrets Manager operation has Secrets Manager ask AWS KMS for as the caller, by the operation, checked
+# against the vendored pages (`secretsmanager_forwarded`). kms:Encrypt is left out of UpdateSecret, for the page's own
+# reason ("If you change the KMS key and you don't have kms:Encrypt permission to the new key, Secrets Manager does not
+# re-encrypt existing secret versions"): it decides what the update does, not whether it is allowed.
+SECRETSMANAGER_KMS_USES = {
+    "BatchGetSecretValue": ("kms:Decrypt",),
+    "CreateSecret": ("kms:GenerateDataKey", "kms:Decrypt"),
+    "GetSecretValue": ("kms:Decrypt",),
+    "PutSecretValue": ("kms:GenerateDataKey",),
+    "ReplicateSecretToRegions": ("kms:Decrypt", "kms:GenerateDataKey", "kms:Encrypt"),
+    "UpdateSecret": ("kms:GenerateDataKey", "kms:Decrypt"),
+}
+
+
+def secretsmanager_forwarded(documents: list[dict], source: dict, uses: dict[str, tuple[str, ...]] | None = None
+                             ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a Secrets Manager operation has Secrets Manager make as the caller, on the customer managed
+    key its secret is encrypted with, from the vendored pages (`source`, `load_secretsmanager_kms_permissions`), for
+    the operations and actions `uses` gives (`SECRETSMANAGER_KMS_USES` unless given).
+
+    Where the operation's API reference names AWS KMS actions for a customer managed key, the actions must be exactly
+    those, without one it says the operation goes on without: CreateSecret's "you need kms:GenerateDataKey and
+    kms:Decrypt permission to the key", whose Decrypt the encryption page gives as validating access to the key rather
+    than in its list. Where it names none (PutSecretValue), each must be one the encryption page lists the operation
+    under ("Secrets Manager calls the AWS KMS GenerateDataKey operation in response to the following Secrets Manager
+    operations"). Either page saying otherwise fails rather than dropping a check.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key, which the page gives the value `secretsmanager.<Region>.amazonaws.com`, naming Secrets Manager's endpoint, its
+    principal in `aws:CalledVia`, and the encryption context the page gives: its `SecretARN` pair, holding the ARN of
+    the secret whose value is encrypted, and its `SecretVersionId` pair, which the handler gives with each request. The
+    page gives it for GenerateDataKey and Decrypt; an Encrypt carries the same one, as KMS decrypts only what was
+    encrypted with the context the Decrypt sends. An operation the reference does not list is left out, as `forwarded`
+    leaves one out; an action it does not give a key alone fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    secretsmanager = by_name.get("secretsmanager")
+    if secretsmanager is None or "kms" not in by_name:
+        return {}
+    uses = SECRETSMANAGER_KMS_USES if uses is None else uses
+    listed_operations = {operation.get("Name") for operation in secretsmanager.get("Operations") or []}
+    via = source["viaService"]
+    if via["key"] != "kms:ViaService" or via["value"] != "secretsmanager.<Region>.amazonaws.com":
+        raise ValueError(f"the Secrets Manager encryption page gives {via['key']} the value {via['value']}, not "
+                         f"Secrets Manager's endpoint")
+    pairs = source["context"]["pairs"]
+    if pairs != {"SecretARN": "secret", "SecretVersionId": "version of the secret"}:
+        raise ValueError(f"the Secrets Manager encryption page's encryption context is not the SecretARN pair of the "
+                         f"secret and the SecretVersionId pair of its version: {pairs}")
+    found: dict[str, list[dict]] = {}
+    for name, actions in sorted(uses.items()):
+        if name not in listed_operations:
+            continue
+        required = source["required"].get(name)
+        if required is not None:
+            needed = {each for said in required["needed"] for each in said["actions"]}
+            needed -= {each for said in required["notNeeded"] for each in said["actions"]}
+            if set(actions) != needed:
+                raise ValueError(f"the {name} API reference says {sorted(needed)} are needed for a customer managed "
+                                 f"key, not {sorted(actions)}")
+        for action in actions:
+            short = action.split(":", 1)[1]
+            if required is None and name not in source["calls"].get(short, {}).get("operations", {}):
+                raise ValueError(f"the Secrets Manager encryption page does not list {name} as calling AWS KMS {short}")
+            if short != "Encrypt" and short not in source["context"]["operations"]:
+                raise ValueError(f"the Secrets Manager encryption page gives no encryption context for {short}")
+            listed, kinds = _action_and_types(by_name, action)
+            if listed is None or kinds != ["key"]:
+                raise ValueError(f"Secrets Manager needs {action}, which the Service Reference does not give a key "
+                                 f"alone")
+            found.setdefault(name, []).append(
+                {**_forwarded_use(action, listed, kinds[0], "secretsmanager"),
+                 "calledVia": "secretsmanager.amazonaws.com",
+                 "context": {"member": "EncryptionContext", "pairs": {"SecretARN": "arn", "SecretVersionId": "given"}}})
+    return {"secretsmanager": found} if found else {}
+
+
 def ssm_forwarded(documents: list[dict], source: dict, model: dict | None = None,
                   requests: dict[str, dict[str, dict[str, str | None]]] | None = None
                   ) -> dict[str, dict[str, list[dict]]]:
@@ -4850,7 +4934,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                                           conditionally_required(documents, page)),
         "forwarded": {**forwarded(documents, page),
                       **stepfunctions_forwarded(documents, load_stepfunctions_kms_permissions()),
-                      **ssm_forwarded(documents, load_ssm_kms_permissions())},
+                      **ssm_forwarded(documents, load_ssm_kms_permissions()),
+                      **secretsmanager_forwarded(documents, load_secretsmanager_kms_permissions())},
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
         "neededOn": needed_on(documents),
@@ -5869,6 +5954,14 @@ def main(argv: list[str] | None = None) -> int:
                           file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_secretsmanager_kms_permissions
+                if fetch_secretsmanager_kms_permissions.stale(load_secretsmanager_kms_permissions(),
+                                                              *fetch_secretsmanager_kms_permissions.fetch_all()):
+                    print(f"error: {SECRETSMANAGER_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the "
+                          f"Secrets Manager pages do (run tools/aws/fetch_secretsmanager_kms_permissions.py)",
+                          file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_elbv2_access_log_delivery
                 if fetch_elbv2_access_log_delivery.stale(
                         load_elbv2_access_log_delivery(),
@@ -6072,7 +6165,8 @@ def main(argv: list[str] | None = None) -> int:
                                                       conditionally_required(documents, page)),
                     "forwarded": {**forwarded(documents, page),
                                   **stepfunctions_forwarded(documents, stepfunctions_permissions),
-                                  **ssm_forwarded(documents, ssm_permissions)},
+                                  **ssm_forwarded(documents, ssm_permissions),
+                                  **secretsmanager_forwarded(documents, load_secretsmanager_kms_permissions())},
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
                     "withoutPermissions": without_permissions(documents),
                     "neededOn": needed_on(documents),

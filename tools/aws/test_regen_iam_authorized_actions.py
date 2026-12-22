@@ -5107,3 +5107,55 @@ def test_a_data_api_request_needs_reading_the_secret_it_names():
 def test_a_minimum_policy_pairing_in_no_way_or_several_fails_the_generation(statements):
     with pytest.raises(ValueError):
         r.rds_data_companions([RDS_DATA, SECRETS_OPERATIONS], data_api_source(*statements), data_api_models())
+
+
+def secretsmanager_documents() -> list[dict]:
+    """The Service Reference's Secrets Manager operations and the AWS KMS actions they have Secrets Manager ask for."""
+    kms_action = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    return [{"Name": "secretsmanager", "Operations": [{"Name": name} for name in (
+                "BatchGetSecretValue", "CreateSecret", "GetSecretValue", "PutSecretValue", "ReplicateSecretToRegions",
+                "UpdateSecret")]},
+            {"Name": "kms", "Actions": [{"Name": name, **kms_action} for name in (
+                "Decrypt", "Encrypt", "GenerateDataKey")]}]
+
+
+def test_a_secretsmanager_read_asks_kms_to_decrypt_and_a_write_for_a_data_key_via_secretsmanager() -> None:
+    found = r.secretsmanager_forwarded(secretsmanager_documents(), r.load_secretsmanager_kms_permissions())
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "secretsmanager",
+           "calledVia": "secretsmanager.amazonaws.com",
+           "context": {"member": "EncryptionContext", "pairs": {"SecretARN": "arn", "SecretVersionId": "given"}}}
+    assert found == {"secretsmanager": {
+        "BatchGetSecretValue": [{"action": "kms:Decrypt", **use}],
+        "CreateSecret": [{"action": "kms:GenerateDataKey", **use}, {"action": "kms:Decrypt", **use}],
+        "GetSecretValue": [{"action": "kms:Decrypt", **use}],
+        "PutSecretValue": [{"action": "kms:GenerateDataKey", **use}],
+        "ReplicateSecretToRegions": [{"action": "kms:Decrypt", **use}, {"action": "kms:GenerateDataKey", **use},
+                                     {"action": "kms:Encrypt", **use}],
+        "UpdateSecret": [{"action": "kms:GenerateDataKey", **use}, {"action": "kms:Decrypt", **use}],
+    }}
+    assert r.secretsmanager_forwarded([document for document in secretsmanager_documents()
+                                       if document["Name"] != "secretsmanager"],
+                                      r.load_secretsmanager_kms_permissions()) == {}
+
+
+def test_secretsmanager_kms_uses_the_pages_do_not_give_are_refused() -> None:
+    source = r.load_secretsmanager_kms_permissions()
+    # PutSecretValue's API reference names no KMS action, so the encryption page decides.
+    unlisted = {**source, "calls": {**source["calls"], "GenerateDataKey": {
+        **source["calls"]["GenerateDataKey"], "operations": {"CreateSecret": "x"}}}}
+    with pytest.raises(ValueError, match="does not list PutSecretValue"):
+        r.secretsmanager_forwarded(secretsmanager_documents(), unlisted)
+    # The API reference saying an action is not needed after all, or that one more is, fails rather than being ignored.
+    update = source["required"]["UpdateSecret"]
+    for changed in ({"notNeeded": [{"sentence": "x", "actions": ["kms:Decrypt"]}]},
+                    {"needed": update["needed"] + [{"sentence": "x", "actions": ["kms:DescribeKey"]}]}):
+        contradicted = {**source, "required": {**source["required"], "UpdateSecret": {**update, **changed}}}
+        with pytest.raises(ValueError, match="the UpdateSecret API reference says"):
+            r.secretsmanager_forwarded(secretsmanager_documents(), contradicted)
+    # So does a page giving the requests another encryption context than the two pairs the table carries.
+    for pairs in ({"SecretARN": "secret"}, {**source["context"]["pairs"], "SecretName": "name"}):
+        with pytest.raises(ValueError, match="encryption context is not"):
+            r.secretsmanager_forwarded(secretsmanager_documents(),
+                                       {**source, "context": {**source["context"], "pairs": pairs}})
+    # An operation the reference does not list is left out, as `forwarded` leaves one out.
+    assert r.secretsmanager_forwarded(secretsmanager_documents(), source, {"RotateSecret": ("kms:Decrypt",)}) == {}

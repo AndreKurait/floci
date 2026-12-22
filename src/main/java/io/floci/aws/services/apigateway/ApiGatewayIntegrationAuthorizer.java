@@ -33,7 +33,7 @@ import java.util.function.Function;
 public class ApiGatewayIntegrationAuthorizer {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayIntegrationAuthorizer.class);
-    private static final String SERVICE = "apigateway";
+    static final String SERVICE = "apigateway";
 
     private final EmulatorConfig config;
     private final ServiceCallAuthorizer serviceCalls;

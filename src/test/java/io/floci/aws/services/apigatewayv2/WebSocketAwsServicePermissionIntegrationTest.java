@@ -585,6 +585,30 @@ class WebSocketAwsServicePermissionIntegrationTest {
     }
 
     /**
+     * Without a role Secrets Manager uses the secret's key for API Gateway itself, which the secret's policy lets read
+     * it: that needs the key's policy to let it too.
+     */
+    @Test
+    void anIntegrationWithoutARoleNeedsTheKeyOfTheSecretItReads() throws Exception {
+        String key = sendJson("kms", "TrentService.CreateKey", "{}").jsonPath().getString("KeyMetadata.Arn");
+        sendJson("secretsmanager", "secretsmanager.CreateSecret", "{\"Name\":\"" + name + "\",\"KmsKeyId\":\"" + key
+                + "\",\"SecretString\":\"readable\"}");
+        sendJson("secretsmanager", "secretsmanager.PutResourcePolicy", MAPPER.writeValueAsString(Map.of(
+                "SecretId", name, "ResourcePolicy", """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"%s"},
+                        "Action":"secretsmanager:GetSecretValue","Resource":"*"}]}""".formatted(API_GATEWAY))));
+        route("secretsmanager:action/GetSecretValue", null, "{\"SecretId\":\"" + name + "\"}");
+
+        assertRefused();
+
+        sendJson("kms", "TrentService.PutKeyPolicy", MAPPER.writeValueAsString(Map.of("KeyId", key,
+                "PolicyName", "default", "Policy", """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"kms:*",
+                        "Resource":"*"}]}""")));
+        assertSucceeded("readable");
+    }
+
+    /**
      * Each side of a ReEncrypt is checked with its own side's encryption context: a deny of
      * {@code kms:ReEncryptTo} for a restricted destination context refuses the call, and lets one with a public
      * destination context through.

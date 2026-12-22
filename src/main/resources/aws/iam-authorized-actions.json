@@ -4415,6 +4415,160 @@
           }
         }
       ]
+    },
+    "secretsmanager": {
+      "BatchGetSecretValue": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        }
+      ],
+      "CreateSecret": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        }
+      ],
+      "GetSecretValue": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        }
+      ],
+      "PutSecretValue": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        }
+      ],
+      "ReplicateSecretToRegions": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        }
+      ],
+      "UpdateSecret": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "calledVia": "secretsmanager.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "SecretARN": "arn",
+              "SecretVersionId": "given"
+            }
+          }
+        }
+      ]
     }
   },
   "secretReferences": {
