@@ -42,6 +42,9 @@ class DynamoDbPeriodicCapacityMetricsIntegrationTest {
     DynamoDbService tables;
     @Inject
     CloudWatchMetricsService publishedMetrics;
+    /** Observes every 10 s in the background; the on-demand test runs its passes itself instead of waiting them out. */
+    @Inject
+    DynamoDbCapacityMetrics capacityMetrics;
     private Instant start;
 
     @BeforeEach
@@ -123,12 +126,15 @@ class DynamoDbPeriodicCapacityMetricsIntegrationTest {
     void freshOnDemandTableDoesNotPublishProvisionedSamples() {
         scope.observations.put("operation", "fresh-on-demand-no-provisioned");
         scope.observations.put("observationStartedAt", Instant.now().toString());
-        await().during(Duration.ofSeconds(20)).atMost(Duration.ofSeconds(25))
-                .pollInterval(Duration.ofMillis(500)).untilAsserted(() -> assertAll(
-                        () -> absentProvisioned("ProvisionedReadCapacityUnits", false),
-                        () -> absentProvisioned("ProvisionedWriteCapacityUnits", false),
-                        () -> absentProvisioned("ProvisionedReadCapacityUnits", true),
-                        () -> absentProvisioned("ProvisionedWriteCapacityUnits", true)));
+        // The first pass discovers the table, where a provisioned one publishes its gauges at once; the second is
+        // where a changed or newly due gauge would follow.
+        capacityMetrics.tick();
+        capacityMetrics.tick();
+        assertAll(
+                () -> absentProvisioned("ProvisionedReadCapacityUnits", false),
+                () -> absentProvisioned("ProvisionedWriteCapacityUnits", false),
+                () -> absentProvisioned("ProvisionedReadCapacityUnits", true),
+                () -> absentProvisioned("ProvisionedWriteCapacityUnits", true));
         scope.observations.put("observationFinishedAt", Instant.now().toString());
         assertEquals(configuration(scope.initialTable), configuration(scope.describe()));
     }
