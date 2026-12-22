@@ -9,6 +9,7 @@ import io.vertx.ext.web.RoutingContext;
 import javax.net.ssl.SSLSession;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -75,6 +76,18 @@ public record RequestConnection(String sourceIp, boolean secure, Map<String, Str
             }
         });
         return Map.copyOf(headerKeys);
+    }
+
+    public static Map<String, String> headerKeys(Map<String, List<String>> headers) {
+        Map<String, String> keys = new LinkedHashMap<>();
+        if (headers != null) {
+            IamGlobalConditionKeys.headers().forEach((key, header) -> headers.entrySet().stream()
+                    .filter(entry -> header.equalsIgnoreCase(entry.getKey()) && entry.getValue() != null
+                            && !entry.getValue().isEmpty())
+                    .findFirst().map(entry -> entry.getValue().getFirst())
+                    .filter(value -> value != null && !value.isBlank()).ifPresent(value -> keys.put(key, value)));
+        }
+        return Map.copyOf(keys);
     }
 
     /**

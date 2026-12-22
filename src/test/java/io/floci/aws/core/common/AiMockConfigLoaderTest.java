@@ -115,7 +115,11 @@ class AiMockConfigLoaderTest {
         assertTrue(loader.lookup("comprehend", "I love this", "DetectSentiment").isPresent());
         assertFalse(loader.lookup("comprehend", "I hate this", "DetectSentiment").isPresent());
 
+        // The loader notices a change by the file's modification time, so the rewrite is given a
+        // later one explicitly instead of waiting for the file system's clock to tick.
+        FileTime loaded = Files.getLastModifiedTime(file);
         Files.writeString(file, CONFIG.replace("I love this", "I hate this"));
+        Files.setLastModifiedTime(file, FileTime.fromMillis(loaded.toMillis() + 1_000));
         assertTrue(loader.lookup("comprehend", "I hate this", "DetectSentiment").isPresent());
         assertFalse(loader.lookup("comprehend", "I love this", "DetectSentiment").isPresent());
     }

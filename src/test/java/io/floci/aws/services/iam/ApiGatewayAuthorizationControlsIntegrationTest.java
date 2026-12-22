@@ -157,6 +157,21 @@ class ApiGatewayAuthorizationControlsIntegrationTest {
                 .delete("/domainnames/" + domain));
     }
 
+    /**
+     * The API Gateway developer guide's "Deny tagging operations" example, a Deny of {@code apigateway:*} on
+     * {@code arn:aws:apigateway:*::/tags*} beside an allow of everything, refuses a v1 create that carries tags,
+     * whose tags are checked on the tags of what it makes, and allows the same create without them.
+     */
+    @Test
+    void theGuidesDenyTaggingOperationsExampleRefusesATaggedV1CreateAndAllowsAnUntaggedOne() {
+        String user = user("apigw-deny-tagging");
+        policy(user, allow("apigateway:*", "*") + "," + deny("apigateway:*", "arn:aws:apigateway:*::/tags*"));
+
+        refused("apigateway:PUT", send(user, "POST", "/restapis",
+                "{\"name\":\"apigw-controls-" + suffix() + "\",\"tags\":{\"team\":\"blue\"}}"));
+        created(send(user, "POST", "/restapis", "{\"name\":\"apigw-controls-" + suffix() + "\"}"), "/restapis/");
+    }
+
     @Test
     void aV2CreateCarryingTagsNeedsNoMoreThanItsOwnPost() {
         String user = user("apigw-tags-v2");
