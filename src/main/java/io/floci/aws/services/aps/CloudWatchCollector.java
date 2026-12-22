@@ -34,7 +34,8 @@ import java.util.function.Consumer;
  * SigV4 for {@code monitoring} in the dataset's Region, inside the per-request limits the guide's collector example
  * names, "1 MB uncompressed and 1,000 datapoints": batches of its 200 data points, which {@code send_batch_max_size}
  * keeps to 200 when one scrape brings more, and an exporter batch sized in bytes, which splits 200 points that carry
- * more than 1 MB.
+ * more than 1 MB. Its own telemetry is its log alone: its internal metrics are at level {@code none}, so it opens no
+ * metrics listener of its own.
  */
 final class CloudWatchCollector {
 
@@ -146,6 +147,8 @@ final class CloudWatchCollector {
                     logs:
                       encoding: json
                       level: debug
+                    metrics:
+                      level: none
                   pipelines:
                     metrics:
                       receivers: [prometheus]

@@ -9,6 +9,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
@@ -41,6 +42,15 @@ class CloudWatchCollectorTest {
                 at(collector, "service", "pipelines"));
         assertEquals(Map.of("encoding", "json", "level", "debug"), at(collector, "service", "telemetry", "logs"));
         assertEquals(Map.of("send_batch_size", 200, "send_batch_max_size", 200), at(collector, "processors", "batch"));
+    }
+
+    // Catches: a collector whose own metrics are on, which the OpenTelemetry collector serves on a listener of its own.
+    @Test
+    void theCollectorsOwnTelemetryIsItsLogAloneWithNoMetricsListener() {
+        Map<String, Object> collector = collector("scrape_configs:\n  - job_name: apiserver\n");
+
+        assertEquals(Map.of("level", "none"), at(collector, "service", "telemetry", "metrics"));
+        assertEquals(Set.of("logs", "metrics"), ((Map<?, ?>) at(collector, "service", "telemetry")).keySet());
     }
 
     @Test

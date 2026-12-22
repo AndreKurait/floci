@@ -552,6 +552,8 @@ than 1 MB.
   (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`), on a user-defined Docker network. On Docker's
   default bridge no container can reach that endpoint, so the session is handed as keys, and the
   collector restarts with the next session once the current one is rotated.
+- **Its own telemetry** is its log alone: the collector's internal metrics are off
+  (`service.telemetry.metrics.level: none`), so it opens no metrics listener of its own.
 - **Not yet.** AWS documents that the collector also adds the EKS cluster's name and ARN, its
   instrumentation scope and a unit it infers from each metric's name, but not under which keys or
   by which rules, so Floci adds none of them. CloudWatch's `GetDataset` is not implemented.
