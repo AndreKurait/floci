@@ -17,8 +17,6 @@ import java.util.function.Predicate;
 /** Custom providers share one durable store. Only live names enter the per-account, per-region listing index. */
 final class EcsCapacityProviderStore {
 
-    private static final String RESOURCE_PREFIX = "capacity-provider/";
-
     private record Scope(String account, String region) {}
 
     private final RegionResolver regions;
@@ -40,10 +38,10 @@ final class EcsCapacityProviderStore {
         String name;
         if (byArn) {
             String resource = AwsArnUtils.resourceIfArnFor(nameOrArn, "ecs").orElse("");
-            if (!resource.startsWith(RESOURCE_PREFIX)) {
+            if (!resource.startsWith(EcsResourceType.CAPACITY_PROVIDER.prefix())) {
                 return null;
             }
-            name = resource.substring(RESOURCE_PREFIX.length());
+            name = resource.substring(EcsResourceType.CAPACITY_PROVIDER.prefix().length());
         } else {
             name = nameOrArn;
         }

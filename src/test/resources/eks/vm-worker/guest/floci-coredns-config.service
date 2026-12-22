@@ -1,0 +1,13 @@
+[Unit]
+Description=Floci node-local cluster DNS configuration (from its read-only config disk)
+Documentation=file:///usr/local/libexec/floci-coredns-config
+After=local-fs.target systemd-modules-load.service systemd-networkd.service
+Before=coredns.service kubelet.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/floci-coredns-config
+
+[Install]
+WantedBy=multi-user.target
