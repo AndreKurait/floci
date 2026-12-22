@@ -25,7 +25,8 @@ import java.util.function.Supplier;
 public class RedshiftManagedSecretAccess {
 
     static final String ACCESS_DENIED = "AccessDeniedException";
-    private static final String REDSHIFT = "redshift";
+    /** Provisioned Redshift, and the owning service of the secret of either. */
+    static final String REDSHIFT = "redshift";
     private static final String UPDATE_SECRET = "secretsmanager:UpdateSecret";
     private static final List<String> SECRET_ACTIONS = List.of("secretsmanager:CreateSecret",
             "secretsmanager:TagResource", "secretsmanager:RotateSecret", "secretsmanager:DescribeSecret",
@@ -54,28 +55,29 @@ public class RedshiftManagedSecretAccess {
     }
 
     /**
-     * Refuses a caller that may not have Redshift create the secret {@code name} under the key {@code kmsKeyId}, null
-     * for the default one, before Redshift makes anything of the request. {@link #create} checks the use of the key.
+     * Refuses a caller that may not have {@code service} create the secret {@code name} under the key {@code kmsKeyId},
+     * null for the default one, before it makes anything of the request. {@link #create} checks the use of the key.
      */
-    public void requireCallerMayCreate(Caller caller, String name, String kmsKeyId, String region) {
+    public void requireCallerMayCreate(Caller caller, String service, String name, String kmsKeyId, String region) {
         if (checks(caller)) {
             refusedAsRedshift(() -> {
-                callerAccess.requireMayCreate(REDSHIFT, SECRET_ACTIONS, name, List.of(), region);
-                requireMayGiveKey(kmsKeyId, region);
+                callerAccess.requireMayCreate(service, SECRET_ACTIONS, name, List.of(), region);
+                requireMayGiveKey(service, kmsKeyId, region);
                 return null;
             });
         }
     }
 
     /**
-     * Refuses a caller that may not have Redshift update the secret {@code secretArn}, or give it the key
-     * {@code kmsKeyId}, null for the one it has, before Redshift makes anything of the request.
+     * Refuses a caller that may not have {@code service} update the secret {@code secretArn}, or give it the key
+     * {@code kmsKeyId}, null for the one it has, before it makes anything of the request.
      */
-    public void requireCallerMayUpdate(Caller caller, String secretArn, String kmsKeyId, String region) {
+    public void requireCallerMayUpdate(Caller caller, String service, String secretArn, String kmsKeyId,
+                                       String region) {
         if (checks(caller)) {
             refusedAsRedshift(() -> {
-                callerAccess.requireMay(REDSHIFT, UPDATE_SECRET, secretArn);
-                requireMayGiveKey(kmsKeyId, region);
+                callerAccess.requireMay(service, UPDATE_SECRET, secretArn);
+                requireMayGiveKey(service, kmsKeyId, region);
                 return null;
             });
         }
@@ -98,10 +100,10 @@ public class RedshiftManagedSecretAccess {
      * that is checked. It needs {@code secretsmanager:UpdateSecret}, and {@code kms:GenerateDataKey} on the secret's
      * key; {@code changePassword} does not run when it is refused.
      */
-    public void replaceValue(Caller caller, String secretArn, String region, Supplier<String> changePassword,
-                             Runnable restorePassword) {
+    public void replaceValue(Caller caller, String service, String secretArn, String region,
+                             Supplier<String> changePassword, Runnable restorePassword) {
         refusedAsRedshift(() -> {
-            callerAccess.requireMay(REDSHIFT, UPDATE_SECRET, secretArn);
+            callerAccess.requireMay(service, UPDATE_SECRET, secretArn);
             secretKeys.rotateManagedSecretAfter(caller, secretArn, REDSHIFT, region, changePassword, restorePassword);
             return null;
         });
@@ -112,18 +114,19 @@ public class RedshiftManagedSecretAccess {
      * that is checked, which needs the permissions passing that key at first takes. {@code thenChange} runs once the
      * key may be used, and the secret keeps its key when that fails.
      */
-    public void changeKey(Caller caller, String secretArn, String kmsKeyId, String region, Runnable thenChange) {
+    public void changeKey(Caller caller, String service, String secretArn, String kmsKeyId, String region,
+                          Runnable thenChange) {
         refusedAsRedshift(() -> {
-            callerAccess.requireMay(REDSHIFT, UPDATE_SECRET, secretArn);
-            requireMayGiveKey(kmsKeyId, region);
+            callerAccess.requireMay(service, UPDATE_SECRET, secretArn);
+            requireMayGiveKey(service, kmsKeyId, region);
             secretKeys.updateManagedSecretKey(caller, secretArn, kmsKeyId == null ? "" : kmsKeyId, region, thenChange);
             return null;
         });
     }
 
-    private void requireMayGiveKey(String kmsKeyId, String region) {
+    private void requireMayGiveKey(String service, String kmsKeyId, String region) {
         if (kmsKeyId != null && !kmsKeyId.isEmpty()) {
-            callerAccess.requireMayUseKey(REDSHIFT, GRANT_ACTIONS, kmsKeyId, region);
+            callerAccess.requireMayUseKey(service, GRANT_ACTIONS, kmsKeyId, region);
         }
     }
 

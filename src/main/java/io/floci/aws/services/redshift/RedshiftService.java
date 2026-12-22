@@ -628,7 +628,8 @@ public class RedshiftService implements ManagedSecretRotator {
         requireSecretsManager();
         if (checks(caller)) {
             refusedAs("DependentServiceAccessDenied", 403, () -> {
-                secretAccess.requireCallerMayCreate(caller, managedSecretName(identifier), kmsKeyId, region);
+                secretAccess.requireCallerMayCreate(caller, RedshiftManagedSecretAccess.REDSHIFT,
+                        managedSecretName(identifier), kmsKeyId, region);
                 return null;
             });
         }
@@ -1481,8 +1482,8 @@ public class RedshiftService implements ManagedSecretRotator {
         if (passwordChanged && cluster.getMasterPasswordSecretArn() != null && checks(caller)) {
             String previousPassword = cluster.getMasterPassword();
             refusedAs("UnauthorizedOperation", 400, () -> {
-                secretAccess.replaceValue(caller, cluster.getMasterPasswordSecretArn(), regionResolver.getRegion(),
-                        () -> {
+                secretAccess.replaceValue(caller, RedshiftManagedSecretAccess.REDSHIFT,
+                        cluster.getMasterPasswordSecretArn(), regionResolver.getRegion(), () -> {
                             changeMasterPassword(cluster, masterUserPassword);
                             return managedMasterSecret(cluster, masterUserPassword);
                         }, () -> changeMasterPassword(cluster, previousPassword));

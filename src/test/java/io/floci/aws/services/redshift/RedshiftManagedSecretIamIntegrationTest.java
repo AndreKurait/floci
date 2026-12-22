@@ -162,6 +162,22 @@ class RedshiftManagedSecretIamIntegrationTest {
     }
 
     @Test
+    void aGrantPermittedThroughOneOfTheServicesIsNotPermittedThroughTheOther() {
+        String key = key();
+        String use = allowEach(List.of("kms:GenerateDataKey", "kms:Decrypt"), key);
+
+        allow(STORE, use, grantsThrough("redshift", key));
+        assertRefused("AccessDeniedException", 403, "kms:CreateGrant", () -> createNamespace(serverlessCaller, key));
+        allow(STORE, use, grantsThrough("redshift-serverless", key));
+        assertRefused("DependentServiceAccessDenied", 403, "kms:CreateGrant", () -> createCluster(caller, key));
+        assertNothingCreated();
+
+        assertEquals(key, createNamespace(serverlessCaller, key).adminPasswordSecretKmsKeyId());
+        allow(STORE, use, grantsThrough("redshift", key));
+        assertEquals(key, createCluster(caller, key).masterPasswordSecretKmsKeyId());
+    }
+
+    @Test
     void settingAManagedClusterPasswordNeedsThePermissionToUpdateItsSecret() {
         String key = key();
         String secret = createCluster(root, key).masterPasswordSecretArn();
@@ -314,6 +330,14 @@ class RedshiftManagedSecretIamIntegrationTest {
 
     private static String allowEach(List<String> actions, String resource) {
         return actions.stream().map(action -> statement("Allow", action, resource)).collect(Collectors.joining(","));
+    }
+
+    /** Allows creating and retiring grants on {@code key} in requests {@code service} makes alone. */
+    private static String grantsThrough(String service, String key) {
+        return """
+                {"Effect": "Allow", "Action": ["kms:CreateGrant", "kms:RetireGrant"], "Resource": "%s",
+                 "Condition": {"StringEquals": {"kms:ViaService": "%s.%s.amazonaws.com"}}}
+                """.formatted(key, service, REGION);
     }
 
     /** Gives the calling user Redshift's own permissions and {@code statements}, replacing what it had. */

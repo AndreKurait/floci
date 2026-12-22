@@ -15,6 +15,9 @@ import java.util.Objects;
 
 @ApplicationScoped
 public class RedshiftServerlessAdminSecrets {
+    /** The service that makes the caller's requests, by its own name though the secret is owned by {@code redshift}. */
+    private static final String SERVICE = "redshift-serverless";
+
     private final SecretsManagerService secrets;
     private final ObjectMapper mapper;
     private final RedshiftManagedSecretAccess access;
@@ -46,11 +49,11 @@ public class RedshiftServerlessAdminSecrets {
             return;
         }
         if (namespace.getAdminPasswordSecretArn() == null) {
-            access.requireCallerMayCreate(caller, secretName(namespace), kmsKeyId, region);
+            access.requireCallerMayCreate(caller, SERVICE, secretName(namespace), kmsKeyId, region);
         } else {
             boolean keepsKey = Objects.equals(namespace.getAdminPasswordSecretKmsKeyId(), kmsKeyId);
-            access.requireCallerMayUpdate(caller, namespace.getAdminPasswordSecretArn(), keepsKey ? null : kmsKeyId,
-                    region);
+            access.requireCallerMayUpdate(caller, SERVICE, namespace.getAdminPasswordSecretArn(),
+                    keepsKey ? null : kmsKeyId, region);
         }
     }
 
@@ -64,7 +67,7 @@ public class RedshiftServerlessAdminSecrets {
                 + namespace.getNamespaceName();
         Secret secret;
         if (checks(caller)) {
-            access.requireCallerMayCreate(caller, name, kmsKeyId, region);
+            access.requireCallerMayCreate(caller, SERVICE, name, kmsKeyId, region);
             secret = access.create(caller, name, value(namespace), description, kmsKeyId, region);
         } else {
             secret = secrets.createSecret(name, value(namespace), null, description, kmsKeyId, List.of(), "redshift",
@@ -84,12 +87,13 @@ public class RedshiftServerlessAdminSecrets {
     /** Gives {@code current}'s secret the key and value of {@code updated} for a checked caller, or changes nothing. */
     void update(Namespace current, Namespace updated, String region, Caller caller) {
         String secretArn = updated.getAdminPasswordSecretArn();
-        Runnable replaceValue = () -> access.replaceValue(caller, secretArn, region, () -> value(updated), () -> { });
+        Runnable replaceValue = () -> access.replaceValue(caller, SERVICE, secretArn, region, () -> value(updated),
+                () -> { });
         String kmsKeyId = updated.getAdminPasswordSecretKmsKeyId();
         if (Objects.equals(current.getAdminPasswordSecretKmsKeyId(), kmsKeyId)) {
             replaceValue.run();
         } else {
-            access.changeKey(caller, secretArn, kmsKeyId, region, replaceValue);
+            access.changeKey(caller, SERVICE, secretArn, kmsKeyId, region, replaceValue);
         }
     }
 
