@@ -88,6 +88,18 @@ class LambdaWebExecutionRoleTest {
     }
 
     @Test
+    void anEnvironmentAssumesNoRoleOfAnotherAccount() {
+        String otherAccount = "444455556666";
+        String roleArn = "arn:aws:iam::" + otherAccount + ":role/lambda";
+        IamRole role = new IamRole("AROAother", "lambda", "/", roleArn,
+                "{\"Version\":\"2012-10-17\",\"Statement\":[" + statement("Allow", LAMBDA, "sts:AssumeRole",
+                        "{\"StringEquals\":{\"aws:SourceAccount\":\"" + ACCOUNT + "\"}}") + "]}");
+        when(iamService.findRole(otherAccount, "lambda")).thenReturn(Optional.of(role));
+
+        assertFalse(starts(roleArn));
+    }
+
+    @Test
     void lambdaAssumesTheRoleAsAServicePrincipal() {
         String allow = statement("Allow", LAMBDA, "sts:AssumeRole", null);
         List<String> accepted = List.of(

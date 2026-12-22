@@ -254,6 +254,9 @@ have no plain Flink image and are also rejected with `InvalidArgumentException`.
 | `FLOCI_SERVICES_KINESIS_ANALYTICS_MOCK` | `false` | Skip the Flink container; `StartApplication` comes up `RUNNING` immediately (useful without a Docker daemon) |
 | `FLOCI_SERVICES_KINESIS_ANALYTICS_DEFAULT_IMAGE` | _(unset)_ | Optional override pinning **every** application to one image regardless of `RuntimeEnvironment`. When unset, the image is chosen from the runtime (see above) |
 
+The application's `ServiceExecutionRole` is not vended: with IAM enforcement on, its Flink containers get no AWS
+credentials from Floci (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).
+
 ## Example
 
 ```bash
