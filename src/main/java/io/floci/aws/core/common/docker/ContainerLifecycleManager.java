@@ -110,6 +110,8 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     private static final String CONTAINER_NETWORK_MODE_PREFIX = "container:";
 
     private final DockerClient dockerClient;
+    /** The subnets Floci's bridge-side listeners admit, which the networks it places containers on register in. */
+    DockerNetworkSubnets networkSubnets = DockerNetworkSubnets.PROCESS;
     private final DockerClient streamingDockerClient;
     private final ImageProvider imageProvider;
     private final ContainerDetector containerDetector;
@@ -771,6 +773,11 @@ public class ContainerLifecycleManager implements ContainerTeardown {
 
     private String createContainer(ContainerSpec spec, String resolvedImage, String platform,
                                    HostConfig hostConfig, List<String> env) {
+        // Its first datagrams to Floci's bridge-side listeners, its first DNS query among them, need no read of Docker's
+        // networks to be admitted.
+        for (String network : placementNetworks(spec)) {
+            networkSubnets.registerPlacement(dockerClient, network);
+        }
         CreateContainerCmd createCmd = dockerClient.createContainerCmd(resolvedImage)
                 .withHostConfig(hostConfig);
 
@@ -1914,7 +1921,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         try {
             Network existing = dockerClient.inspectNetworkCmd().withNetworkId(networkName).exec();
             if (existing != null) {
-                DockerNetworkSubnets.PROCESS.register(BridgeGatewayRelay.subnetsOf(List.of(existing)));
+                networkSubnets.register(BridgeGatewayRelay.subnetsOf(List.of(existing)));
             }
             return;
         } catch (NotFoundException e) {
@@ -1926,7 +1933,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                 .withLabels(mergedLabels(labels))
                 .exec();
         // Its containers' first connections to Floci's bridge-side listeners need no read of Docker's networks.
-        DockerNetworkSubnets.PROCESS.registerCreated(dockerClient, networkName);
+        networkSubnets.registerCreated(dockerClient, networkName);
         LOG.debugv("Created network {0}", networkName);
     }
 
@@ -2927,6 +2934,23 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         }
         boolean desktop = DockerDaemon.operatingSystem(dockerClient).map(DockerDaemon::isDockerDesktop).orElse(true);
         return dockerDesktop.compareAndSet(null, desktop) ? desktop : dockerDesktop.get();
+    }
+
+    /**
+     * The networks the container is placed on: Docker's default bridge when it names no network, or names the bridge,
+     * or publishes ports on Docker Desktop and so starts there ({@link #connectsAfterStart}) before it joins its own;
+     * the network it names otherwise. None for {@code host}, {@code none} or another container's namespace.
+     */
+    private List<String> placementNetworks(ContainerSpec spec) {
+        String mode = spec.networkMode();
+        boolean named = mode != null && !mode.isBlank() && !"bridge".equals(mode) && !"default".equals(mode);
+        if (named && (isContainerNetworkMode(mode) || "host".equals(mode) || "none".equals(mode))) {
+            return List.of();
+        }
+        if (!named) {
+            return List.of(DockerNetworkSubnets.DEFAULT_BRIDGE);
+        }
+        return connectsAfterStart(spec) ? List.of(DockerNetworkSubnets.DEFAULT_BRIDGE, mode) : List.of(mode);
     }
 
     private static boolean isContainerNetworkMode(String networkMode) {
