@@ -12984,12 +12984,38 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(Objects::nonNull).toList();
     }
 
+    /**
+     * The filter names DescribeSubnets documents, with the aliases it also takes for the zone, CIDR
+     * block and default-for-az names and "tag-value", which the matcher has always honoured. A name
+     * outside this set is refused, because the matcher would otherwise have answered it for every
+     * subnet.
+     */
+    static final Set<String> DESCRIBE_SUBNETS_FILTER_NAMES = Set.of(
+            "availability-zone", "availabilityZone", "availability-zone-id", "availabilityZoneId",
+            "available-ip-address-count", "cidr", "cidr-block", "cidrBlock", "customer-owned-ipv4-pool",
+            "default-for-az", "defaultForAz", "enable-dns64", "enable-lni-at-device-index",
+            "ipv6-cidr-block-association.association-id", "ipv6-cidr-block-association.ipv6-cidr-block",
+            "ipv6-cidr-block-association.state", "ipv6-native", "map-customer-owned-ip-on-launch",
+            "map-public-ip-on-launch", "outpost-arn", "owner-id",
+            "private-dns-name-options-on-launch.enable-resource-name-dns-a-record",
+            "private-dns-name-options-on-launch.enable-resource-name-dns-aaaa-record",
+            "private-dns-name-options-on-launch.hostname-type",
+            "state", "subnet-arn", "subnet-id", "tag-key", "tag-value", "vpc-id");
+    private static final String AVAILABLE_IP_ADDRESS_COUNT_FILTER = "available-ip-address-count";
+
     List<Subnet> describeSubnets(String region, List<String> subnetIds, List<Map.Entry<String, List<String>>> filters) {
         ensureDefaultResources(region);
+        requireSupportedFilters(filterNames(filters), DESCRIBE_SUBNETS_FILTER_NAMES);
+        // The address count is worked out below for the subnets that remain, so it filters last.
+        List<Map.Entry<String, List<String>>> requested = filters == null ? List.of() : filters;
+        List<Map.Entry<String, List<String>>> countFilters = requested.stream()
+                .filter(f -> AVAILABLE_IP_ADDRESS_COUNT_FILTER.equals(f.getKey())).toList();
+        List<Map.Entry<String, List<String>>> storedFilters = requested.stream()
+                .filter(f -> !AVAILABLE_IP_ADDRESS_COUNT_FILTER.equals(f.getKey())).toList();
         List<Subnet> result = subnets.scan(k -> true).stream()
                 .filter(s -> s.getRegion().equals(region))
                 .filter(s -> subnetIds.isEmpty() || subnetIds.contains(s.getSubnetId()))
-                .filter(s -> matchesFilters(s, filters, region))
+                .filter(s -> matchesFilters(s, storedFilters, region))
                 .collect(Collectors.toList());
         if (result.isEmpty()) {
             return result;
@@ -13013,7 +13039,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             subnet.setAvailableIpAddressCount(availableSubnetAddresses(subnet,
                     inUse.getOrDefault(subnet.getSubnetId(), Set.of())));
         }
-        return result;
+        if (countFilters.isEmpty()) {
+            return result;
+        }
+        return result.stream()
+                .filter(s -> matchesFilters(s, countFilters, region))
+                .collect(Collectors.toList());
     }
 
     private static int availableSubnetAddresses(Subnet subnet, Set<String> inUse) {
@@ -23815,7 +23846,33 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "availabilityZone", "availability-zone" -> matchesValue(values, subnet.getAvailabilityZone());
                 case "default-for-az", "defaultForAz" -> matchesValue(values, String.valueOf(subnet.isDefaultForAz()));
                 case "cidr-block", "cidrBlock", "cidr" -> matchesValue(values, subnet.getCidrBlock());
-                default -> true;
+                case "availability-zone-id", "availabilityZoneId" ->
+                        matchesValue(values, subnet.getAvailabilityZoneId());
+                case "available-ip-address-count" ->
+                        matchesValue(values, String.valueOf(subnet.getAvailableIpAddressCount()));
+                case "map-public-ip-on-launch" -> matchesValue(values, String.valueOf(subnet.isMapPublicIpOnLaunch()));
+                case "enable-dns64" -> matchesValue(values, String.valueOf(subnet.isEnableDns64()));
+                case "map-customer-owned-ip-on-launch" ->
+                        matchesValue(values, String.valueOf(subnet.isMapCustomerOwnedIpOnLaunch()));
+                // Floci creates no IPv6-only subnet, so none is IPv6 native.
+                case "ipv6-native" -> matchesValue(values, "false");
+                case "owner-id" -> matchesValue(values, subnet.getOwnerId());
+                case "subnet-arn" -> matchesValue(values, subnet.getSubnetArn());
+                case "ipv6-cidr-block-association.ipv6-cidr-block" -> subnet.getIpv6CidrBlockAssociationSet().stream()
+                        .anyMatch(a -> matchesValue(values, a.getIpv6CidrBlock()));
+                case "ipv6-cidr-block-association.association-id" -> subnet.getIpv6CidrBlockAssociationSet().stream()
+                        .anyMatch(a -> matchesValue(values, a.getAssociationId()));
+                case "ipv6-cidr-block-association.state" -> subnet.getIpv6CidrBlockAssociationSet().stream()
+                        .anyMatch(a -> matchesValue(values, a.getIpv6CidrBlockState()));
+                case "private-dns-name-options-on-launch.hostname-type" ->
+                        matchesValue(values, subnet.getPrivateDnsHostnameTypeOnLaunch());
+                case "private-dns-name-options-on-launch.enable-resource-name-dns-a-record" ->
+                        matchesValue(values, String.valueOf(subnet.isEnableResourceNameDnsARecordOnLaunch()));
+                case "private-dns-name-options-on-launch.enable-resource-name-dns-aaaa-record" ->
+                        matchesValue(values, String.valueOf(subnet.isEnableResourceNameDnsAAAARecordOnLaunch()));
+                // Documented, but a subnet carries no customer-owned pool, Outpost or LNI index here,
+                // so no subnet has a value to match.
+                default -> false;
             };
         }
         if (resource instanceof ManagedPrefixList prefixList) {
