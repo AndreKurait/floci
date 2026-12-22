@@ -4,7 +4,8 @@
 #
 # Groups:
 #   docker-runner  the EMR Docker runner checks, named in RUNNER below
-#   docker-e2e     *DockerNightlyIntegrationTest: container end-to-end checks moved out of the pull request shards
+#   docker-e2e-N   *DockerNightlyIntegrationTest: container end-to-end checks moved out of the pull request shards,
+#                  split over jobs docker-e2e-1, docker-e2e-2, ... (see "The docker-e2e split" below)
 #   standard       every other *NightlyIntegrationTest
 #
 # On a schedule or on demand every check runs, which is also the backstop for anything the pull request rules below
@@ -26,6 +27,12 @@ set -euo pipefail
 
 RUNNER='/(EmrDockerRunner|EmrClusterShrink|EmrContainersSpark|EmrContainersGateway|EmrTrino)NightlyIntegrationTest$'
 DOCKER_E2E='DockerNightlyIntegrationTest$'
+# The docker-e2e split: one job per E2E_CLASSES_PER_JOB checks, at most E2E_MAX_JOBS jobs. Each job pays about seven
+# minutes for setup and compilation, so a small selection stays in one job; the cap keeps a run well inside the
+# fork's concurrent job limit.
+E2E_CLASSES_PER_JOB=40
+E2E_MAX_JOBS=4
+E2E_TIMEOUT=60
 MAIN=src/main/java/io/floci/aws
 TESTS=io/floci/aws
 IMAGE_PINS='^(src/(main|test)/resources/application\.yml|src/main/java/io/floci/aws/config/.*)$'
@@ -111,13 +118,57 @@ grep -E "$RUNNER" "$work/selected.txt" > "$work/docker-runner.txt" || true
 grep -E "$DOCKER_E2E" "$work/selected.txt" > "$work/docker-e2e.txt" || true
 grep -vE "$RUNNER|$DOCKER_E2E" "$work/selected.txt" > "$work/standard.txt" || true
 
-# Timeouts in minutes: each group's checks run one after another, plus about twenty minutes for compilation, the image
-# and the prefetch (see nightly-checks.yml). All 135 docker-e2e classes (697 tests), as the scheduled run selects,
-# took about 54 minutes on 2026-12-18. The 165 classes selected on 2026-12-22 ran 153 of them (725 tests) in 67 minutes
-# after eight minutes of setup, and the 75-minute limit cut the job off with twelve classes left, so about 85 minutes
-# are needed; 105 leaves room for the growth in classes.
+# The docker-e2e split. A check's Quarkus test profile is the class its own @TestProfile names, or "-" for the default
+# profile. Quarkus boots the application again whenever the profile changes, and quarkus-junit's class orderer runs the
+# classes of one profile back to back. The checks are sorted by profile, then name, and cut into consecutive slices, one
+# per job, so a profile shares a job unless it straddles a cut, and every check lands in exactly one job, the same one
+# for the same selection. A slice holds equal weight, not an equal count, because the checks differ in cost: of the
+# 170 classes timed in three runs on 2026-12-22 (each one's slowest time), those on the default profile averaged
+# 14 seconds, those on a profile several checks share 23 and those on a profile of their own 48, so the weights are
+# 1, 2 and 3.
+test_profile() {
+    local profile
+    profile="$(sed -nE 's/^[[:space:]]*@TestProfile\(([A-Za-z0-9_.]+)\.class\).*/\1/p' "src/test/java/$1.java" | head -n 1)"
+    echo "${profile:--}"
+}
+
+e2e_count=$(wc -l < "$work/docker-e2e.txt" | tr -d ' ')
+e2e_jobs=$(( (e2e_count + E2E_CLASSES_PER_JOB - 1) / E2E_CLASSES_PER_JOB ))
+if [ "$e2e_jobs" -gt "$E2E_MAX_JOBS" ]; then
+    e2e_jobs="$E2E_MAX_JOBS"
+fi
+while read -r class; do
+    printf '%s\t%s\n' "$(test_profile "$class")" "$class"
+done < "$work/docker-e2e.txt" | LC_ALL=C sort > "$work/docker-e2e-by-profile.txt"
+for ((job = 1; job <= e2e_jobs; job++)); do
+    : > "$work/docker-e2e-$job.txt"
+done
+awk -F '\t' -v jobs="$e2e_jobs" -v dir="$work" '
+    { profile[NR] = $1; name[NR] = $2; size[$1]++ }
+    END {
+        for (i = 1; i <= NR; i++) {
+            weight[i] = (profile[i] == "-") ? 1 : (size[profile[i]] > 1 ? 2 : 3)
+            total += weight[i]
+        }
+        for (i = 1; i <= NR; i++) {
+            print name[i] >> (dir "/docker-e2e-" (int((before + weight[i] / 2) * jobs / total) + 1) ".txt")
+            before += weight[i]
+        }
+    }' "$work/docker-e2e-by-profile.txt"
+
+# Timeouts in minutes: each group's checks run one after another, plus compilation, the image and the prefetch (see
+# nightly-checks.yml). standard and docker-runner keep their earlier limits. The docker-e2e jobs are timed from three
+# runs on 2026-12-22. All 170 classes (792 tests) took 57 to 64 minutes in one job, after seven minutes of setup and
+# compilation and six to nine of Quarkus augmentation before the first class. The run that hit the 105-minute limit
+# ran 133 of them in 37 minutes, as fast as the two complete runs (37 and 41 minutes for the same 133), and then waited
+# 55 minutes for a hung Neo4j driver close: a hang, not slow checks. Cut into the jobs above, the slowest is estimated
+# at 29 minutes, so 60 is twice that, and a hung check costs one job, not the run.
+entries=(standard:359 docker-runner:242)
+for ((job = 1; job <= e2e_jobs; job++)); do
+    entries+=("docker-e2e-$job:$E2E_TIMEOUT")
+done
 matrix='[]'
-for entry in standard:359 docker-runner:242 docker-e2e:105; do
+for entry in "${entries[@]}"; do
     group="${entry%%:*}"
     timeout="${entry##*:}"
     count=$(wc -l < "$work/$group.txt" | tr -d ' ')
