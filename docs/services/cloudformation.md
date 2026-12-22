@@ -223,6 +223,8 @@ of the touched keys back.
 | `ListStackSetOperations` | List operations performed on a stack set |
 | `DescribeStackSetOperation` | - |
 | `ListStackSetAutoDeploymentTargets` | - |
+| `ListTypes` | The public resource types this deployment provisions (every type a provisioner serves whose service is enabled, plus the SAM `AWS::Serverless::` types), in name order and paginated. A private, module, hook or deprecated listing is empty |
+| `DescribeType` | One of those types: its ARN, `FULLY_MUTABLE` provisioning type, `LIVE` status and a minimal resource provider schema that names the type and takes any property. A type this deployment does not provision is `TypeNotFoundException` |
 <!-- floci:actions:end -->
 
 ## IAM Enforcement
@@ -1699,6 +1701,14 @@ Lambda. floci supports two shapes:
   is polled (via Step Functions [`Retry`](step-functions.md)) until it reports done, at which point the
   ResponseURL callback fires. The wait is bounded by an async custom-resource timeout (3 minutes by
   default); a resource that never completes fails the stack rather than hanging.
+
+`ServiceTimeout` (1 to 3600 seconds) is how long a resource waits for its handler's answer on the response URL.
+A resource that sets it waits that long, so a handler that returns first and answers later succeeds, and one that
+never answers fails with a message naming the request id. A value outside the range fails the resource before
+anything is sent. A resource that sets none keeps the short wait after the invoke (10 seconds, or the Provider
+framework's 3 minutes), so a handler that never answers still fails in seconds. A `ServiceToken` that is an SNS
+topic ARN has the request published to the topic, and the resource waits, 3600 seconds unless `ServiceTimeout`
+says otherwise, for whatever consumes it to answer on the response URL.
 
 The handler's `Data` keys resolve through `Fn::GetAtt`, except keys that begin with `__Floci`. Floci
 reserves that prefix for its own resource state and ignores such keys.

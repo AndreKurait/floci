@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
 import io.floci.aws.services.cloudformation.model.ResourceToImport;
@@ -44,6 +45,9 @@ public class CloudFormationQueryHandler {
 
     @Inject
     Instance<CloudFormationDriftHandler> driftHandler;
+
+    @Inject
+    CloudFormationTypes cfnTypes;
 
     private final CloudFormationService cfnService;
     /** Reads the delegation a caller holds, for the cap a stack's roles have to carry. */
@@ -128,6 +132,8 @@ public class CloudFormationQueryHandler {
             case "ListStackSetOperations" -> listStackSetOperations(params);
             case "DescribeStackSetOperation" -> describeStackSetOperation(params);
             case "ListStackSetAutoDeploymentTargets" -> listStackSetAutoDeploymentTargets(params);
+            case "ListTypes" -> listTypes(params, region);
+            case "DescribeType" -> describeType(params, region);
             default -> xmlError("UnknownAction", "Action " + action + " is not supported.", 400);
         };
     }
@@ -812,6 +818,62 @@ public class CloudFormationQueryHandler {
            .raw(AwsQueryResponse.responseMetadata())
            .end("ListExportsResponse");
         return Response.ok(xml.build()).type("text/xml").build();
+    }
+
+    // ── ListTypes / DescribeType ──────────────────────────────────────────────
+
+    private Response listTypes(MultivaluedMap<String, String> params, String region) {
+        try {
+            String maxResults = params.getFirst("MaxResults");
+            PaginatedResult<CloudFormationTypes.TypeInfo> page = cfnTypes.list(params.getFirst("Visibility"),
+                    params.getFirst("Type"), params.getFirst("DeprecatedStatus"), params.getFirst("ProvisioningType"),
+                    maxResults == null ? null : Integer.valueOf(maxResults), params.getFirst("NextToken"));
+            XmlBuilder xml = new XmlBuilder().start("ListTypesResponse", CF_NS).start("ListTypesResult")
+                    .start("TypeSummaries");
+            for (CloudFormationTypes.TypeInfo info : page.items()) {
+                xml.start("member")
+                        .elem("Type", "RESOURCE")
+                        .elem("TypeName", info.typeName())
+                        .elem("DefaultVersionId", "00000001")
+                        .elem("TypeArn", CloudFormationTypes.arn("aws", region, info.typeName()))
+                        .elem("Description", info.description())
+                        .elem("IsActivated", "true")
+                        .end("member");
+            }
+            xml.end("TypeSummaries");
+            if (page.nextToken() != null) {
+                xml.elem("NextToken", page.nextToken());
+            }
+            xml.end("ListTypesResult").raw(AwsQueryResponse.responseMetadata()).end("ListTypesResponse");
+            return Response.ok(xml.build()).type("text/xml").build();
+        } catch (NumberFormatException invalid) {
+            return xmlError("ValidationError", "MaxResults must be a number.", 400);
+        } catch (AwsException e) {
+            return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
+    }
+
+    private Response describeType(MultivaluedMap<String, String> params, String region) {
+        try {
+            CloudFormationTypes.TypeInfo info = cfnTypes.describe(params.getFirst("Type"), params.getFirst("TypeName"));
+            String xml = new XmlBuilder().start("DescribeTypeResponse", CF_NS).start("DescribeTypeResult")
+                    .elem("Arn", CloudFormationTypes.arn("aws", region, info.typeName()))
+                    .elem("Type", "RESOURCE")
+                    .elem("TypeName", info.typeName())
+                    .elem("DefaultVersionId", "00000001")
+                    .elem("IsDefaultVersion", "true")
+                    .elem("Description", info.description())
+                    .elem("Schema", CloudFormationTypes.schema(info))
+                    .elem("ProvisioningType", "FULLY_MUTABLE")
+                    .elem("DeprecatedStatus", "LIVE")
+                    .elem("Visibility", "PUBLIC")
+                    .elem("IsActivated", "true")
+                    .end("DescribeTypeResult").raw(AwsQueryResponse.responseMetadata()).end("DescribeTypeResponse")
+                    .build();
+            return Response.ok(xml).type("text/xml").build();
+        } catch (AwsException e) {
+            return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
