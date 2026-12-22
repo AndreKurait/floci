@@ -23,6 +23,8 @@ import software.amazon.awssdk.services.lambda.model.InvokeResponse;
 import software.amazon.awssdk.services.lambda.model.Runtime;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -35,9 +37,23 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * host the relay reaches it at.
  */
 @QuarkusTest
-@TestProfile(SelfSignedTlsProfile.class)
+@TestProfile(AppConfigAgentTlsDockerNightlyIntegrationTest.Profile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 class AppConfigAgentTlsDockerNightlyIntegrationTest {
+
+    /**
+     * {@link SelfSignedTlsProfile} with the listeners behind Floci's TLS proxy reading the PROXY protocol preface the
+     * proxy opens each connection with, as they do whenever Floci serves TLS. The shared profile leaves it off, since
+     * its classes reach those listeners directly; the relay reaches Floci through the proxy, as a function's SDK does.
+     */
+    public static class Profile extends SelfSignedTlsProfile {
+        @Override
+        public Map<String, String> getConfigOverrides() {
+            Map<String, String> settings = new HashMap<>(super.getConfigOverrides());
+            settings.put("quarkus.http.proxy.use-proxy-protocol", "true");
+            return settings;
+        }
+    }
 
     private static final String ACCOUNT = "000000000000";
     private static final String AGENT_LAYER = "arn:aws:lambda:us-east-1:027255383542:layer:AWS-AppConfig-Extension:356";
