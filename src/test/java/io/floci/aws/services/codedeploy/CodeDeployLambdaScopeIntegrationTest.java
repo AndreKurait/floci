@@ -97,7 +97,7 @@ class CodeDeployLambdaScopeIntegrationTest {
                             + ":" + regions.getRegion() + ":" + regions.getPartition());
                     return null;
                 });
-        when(roles.roleExists(anyString())).thenReturn(true);
+        when(roles.roleMissing(anyString(), anyString())).thenReturn(false);
         try {
             String deployment = RequestScopes.callAs(account, region, () -> {
                 service.createApplication(region, app, "Lambda", null);

@@ -2686,9 +2686,9 @@ public class CodeDeployService {
     }
 
     /** The error for a service role that does not exist or that refused a call, which AWS reports apart. */
-    private AwsException rolePermissionRefused(String roleArn, String action, String resourceArn,
+    private AwsException rolePermissionRefused(String roleArn, String account, String action, String resourceArn,
                                                String awsService) {
-        if (!roleAuthorizer.roleExists(roleArn)) {
+        if (roleAuthorizer.roleMissing(roleArn, account)) {
             LOG.warnv("The CodeDeploy service role {0} does not exist, so it may not perform {1} on {2}", roleArn,
                     action, resourceArn);
             return CodeDeployRoleErrors.missing(roleArn);
@@ -2708,7 +2708,8 @@ public class CodeDeployService {
                                        Map<String, List<String>> requestKeys, String awsService) {
         if (roleAuthorizer.authorizeWithResourceContext("codedeploy", serviceRole.roleArn(), action, resourceArn,
                 serviceRole.groupArn(), serviceRole.account(), requestKeys) != Decision.ALLOW) {
-            throw rolePermissionRefused(serviceRole.roleArn(), action, resourceArn, awsService);
+            throw rolePermissionRefused(serviceRole.roleArn(), serviceRole.account(), action, resourceArn,
+                    awsService);
         }
     }
 
@@ -2724,7 +2725,8 @@ public class CodeDeployService {
         if (resolved.isEmpty() && roleAuthorizer.enforcementEnabled()) {
             LOG.warnv("The task definition {0} cannot be resolved, so the roles it passes cannot be checked",
                     reference);
-            throw rolePermissionRefused(serviceRole.roleArn(), "iam:PassRole", reference, "AmazonECS");
+            throw rolePermissionRefused(serviceRole.roleArn(), serviceRole.account(), "iam:PassRole", reference,
+                    "AmazonECS");
         }
         Map<String, List<String>> requestKeys = serviceKeys(target);
         resolved.ifPresent(arn -> requestKeys.put("ecs:task-definition", List.of(arn)));
@@ -2747,7 +2749,8 @@ public class CodeDeployService {
                                 + (passedRole.startsWith("/") ? passedRole.substring(1) : passedRole)).toString();
         if (roleAuthorizer.authorizePassRole("codedeploy", serviceRole.roleArn(), passedRoleArn,
                 ServicePrincipals.of("ecs-tasks"), serviceRole.groupArn(), serviceRole.account()) != Decision.ALLOW) {
-            throw rolePermissionRefused(serviceRole.roleArn(), "iam:PassRole", passedRoleArn, "AmazonECS");
+            throw rolePermissionRefused(serviceRole.roleArn(), serviceRole.account(), "iam:PassRole", passedRoleArn,
+                    "AmazonECS");
         }
     }
 

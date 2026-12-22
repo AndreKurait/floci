@@ -219,16 +219,19 @@ public class ServiceRoleCallAuthorizer {
     }
 
     /**
-     * Whether {@code roleArn} names a role IAM holds. A service role it does not is missing, which a service reports
-     * apart from a role that refuses the call.
+     * Whether {@code roleArn} is no role IAM holds in {@code account}, the account of the resource that names it. A
+     * service role it is missing for is reported apart from a role that refuses the call. A role of another account
+     * is not looked up and is never reported missing, so the report does not tell whether that role exists.
      */
-    public boolean roleExists(String roleArn) {
+    public boolean roleMissing(String roleArn, String account) {
         if (!AwsArnUtils.isArnFor(roleArn, "iam")) {
-            return false;
+            return true;
         }
         AwsArnUtils.Arn roleId = AwsArnUtils.parse(roleArn);
-        return roleId.region().isEmpty() && roleId.resource().startsWith(IamResourceType.ROLE.prefix())
-                && findRole(roleArn, roleId) != null;
+        if (!roleId.region().isEmpty() || !roleId.resource().startsWith(IamResourceType.ROLE.prefix())) {
+            return true;
+        }
+        return roleId.accountId().equals(account) && findRole(roleArn, roleId) == null;
     }
 
     private Decision authorizeRole(String service, String roleArn, String action, String resourceArn,

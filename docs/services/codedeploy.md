@@ -115,7 +115,9 @@ including later traffic shifts, and honor explicit denies and permissions
 boundaries. The tags of the function are evaluated, and the role's trust policy sees the deployment
 group's ARN as `aws:SourceArn` and its account as `aws:SourceAccount`, as it does for ECS deployments. A
 denied operation fails the deployment with `IAM_ROLE_PERMISSIONS`, and a role that does not exist fails it
-with `IAM_ROLE_MISSING`. An in-progress deployment keeps the role selected when it started.
+with `IAM_ROLE_MISSING`. A role of another account than the deployment group's is refused with
+`IAM_ROLE_PERMISSIONS` without being looked up, so the error does not say whether that role exists. An
+in-progress deployment keeps the role selected when it started.
 
 ECS deployments of a service with the `CODE_DEPLOY` or `EXTERNAL` deployment controller use the same
 role. With IAM enforcement enabled it must trust CodeDeploy and permit what the deployment does with it:

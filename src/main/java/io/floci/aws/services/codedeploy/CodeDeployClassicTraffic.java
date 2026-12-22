@@ -141,7 +141,7 @@ public class CodeDeployClassicTraffic {
     }
 
     private AwsException denied(Plan plan, String action, String name) {
-        if (!authorizer.roleExists(plan.roleArn())) {
+        if (authorizer.roleMissing(plan.roleArn(), plan.account())) {
             return CodeDeployRoleErrors.missing(plan.roleArn());
         }
         return new AwsException(CodeDeployRoleErrors.PERMISSIONS,

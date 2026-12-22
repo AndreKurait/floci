@@ -86,7 +86,7 @@ class CodeDeployServiceTest {
         when(roleAuthorizer.authorizeWithResourceContext(
                 anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(Decision.ALLOW);
-        when(roleAuthorizer.roleExists(anyString())).thenReturn(true);
+        when(roleAuthorizer.roleMissing(anyString(), anyString())).thenReturn(false);
         service = newService(Duration.ofHours(1));
     }
 
@@ -949,7 +949,7 @@ class CodeDeployServiceTest {
         createLambdaAppAndGroup("app-missing-role", "group-missing-role");
         when(roleAuthorizer.authorizeWithResourceContext(anyString(), eq(ROLE_ARN), anyString(), anyString(),
                 anyString(), anyString(), anyMap())).thenReturn(Decision.DENY);
-        when(roleAuthorizer.roleExists(ROLE_ARN)).thenReturn(false);
+        when(roleAuthorizer.roleMissing(ROLE_ARN, ACCOUNT_ID)).thenReturn(true);
 
         String id = createLambdaDeployment("app-missing-role", "group-missing-role", null, null);
         Deployment deployment = awaitTerminal(id, Duration.ofSeconds(5));

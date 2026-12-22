@@ -805,17 +805,29 @@ class ServiceRoleCallAuthorizerTest {
     }
 
     @Test
-    void aRoleExistsOnlyWhenIamHoldsARoleWithThatArn() {
-        assertTrue(authorizer.roleExists(ROLE));
-        assertFalse(authorizer.roleExists("arn:aws:iam::" + ACCOUNT + ":role/service-role/gone"));
-        assertFalse(authorizer.roleExists("arn:aws:iam::" + ACCOUNT + ":role/events"));
-        assertFalse(authorizer.roleExists("arn:aws:iam::" + ACCOUNT + ":user/events"));
-        assertFalse(authorizer.roleExists("arn:aws:s3:::events"));
-        assertFalse(authorizer.roleExists("events"));
-        assertFalse(authorizer.roleExists(""));
-        assertFalse(authorizer.roleExists(" "));
-        assertFalse(authorizer.roleExists(null));
+    void aRoleIsMissingWhenIamHoldsNoRoleWithThatArnInTheAccountOfTheResource() {
+        assertFalse(authorizer.roleMissing(ROLE, ACCOUNT));
+        assertTrue(authorizer.roleMissing("arn:aws:iam::" + ACCOUNT + ":role/service-role/gone", ACCOUNT));
+        assertTrue(authorizer.roleMissing("arn:aws:iam::" + ACCOUNT + ":role/events", ACCOUNT));
+        assertTrue(authorizer.roleMissing("arn:aws:iam::" + ACCOUNT + ":user/events", ACCOUNT));
+        assertTrue(authorizer.roleMissing("arn:aws:s3:::events", ACCOUNT));
+        assertTrue(authorizer.roleMissing("events", ACCOUNT));
+        assertTrue(authorizer.roleMissing("", ACCOUNT));
+        assertTrue(authorizer.roleMissing(" ", ACCOUNT));
+        assertTrue(authorizer.roleMissing(null, ACCOUNT));
         assertTrue(sessions.isEmpty());
+    }
+
+    @Test
+    void aRoleOfAnotherAccountIsNeverLookedUpNorReportedMissing() {
+        String otherAccount = "999988887777";
+        String existing = "arn:aws:iam::" + otherAccount + ":role/service-role/events";
+        String absent = "arn:aws:iam::" + otherAccount + ":role/service-role/gone";
+        when(iam.findRole(otherAccount, "events")).thenReturn(Optional.of(role));
+
+        assertFalse(authorizer.roleMissing(existing, ACCOUNT));
+        assertFalse(authorizer.roleMissing(absent, ACCOUNT));
+        verify(iam, never()).findRole(eq(otherAccount), anyString());
     }
 
     private void denyExceptAccountAndRole() {

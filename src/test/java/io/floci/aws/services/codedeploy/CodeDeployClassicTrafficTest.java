@@ -86,7 +86,7 @@ class CodeDeployClassicTrafficTest {
                 eq(GROUP_ARN), eq(ACCOUNT), anyMap())).thenReturn(Decision.ALLOW);
         when(authorizer.authorizeUnscoped("codedeploy", ROLE, "elasticloadbalancing:DescribeInstanceHealth",
                 GROUP_ARN, ACCOUNT, REGION)).thenReturn(Decision.ALLOW);
-        when(authorizer.roleExists(ROLE)).thenReturn(true);
+        when(authorizer.roleMissing(ROLE, ACCOUNT)).thenReturn(false);
     }
 
     @Test
@@ -211,7 +211,7 @@ class CodeDeployClassicTrafficTest {
     void aServiceRoleThatDoesNotExistFailsWithIamRoleMissingAndChangesNothing() {
         when(authorizer.authorizeWithResourceContext(eq("codedeploy"), eq(ROLE), anyString(), anyString(),
                 eq(GROUP_ARN), eq(ACCOUNT), anyMap())).thenReturn(Decision.DENY);
-        when(authorizer.roleExists(ROLE)).thenReturn(false);
+        when(authorizer.roleMissing(ROLE, ACCOUNT)).thenReturn(true);
         AwsException failure = assertThrows(AwsException.class, () ->
                 traffic.change(plan, INSTANCE, false, TIMEOUT, () -> false));
         assertEquals("IAM_ROLE_MISSING", failure.getErrorCode());

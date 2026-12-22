@@ -209,6 +209,28 @@ class CodeDeployServiceRoleSourceTest {
     }
 
     @Test
+    void aLambdaDeploymentNamingARoleOfAnotherAccountFailsWithIamRolePermissionsWithoutLookingItUp() {
+        String otherRole = "arn:aws:iam::" + OTHER + ":role/" + ROLE_NAME;
+        when(iam.findRole(OTHER, ROLE_NAME)).thenReturn(Optional.of(role));
+
+        Deployment deployment = deployLambda(otherRole);
+
+        assertEquals("Failed", deployment.getStatus());
+        assertEquals("IAM_ROLE_PERMISSIONS", deployment.getErrorInformation().get("code"));
+        verify(iam, never()).findRole(eq(OTHER), anyString());
+        verify(lambda, never()).updateAlias(anyString(), anyString(), anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void aLambdaDeploymentNamingAMissingRoleOfAnotherAccountFailsWithTheSameError() {
+        Deployment deployment = deployLambda("arn:aws:iam::" + OTHER + ":role/gone");
+
+        assertEquals("Failed", deployment.getStatus());
+        assertEquals("IAM_ROLE_PERMISSIONS", deployment.getErrorInformation().get("code"));
+        verify(iam, never()).findRole(eq(OTHER), anyString());
+    }
+
+    @Test
     void aLambdaDeploymentWhoseRoleTrustsAnotherServiceFailsWithIamRolePermissionsNotMissing() {
         role.setAssumeRolePolicyDocument(TRUST.replace("codedeploy", "events"));
 
@@ -263,6 +285,22 @@ class CodeDeployServiceRoleSourceTest {
 
         assertEquals("IAM_ROLE_MISSING", missing.getErrorCode());
         assertEquals("The service role of the deployment group does not exist: " + ROLE_ARN, missing.getMessage());
+        verify(loadBalancers, never()).deregisterInstances(anyString(), anyString(), any());
+    }
+
+    @Test
+    void aTrafficChangeWhoseServiceRoleIsOfAnotherAccountFailsWithIamRolePermissionsWithoutLookingItUp() {
+        String otherRole = "arn:aws:iam::" + OTHER + ":role/" + ROLE_NAME;
+        when(iam.findRole(OTHER, ROLE_NAME)).thenReturn(Optional.of(role));
+        balancer();
+        CodeDeployClassicTraffic.Plan plan = new CodeDeployClassicTraffic.Plan(ACCOUNT, REGION, otherRole, GROUP_ARN,
+                List.of(BALANCER));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> traffic().change(plan, INSTANCE, false, Duration.ofSeconds(5), () -> false));
+
+        assertEquals("IAM_ROLE_PERMISSIONS", refused.getErrorCode());
+        verify(iam, never()).findRole(eq(OTHER), anyString());
         verify(loadBalancers, never()).deregisterInstances(anyString(), anyString(), any());
     }
 
@@ -344,8 +382,12 @@ class CodeDeployServiceRoleSourceTest {
     // ---- Helpers ------------------------------------------------------------------------------------------
 
     private Deployment deployLambda() {
+        return deployLambda(ROLE_ARN);
+    }
+
+    private Deployment deployLambda(String roleArn) {
         service.createApplication(REGION, APP, "Lambda", null);
-        service.createDeploymentGroup(REGION, APP, GROUP, "CodeDeployDefault.LambdaAllAtOnce", ROLE_ARN, null, null);
+        service.createDeploymentGroup(REGION, APP, GROUP, "CodeDeployDefault.LambdaAllAtOnce", roleArn, null, null);
         String content = """
                 {"version": "0.0", "Resources": [{"myFunc": {"Type": "AWS::Lambda::Function", "Properties": {
                   "Name": "myFunc", "Alias": "live", "CurrentVersion": "1", "TargetVersion": "2"}}}]}""";
