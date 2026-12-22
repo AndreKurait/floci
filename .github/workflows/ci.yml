@@ -201,7 +201,11 @@ jobs:
         if: matrix.shard == 1
         run: python3 -m unittest discover -s .github/ci -p test_maven_compile.py
 
+      # A shard runs 16 to 26 minutes of its 35: a Maven Central throttle that outlasts five minutes of
+      # retries fails here, quickly, instead of at the job timeout.
       - name: Compile
+        env:
+          MAVEN_RETRY_BUDGET_SECONDS: '300'
         run: python3 .github/ci/maven_compile.py
 
       # all-classes.txt is derived from file names, so a test class whose name
