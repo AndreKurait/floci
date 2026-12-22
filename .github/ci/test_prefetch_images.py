@@ -24,6 +24,8 @@ def run_shard(root: Path, class_name: str) -> tuple[list[str], str]:
     (root / "src/main/resources").mkdir(parents=True)
     (root / "src/main/java").mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ROOT / "src/main/resources/application.yml", root / "src/main/resources/application.yml")
+    (root / ".github/ci").mkdir(parents=True)
+    shutil.copyfile(ROOT / ".github/ci/service-image.sh", root / ".github/ci/service-image.sh")
     binary = root / "bin"
     binary.mkdir()
     docker = binary / "docker"
@@ -145,6 +147,77 @@ class MysqlSnapshotPrefetchTest(unittest.TestCase):
         for engine in ("mysql", "mariadb"):
             self.assertTrue(any(call.startswith("pull -q " + engine + ":") for call in calls), engine)
         self.assertNotIn("prefetch skipped: " + self.fixture, log)
+
+
+def yaml_setting(key: str) -> str:
+    """The one value application.yml holds for a setting, read without the script under test."""
+    text = (ROOT / "src/main/resources/application.yml").read_text()
+    matches = re.findall(r'^\s+' + re.escape(key) + r': *"?([^"\s#]+)"?\s*$', text, re.MULTILINE)
+    if len(matches) != 1:
+        raise AssertionError("Expected exactly one " + key + " setting, found " + str(len(matches)))
+    return matches[0]
+
+
+class DigestPinnedImagePrefetchTest(unittest.TestCase):
+    """An image Floci starts by name:tag@sha256 is pulled by that reference, so a run needs no second download."""
+    ecr_shard = "src/test/java/io/floci/aws/services/ecr/EcrServiceTest.java"
+    helper_checks = (
+        "Ec2GuestShutdownDockerNightlyIntegrationTest", "EksNodeRestartDockerNightlyIntegrationTest",
+        "EksAutoModeBlockStorageDockerNightlyIntegrationTest", "Ec2VolumeBlockDeviceDockerNightlyIntegrationTest",
+        "Ec2RetainedVolumeDockerIntegrationTest", "AutoScalingExitedGuestDockerIntegrationTest",
+        "SsmExecutableScriptDockerIntegrationTest")
+
+    def shard(self, class_name, *, with_test_images=False):
+        with tempfile.TemporaryDirectory(prefix="digest-prefetch-test-") as directory:
+            root = Path(directory)
+            if with_test_images:
+                testing = root / "src/test/java/io/floci/aws/testing"
+                testing.mkdir(parents=True)
+                source = next(path for path in (ROOT / "src/test/java").rglob("TestImages.java")
+                              if path.parent.name == "testing")
+                shutil.copyfile(source, testing / "TestImages.java")
+            return run_shard(root, class_name)
+
+    def pulled(self, calls):
+        return [call.removeprefix("pull -q ") for call in calls if call.startswith("pull -q ")]
+
+    def test_registry_default_is_a_tag_with_a_digest(self):
+        self.assertRegex(yaml_setting("registry-image"), r"^registry:2@sha256:[0-9a-f]{64}$")
+
+    def test_ecr_shard_pulls_the_registry_reference_floci_starts(self):
+        calls, log = self.shard(self.ecr_shard)
+        pulled = self.pulled(calls)
+        self.assertIn(yaml_setting("registry-image"), pulled)
+        self.assertNotIn("registry:2", pulled)
+        self.assertNotIn("prefetch skipped: ecr.registry-image", log)
+
+    def test_registry_nightly_check_pulls_the_registry_reference_floci_starts(self):
+        calls, _ = self.shard("EcrRegistryAuthenticationDockerNightlyIntegrationTest")
+        self.assertEqual([yaml_setting("registry-image")], [i for i in self.pulled(calls) if i.startswith("registry:")])
+
+    def test_ecs_image_pull_check_uses_the_same_registry_reference(self):
+        calls, _ = self.shard("EcsImagePullDockerIntegrationTest", with_test_images=True)
+        registries = [image for image in self.pulled(calls) if image.startswith("registry:")]
+        self.assertEqual([yaml_setting("registry-image")], registries)
+
+    def test_volume_helper_checks_pull_the_pinned_helper_and_not_the_alpine_it_replaced(self):
+        helper = yaml_setting("volume-helper-image")
+        self.assertIn("@sha256:", helper)
+        for class_name in self.helper_checks:
+            with self.subTest(class_name):
+                calls, log = self.shard(class_name)
+                self.assertIn(helper, self.pulled(calls))
+                self.assertNotIn("alpine:3.21", self.pulled(calls))
+                self.assertNotIn("prefetch skipped: ec2.volume-helper-image", log)
+
+    def test_unrelated_shard_pulls_neither_pinned_image(self):
+        calls, _ = self.shard("UnrelatedUnitTest")
+        self.assertEqual([], self.pulled(calls))
+
+    def test_compatibility_pre_pull_reads_the_registry_from_application_yml(self):
+        text = (ROOT / ".github/workflows/compatibility.yml").read_text()
+        self.assertIn('service-image.sh ecr registry-image', text)
+        self.assertNotRegex(text, r"\bregistry:2\b")
 
 
 if __name__ == "__main__":
