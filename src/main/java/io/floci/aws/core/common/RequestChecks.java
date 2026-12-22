@@ -154,6 +154,18 @@ public final class RequestChecks {
         return readChecks(operation, null, form, partition, region, accountId, stored, roles, conditionKeys, spelling);
     }
 
+    /**
+     * The checks of an operation on what its request names, as the filter makes them. For one AWS authorizes by actions
+     * its request's parts each take, they are: each part's action on what it names
+     * ({@link RequestResources#targetsOfBody}), KMS's ReEncrypt as {@code kms:ReEncryptFrom} on its source key and
+     * {@code kms:ReEncryptTo} on its destination key, each of a DynamoDB transaction's items as the action of its kind
+     * on its table, and each PartiQL statement as the action of its verb on what it names, that part carried for its
+     * own keys. A request naming nothing of any is checked as the operation's own action on {@code *}, with each
+     * action the table checks on the same resources ({@link RequestResources#checkedWith}). The operation's own
+     * action, where it is one of those, is checked with the keys its request's tags give it. A part taking a key of
+     * whether the parts are checked on the same resource ({@code kms:ReEncryptOnSameKey}) has it from the resources of
+     * all of them.
+     */
     private static List<Check> readChecks(String operation, JsonNode body, Map<String, String> form,
                                            String partition, String region, String accountId,
                                            StoredResourceArns stored, PassedRoleLookups roles,
@@ -318,17 +330,6 @@ public final class RequestChecks {
         }
         return checks;
     }
-
-    /**
-     * The checks of an operation AWS authorizes by actions its request's parts each take, as the filter makes them:
-     * each part's action on what it names ({@link RequestResources#targetsOfBody}), KMS's ReEncrypt as
-     * {@code kms:ReEncryptFrom} on its source key and {@code kms:ReEncryptTo} on its destination key, each of a
-     * DynamoDB transaction's items as the action of its kind on its table, and each PartiQL statement as the action of
-     * its verb on what it names, that part carried for its own keys. A request naming nothing of any is checked as the
-     * operation's own action on {@code *}, with each action the table checks on the same resources
-     * ({@link RequestResources#checkedWith}). The operation's own action, where it is one of those, is checked with
-     * {@code contexts}, the keys its request's tags give it. A part taking a key of whether the parts are checked on
-     * the same resource ({@code kms:ReEncryptOnSameKey}) has it from the resources of all of them.
 
     /**
      * The checks of what an S3 request sets where no member a companion of the generated table names reads it, as the
