@@ -114,13 +114,15 @@ is its `KmsMasterKeyId` attribute: a key ID, an alias name or an ARN of a key or
 
 Services that publish to an encrypted topic for the account are checked on the key's policy naming the service, as the
 guide's table of event sources asks (`kms:GenerateDataKey*`, `kms:Decrypt`); the service's request is decided by the
-key policy alone, with the source ARN and account the service publishes for:
+key policy alone, with the source ARN and account the service publishes for, except for EventBridge:
 
 - S3 event notifications (`s3.amazonaws.com`): `PutBucketNotificationConfiguration` refuses a topic whose key policy
   does not allow S3, and an event is not delivered to one that stops allowing it.
 - EventBridge rule targets: a target with no role is checked on the key policy naming `events.amazonaws.com`, and one
   with a role on the role's policies, as for the other permissions it needs. EventBridge's pages do not say which of
-  the two AWS evaluates, so the role case is inferred.
+  the two AWS evaluates, so the role case is inferred. The key policy is decided with no `aws:SourceArn` or
+  `aws:SourceAccount`, because the guide says those conditions are not supported on a key policy for EventBridge to an
+  encrypted topic: a statement that allows EventBridge only under one of them does not match.
 - CloudWatch alarm actions (`cloudwatch.amazonaws.com`), for the alarm's ARN and account. An alarm action the key
   policy does not allow is logged and not published.
 - API Gateway integrations: checked as the role the integration's credentials name, or as the caller where they pass it
@@ -135,11 +137,12 @@ key policy alone, with the source ARN and account the service publishes for:
 
 Not checked, because the AWS pages do not say what the caller needs or Floci publishes without one: EventBridge Pipes
 (`PipesTargetInvoker`), AWS IoT rule `sns` actions (`IotService`), the on-failure destination of a stream event source
-mapping (`StreamBatchFailures`), AWS Backup vault notifications, CloudFormation custom resources that name a topic as
-their service token, Cognito's SMS and email delivery, CodePipeline and Amazon Redshift event notifications, account
-events, IAM delegation notices, the other event sources of the guide's table (CodeCommit, DMS, Directory Service,
-DynamoDB, Glacier, RDS, Snowball Edge, Systems Manager Incident Manager, AWS Config), and delivery from a subscription
-to an encrypted queue, which is the queue's key (see [SQS](sqs.md)).
+mapping (`StreamBatchFailures`), the dead-letter queue and the on-success and on-failure destinations of a Lambda
+asynchronous invoke (`AsyncInvokeDestinationRouter`), AWS Backup vault notifications, CloudFormation custom resources
+that name a topic as their service token, Cognito's SMS and email delivery, CodePipeline and Amazon Redshift event
+notifications, account events, IAM delegation notices, the other event sources of the guide's table (CodeCommit, DMS,
+Directory Service, DynamoDB, Glacier, RDS, Snowball Edge, Systems Manager Incident Manager, AWS Config), and delivery
+from a subscription to an encrypted queue, which is the queue's key (see [SQS](sqs.md)).
 
 ## Lambda delivery permissions
 

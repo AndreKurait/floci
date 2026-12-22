@@ -346,7 +346,9 @@ Not checked, because the AWS pages do not say what the caller needs: EventBridge
 
 Not checked, because the sender passes no caller to the queue: the IoT rule action `sqs`, and the `OnFailure`
 destination of a Lambda event source mapping on a stream or a table, which delivers a record's failure details to a
-queue. Both send with no role to check, so a Deny on the queue's key does not stop them.
+queue. Both send with no role to check, so a Deny on the queue's key does not stop them. The same holds for the
+dead-letter queue and the on-success and on-failure destinations of a Lambda asynchronous invoke
+(`AsyncInvokeDestinationRouter`): the function's execution role is not asked.
 
 ## Storage write failures
 

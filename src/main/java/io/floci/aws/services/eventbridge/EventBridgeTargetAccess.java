@@ -295,13 +295,16 @@ public class EventBridgeTargetAccess {
 
     /**
      * The decision for a queue's or a topic's key: the key's policy allows EventBridge, or the role's policies and the
-     * key's do.
+     * key's do. A topic's key is decided with no source ARN or account, because the SNS developer guide says
+     * {@code aws:SourceArn}, {@code aws:SourceAccount} and {@code aws:SourceOrgID} conditions are not supported on a key
+     * policy for EventBridge to an encrypted topic; a queue's key is decided for the rule, as the SQS guide lists
+     * CloudWatch Events among the services that send {@code aws:SourceArn}.
      */
     private static TargetKeyDecision targetKeyDecision(SqsKeyAuthorizer queueKeys, SnsKeyAuthorizer topicKeys) {
         return (ruleArn, ruleAccount, targetArn, roleArn) -> {
             if (AwsArnUtils.isArnFor(targetArn, "sns")) {
                 return roleArn == null
-                        ? topicKeys.serviceRefusal("events", targetArn, ruleArn, ruleAccount)
+                        ? topicKeys.serviceRefusal("events", targetArn, null, null)
                         : topicKeys.roleProducerRefusal(roleArn, targetArn);
             }
             return roleArn == null

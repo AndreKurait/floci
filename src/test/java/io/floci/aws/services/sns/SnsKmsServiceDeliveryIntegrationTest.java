@@ -167,6 +167,28 @@ class SnsKmsServiceDeliveryIntegrationTest {
         assertThat(bodies, not(hasItem(containsString("refused"))));
     }
 
+    /** The SNS guide does not support aws:SourceArn on a key policy for EventBridge to an encrypted topic. */
+    @Test
+    void aRulesPolicyTargetIsNotDeliveredUnderAKeyPolicyConditionedOnTheRule() {
+        String key = key();
+        String topicArn = topic(key);
+        String queue = subscribedQueue(topicArn);
+        String rule = "sns-kms-" + uuid();
+        String ruleArn = AwsArnUtils.Arn.of("events", REGION.id(), ACCOUNT, "rule/" + rule).toString();
+        topicPolicy(topicArn, "events.amazonaws.com", ruleArn);
+        EventBridgeClient events = target(rule, topicArn, null);
+
+        keyPolicy(key, service("events.amazonaws.com", PUBLISHER_ACTIONS, ruleArn));
+        events.putEvents(r -> r.entries(event(rule, "conditioned")));
+        assertThat(received(queue), is(empty()));
+
+        keyPolicy(key, service("events.amazonaws.com", PUBLISHER_ACTIONS, null));
+        events.putEvents(r -> r.entries(event(rule, "delivered")));
+        List<String> bodies = bodiesOf(queue, 1);
+        assertThat(bodies, hasItem(containsString("delivered")));
+        assertThat(bodies, not(hasItem(containsString("conditioned"))));
+    }
+
     @Test
     void aRulesRoleTargetNeedsTheRoleToUseTheTopicsKey() {
         String key = key();

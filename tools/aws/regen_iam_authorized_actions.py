@@ -4112,8 +4112,9 @@ SNS_VIA_SERVICE_NAME = "Amazon Simple Notification Service (Amazon SNS)"
 # The principal `aws:CalledVia` names Amazon SNS by in a request it makes for its caller, as the IAM user guide's
 # "Forward access sessions" page names the services that make them.
 SNS_CALLED_VIA = "sns.amazonaws.com"
-# The pair Amazon SNS sends as the encryption context of its requests to AWS KMS, holding the topic's ARN. No Amazon SNS
-# page names it: it is the key Amazon SNS's own requests are recorded under, and is not read from a vendored page.
+# The pair the table treats as the encryption context of a topic's requests to AWS KMS, holding the topic's ARN. No
+# Amazon SNS page names it and no vendored page was read for it: `aws:sns:topicArn` is this table's choice, by the
+# pattern of the other services' contexts, and a policy condition on it matches a value no page confirms.
 SNS_ENCRYPTION_CONTEXT = {"member": "EncryptionContext", "key": "aws:sns:topicArn", "arn": "resource"}
 
 
