@@ -4,7 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -13,9 +12,8 @@ import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.dynamodb.DynamoDbResourceType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
-import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.rds.RdsResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -33,7 +31,7 @@ public class AppSyncDataSourceAuthorizer {
 
     private final IamService iamService;
     private final AssumeRolePolicyEvaluator trustEvaluator;
-    private final IamPolicyEvaluator policyEvaluator;
+    private final RoleResourceAccessAuthorizer access;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final EmulatorConfig config;
@@ -41,13 +39,13 @@ public class AppSyncDataSourceAuthorizer {
     @Inject
     public AppSyncDataSourceAuthorizer(IamService iamService,
                                        AssumeRolePolicyEvaluator trustEvaluator,
-                                       IamPolicyEvaluator policyEvaluator,
+                                       RoleResourceAccessAuthorizer access,
                                        RegionResolver regionResolver,
                                        ObjectMapper objectMapper,
                                        EmulatorConfig config) {
         this.iamService = iamService;
         this.trustEvaluator = trustEvaluator;
-        this.policyEvaluator = policyEvaluator;
+        this.access = access;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.config = config;
@@ -108,11 +106,9 @@ public class AppSyncDataSourceAuthorizer {
             // Let the invoker report a malformed/unsupported operation or missing configuration.
             return;
         }
-        CallerContext caller = iamService.resolvePrincipalContext(roleArn);
-        Map<String, List<String>> conditionContext = IamConditionContextResolver.regionCalledContext(region);
         for (Permission permission : permissions) {
-            if (policyEvaluator.simulatePrincipalPolicy(caller, permission.action(),
-                    permission.resource(), conditionContext) != IamPolicyEvaluator.SimulationDecision.ALLOWED) {
+            if (access.failClosedResourceRefusal(roleArn, permission.action(), permission.resource(), region,
+                    Map.of()).isPresent()) {
                 throw denied(dataSource, "service role cannot perform " + permission.action()
                         + " on " + permission.resource());
             }

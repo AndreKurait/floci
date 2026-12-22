@@ -320,8 +320,9 @@ and RDS resolvers are not blocked by local IAM role checks. When it is on, Floci
 configured `serviceRoleArn` before invoking a backing resource. The role must exist in Floci's
 IAM store and belong to the data source's account and partition; a role that is not there is
 denied, because a role Floci cannot find cannot be checked. The role must trust
-the AppSync service principal (`appsync.amazonaws.com`, the same in every partition), and have identity-policy permission for the requested operation and
-resource. An indexed DynamoDB Query or Scan checks the index ARN. RDS execution checks
+the AppSync service principal (`appsync.amazonaws.com`, the same in every partition), and have permission for the requested operation and resource under the
+same rules a direct request meets: its identity policies, the resource's own policy and tags, and
+any Deny in them refuses the call. An indexed DynamoDB Query or Scan checks the index ARN. RDS execution checks
 `rds-data:ExecuteStatement` on the cluster, and the Data API then checks the role for `secretsmanager:GetSecretValue`
 on the secret and for [its KMS key](secrets-manager.md#the-secrets-kms-key), answering `SecretsErrorException`.
 Missing roles, missing trust, and insufficient permissions fail the field instead of calling

@@ -6,8 +6,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
-import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
-import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
@@ -96,10 +94,8 @@ class AppSyncDataSourceInvokersTest {
         when(services.iam()).thenReturn(iamConfig);
         when(iamConfig.enforcementEnabled()).thenReturn(true);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
-        IamPolicyEvaluator policyEvaluator = new IamPolicyEvaluator(mapper);
-        AppSyncDataSourceAuthorizer authorizer = new AppSyncDataSourceAuthorizer(iam,
-                new AssumeRolePolicyEvaluator(mapper, policyEvaluator), policyEvaluator,
-                mock(RegionResolver.class), mapper, config);
+        AppSyncDataSourceAuthorizer authorizer = AppSyncAuthorizers.authorizer(iam, mock(RegionResolver.class),
+                mapper, config);
         AppSyncDataSourceInvoker invoker = mock(AppSyncDataSourceInvoker.class);
         when(invoker.type()).thenReturn(DataSourceType.AWS_LAMBDA);
         AppSyncDataSourceInvokers dispatch = new AppSyncDataSourceInvokers(List.of(invoker), authorizer);
@@ -140,10 +136,8 @@ class AppSyncDataSourceInvokersTest {
         when(iamConfig.enforcementEnabled()).thenReturn(false);
         IamService iam = mock(IamService.class);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
-        IamPolicyEvaluator policyEvaluator = new IamPolicyEvaluator(mapper);
-        AppSyncDataSourceAuthorizer authorizer = new AppSyncDataSourceAuthorizer(iam,
-                new AssumeRolePolicyEvaluator(mapper, policyEvaluator), policyEvaluator,
-                mock(RegionResolver.class), mapper, config);
+        AppSyncDataSourceAuthorizer authorizer = AppSyncAuthorizers.authorizer(iam, mock(RegionResolver.class),
+                mapper, config);
         AppSyncDataSourceInvoker invoker = mock(AppSyncDataSourceInvoker.class);
         when(invoker.type()).thenReturn(DataSourceType.AWS_LAMBDA);
         AppSyncDataSourceInvokers dispatch = new AppSyncDataSourceInvokers(List.of(invoker), authorizer);
