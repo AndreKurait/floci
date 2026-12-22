@@ -134,12 +134,16 @@ key policy alone, with the source ARN and account the service publishes for, exc
   role) are checked as the schedule's or subscriber's role, with the same inference: a delivery the role may not make
   is refused with `AccessDeniedException` for Scheduler and recorded as `ACCESS_DENIED` for a bus subscriber.
 - Amazon SES event destinations are checked by SES on the key's policy, as [SES](ses.md#iam-enforcement) describes.
+- EventBridge Pipes: a pipe's topic target and its dead-letter topic are checked as the pipe's role. A refused target
+  delivery fails as any other failed delivery does, and a batch the dead-letter topic's key refuses is dropped. The
+  Pipes pages were not read for this, so it is inferred from the role making the publish.
+- Lambda asynchronous invoke: a topic named as the on-success or on-failure destination, or as the function's
+  dead-letter target, is checked as the function's execution role, with the same inference. A record the role may not
+  publish is logged and dropped.
 
-Not checked, because the AWS pages do not say what the caller needs or Floci publishes without one: EventBridge Pipes
-(`PipesTargetInvoker`), AWS IoT rule `sns` actions (`IotService`), the on-failure destination of a stream event source
-mapping (`StreamBatchFailures`), the dead-letter queue and the on-success and on-failure destinations of a Lambda
-asynchronous invoke (`AsyncInvokeDestinationRouter`), AWS Backup vault notifications, CloudFormation custom resources
-that name a topic as their service token, Cognito's SMS and email delivery, CodePipeline and Amazon Redshift event
+Not checked, because the AWS pages do not say what the caller needs or Floci publishes without one: AWS IoT rule `sns`
+actions (`IotService`), the on-failure destination of a stream event source mapping (`StreamBatchFailures`), AWS
+Backup vault notifications, CloudFormation custom resources that name a topic as their service token, Cognito's SMS and email delivery, CodePipeline and Amazon Redshift event
 notifications, account events, IAM delegation notices, the other event sources of the guide's table (CodeCommit, DMS,
 Directory Service, DynamoDB, Glacier, RDS, Snowball Edge, Systems Manager Incident Manager, AWS Config), and delivery
 from a subscription to an encrypted queue, which is the queue's key (see [SQS](sqs.md)).

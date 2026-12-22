@@ -14,7 +14,9 @@ import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.redshiftdata.RedshiftDataTargetSubmitter;
 import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.testing.ParallelLocks;
@@ -35,6 +37,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -58,6 +61,8 @@ class PipesTargetInvokerTest {
     @Mock private StepFunctionsService stepFunctionsService;
     @Mock private RedshiftDataTargetSubmitter redshiftSubmitter;
     @Mock private RedshiftTargetAuthorizer redshiftAuthorizer;
+    @Mock private SqsKeyAuthorizer sqsKeyAuthorizer;
+    @Mock private SnsKeyAuthorizer snsKeyAuthorizer;
     @Mock private ServiceRegistry serviceRegistry;
     @Mock private EmulatorConfig config;
 
@@ -67,8 +72,8 @@ class PipesTargetInvokerTest {
     void setUp() {
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
         invoker = new PipesTargetInvoker(lambdaService, sqsService, snsService, kinesisService,
-                eventBridgeService, stepFunctionsService, redshiftSubmitter, redshiftAuthorizer, serviceRegistry,
-                MAPPER, config);
+                eventBridgeService, stepFunctionsService, redshiftSubmitter, redshiftAuthorizer,
+                sqsKeyAuthorizer, snsKeyAuthorizer, serviceRegistry, MAPPER, config);
     }
 
     private static final String CLUSTER = "arn:aws:redshift:us-east-1:000000000000:cluster:analytics";
@@ -498,6 +503,69 @@ class PipesTargetInvokerTest {
         invoker.publishDeadLetter(topic, "{\"version\":\"1.0\"}", "us-east-1");
 
         verify(snsService).publish(topic, null, "{\"version\":\"1.0\"}", null, "eu-west-1");
+    }
+
+    private static final String KEYED_QUEUE = "arn:aws:sqs:us-east-1:000000000000:keyed";
+    private static final String KEYED_TOPIC = "arn:aws:sns:us-east-1:000000000000:keyed";
+
+    @Test
+    void sqs_aPipeRoleThatMayNotUseTheQueuesKey_failsTheDeliveryAndSendsNothing() {
+        Pipe pipe = createPipe(KEYED_QUEUE, null);
+        pipe.setRoleArn(PIPE_ROLE);
+        when(sqsKeyAuthorizer.roleProducerRefusal(PIPE_ROLE, KEYED_QUEUE))
+                .thenReturn(Optional.of("no kms:GenerateDataKey"));
+
+        AwsException thrown = assertThrows(AwsException.class, () -> invoker.invoke(pipe, "{}", "us-east-1"));
+
+        assertEquals("AccessDeniedException", thrown.getErrorCode());
+        verifyNoInteractions(sqsService);
+    }
+
+    @Test
+    void sqs_aPipeRoleThatMayUseTheQueuesKey_sendsTheMessage() {
+        Pipe pipe = createPipe(KEYED_QUEUE, null);
+        pipe.setRoleArn(PIPE_ROLE);
+
+        invoker.invoke(pipe, "{}", "us-east-1");
+
+        verify(sqsKeyAuthorizer).roleProducerRefusal(PIPE_ROLE, KEYED_QUEUE);
+        verify(sqsService).sendMessage(anyString(), eq("{}"), isNull(), isNull(), isNull(), eq("us-east-1"));
+    }
+
+    @Test
+    void sns_aPipeRoleThatMayNotUseTheTopicsKey_failsTheDeliveryAndPublishesNothing() {
+        Pipe pipe = createPipe(KEYED_TOPIC, null);
+        pipe.setRoleArn(PIPE_ROLE);
+        when(snsKeyAuthorizer.roleProducerRefusal(PIPE_ROLE, KEYED_TOPIC))
+                .thenReturn(Optional.of("no kms:GenerateDataKey"));
+
+        AwsException thrown = assertThrows(AwsException.class, () -> invoker.invoke(pipe, "{}", "us-east-1"));
+
+        assertEquals("AccessDeniedException", thrown.getErrorCode());
+        verifyNoInteractions(snsService);
+    }
+
+    @Test
+    void sns_aPipeRoleThatMayUseTheTopicsKey_publishesTheMessage() {
+        Pipe pipe = createPipe(KEYED_TOPIC, null);
+        pipe.setRoleArn(PIPE_ROLE);
+
+        invoker.invoke(pipe, "{}", "us-east-1");
+
+        verify(snsKeyAuthorizer).roleProducerRefusal(PIPE_ROLE, KEYED_TOPIC);
+        verify(snsService).publish(KEYED_TOPIC, null, "{}", "Pipes", "us-east-1");
+    }
+
+    @Test
+    void keyRefusal_aDeadLetterQueueOrTopicIsCheckedAsThePipeRole() {
+        Pipe pipe = createPipe(KEYED_QUEUE, null);
+        pipe.setRoleArn(PIPE_ROLE);
+        when(sqsKeyAuthorizer.roleProducerRefusal(PIPE_ROLE, KEYED_QUEUE)).thenReturn(Optional.of("queue refused"));
+        when(snsKeyAuthorizer.roleProducerRefusal(PIPE_ROLE, KEYED_TOPIC)).thenReturn(Optional.of("topic refused"));
+
+        assertEquals(Optional.of("queue refused"), invoker.keyRefusal(pipe, KEYED_QUEUE));
+        assertEquals(Optional.of("topic refused"), invoker.keyRefusal(pipe, KEYED_TOPIC));
+        assertEquals(Optional.empty(), invoker.keyRefusal(pipe, "arn:aws:lambda:us-east-1:000000000000:function:f"));
     }
 
     @Test

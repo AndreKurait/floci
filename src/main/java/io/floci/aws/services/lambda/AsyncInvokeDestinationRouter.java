@@ -9,7 +9,9 @@ import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.quarkus.runtime.Startup;
@@ -29,6 +31,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Delivers the result of an asynchronous Lambda invocation to the {@code OnSuccess} or
@@ -49,6 +52,11 @@ import java.util.Map;
  *
  * <p>Retries and event age are applied before delivery to {@code OnFailure}, so its record's
  * {@code approximateInvokeCount} reflects the attempts executed.
+ *
+ * <p>An SQS or SNS destination, or dead-letter target, that is encrypted with a KMS key is sent to as the
+ * function's execution role, which Lambda sends as. The key's policy and the role's must allow it the key
+ * actions of a send, as they would any sender; this is inferred, not read from a page on Lambda. A record the
+ * role may not send is dropped, as one a destination rejects is.
  *
  * <p>Created at startup. Its first use is on one of {@link LambdaExecutorService}'s retry
  * threads, and a bean created there for the first time resolves its own injections, such as
@@ -87,6 +95,8 @@ public class AsyncInvokeDestinationRouter {
     private final Instance<EventBridgeService> eventBridgeService;
     private final Instance<SqsService> sqsService;
     private final Instance<SnsService> snsService;
+    private final Instance<SqsKeyAuthorizer> sqsKeyAuthorizer;
+    private final Instance<SnsKeyAuthorizer> snsKeyAuthorizer;
     private final ObjectMapper objectMapper;
     private final String baseUrl;
 
@@ -95,14 +105,28 @@ public class AsyncInvokeDestinationRouter {
                                         Instance<EventBridgeService> eventBridgeService,
                                         Instance<SqsService> sqsService,
                                         Instance<SnsService> snsService,
+                                        Instance<SqsKeyAuthorizer> sqsKeyAuthorizer,
+                                        Instance<SnsKeyAuthorizer> snsKeyAuthorizer,
                                         ObjectMapper objectMapper,
                                         EmulatorConfig config) {
         this.lambdaService = lambdaService;
         this.eventBridgeService = eventBridgeService;
         this.sqsService = sqsService;
         this.snsService = snsService;
+        this.sqsKeyAuthorizer = sqsKeyAuthorizer;
+        this.snsKeyAuthorizer = snsKeyAuthorizer;
         this.objectMapper = objectMapper;
         this.baseUrl = config.baseUrl();
+    }
+
+    /** For a test that sends to no encrypted queue or topic: the execution role's use of a key is not checked. */
+    AsyncInvokeDestinationRouter(Instance<LambdaService> lambdaService,
+                                 Instance<EventBridgeService> eventBridgeService,
+                                 Instance<SqsService> sqsService,
+                                 Instance<SnsService> snsService,
+                                 ObjectMapper objectMapper,
+                                 EmulatorConfig config) {
+        this(lambdaService, eventBridgeService, sqsService, snsService, null, null, objectMapper, config);
     }
 
     /**
@@ -187,12 +211,18 @@ public class AsyncInvokeDestinationRouter {
         try {
             boolean delivered = switch (AwsArnUtils.parse(arn).service()) {
                 case "sqs" -> {
+                    if (!mayUseKey(fn, arn, "DeadLetterConfig")) {
+                        yield false;
+                    }
                     RequestScopes.runAs(destinationAccount, () ->
                             sqsService.get().sendMessage(AwsArnUtils.arnToQueueUrl(arn, baseUrl),
                                     body, null, null, null, attributes, region));
                     yield true;
                 }
                 case "sns" -> {
+                    if (!mayUseKey(fn, arn, "DeadLetterConfig")) {
+                        yield false;
+                    }
                     RequestScopes.runAs(destinationAccount, () ->
                             snsService.get().publish(arn, null, null, body, "Lambda", attributes, region));
                     yield true;
@@ -309,11 +339,17 @@ public class AsyncInvokeDestinationRouter {
                         yield true;
                     }
                     case "sqs" -> {
+                        if (!mayUseKey(fn, arn, side(failed) + " destination")) {
+                            yield false;
+                        }
                         RequestScopes.runAs(accountId, () ->
                                 sqsService.get().sendMessage(AwsArnUtils.arnToQueueUrl(arn, baseUrl), body, null, region));
                         yield true;
                     }
                     case "sns" -> {
+                        if (!mayUseKey(fn, arn, side(failed) + " destination")) {
+                            yield false;
+                        }
                         RequestScopes.runAs(accountId, () ->
                                 snsService.get().publish(arn, null, body, "Lambda", region));
                         yield true;
@@ -333,6 +369,24 @@ public class AsyncInvokeDestinationRouter {
         if (delivered) {
             LOG.debugv("Lambda {0} destination delivered to {1}", side(failed), arn);
         }
+    }
+
+    /**
+     * Whether the function's execution role may use the KMS key of the queue or topic {@code arn} names, which a
+     * send to it asks of the key; a queue or topic with no key asks nothing. A refusal is logged, as the record
+     * has nowhere to be reported.
+     */
+    private boolean mayUseKey(LambdaFunction fn, String arn, String what) {
+        Optional<String> refusal = switch (AwsArnUtils.parse(arn).service()) {
+            case "sqs" -> sqsKeyAuthorizer == null ? Optional.empty()
+                    : sqsKeyAuthorizer.get().roleProducerRefusal(fn.getRole(), arn);
+            case "sns" -> snsKeyAuthorizer == null ? Optional.empty()
+                    : snsKeyAuthorizer.get().roleProducerRefusal(fn.getRole(), arn);
+            default -> Optional.empty();
+        };
+        refusal.ifPresent(reason -> LOG.warnv("The role of function {0} may not use the key of {1}, dropping the "
+                + "record of its {2}: {3}", fn.getFunctionArn(), arn, what, reason));
+        return refusal.isEmpty();
     }
 
     /**

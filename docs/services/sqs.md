@@ -341,14 +341,19 @@ reused:
   schedule runs as, and are checked as that role, for a queue target and for the schedule's dead-letter queue as well
   as for the universal `sqs:sendMessage` target. Their AWS pages say nothing about KMS, so this is inferred from the
   role making the send.
+- EventBridge Pipes: a pipe's queue target and its dead-letter queue are checked as the pipe's role. A refused target
+  delivery fails as any other failed delivery does, and a batch the dead-letter queue's key refuses is dropped, as one
+  the queue itself refuses is. The Pipes pages were not read for this, so it is inferred from the role making the send.
+- Lambda asynchronous invoke: a queue named as the on-success or on-failure destination, or as the function's
+  dead-letter queue, is checked as the function's execution role, with the same inference. A record the role may not
+  send is logged and dropped.
 
-Not checked, because the AWS pages do not say what the caller needs: EventBridge Pipes, and `StartMessageMoveTask`.
+Not checked, because the AWS pages do not say what the caller needs: the queue a pipe reads from, and
+`StartMessageMoveTask`.
 
 Not checked, because the sender passes no caller to the queue: the IoT rule action `sqs`, and the `OnFailure`
 destination of a Lambda event source mapping on a stream or a table, which delivers a record's failure details to a
-queue. Both send with no role to check, so a Deny on the queue's key does not stop them. The same holds for the
-dead-letter queue and the on-success and on-failure destinations of a Lambda asynchronous invoke
-(`AsyncInvokeDestinationRouter`): the function's execution role is not asked.
+queue. Both send with no role to check, so a Deny on the queue's key does not stop them.
 
 ## Storage write failures
 

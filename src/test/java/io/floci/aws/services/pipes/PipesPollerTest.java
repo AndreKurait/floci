@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -634,6 +635,23 @@ class PipesPollerTest {
         assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe),
                 "the refused batch is dropped, as the Lambda event source mapping drops one, and the next record follows");
         verify(sqsService, times(1)).sendMessage(contains("pipe-dlq"), anyString(), isNull(), eq("us-east-1"));
+    }
+
+    @Test
+    void aBatchIsNotSentToADeadLetterQueueWhoseKeyThePipeRoleMayNotUse() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":0,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        failDeliveriesOf(pipe, "001");
+        when(targetInvoker.keyRefusal(pipe, DLQ_ARN)).thenReturn(Optional.of("the pipe role may not use the key"));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        streams.shard.add(ddbRecord("002", "active"));
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe),
+                "the refused batch is dropped like one the queue refuses, and the next record follows");
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
     }
 
     @Test

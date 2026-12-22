@@ -46,6 +46,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -1048,6 +1049,12 @@ public class PipesPoller implements Resettable {
     private boolean sendToDeadLetterQueue(Pipe pipe, String payload, String region) {
         String dlqArn = getDlqArn(pipe);
         if (dlqArn == null) {
+            return false;
+        }
+        Optional<String> keyRefusal = targetInvoker.keyRefusal(pipe, dlqArn);
+        if (keyRefusal.isPresent()) {
+            LOG.errorv("Pipe {0}: its role may not send to DLQ {1} under its key: {2}",
+                    pipe.getName(), dlqArn, keyRefusal.get());
             return false;
         }
         try {

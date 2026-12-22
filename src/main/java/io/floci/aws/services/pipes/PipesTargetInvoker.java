@@ -16,7 +16,9 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.redshiftdata.RedshiftDataTargetSubmitter;
 import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -33,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -58,6 +61,8 @@ public class PipesTargetInvoker {
     private final StepFunctionsService stepFunctionsService;
     private final RedshiftDataTargetSubmitter redshiftSubmitter;
     private final RedshiftTargetAuthorizer redshiftTargetAuthorizer;
+    private final SqsKeyAuthorizer sqsKeyAuthorizer;
+    private final SnsKeyAuthorizer snsKeyAuthorizer;
     private final ServiceRegistry serviceRegistry;
     private final ObjectMapper objectMapper;
     private final String baseUrl;
@@ -71,6 +76,8 @@ public class PipesTargetInvoker {
                               StepFunctionsService stepFunctionsService,
                               RedshiftDataTargetSubmitter redshiftSubmitter,
                               RedshiftTargetAuthorizer redshiftTargetAuthorizer,
+                              SqsKeyAuthorizer sqsKeyAuthorizer,
+                              SnsKeyAuthorizer snsKeyAuthorizer,
                               ServiceRegistry serviceRegistry,
                               ObjectMapper objectMapper,
                               EmulatorConfig config) {
@@ -82,6 +89,8 @@ public class PipesTargetInvoker {
         this.stepFunctionsService = stepFunctionsService;
         this.redshiftSubmitter = redshiftSubmitter;
         this.redshiftTargetAuthorizer = redshiftTargetAuthorizer;
+        this.sqsKeyAuthorizer = sqsKeyAuthorizer;
+        this.snsKeyAuthorizer = snsKeyAuthorizer;
         this.serviceRegistry = serviceRegistry;
         this.objectMapper = objectMapper;
         this.baseUrl = config.effectiveBaseUrl();
@@ -112,8 +121,10 @@ public class PipesTargetInvoker {
         if (AwsArnUtils.isArnFor(targetArn, "lambda")) {
             invokeLambda(targetArn, payload, region);
         } else if (AwsArnUtils.isArnFor(targetArn, "sqs")) {
+            requireKeyAllowed(pipe, targetArn);
             invokeSqs(targetArn, payload, region, tp, event);
         } else if (AwsArnUtils.isArnFor(targetArn, "sns")) {
+            requireKeyAllowed(pipe, targetArn);
             invokeSns(targetArn, payload, region);
         } else if (AwsArnUtils.isArnFor(targetArn, "kinesis")) {
             invokeKinesis(targetArn, payload, region, tp, event);
@@ -124,6 +135,29 @@ public class PipesTargetInvoker {
         } else {
             LOG.warnv("Pipe {0}: unsupported target ARN type: {1}", pipe.getName(), targetArn);
         }
+    }
+
+    /**
+     * Why the pipe's execution role may not send to the queue or topic {@code arn} names under its KMS key: the
+     * key's policy, or the role's, does not allow the actions of a send. Empty when the queue or topic has no key
+     * to check, the role may or IAM enforcement is off. A pipe sends as its role, so the role is checked as any
+     * sender is; this is inferred, not read from a page on Pipes.
+     */
+    Optional<String> keyRefusal(Pipe pipe, String arn) {
+        if (AwsArnUtils.isArnFor(arn, "sqs")) {
+            return sqsKeyAuthorizer.roleProducerRefusal(pipe.getRoleArn(), arn);
+        }
+        if (AwsArnUtils.isArnFor(arn, "sns")) {
+            return snsKeyAuthorizer.roleProducerRefusal(pipe.getRoleArn(), arn);
+        }
+        return Optional.empty();
+    }
+
+    /** Fails the delivery the way a target the pipe's role may not use fails, which the source retries. */
+    private void requireKeyAllowed(Pipe pipe, String arn) {
+        keyRefusal(pipe, arn).ifPresent(refusal -> {
+            throw new AwsException("AccessDeniedException", refusal, 400);
+        });
     }
 
     /**
