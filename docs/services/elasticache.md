@@ -196,10 +196,10 @@ their containers `valkey-<id>` and keys both their proxies by it. Whichever crea
 is refused, whether it is `CreateCacheCluster` or `CreateReplicationGroup`, rather than allowed to
 remove the first's container.
 
-`CacheSubnetGroupName` must name a subnet group that exists, as on AWS, on the `Engine=redis` and
-`Engine=valkey` paths. `Engine=memcached` drops the parameter: it is neither checked nor echoed
-back. (`CreateReplicationGroup` does not check it either, so a replication group can still be
-created against a name nothing resolves.)
+`CacheSubnetGroupName` must name a subnet group that exists, as on AWS, in `CreateCacheCluster` for
+every engine and in `CreateReplicationGroup`; otherwise the create is refused with
+`CacheSubnetGroupNotFoundFault`. `default`, the group ElastiCache provides itself, is accepted
+without creating it.
 
 Each record re-reserves its proxy port as it is restored, before Floci serves anything, so a
 create is never handed a port a surviving cluster or replication group still advertises.

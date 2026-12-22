@@ -14,6 +14,7 @@ import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.neptune.model.NeptuneInstanceSettings;
 import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
+import io.floci.aws.services.rds.RdsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -59,6 +60,7 @@ class NeptuneServiceTest {
     private String currentAccount;
     private String currentRegion;
     private AccountAwareStorageBackend<NeptuneCluster> clusterStorage;
+    private RdsService rds;
     private String storageMode = "memory";
     /** Neptune's own storage mode, or null when it names none. */
     private String neptuneStorageMode;
@@ -114,6 +116,38 @@ class NeptuneServiceTest {
         doNothing().when(proxyManager).startProxy(anyString(), anyInt(), anyString(), anyInt(), any(), any());
 
         service = new NeptuneService(config, regionResolver, containerManager, proxyManager, storageFactory);
+        rds = mock(RdsService.class);
+        service.rds = rds;
+    }
+
+    @Test
+    void aClusterInADbSubnetGroupThatIsNotThereIsRefusedBeforeAnythingStarts() {
+        when(rds.getDbSubnetGroup("gone", "us-east-1")).thenThrow(
+                new AwsException("DBSubnetGroupNotFoundFault", "DB subnet group 'gone' does not exist.", 404));
+        NeptuneClusterSettings settings = new NeptuneClusterSettings(null, null, null, null, null, "gone",
+                null, null, null, null, null, null, null, null, null, null, null, null);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.createDbCluster("placed", null, false, settings, Map.of()));
+
+        assertEquals("DBSubnetGroupNotFoundFault", refused.getErrorCode());
+        assertFalse(service.hasCluster("placed"));
+        verify(containerManager, never()).tryStart(anyString(), anyString(), any(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void anInstanceInADbSubnetGroupThatIsNotThereIsRefused() {
+        when(rds.getInstanceSubnetGroup("gone", "us-east-1")).thenThrow(
+                new AwsException("DBSubnetGroupNotFoundFault", "DBSubnetGroup 'gone' not found.", 404));
+        service.createDbCluster("placed", null, false);
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createDbInstance("member", "placed",
+                null, null, false, new NeptuneInstanceSettings(null, null, null, null, null, "gone", null, null),
+                Map.of()));
+
+        assertEquals("DBSubnetGroupNotFoundFault", refused.getErrorCode());
+        assertTrue(service.getDbCluster("placed").getDbClusterMembers().isEmpty());
+        assertThrows(AwsException.class, () -> service.getDbInstance("member"));
     }
 
     @Test

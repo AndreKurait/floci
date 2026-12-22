@@ -2967,6 +2967,32 @@ class ElastiCacheServiceTest {
         assertTrue(service.findCacheClusters("sng-cc").isEmpty());
     }
 
+    private static ElastiCacheService.CreateReplicationGroupRequest groupIn(String subnetGroup) {
+        return new ElastiCacheService.CreateReplicationGroupRequest("sng-rg", "d", AuthMode.NO_AUTH, null,
+                "us-east-1", null, null, null, null, subnetGroup, null, null, null, null, null, null, null,
+                ReplicationGroupSettings.defaults(), Map.of(), null, null);
+    }
+
+    @Test
+    void aReplicationGroupInAnUnknownCacheSubnetGroupIsRefused() {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.createReplicationGroup(groupIn("no-such-group")));
+
+        assertEquals("CacheSubnetGroupNotFoundFault", ex.getErrorCode());
+        assertEquals(400, ex.getHttpStatus());
+        verify(containerManager, never()).tryStart(eq("sng-rg"), anyString(), any());
+        assertThrows(AwsException.class, () -> service.getReplicationGroup("sng-rg"));
+    }
+
+    @Test
+    void theDefaultCacheSubnetGroupNeedsNoCreating() {
+        assertEquals("default", service.createReplicationGroup(groupIn("default")).getCacheSubnetGroupName());
+        assertEquals("default", service.createCacheCluster(new ElastiCacheService.CreateCacheClusterRequest(
+                "sng-cc", "redis", null, null, 1, null, AuthMode.NO_AUTH, null, null,
+                "default", null, null, null, null, null, null, null, null,
+                "us-east-1", Map.of())).getCacheSubnetGroupName());
+    }
+
     @Test
     void aKnownCacheSubnetGroupIsAcceptedAndReported() {
         Subnet subnet = new Subnet();
@@ -2982,6 +3008,7 @@ class ElastiCacheServiceTest {
                 "us-east-1", Map.of()));
 
         assertEquals("real-group", cluster.getCacheSubnetGroupName());
+        assertEquals("real-group", service.createReplicationGroup(groupIn("real-group")).getCacheSubnetGroupName());
     }
 
     @Test

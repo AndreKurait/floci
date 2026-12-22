@@ -9825,7 +9825,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /** The group a DB instance is placed in; AWS words its absence differently from the calls that act on a group. */
-    private DbSubnetGroup getInstanceSubnetGroup(String name, String region) {
+    public DbSubnetGroup getInstanceSubnetGroup(String name, String region) {
         try {
             return getDbSubnetGroup(name, region);
         } catch (AwsException e) {

@@ -107,6 +107,7 @@ or model permissions on unspecified default groups.
 - `StorageEncrypted` defaults to `false`, as on AWS; pass `StorageEncrypted=true` (and optionally `KmsKeyId`) to encrypt.
 - `AvailabilityZones` echoes the requested zones and otherwise contains the emulator's default zone.
 - `BackupRetentionPeriod` (default 1), `PreferredBackupWindow`, `PreferredMaintenanceWindow`, `DBSubnetGroup` (default `default`), `DBClusterParameterGroup` (default `default.neptune<major>.<minor>` for the engine version), `DeletionProtection`, `CopyTagsToSnapshot`, `StorageType`, `EnabledCloudwatchLogsExports`, `VpcSecurityGroups`, `ServerlessV2ScalingConfiguration` and `AssociatedRoles` are all stored and read back.
+- `DBSubnetGroupName` must name a DB subnet group that exists (`CreateDBSubnetGroup`) or `default`; otherwise the create, restore or `ModifyDBInstance` fails with `DBSubnetGroupNotFoundFault`, as on AWS.
 - Deleting a cluster with `DeletionProtection` enabled fails with `InvalidParameterCombination`, as on AWS.
 - Tags given on create are readable through `ListTagsForResource`, and the provider's tag updates go through `AddTagsToResource` and `RemoveTagsFromResource`.
 - `DescribeGlobalClusters` answers with an empty list, which is what the provider's read needs when the cluster is not part of a global cluster.

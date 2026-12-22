@@ -13,6 +13,7 @@ import io.floci.aws.services.neptune.model.NeptuneClusterSettings;
 import io.floci.aws.services.neptune.model.NeptuneClusterSnapshot;
 import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
+import io.floci.aws.services.rds.RdsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -175,6 +176,29 @@ class NeptuneClusterSnapshotServiceTest {
         assertFalse(service.hasCluster("target"));
         assertSame(snapshot, service.getDbClusterSnapshot("snapshot"));
         verify(containers).stopByClusterId("111111111111-us-east-1-target");
+    }
+
+    @Test
+    void aRestoreIntoADbSubnetGroupThatIsNotThereIsRefusedBeforeAnythingStarts() {
+        RdsService rds = mock(RdsService.class);
+        service.rds = rds;
+        service.createDbCluster("source", null, false, inSubnetGroup("placed"), Map.of());
+        service.createDbClusterSnapshot("snapshot", "source", Map.of());
+        when(rds.getDbSubnetGroup("placed", region)).thenThrow(
+                new AwsException("DBSubnetGroupNotFoundFault", "DB subnet group 'placed' does not exist.", 404));
+
+        assertEquals("DBSubnetGroupNotFoundFault", assertThrows(AwsException.class,
+                () -> restore("target", "snapshot")).getErrorCode());
+        assertFalse(service.hasCluster("target"));
+        verify(containers, never()).restoreGraph(any(), anyString());
+
+        assertEquals("default", service.restoreDbClusterFromSnapshot("target", "snapshot", null, null,
+                inSubnetGroup("default"), Map.of()).getDbSubnetGroupName());
+    }
+
+    private static NeptuneClusterSettings inSubnetGroup(String name) {
+        return new NeptuneClusterSettings(null, null, null, null, null, name,
+                null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     @Test
