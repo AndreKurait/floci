@@ -34,8 +34,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.unique;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -435,9 +435,5 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
         String namespaceId = operation.getTargets().get("NAMESPACE");
         return cloudMapService.createService(CLOUD_MAP_SERVICE_NAME, namespaceId, null, null,
                 null, null, null, null, Map.of(), REGION);
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
     }
 }

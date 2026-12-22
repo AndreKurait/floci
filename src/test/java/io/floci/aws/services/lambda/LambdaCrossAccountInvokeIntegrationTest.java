@@ -22,8 +22,8 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.UUID;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.contains;
@@ -381,10 +381,6 @@ class LambdaCrossAccountInvokeIntegrationTest {
                 .body("__type", equalTo("AccessDeniedException"));
 
         verify(executor, never()).invoke(any(), any(), any(), anyInt(), any(), any());
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 
     private static ArgumentMatcher<LambdaFunction> isFunction(String functionArn) {

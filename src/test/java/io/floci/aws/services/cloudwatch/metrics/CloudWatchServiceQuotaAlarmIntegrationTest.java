@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.unique;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -61,10 +62,6 @@ class CloudWatchServiceQuotaAlarmIntegrationTest {
         return Map.of("AlarmName", name, "AlarmDescription", "PutMetricData", "ActionsEnabled", false,
                 "ComparisonOperator", "GreaterThanThreshold", "DatapointsToAlarm", 3, "EvaluationPeriods", 3,
                 "Threshold", 80, "TreatMissingData", "breaching", "Metrics", quotaQueries(dimensions));
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + Long.toString(System.nanoTime(), 36);
     }
 
     @Test

@@ -31,6 +31,7 @@ import java.util.UUID;
 import java.util.zip.GZIPOutputStream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -2417,10 +2418,6 @@ class IamPassRoleEnforcementIntegrationTest {
 
     private static RequestSpecification admin(String service) {
         return given().header("Authorization", auth(ADMIN, service));
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 
     /** An IAM user whose one inline policy each test replaces. */

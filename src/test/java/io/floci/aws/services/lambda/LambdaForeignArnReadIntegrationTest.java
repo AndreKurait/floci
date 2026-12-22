@@ -12,9 +12,9 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.function.Function;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -172,9 +172,5 @@ class LambdaForeignArnReadIntegrationTest {
                 .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account + "/20260812/" + REGION
                         + "/lambda/aws4_request")
                 .contentType("application/json");
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }

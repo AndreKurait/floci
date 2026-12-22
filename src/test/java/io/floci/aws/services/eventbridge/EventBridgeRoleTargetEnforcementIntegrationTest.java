@@ -33,9 +33,9 @@ import software.amazon.awssdk.services.ecs.model.Resource;
 
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -517,9 +517,5 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
 
     private static String attribute(Message message, String name) {
         return message.getMessageAttributes().get(name).getStringValue();
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }
