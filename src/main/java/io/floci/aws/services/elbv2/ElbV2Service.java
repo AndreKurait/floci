@@ -599,6 +599,24 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return result;
     }
 
+    /** An Application Load Balancer and the account and region that own it. */
+    record ApplicationBalancer(String accountId, String region, String loadBalancerArn) {}
+
+    /** Every account's Application Load Balancers, for the CloudWatch metrics each publishes. */
+    List<ApplicationBalancer> applicationLoadBalancers() {
+        List<ApplicationBalancer> balancers = new ArrayList<>();
+        for (Map<String, LoadBalancer> regionBalancers : allAccounts(loadBalancers, loadBalancerStore)) {
+            for (LoadBalancer balancer : List.copyOf(regionBalancers.values())) {
+                if ("application".equals(balancer.getType())) {
+                    String arn = balancer.getLoadBalancerArn();
+                    AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+                    balancers.add(new ApplicationBalancer(parsed.accountId(), parsed.region(), arn));
+                }
+            }
+        }
+        return balancers;
+    }
+
     public void deleteLoadBalancer(String region, String arn) {
         Map<String, LoadBalancer> regionLbs = loadBalancers.get(region);
         if (regionLbs == null) {
