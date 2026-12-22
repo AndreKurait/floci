@@ -1,0 +1,55 @@
+name: ARN Prefix Ownership
+
+# Keeps ARN resource-kind prefixes owned by their category enum. tools/arn/arn_prefix_ownership.py
+# inventories the ArnResourcePrefix owner enums in src/main/java and counts a second spelling of an
+# owned prefix against the checked-in baseline: growth in a file fails, and a drop fails until the
+# baseline is regenerated. Lexical and Python-only, so it is independent of the Java build job.
+
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/**'
+      - 'tools/arn/**'
+      - 'Makefile'
+      - '.github/workflows/arn-prefix-ownership.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/main/java/**'
+      - 'tools/arn/**'
+      - 'Makefile'
+      - '.github/workflows/arn-prefix-ownership.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  arn-prefix-ownership:
+    name: ARN prefixes match baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.x"
+
+      - name: Install tooling deps
+        run: pip install -r tools/arn/requirements.txt
+
+      - name: Run ARN prefix tooling tests
+        run: make arn-prefix-test
+
+      - name: Check ARN prefix ownership against the baseline
+        run: make arn-prefix-check
+
+      - name: Print the ARN prefix audit
+        if: always()
+        run: make arn-prefix-audit

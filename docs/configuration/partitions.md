@@ -235,10 +235,12 @@ IAM's `GetAccountSummary` reports `GlobalEndpointTokenVersion` only there.
 An IAM resource (user, group, role, policy, instance profile, OIDC provider) is created in the
 request's partition and keeps it: a rename signed for another partition does not move it. On AWS
 an account belongs to one partition, but one Floci process serves them all, so anything derived
-from a stored resource follows that resource. A role's sessions (`assumed-role`) and the OIDC
-provider its web-identity trust policy names take the stored role's partition, whichever partition
-the request's `RoleArn` names, so `AssumeRole` and a later `GetCallerIdentity` agree whatever region
-each call is signed for. The credential report is kept per partition, so its root row always
+from a stored resource follows that resource. A role ARN names the role only in the role's own
+partition: one of another partition names no role, so `AssumeRole`, `AssumeRoleWithWebIdentity`,
+EKS Pod Identity and every other role lookup by ARN refuse it as they refuse a role that does not
+exist. A role's sessions (`assumed-role`) and the OIDC provider its web-identity trust policy names
+take the stored role's partition, so `AssumeRole` and a later `GetCallerIdentity` agree whatever
+region each call is signed for. The credential report is kept per partition, so its root row always
 names the caller's. ARNs with nothing stored
 behind them, the `root` fallback of `GetCallerIdentity` and `federated-user`, take the request's
 partition.
@@ -267,9 +269,8 @@ partition.
   namespace, and `ListBuckets` lists buckets created from every partition; IAM, Organizations,
   Route 53, CloudFront and the IAM Identity Center instance keep one set of resources per account,
   whichever partition a request is signed for. AWS keeps them per partition. A deployment that serves one partition is
-  unaffected. For the same reason, STS `AssumeRole`, EKS Pod Identity and EKS add-ons accept a role ARN from
-  any partition and resolve it to the account's role of that path and name; the session is named
-  with the role's own ARN.
+  unaffected. For the same reason, a role name is one name per account whichever partition a request
+  is signed for, though a role ARN names the role only in the partition the role was created in.
 - **AWS managed policies** are the commercial catalog in every partition, with their ARNs and
   regional hosts rewritten; AWS publishes no per-partition list.
 - **Client tooling** that computes partition values itself (CDK bootstrap and

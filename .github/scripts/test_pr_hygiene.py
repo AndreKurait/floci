@@ -1,7 +1,5 @@
 """Run the workflow's signature guard against Git history and a paginated API fixture."""
 
-from __future__ import annotations
-
 import json
 import os
 from pathlib import Path
@@ -14,7 +12,7 @@ import unittest
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "pr-hygiene.yml"
 
 
-def signature_script() -> str:
+def signature_script():
     lines = WORKFLOW.read_text().splitlines()
     start = lines.index("      - name: Commits are signed and verified")
     run = lines.index("        run: |", start)
@@ -27,7 +25,7 @@ def signature_script() -> str:
 
 
 class SignatureGuardTest(unittest.TestCase):
-    def setUp(self) -> None:
+    def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
@@ -36,7 +34,7 @@ class SignatureGuardTest(unittest.TestCase):
         self.git("init", "-q")
         tree = self.git("mktree", input="")
 
-        def commit(subject: str, *parents: str) -> str:
+        def commit(subject, *parents):
             args = ["commit-tree", tree, "-m", subject]
             for parent in parents:
                 args.extend(["-p", parent])
@@ -88,28 +86,38 @@ else:
         gh.chmod(0o755)
         self.env.update(PATH=f"{tools}:{self.env['PATH']}", BASE_SHA=self.base, HEAD_SHA=self.head,
                         REPO="example/floci", GH_TOKEN="fixture-token")
+        self.env.update(GITHUB_EVENT_NAME="pull_request", GITHUB_REPOSITORY_ID="123",
+                        GITHUB_WORKSPACE=str(WORKFLOW.parents[2]), RUNNER_TEMP=str(self.root),
+                        GITHUB_EVENT_PATH=str(self.root / "event.json"))
+        self.write_event()
 
-    def git(self, *args: str, input: str | None = None) -> str:
+    def write_event(self, base_ref="main", head_ref="feature", head_repository="example/floci"):
+        repository = {"id": 123, "full_name": "example/floci"}
+        event = {"repository": repository, "pull_request": {
+            "base": {"sha": self.base, "ref": base_ref, "repo": repository},
+            "head": {"sha": self.head, "ref": head_ref, "repo": {
+                "id": 123 if head_repository == "example/floci" else 456,
+                "full_name": head_repository}},
+        }}
+        Path(self.env["GITHUB_EVENT_PATH"]).write_text(json.dumps(event))
+
+
+    def git(self, *args, input=None):
         return subprocess.check_output(["git", *args], cwd=self.root, env=self.env,
                                        input=input, text=True).strip()
 
-    def record(self, sha: str, verified: bool = True) -> dict[str, object]:
+    def record(self, sha, verified=True):
         return {"sha": sha, "commit": {"verification": {
             "verified": verified, "reason": "valid" if verified else "unsigned",
             "signature": "fixture", "payload": "fixture",
         }}}
 
-    def run_guard(
-        self,
-        records: list[dict[str, object]] | None = None,
-        fallbacks: dict[str, dict[str, object] | None] | None = None,
-        **options: bool,
-    ) -> tuple[subprocess.CompletedProcess[str], list[list[str]], list[str]]:
+    def run_guard(self, records=None, fallbacks=None, **options):
         if records is None:
             records = [self.record(sha) for sha in sorted(self.required)]
         pages = [{"commits": records[start:start + 100]} for start in range(0, len(records), 100)]
         fixture = dict(pages=pages, fallbacks=fallbacks or {}, **options)
-        (self.root / "api-fixture.json").write_text(json.dumps(fixture, indent=2) + "\n")
+        (self.root / "api-fixture.json").write_text(json.dumps(fixture))
         result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail"],
                                 input=signature_script(), cwd=self.root, env=self.env,
                                 text=True, capture_output=True, timeout=30)

@@ -137,7 +137,7 @@ def test_arn_literal_matches_any_single_partition_prefix(text):
     "\\\\d{12}|\\\\*|arn:(aws[a-zA-Z-]*):iam::\\\\d{12}:root",
 ])
 def test_arn_regex_matches_a_hand_rolled_partition_segment(text):
-    assert categories_of(text) == ["arn-regex"]
+    assert [name for name in categories_of(text) if name != "arn-regex-dialect"] == ["arn-regex"]
 
 
 @pytest.mark.parametrize("text", [
@@ -510,6 +510,7 @@ def test_arn_shape_categories_count_code_only_and_honour_an_escape(tmp_path):
         ("arn-concat", "a/A.java"): 1,
         ("arn-probe", "a/A.java"): 1,
         ("arn-split", "a/A.java"): 1,
+        ("arn-split-original", "a/A.java"): 1,
     })
     assert [(f.category, f.line, f.counted) for f in findings if f.category == "arn-split"] == [
         ("arn-split", 4, True), ("arn-split", 7, False)]
