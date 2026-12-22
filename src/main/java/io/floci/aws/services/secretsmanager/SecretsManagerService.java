@@ -635,9 +635,15 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         updateManagedSecretKey(secretId, kmsKeyId, region, storeOwner, SecretKeyAccess.UNCHECKED);
     }
 
-    /** As above, {@code access} asked for the keys first, as an UpdateSecret changing the key is. */
+    /**
+     * As above, {@code access} asked for the keys first, as an UpdateSecret changing the key is. A null key, which an
+     * UpdateSecret keeps the key for, is refused: the owner's record would name a key the secret does not have.
+     */
     void updateManagedSecretKey(String secretId, String kmsKeyId, String region, Runnable storeOwner,
                                 SecretKeyAccess access) {
+        if (kmsKeyId == null) {
+            throw new IllegalArgumentException("A managed secret's new key must be named, the AWS managed key by \"\"");
+        }
         Secret secret = resolveSecret(secretId, region);
         synchronized (lockFor(secret.getArn())) {
             Secret current = resolveSecret(secretId, region);
