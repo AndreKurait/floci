@@ -361,11 +361,11 @@ class RdsArchiveRetryTest {
     }
 
     /**
-     * The replay runs with the client's shell escape off when the client has the option: MySQL's
-     * {@code --skip-system-command} (8.0.40, 8.4.3) or MariaDB's {@code --sandbox}. A client with
-     * neither still restores, since an option it does not know would fail every restore. The client
-     * here answers {@code --version} whatever option came before it, as MariaDB's does, so only a
-     * real statement shows which option it takes.
+     * The replay runs in binary mode, with the client's commands off, and also with its shell escape off
+     * when the client has the option: MySQL's {@code --skip-system-command} (8.0.40, 8.4.3) or MariaDB's
+     * {@code --sandbox}. A client with neither still restores, in binary mode. The client here answers
+     * {@code --version} whatever option came before it, as MariaDB's does, so only a real statement shows
+     * which option it takes.
      */
     @ParameterizedTest
     @CsvSource({"--skip-system-command,--skip-system-command", "--sandbox,--sandbox", "none,"})
@@ -378,10 +378,11 @@ class RdsArchiveRetryTest {
         String replay = calls.getLast();
         assertTrue(replay.endsWith("-h127.0.0.1 --protocol=TCP -uadmin"), replay);
         List<String> options = List.of(replay.split(" "));
+        assertEquals("--binary-mode", options.getFirst(), replay);
         if (expected == null) {
             assertTrue(!options.contains("--skip-system-command") && !options.contains("--sandbox"), replay);
         } else {
-            assertEquals(expected, options.getFirst(), replay);
+            assertEquals(expected, options.get(1), replay);
             assertEquals(1, options.stream().filter(o -> o.equals("--skip-system-command")
                     || o.equals("--sandbox")).count(), replay);
         }
@@ -406,14 +407,83 @@ class RdsArchiveRetryTest {
     }
 
     /**
+     * A dump line that would run a command in the container, {@code \!} or the long {@code system}, stops the
+     * replay with an error whichever option the client has, as MySQL's and MariaDB's binary mode do, so the
+     * restore fails and the command never runs. A client with neither shell-escape option ran it before.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "none | \\! touch MARKER", "none | system touch MARKER",
+            "--skip-system-command | \\! touch MARKER", "--sandbox | system touch MARKER"})
+    void mysqlRestoreScriptRefusesADumpLineThatWouldRunACommandInTheContainer(String accepted, String line,
+            @TempDir Path dir) throws Exception {
+        Path marker = dir.resolve("ran");
+        String dump = "SELECT 1;\n" + line.replace("MARKER", marker.toString()) + "\nSELECT 2;\n";
+
+        Restore result = runMysqlRestoreWithClient(dir, accepted, false, true, dump);
+
+        assertEquals(1, result.exit());
+        assertTrue(!Files.exists(marker), "the command ran in the container");
+        assertTrue(!Files.exists(dir.resolve("calls.log.replayed")), "the replay went on past the command");
+        assertTrue(!result.dumpLeft(), "a refused dump is not kept for a retry");
+    }
+
+    /**
+     * Binary mode is not optional: a client that refuses {@code --binary-mode} fails the restore before it
+     * reads the dump, rather than replaying it with its commands on.
+     */
+    @Test
+    void mysqlRestoreScriptFailsOnAClientWithoutBinaryModeAndReplaysNothing(@TempDir Path dir) throws Exception {
+        Restore result = runMysqlRestoreWithClient(dir, "none", false, false, "SELECT 1;\n");
+
+        assertEquals(1, result.exit());
+        assertTrue(!Files.exists(dir.resolve("calls.log.replayed")), "the dump was replayed");
+        assertTrue(!result.dumpLeft(), "a failed restore is not retried");
+    }
+
+    /** The dump script's statements name accounts and schemas, so each runs with the client's commands off too. */
+    @Test
+    void mysqlDumpScriptRunsEveryStatementWithTheClientCommandsOff(@TempDir Path dir) throws Exception {
+        Path calls = dir.resolve("calls.log");
+        Path client = dir.resolve("client");
+        Files.writeString(client, "#!/bin/sh\necho \"$*\" >> \"$CALLS\"\nexit 0\n");
+        Path dump = dir.resolve("dump");
+        Files.writeString(dump, "#!/bin/sh\nexit 0\n");
+        Path script = dir.resolve("dump.sh");
+        Files.writeString(script, RdsContainerManager.mysqlDumpScript());
+        for (Path p : List.of(client, dump)) {
+            assertTrue(p.toFile().setExecutable(true));
+        }
+
+        ProcessBuilder pb = new ProcessBuilder("sh", script.toString(), client.toString(), dump.toString(), "admin",
+                "", "", "FALSE").redirectErrorStream(true);
+        pb.environment().put("CALLS", calls.toString());
+        Process process = pb.start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+
+        assertEquals(0, process.waitFor(), output);
+        List<String> statements = Files.readAllLines(calls);
+        assertEquals(4, statements.size(), statements.toString());
+        assertTrue(statements.stream().allMatch(call -> call.startsWith("--binary-mode ")), statements.toString());
+    }
+
+    private Restore runMysqlRestoreWithClient(Path dir, String accepted, boolean serverBlip) throws Exception {
+        return runMysqlRestoreWithClient(dir, accepted, serverBlip, true, "SELECT 1;");
+    }
+
+    /**
      * Runs the MySQL restore script with a fake client that takes the option {@code accepted} (or neither,
      * given {@code none}), refuses the other as MySQL and MariaDB do, and answers {@code --version} whatever
      * came before it, as MariaDB's does. With {@code serverBlip}, the first statement probing the accepted
-     * option loses its connection.
+     * option loses its connection. Without {@code knowsBinaryMode} it refuses {@code --binary-mode} too.
+     * Replaying {@code sql}, it runs a line that starts with a client command, {@code \!} or {@code system},
+     * in a shell, as the real client does, unless binary mode or the shell-escape option is on, which stops
+     * the replay with an error; a replay that reads every line leaves {@code calls.log.replayed}.
      */
-    private Restore runMysqlRestoreWithClient(Path dir, String accepted, boolean serverBlip) throws Exception {
+    private Restore runMysqlRestoreWithClient(Path dir, String accepted, boolean serverBlip, boolean knowsBinaryMode,
+            String sql) throws Exception {
         Path dump = dir.resolve("dump.sql");
-        Files.writeString(dump, "SELECT 1;");
+        Files.writeString(dump, sql);
         Path client = dir.resolve("client");
         Files.writeString(client, """
                 #!/bin/sh
@@ -421,8 +491,16 @@ class RdsArchiveRetryTest {
                 for argument in "$@"; do
                   [ "$argument" = --version ] && exit 0
                 done
+                COMMANDS=on
+                STATEMENT=false
                 for argument in "$@"; do
                   case "$argument" in
+                    --binary-mode)
+                      if [ "$KNOWS_BINARY_MODE" != true ]; then
+                        echo "client: unknown option '$argument'" >&2
+                        exit 1
+                      fi
+                      COMMANDS=off ;;
                     --skip-system-command|--sandbox)
                       if [ "$argument" != "$ACCEPTS" ]; then
                         echo "client: unknown option '$argument'" >&2
@@ -432,9 +510,24 @@ class RdsArchiveRetryTest {
                         touch "$CALLS.blipped"
                         echo "ERROR 2013 (HY000): Lost connection to server during query" >&2
                         exit 1
-                      fi ;;
+                      fi
+                      COMMANDS=off ;;
+                    -e) STATEMENT=true ;;
                   esac
                 done
+                [ "$STATEMENT" = true ] && exit 0
+                while IFS= read -r line; do
+                  case "$line" in
+                    '\\!'*|'system '*)
+                      if [ "$COMMANDS" = off ]; then
+                        echo "ERROR: client command refused: $line" >&2
+                        exit 1
+                      fi
+                      command=${line#'\\!'}
+                      sh -c "${command#system }" ;;
+                  esac
+                done
+                touch "$CALLS.replayed"
                 exit 0
                 """);
         assertTrue(client.toFile().setExecutable(true));
@@ -445,6 +538,7 @@ class RdsArchiveRetryTest {
         pb.environment().put("CALLS", dir.resolve("calls.log").toString());
         pb.environment().put("ACCEPTS", accepted);
         pb.environment().put("BLIP", String.valueOf(serverBlip));
+        pb.environment().put("KNOWS_BINARY_MODE", String.valueOf(knowsBinaryMode));
         Process process = pb.start();
         process.getInputStream().readAllBytes();
         return new Restore(process.waitFor(), Files.exists(dump), accepted);
