@@ -21,6 +21,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.IntStream;
 
@@ -187,6 +188,124 @@ class ResourceGroupsTaggingServiceTest {
         assertEquals("AccessDeniedException", untagFailures.get(foreignArn).getErrorCode());
         assertEquals(403, untagFailures.get(foreignArn).getHttpStatus());
         assertEquals(Map.of("k", "v"), service.getTagsForResource(REGION, foreignArn));
+    }
+
+    /**
+     * An ARN the caller may not tag, as its owning service's tagging permission decides it, is reported with that
+     * refusal, and nothing is written for it: its owner is not called and the store holds nothing, while an allowed
+     * ARN of the same call is tagged.
+     */
+    @Test
+    void aRefusedArnIsReportedAndWrittenNowhereWhileAnAllowedOneIsTagged() {
+        RecordingTagHandler handler = new RecordingTagHandler("sqs", false);
+        String other = "arn:aws:sqs:us-east-1:000000000000:q2";
+        ResourceGroupsTaggingService service = service(List.of(provider(
+                resource(QUEUE_ARN, "sqs:queue", Map.of()), resource(other, "sqs:queue", Map.of()))),
+                List.of(handler));
+        AwsException denied = new AwsException("AccessDeniedException", "not authorized to perform: sqs:TagQueue", 403);
+
+        Map<String, AwsException> failures = service.applyTags(List.of(QUEUE_ARN, other, INSTANCE_ARN),
+                Map.of("k", "v"), REGION, refusing(Map.of(QUEUE_ARN, denied, INSTANCE_ARN, denied)));
+
+        assertEquals(Set.of(QUEUE_ARN, INSTANCE_ARN), failures.keySet());
+        assertEquals("AccessDeniedException", failures.get(QUEUE_ARN).getErrorCode());
+        assertEquals(403, failures.get(QUEUE_ARN).getHttpStatus());
+        assertEquals(Set.of(other), handler.tagged.keySet());
+        assertTrue(service.getTagsForResource(REGION, QUEUE_ARN).isEmpty());
+        assertTrue(service.getTagsForResource(REGION, INSTANCE_ARN).isEmpty());
+    }
+
+    /**
+     * An untag the caller may not make leaves both the owner's tags and the store's copy alone, the copy a store-only
+     * service such as Glue reads its resources' tags from.
+     */
+    @Test
+    void aRefusedUntagLeavesTheOwnerAndTheStoreCopyAlone() {
+        RecordingTagHandler handler = new RecordingTagHandler("sqs", false);
+        ResourceGroupsTaggingService service = service(List.of(provider(resource(QUEUE_ARN, "sqs:queue", Map.of()))),
+                List.of(handler));
+        String job = "arn:aws:glue:us-east-1:000000000000:job/nightly";
+        service.tagResources(List.of(QUEUE_ARN, job), Map.of("k", "v"), REGION);
+        AwsException denied = new AwsException("AccessDeniedException", "not authorized", 403);
+
+        Map<String, AwsException> failures = service.removeTags(List.of(QUEUE_ARN, job), List.of("k"), REGION,
+                refusing(Map.of(QUEUE_ARN, denied, job, denied)));
+
+        assertEquals(Set.of(QUEUE_ARN, job), failures.keySet());
+        assertTrue(handler.untagged.isEmpty());
+        assertEquals(Map.of("k", "v"), service.getTagsForResource(REGION, QUEUE_ARN));
+        assertEquals(Map.of("k", "v"), service.getTagsForResource(REGION, job));
+    }
+
+    /** With no per-resource check, as with IAM enforcement off, every ARN is written as it always was. */
+    @Test
+    void withNoCheckEveryArnIsWrittenAsBefore() {
+        RecordingTagHandler handler = new RecordingTagHandler("sqs", false);
+        ResourceGroupsTaggingService service = service(List.of(provider(resource(QUEUE_ARN, "sqs:queue", Map.of()))),
+                List.of(handler));
+        String unmapped = "arn:aws:nosuchservice:us-east-1:000000000000:thing/t1";
+
+        assertTrue(service.applyTags(List.of(QUEUE_ARN, unmapped), Map.of("k", "v"), REGION,
+                ResourceGroupsTaggingService.ArnAuthorizer.NONE).isEmpty());
+        assertTrue(service.removeTags(List.of(unmapped), List.of("k"), REGION,
+                ResourceGroupsTaggingService.ArnAuthorizer.NONE).isEmpty());
+        service.applyTags(List.of(unmapped), Map.of("j", "w"), REGION, ResourceGroupsTaggingService.ArnAuthorizer.NONE);
+
+        assertEquals(Map.of("k", "v"), handler.tagged.get(QUEUE_ARN));
+        assertEquals(Map.of("j", "w"), service.getTagsForResource(REGION, unmapped));
+    }
+
+    /** Another account's ARN is refused as such before any IAM check is made for it. */
+    @Test
+    void anotherAccountsArnIsRefusedBeforeItIsChecked() {
+        String foreignArn = "arn:aws:sqs:us-east-1:111111111111:q-foreign";
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+        List<String> asked = new ArrayList<>();
+
+        Map<String, AwsException> failures = service.applyTags(List.of(foreignArn, INSTANCE_ARN), Map.of("k", "v"),
+                REGION, arn -> {
+                    asked.add(arn);
+                    return Optional.empty();
+                });
+
+        assertEquals("The resource belongs to another account.", failures.get(foreignArn).getMessage());
+        assertEquals(List.of(INSTANCE_ARN), asked);
+    }
+
+    /** A call the region or size checks refuse fails whole before any ARN is checked. */
+    @Test
+    void theRegionAndSizeChecksFailTheWholeCallBeforeAnyArnIsChecked() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+        ResourceGroupsTaggingService.ArnAuthorizer unreachable = arn -> {
+            throw new AssertionError("checked " + arn);
+        };
+
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class, () -> service.applyTags(
+                List.of("arn:aws:sqs:eu-west-1:000000000000:q"), Map.of("k", "v"), REGION, unreachable))
+                .getErrorCode());
+        assertEquals("ValidationException", assertThrows(AwsException.class, () -> service.removeTags(
+                List.of(INSTANCE_ARN), List.of(), REGION, unreachable)).getErrorCode());
+    }
+
+    /**
+     * The check runs before the owner's own validation, as AWS authorizes first: a log group ARN with the trailing
+     * {@code :*}, which CloudWatch Logs rejects, is answered with the refusal, and the owner is not asked.
+     */
+    @Test
+    void theCheckRunsBeforeTheOwnersOwnValidation() {
+        // A wildcard ARN always reaches its handler, which records it here rather than rejecting it.
+        RecordingTagHandler handler = new RecordingTagHandler("logs", false);
+        ResourceGroupsTaggingService service = service(List.of(), List.of(handler));
+        String logGroup = "arn:aws:logs:us-east-1:000000000000:log-group:/app:*";
+        AwsException denied = new AwsException("AccessDeniedException", "not authorized", 403);
+
+        Map<String, AwsException> failures = service.applyTags(List.of(logGroup), Map.of("k", "v"), REGION,
+                refusing(Map.of(logGroup, denied)));
+
+        assertEquals("AccessDeniedException", failures.get(logGroup).getErrorCode());
+        assertTrue(handler.tagged.isEmpty());
+        assertTrue(service.applyTags(List.of(logGroup), Map.of("k", "v"), REGION).isEmpty());
+        assertEquals(Map.of("k", "v"), handler.tagged.get(logGroup));
     }
 
     @Test
@@ -788,6 +907,10 @@ class ResourceGroupsTaggingServiceTest {
 
         assertTrue(handler.tagged.isEmpty());
         assertEquals(Map.of("k", "v"), service.getTagsForResource(REGION, IOT_ARN));
+    }
+
+    private static ResourceGroupsTaggingService.ArnAuthorizer refusing(Map<String, AwsException> refusals) {
+        return arn -> Optional.ofNullable(refusals.get(arn));
     }
 
     private static ResourceGroupsTaggingService service(List<ResourceProvider> providers, List<TagHandler> handlers) {

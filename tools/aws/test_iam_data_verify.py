@@ -53,12 +53,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(35, len(calls))
+        self.assertEqual(36, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(35, len(calls))
+        self.assertEqual(36, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -294,6 +294,20 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_the_tag_on_create_check_covers_every_source_its_generator_vendors(self):
         self.assert_covers_every_source_vendored("regen_iam_tag_on_create", "iam-tag-on-create",
                                                  "fetch_tag_member_descriptions")
+
+    def test_the_tagging_api_actions_check_covers_every_source_its_generator_vendors(self):
+        self.assert_covers_every_source_vendored("regen_iam_tagging_api_actions", "iam-tagging-api-actions",
+                                                 "fetch_tagging_api_permissions")
+
+    def test_the_tagging_api_actions_check_covers_the_tables_its_generator_reads(self):
+        """The generator keys on the request resources table, takes API Gateway's methods from the REST routes and
+        cross-checks the tag-on-create table, so a change to one of them selects its check."""
+        for path in ("src/main/resources/aws/iam-request-resources.json", "src/main/resources/aws/rest-routes.json",
+                     "src/main/resources/aws/iam-tag-on-create.json", "tools/aws/regen_iam_authorized_actions.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("iam-tagging-api-actions-verify", calls, path)
 
     def test_legacy_changed_argument_still_selects(self):
         result, calls = self.run_gate("CHANGED=  tools/aws/regen_service_namespaces.py  ")

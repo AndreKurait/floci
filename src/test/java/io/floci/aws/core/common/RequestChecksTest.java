@@ -291,6 +291,51 @@ class RequestChecksTest {
                 .map(RequestChecks.Check::resource).toList());
     }
 
+    /**
+     * A Resource Groups Tagging API write needs, beside its own action on {@code *}, the tagging permission of the
+     * service owning each resource it names, as its handler checks it ("you must also have the tagging permission
+     * defined by the service that created the resource"): any one of the type's candidates, each with the request-tag
+     * keys it takes, and every action the type also needs.
+     */
+    @Test
+    void aTaggingApiWriteIsCheckedOnEachResourceForItsOwningServicesTaggingAction() throws Exception {
+        String queue = "arn:aws:sqs:us-east-1:000000000000:q1";
+        String bucket = "arn:aws:s3:::b1";
+        Map<String, List<String>> tagged = Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team"));
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
+                        new RequestChecks.Check("sqs:TagQueue", queue, tagged, null, "tag " + queue, null),
+                        new RequestChecks.Check("s3:PutBucketTagging", bucket, Map.of(), null, "tag " + bucket, null),
+                        new RequestChecks.Check("s3:TagResource", bucket, tagged, null, "tag " + bucket, null),
+                        new RequestChecks.Check("s3:GetBucketTagging", bucket, Map.of())),
+                checks("tag:TagResources", "{\"ResourceARNList\":[\"" + queue + "\",\"" + bucket + "\"],"
+                        + "\"Tags\":{\"team\":\"a\"}}"));
+    }
+
+    /** An untag gives the owning service's action the keys it removes as {@code aws:TagKeys}, and nothing else. */
+    @Test
+    void aTaggingApiUntagGivesTheOwningServicesActionTheKeysItRemoves() throws Exception {
+        String queue = "arn:aws:sqs:us-east-1:000000000000:q1";
+        assertEquals(List.of(new RequestChecks.Check("tag:UntagResources", "*", Map.of()),
+                        new RequestChecks.Check("sqs:UntagQueue", queue, Map.of("aws:TagKeys", List.of("team")),
+                                null, "untag " + queue, null)),
+                checks("tag:UntagResources", "{\"ResourceARNList\":[\"" + queue + "\"],\"TagKeys\":[\"team\"]}"));
+    }
+
+    /**
+     * A resource whose tagging permission the tables do not give, or that the tagging API does not tag, is a check
+     * the tables cannot resolve, so the call is refused rather than allowed on the write's own action alone.
+     */
+    @Test
+    void aTaggingApiWriteOnAResourceTheTablesCannotMapIsUnresolved() throws Exception {
+        String unmapped = "arn:aws:nosuchservice:us-east-1:000000000000:thing/t1";
+        String object = "arn:aws:s3:::b1/key.txt";
+        List<String> reasons = checks("tag:TagResources", "{\"ResourceARNList\":[\"" + unmapped + "\",\"" + object
+                + "\"],\"Tags\":{\"k\":\"v\"}}").stream().map(RequestChecks.Check::unresolved)
+                .filter(reason -> reason != null).toList();
+        assertEquals(List.of("the generated IAM tables give no tagging action for " + unmapped,
+                "the Resource Groups Tagging API does not tag the resource type of " + object), reasons);
+    }
+
     /** An operation the request-resource table does not read needs nothing here. */
     @Test
     void anOperationTheTableDoesNotReadNeedsNothing() throws Exception {

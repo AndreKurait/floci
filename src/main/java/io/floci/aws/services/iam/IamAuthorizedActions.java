@@ -72,6 +72,9 @@ public final class IamAuthorizedActions {
 
     static final String RESOURCE_NAME = "aws/iam-authorized-actions.json";
 
+    /** The sides of the tagging API action table an action on each entry can be chosen from. */
+    private static final Set<String> BY_RESOURCE_TYPE_SIDES = Set.of("tag", "untag");
+
     /** What an S3 request's encryption context pair holds the ARN of: an object, or its bucket. */
     private static final Set<String> CONTEXT_ARNS = Set.of("object", "bucket");
     /** What the pair holds the ARN of where the service has one for each resource: the resource itself. */
@@ -489,12 +492,26 @@ public final class IamAuthorizedActions {
      * must have secretsmanager:GetSecretValue for each secret"). An entry naming {@code versionMember}, where the file
      * gives one, needs {@code versionAction} instead, as the S3 user guide's version choice says: a DeleteObjects entry
      * naming a {@code VersionId} is checked as {@code s3:DeleteObjectVersion}, one naming none as
-     * {@code s3:DeleteObject}.
+     * {@code s3:DeleteObject}. An action that varies with the entry's resource names none: {@code byResourceType}
+     * names the side of the tagging API action table ({@code io.floci.aws.core.common.TaggingApiActions}) its handler
+     * reads for each entry's type, as each resource a Resource Groups Tagging API write names needs the tagging
+     * permission of the service that owns it ("you must also have the tagging permission defined by the service that
+     * created the resource").
      */
-    public record PerEntry(String action, String type, String versionMember, String versionAction) {
+    public record PerEntry(String action, String type, String versionMember, String versionAction,
+                           String byResourceType) {
 
         public PerEntry(String action, String type) {
-            this(action, type, null, null);
+            this(action, type, null, null, null);
+        }
+
+        public PerEntry(String action, String type, String versionMember, String versionAction) {
+            this(action, type, versionMember, versionAction, null);
+        }
+
+        /** An action chosen by each entry's resource type from {@code side} of the tagging API action table. */
+        public static PerEntry byResourceType(String side) {
+            return new PerEntry(null, null, null, null, side);
         }
 
         /** The action an entry needs, by whether it names {@link #versionMember}. */
@@ -2174,6 +2191,16 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<PerEntry> needed = new ArrayList<>();
             for (JsonNode each : operation.getValue()) {
+                if (each.has("byResourceType")) {
+                    String side = JsonNodes.asText(each.path("byResourceType"), "");
+                    if (each.size() != 1 || !BY_RESOURCE_TYPE_SIDES.contains(side)) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                                + operation.getKey() + " an action on each entry chosen from no side of the tagging"
+                                + " API action table");
+                    }
+                    needed.add(PerEntry.byResourceType(side));
+                    continue;
+                }
                 String type = JsonNodes.asText(each.path("type"), "");
                 if (type.isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"

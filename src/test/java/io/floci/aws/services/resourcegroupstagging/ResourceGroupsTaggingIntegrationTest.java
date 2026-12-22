@@ -81,6 +81,51 @@ class ResourceGroupsTaggingIntegrationTest {
             .body("FailedResourcesMap", anEmptyMap());
     }
 
+    /**
+     * With IAM enforcement off, an ARN whose owning service's tagging permission Floci does not know is still kept in
+     * the tagging store, as it always was: only an enforcing Floci refuses it.
+     */
+    @Test
+    @Order(2)
+    void tagResourcesKeepsAnUnmappedArnWithEnforcementOff() {
+        String unmapped = "arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:"
+                + "6d6b9f9b-0000-0000-0000-000000000000:autoScalingGroupName/unmapped";
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"], "Tags": {"Environment": "dev"}}
+                """.formatted(unmapped))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("FailedResourcesMap", anEmptyMap());
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"]}
+                """.formatted(unmapped))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList.ResourceARN", contains(unmapped))
+            .body("ResourceTagMappingList[0].Tags.Key", contains("Environment"));
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"], "TagKeys": ["Environment"]}
+                """.formatted(unmapped))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("FailedResourcesMap", anEmptyMap());
+    }
+
     // ─── GetResources ──────────────────────────────────────────────────────────
 
     @Test

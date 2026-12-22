@@ -196,23 +196,47 @@ public class ResourceGroupsTaggingService implements Resettable {
     // ─── Write-through for the tagging API ────────────────────────────────────
 
     /**
+     * Why IAM refuses the caller of a tagging API write the tags of one resource it names, as the handler decides it:
+     * the tagging permission of the service that owns the resource ({@link ResourceGroupsTaggingAuthorizer}). Empty when
+     * the caller may write them.
+     */
+    @FunctionalInterface
+    public interface ArnAuthorizer {
+
+        /** Refuses nothing, as with IAM enforcement off. */
+        ArnAuthorizer NONE = arn -> Optional.empty();
+
+        Optional<AwsException> refusal(String arn);
+    }
+
+    /** {@link #applyTags(List, Map, String, ArnAuthorizer)} with no per-resource IAM check. */
+    Map<String, AwsException> applyTags(List<String> resourceArns, Map<String, String> tags, String region) {
+        return applyTags(resourceArns, tags, region, ArnAuthorizer.NONE);
+    }
+
+    /**
      * TagResources from the tagging API. An ARN that a {@link ResourceProvider} currently lists,
      * visible to the request's region and account as on the read path, goes to its owning
      * service's {@link TagHandler} only, so the owner holds the one copy; any other ARN goes to
      * the tagging store. {@link #tagResources} stays store-only for services that dual-write, so
-     * they can never recurse through their own handler.
+     * they can never recurse through their own handler. An ARN of another account is refused first, then each other ARN
+     * is checked by {@code authorizer} before anything reads or writes it, its owner's own validation included, so a
+     * caller IAM refuses learns nothing from it; an ARN refused there is written nowhere.
      *
      * @return the owning service's rejection per ARN, empty when every ARN was tagged; an ARN whose
-     *         owner could not be read is reported as {@code InternalServiceException}, and one from
-     *         another account as {@code AccessDeniedException}
+     *         owner could not be read is reported as {@code InternalServiceException}, one from
+     *         another account as {@code AccessDeniedException}, and one {@code authorizer} refuses with its refusal
      * @throws AwsException {@code ValidationException} when a member is outside the sizes the AWS model
      *                      declares, or {@code InvalidParameterException} when an ARN names another region;
      *                      nothing is tagged then
      */
-    public Map<String, AwsException> applyTags(List<String> resourceArns, Map<String, String> tags, String region) {
+    public Map<String, AwsException> applyTags(List<String> resourceArns, Map<String, String> tags, String region,
+                                               ArnAuthorizer authorizer) {
         rejectUnsupportedTagSizes(resourceArns, tags);
         rejectOtherRegion(resourceArns, region, "TagResources");
         Map<String, AwsException> failures = new LinkedHashMap<>();
+        rejectOtherAccounts(resourceArns, failures);
+        authorize(resourceArns, authorizer, failures);
         Map<String, TagHandler> owners = listedOwners(resourceArns, region, failures);
         for (String arn : resourceArns) {
             if (failures.containsKey(arn)) {
@@ -232,26 +256,34 @@ public class ResourceGroupsTaggingService implements Resettable {
         return failures;
     }
 
+    /** {@link #removeTags(List, List, String, ArnAuthorizer)} with no per-resource IAM check. */
+    Map<String, AwsException> removeTags(List<String> resourceArns, List<String> tagKeys, String region) {
+        return removeTags(resourceArns, tagKeys, region, ArnAuthorizer.NONE);
+    }
+
     /**
-     * UntagResources from the tagging API, routed as {@link #applyTags} routes. The keys also
-     * leave the tagging store for every ARN except one reported as unresolved or from another
-     * account, still including one its owning service rejected, so a copy stored earlier can
-     * always be cleared.
+     * UntagResources from the tagging API, routed and checked as {@link #applyTags} routes and checks. The keys
+     * also leave the tagging store for every ARN except one reported as unresolved, from another account or refused
+     * by {@code authorizer}, still including one its owning service rejected, so a copy stored earlier can always be
+     * cleared by a caller allowed to.
      *
      * @return the owning service's rejection per ARN, empty when every ARN was untagged; an ARN whose
-     *         owner could not be read is reported as {@code InternalServiceException}, and one from
-     *         another account as {@code AccessDeniedException}
+     *         owner could not be read is reported as {@code InternalServiceException}, one from
+     *         another account as {@code AccessDeniedException}, and one {@code authorizer} refuses with its refusal
      * @throws AwsException {@code ValidationException} when a member is outside the sizes the AWS model
      *                      declares, or {@code InvalidParameterException} when an ARN names another region;
      *                      nothing is untagged then
      */
-    public Map<String, AwsException> removeTags(List<String> resourceArns, List<String> tagKeys, String region) {
+    public Map<String, AwsException> removeTags(List<String> resourceArns, List<String> tagKeys, String region,
+                                                ArnAuthorizer authorizer) {
         rejectUnsupportedUntagSizes(resourceArns, tagKeys);
         rejectOtherRegion(resourceArns, region, "UntagResources");
         Map<String, AwsException> failures = new LinkedHashMap<>();
+        rejectOtherAccounts(resourceArns, failures);
+        authorize(resourceArns, authorizer, failures);
         Map<String, TagHandler> owners = listedOwners(resourceArns, region, failures);
         List<String> resolved = resourceArns.stream().filter(arn -> !failures.containsKey(arn)).toList();
-        for (String arn : resourceArns) {
+        for (String arn : resolved) {
             TagHandler owner = owners.get(arn);
             if (owner != null) {
                 try {
@@ -263,6 +295,29 @@ public class ResourceGroupsTaggingService implements Resettable {
         }
         untagResources(resolved, tagKeys, region);
         return failures;
+    }
+
+    // ponytail: AWS returns the owner's own error code per ARN; Floci uses AccessDeniedException 403 for all.
+    private void rejectOtherAccounts(List<String> resourceArns, Map<String, AwsException> failures) {
+        String accountId = regionResolver != null ? regionResolver.getAccountId() : null;
+        if (accountId == null) {
+            return;
+        }
+        for (String arn : resourceArns) {
+            if (!AwsArnUtils.accountOrDefault(arn, accountId).equals(accountId)) {
+                failures.put(arn, new AwsException("AccessDeniedException",
+                        "The resource belongs to another account.", 403));
+            }
+        }
+    }
+
+    private static void authorize(List<String> resourceArns, ArnAuthorizer authorizer,
+                                  Map<String, AwsException> failures) {
+        for (String arn : resourceArns) {
+            if (!failures.containsKey(arn)) {
+                authorizer.refusal(arn).ifPresent(refusal -> failures.put(arn, refusal));
+            }
+        }
     }
 
     /**
@@ -339,10 +394,7 @@ public class ResourceGroupsTaggingService implements Resettable {
         Set<String> listed = null;
         Set<String> unreadServices = Set.of();
         for (String arn : resourceArns) {
-            // ponytail: AWS returns the owner's own error code per ARN; Floci uses AccessDeniedException 403 for all.
-            if (accountId != null && !AwsArnUtils.accountOrDefault(arn, accountId).equals(accountId)) {
-                failures.put(arn, new AwsException("AccessDeniedException",
-                        "The resource belongs to another account.", 403));
+            if (failures.containsKey(arn)) {
                 continue;
             }
             TagHandler handler = ownerHandler(arn);

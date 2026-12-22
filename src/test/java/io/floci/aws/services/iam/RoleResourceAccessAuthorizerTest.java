@@ -361,6 +361,78 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(refusal, equalTo(Optional.of("the generated IAM tables read no lambda:NoSuchOperation request")));
     }
 
+    private static final String QUEUE = "arn:aws:sqs:us-east-1:" + ACCOUNT + ":q1";
+    private static final String BUCKET = "arn:aws:s3:::tagged-bucket";
+    private static final String TAGGING_ONLY = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Action":["tag:TagResources","tag:UntagResources"],"Resource":"*"}]}""";
+
+    /**
+     * A Resource Groups Tagging API write sent as a role needs, beside {@code tag:TagResources}, the tagging permission
+     * of the service owning each resource it names, as the same request made directly does: a role allowed only the
+     * tagging API's own actions is refused for a queue, naming the queue's action.
+     */
+    @Test
+    void aTaggingApiWriteAsARoleIsRefusedWithoutTheOwningServicesTagAction() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY)));
+
+        String refusal = taggingRefusal("tag:TagResources", QUEUE, "\"Tags\":{\"team\":\"a\"}").orElseThrow();
+
+        assertThat(refusal, containsString("sqs:TagQueue"));
+        assertThat(refusal, containsString(QUEUE));
+        assertThat(taggingRefusal("tag:UntagResources", QUEUE, "\"TagKeys\":[\"team\"]").orElseThrow(),
+                containsString("sqs:UntagQueue"));
+    }
+
+    @Test
+    void aTaggingApiWriteAsARoleIsAllowedWithTheOwningServicesTagAction() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"sqs:TagQueue","Resource":"%s"}]}""".formatted(QUEUE))));
+
+        assertThat(taggingRefusal("tag:TagResources", QUEUE, "\"Tags\":{\"team\":\"a\"}"),
+                equalTo(Optional.empty()));
+    }
+
+    /**
+     * Any one of a type's tagging actions will do on the role path too, and every action it also needs is needed: a
+     * bucket is tagged with S3's classic actions alone, and refused without reading its tags.
+     */
+    @Test
+    void aTaggingApiWriteAsARoleTakesAnyOneOfABucketsTagActions() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["s3:PutBucketTagging","s3:GetBucketTagging"],"Resource":"%s"}]}"""
+                .formatted(BUCKET))));
+        assertThat(taggingRefusal("tag:TagResources", BUCKET, "\"Tags\":{\"team\":\"a\"}"),
+                equalTo(Optional.empty()));
+
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutBucketTagging","Resource":"%s"}]}""".formatted(BUCKET))));
+        assertThat(taggingRefusal("tag:TagResources", BUCKET, "\"Tags\":{\"team\":\"a\"}").orElseThrow(),
+                containsString("s3:GetBucketTagging"));
+    }
+
+    /**
+     * A resource the tables give no tagging permission for refuses the whole call, which the same request made
+     * directly answers in that resource's entry of {@code FailedResourcesMap}: the role path is never looser.
+     */
+    @Test
+    void aTaggingApiWriteAsARoleIsRefusedForAResourceTheTablesCannotMap() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}""")));
+        String unmapped = "arn:aws:nosuchservice:us-east-1:" + ACCOUNT + ":thing/t1";
+
+        assertThat(taggingRefusal("tag:TagResources", unmapped, "\"Tags\":{\"k\":\"v\"}"),
+                equalTo(Optional.of("the generated IAM tables give no tagging action for " + unmapped)));
+    }
+
+    private Optional<String> taggingRefusal(String operation, String arn, String member) {
+        return authorizer.requestRefusal(ROLE, operation, SentRequest.json(JacksonConfig.jsonMapper().readTree(
+                "{\"ResourceARNList\":[\"" + arn + "\"]," + member + "}")), "aws", "us-east-1", ACCOUNT);
+    }
+
     private Optional<String> requestRefusal(ObjectNode invoke) {
         return authorizer.requestRefusal(ROLE, "lambda:Invoke", SentRequest.json(invoke), "aws", "us-east-1",
                 ACCOUNT);

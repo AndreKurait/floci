@@ -2023,6 +2023,58 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * As {@link #authorizeEntryResource}, with {@code requestConditions} beside the resource's own keys and the
+     * policies' refusal returned rather than thrown, for a handler that answers a refused entry in that entry and goes
+     * on with the others: a Resource Groups Tagging API write checks the tagging permission of the service owning each
+     * resource it names so, with the tags it writes as {@code aws:RequestTag/<key>} and {@code aws:TagKeys}. The
+     * resource's keys are read as a request naming it directly reads them
+     * ({@link IamConditionContextResolver#withResourceContext}): its stored tags as {@code aws:ResourceTag/<key>}, for
+     * the action. The caller is the one this filter authorized the request for, looked up by the credential
+     * {@code authorizationHeader} names and never verified a second time. Empty when the policies allow the action or
+     * nothing is checked ({@link #checksCaller}). A key that can no longer be used is thrown.
+     */
+    public Optional<CallerRefusal> entryRefusal(String authorizationHeader, String action, String resource,
+                                                Map<String, List<String>> requestConditions) {
+        Map<String, List<String>> conditions = conditionContextResolver.withResourceContext(
+                requestConditions == null ? Map.of() : requestConditions, action, resource);
+        return additionalResourceRefusal(authorizationHeader, action, resource, null, null, null, conditions, false,
+                requestConnection());
+    }
+
+    /**
+     * Whether IAM evaluates the caller of a request this filter has authorized when a handler checks one of its
+     * entries ({@link #entryRefusal}): false with enforcement off, for a request naming no credential, for the legacy
+     * key, and for a caller this filter lets act unchecked, an account's root key that no service control policy
+     * limits. A handler that cannot tell what an entry needs refuses it for a caller IAM evaluates rather than allow it
+     * on the request's own action alone.
+     */
+    public boolean checksCaller(String authorizationHeader) {
+        if (!enforces() || authorizationHeader == null) {
+            return false;
+        }
+        String akid = accountResolver.extractAccessKeyId(authorizationHeader);
+        if (akid == null || LEGACY_ACCESS_KEY_ID.equals(akid) || extractCredentialScope(authorizationHeader) == null) {
+            return false;
+        }
+        String accountId = resolveCredentialAccountId(akid, authorizationHeader);
+        Instant now = clock.instant();
+        boolean accountRootKey = akid.equals(accountId);
+        // A key that can no longer be used is checked, and refused by the check, as additionalResourceRefusal does;
+        // resolving its caller would delete an expired session.
+        if (!accountRootKey && (iamService.isInactiveAccessKey(akid) || iamService.isApiKeyId(akid))
+                || iamService.isExpiredSession(akid, now)) {
+            return true;
+        }
+        String previousAccountId = requestContext.getAccountId();
+        requestContext.setAccountId(accountId);
+        try {
+            return callerOf(akid, accountId, now, false) != null;
+        } finally {
+            requestContext.setAccountId(previousAccountId);
+        }
+    }
+
+    /**
      * {@link #authorizeEntryResource} for a request another service sends on with the caller's own credential, such
      * as the S3 read CloudFront makes with the signature a viewer sent: that request reaches the resource from the
      * service, not over the connection being served, so it carries none of this connection's keys
