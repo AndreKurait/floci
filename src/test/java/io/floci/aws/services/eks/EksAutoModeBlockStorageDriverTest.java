@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -389,5 +390,39 @@ class EksAutoModeBlockStorageDriverTest {
         assertEquals("docker.io/library/busybox:latest", EksClusterManager.containerdImageName("busybox"));
         assertEquals("registry.local:5000/team/ebs:1", EksClusterManager.containerdImageName("registry.local:5000/team/ebs:1"));
         assertEquals("public.ecr.aws/x/y:latest", EksClusterManager.containerdImageName("public.ecr.aws/x/y"));
+    }
+
+    /**
+     * Every container of the driver runs with {@code --net-host} in a node, so none listens on TCP: each speaks CSI on
+     * a Unix socket of its own directory, and none is given a metrics or health address, which would listen on the
+     * node's network for anything on it to reach.
+     */
+    @Test
+    void noneOfTheDriversContainersListensOnTheNodesNetwork() {
+        List<String> runs = new ArrayList<>();
+        for (String[] command : List.of(
+                EksAutoModeBlockStorageDriver.startCommand(IMAGE, "demo", "eu-central-1", "http://172.17.0.1:4566", true),
+                EksAutoModeBlockStorageDriver.workerStartCommand(IMAGE, "eu-central-1", "ip-10-0-1-5.ec2.internal"))) {
+            lines(command).stream().filter(l -> l.contains(" ctr -n floci run ")).forEach(runs::add);
+        }
+
+        // The cluster's node: the controller, its three sidecars, the plugin and its registrar; a worker: the last two.
+        assertEquals(8, runs.size(), runs.toString());
+        for (String run : runs) {
+            assertTrue(run.contains(" --endpoint=unix:///csi/csi.sock") || run.contains(" --csi-address=/csi/csi.sock"),
+                    run);
+            for (String listener : List.of("--http-endpoint", "--metrics-address", "--health-port", "--address=",
+                    "tcp://", "--metrics-port", "--webhook")) {
+                assertFalse(run.contains(listener), listener + " in " + run);
+            }
+        }
+    }
+
+    /** The token goes with the driver: a stop, as block storage turned off or a cluster stopped, removes its file. */
+    @Test
+    void aStopRemovesTheControllersToken() {
+        assertTrue(lines(EksAutoModeBlockStorageDriver.stopCommand())
+                .contains("rm -f '" + EksAutoModeBlockStorageDriver.TOKEN_FILE + "'"));
+        assertEquals(0400, EksAutoModeBlockStorageDriver.TOKEN_FILE_MODE);
     }
 }

@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -137,7 +138,8 @@ class EksPodIdentityCredentialsControllerTest {
 
     /**
      * EKS Auto Mode's EBS CSI controller acts as the cluster role, as on AWS: its token, which Floci gives it when it
-     * starts it, gets a session of that role, named for the cluster's block storage.
+     * starts it, gets a session of that role, named for the cluster's block storage, held to the driver's calls by its
+     * session policy (EksBlockStorageSessionPolicyTest decides it).
      */
     @Test
     void theBlockStorageControllersTokenGetsTheClusterRolesCredentials() {
@@ -152,8 +154,9 @@ class EksPodIdentityCredentialsControllerTest {
         ArgumentCaptor<String> sessionName = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> assumedRoleId = ArgumentCaptor.forClass(String.class);
         verify(iamService).registerSession(eq(creds.accessKeyId()), eq(creds.secretAccessKey()), eq(creds.token()),
-                eq(clusterRoleArn), any(Instant.class), eq(null), eq(ACCOUNT_ID), sessionName.capture(),
-                assumedRoleId.capture());
+                eq(clusterRoleArn), any(Instant.class),
+                eq(EksPodIdentityCredentialsController.blockStorageSessionPolicy("us-east-1")), eq(ACCOUNT_ID),
+                sessionName.capture(), assumedRoleId.capture());
         assertEquals("AROA-cluster:" + sessionName.getValue(), assumedRoleId.getValue());
         assertTrue(sessionName.getValue().startsWith("eks-block-storage-" + CLUSTER_NAME + "-"),
                 sessionName.getValue());
@@ -166,7 +169,11 @@ class EksPodIdentityCredentialsControllerTest {
         String token = blockStorageCredentials.mint(
                 new EksBlockStorageCredentials.ClusterRef(ACCOUNT_ID, "us-east-1", CLUSTER_NAME));
 
-        assertEquals(400, controller.getCredentials(token).getStatus());
+        Response response = controller.getCredentials(token);
+
+        assertEquals(400, response.getStatus());
+        // The refusal never echoes the token it refused.
+        assertFalse(String.valueOf(response.getEntity()).contains(token), String.valueOf(response.getEntity()));
         verify(iamService, never()).registerSession(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
@@ -189,6 +196,7 @@ class EksPodIdentityCredentialsControllerTest {
         assertEquals(400, response.getStatus());
         assertTrue(String.valueOf(response.getEntity()).contains("does not trust eks.amazonaws.com"),
                 String.valueOf(response.getEntity()));
+        assertFalse(String.valueOf(response.getEntity()).contains(token), String.valueOf(response.getEntity()));
         verify(iamService, never()).registerSession(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
