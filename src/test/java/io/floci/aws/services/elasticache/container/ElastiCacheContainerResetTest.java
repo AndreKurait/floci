@@ -23,14 +23,14 @@ class ElastiCacheContainerResetTest {
         ElastiCacheContainerHandle removed = new ElastiCacheContainerHandle("removed", "b", "localhost", 11211);
         Map<String, ElastiCacheContainerHandle> active = new ConcurrentHashMap<>(Map.of("a", retained, "b", removed));
         doThrow(new IllegalStateException("Docker removal failed")).doNothing()
-                .when(lifecycleManager).stopAndRemoveStrict("retained", null);
+                .when(lifecycleManager).stopAndRemoveStrict("retained", null, 5, true);
 
         assertThrows(IllegalStateException.class, () -> ElastiCacheContainerReset.stopAll(active, lifecycleManager));
         assertEquals(Map.of("a", retained), active);
 
         ElastiCacheContainerReset.stopAll(active, lifecycleManager);
         assertTrue(active.isEmpty());
-        verify(lifecycleManager, times(2)).stopAndRemoveStrict("retained", null);
-        verify(lifecycleManager).stopAndRemoveStrict("removed", null);
+        verify(lifecycleManager, times(2)).stopAndRemoveStrict("retained", null, 5, true);
+        verify(lifecycleManager).stopAndRemoveStrict("removed", null, 5, true);
     }
 }

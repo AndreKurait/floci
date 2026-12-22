@@ -39,7 +39,7 @@ public class DbClusterSnapshot {
     private String sourceDbClusterSnapshotArn;
     private boolean iamDatabaseAuthenticationEnabled;
     private String dbClusterResourceId;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private List<String> restoreAccountIds = new ArrayList<>();
 
     public String getDbClusterSnapshotIdentifier() { return dbClusterSnapshotIdentifier; }
