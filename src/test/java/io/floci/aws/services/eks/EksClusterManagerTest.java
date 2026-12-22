@@ -37,6 +37,7 @@ import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLiveness;
@@ -1266,6 +1267,8 @@ class EksClusterManagerTest {
             when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
             stubFreshStart("cid-new", 6440);
+            labelsAnswerAtOnce("cid-old");
+            labelsAnswerAtOnce("cid-new");
 
             Cluster cluster = computeCluster(true);
             manager.restoreCluster(cluster);
@@ -1282,12 +1285,21 @@ class EksClusterManagerTest {
                     egress)));
             when(lifecycleManager.adopt(eq("cid-1"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6440)));
+            labelsAnswerAtOnce("cid-1");
 
             Cluster cluster = computeCluster(compute);
             manager.restoreCluster(cluster);
 
             assertEquals("cid-1", cluster.getContainerId());
             verify(lifecycleManager, never()).create(any());
+        }
+
+        /**
+         * A cluster with a compute config has its node's Auto Mode label set by a {@code kubectl} exec in
+         * {@code containerId}: it completes at once, rather than waiting out the exec's timeout on the mocked client.
+         */
+        private void labelsAnswerAtOnce(String containerId) {
+            ContainerExecStubs.completeEveryExec(dockerClient, containerId, 0L, "", "");
         }
 
         private Cluster computeCluster(boolean compute) {
