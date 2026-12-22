@@ -92,14 +92,63 @@ class ManagedSecretKeyIamIntegrationTest {
     void movingASecretToAnotherKeyNeedsThatKeyBeforeItsOwnerIsStored() {
         String secret = create(allowed, uniqueName("managed-"), key).getArn();
         String next = kms.createKey("next", REGION).getArn();
-        Caller denied = user(statement("Allow", "kms:*", "*") + "," + statement("Deny", "kms:GenerateDataKey", next));
 
-        assertRefused("kms:GenerateDataKey", () -> keys.updateManagedSecretKey(denied, secret, next, REGION,
+        for (String action : List.of("kms:GenerateDataKey", "kms:Decrypt")) {
+            Caller denied = user(statement("Allow", "kms:*", "*") + "," + statement("Deny", action, next));
+            assertRefused(action, () -> keys.updateManagedSecretKey(denied, secret, next, REGION,
+                    () -> fail("the owner was stored")));
+        }
+        assertThrows(IllegalArgumentException.class, () -> keys.updateManagedSecretKey(allowed, secret, null, REGION,
                 () -> fail("the owner was stored")));
         assertEquals(key, secrets.describeSecret(secret, REGION).getKmsKeyId());
 
         keys.updateManagedSecretKey(allowed, secret, next, REGION, () -> { });
         assertEquals(next, secrets.describeSecret(secret, REGION).getKmsKeyId());
+    }
+
+    @Test
+    void theKeysOwnPolicyRefusesACallerItsPoliciesAllow() {
+        String secret = create(allowed, uniqueName("managed-"), key).getArn();
+        kms.putKeyPolicy(key, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"kms:*","Resource":"*"},
+                  {"Effect":"Deny","Principal":"*","Action":"kms:GenerateDataKey","Resource":"*"}]}"""
+                .formatted(ACCOUNT), REGION);
+
+        assertRefused("kms:GenerateDataKey", () -> create(allowed, uniqueName("managed-"), key));
+        assertRefused("kms:GenerateDataKey", () -> keys.rotateManagedSecretAfter(allowed, secret, OWNER, REGION,
+                () -> fail("the credentials changed"), () -> { }));
+        assertEquals("first", value(secret));
+    }
+
+    @Test
+    void aDisabledKeyRefusesARotationBeforeTheCredentialsChange() {
+        String secret = create(allowed, uniqueName("managed-"), key).getArn();
+        kms.disableKey(key, REGION);
+
+        AwsException refused = assertThrows(AwsException.class, () -> keys.rotateManagedSecretAfter(allowed, secret,
+                OWNER, REGION, () -> fail("the credentials changed"), () -> { }));
+
+        assertEquals("EncryptionFailure", refused.getErrorCode());
+        kms.enableKey(key, REGION);
+        assertEquals("first", value(secret));
+    }
+
+    @Test
+    void aRotationStoresItsVersionUnderTheKeyCheckedWhateverTheAliasNamesByThen() {
+        String alias = "alias/" + uniqueName("managed-");
+        kms.createAlias(alias, key, REGION);
+        cleanup.register(() -> kms.deleteAlias(alias, REGION));
+        String secret = create(allowed, uniqueName("managed-"), alias).getArn();
+        String next = kms.createKey("next", REGION).getArn();
+
+        keys.rotateManagedSecretAfter(allowed, secret, OWNER, REGION, () -> {
+            kms.updateAlias(alias, next, REGION);
+            return "second";
+        }, () -> { });
+
+        assertEquals("second", value(secret));
+        assertEquals(key, secrets.getSecretValue(secret, null, null, REGION).getKmsKey());
     }
 
     private Secret create(Caller caller, String name, String key) {

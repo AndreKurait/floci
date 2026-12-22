@@ -133,8 +133,10 @@ public class SecretKeyAuthorizer {
     /**
      * {@link SecretsManagerService#updateManagedSecretKey} for {@code caller}, checked as an UpdateSecret changing the
      * key checks it: {@code kms:GenerateDataKey} and {@code kms:Decrypt} on the new key, before {@code storeOwner}
-     * runs.
+     * runs. As with UpdateSecret, a version the caller may not have decrypted with its key and encrypted with the new
+     * one stays under its own; new versions take the new key.
      *
+     * @param kmsKeyId the new key, empty for the AWS managed key; never null
      * @throws AwsException as {@link #createManagedSecret}
      */
     public void updateManagedSecretKey(Caller caller, String secretArn, String kmsKeyId, String region,
