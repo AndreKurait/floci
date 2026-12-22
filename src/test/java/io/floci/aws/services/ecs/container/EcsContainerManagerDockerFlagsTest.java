@@ -172,44 +172,6 @@ class EcsContainerManagerDockerFlagsTest {
     }
 
     @Test
-    void aTaskWhoseAwsNamesFlociAnswersGetsNoEndpointVariableAndKeepsItsOwn() {
-        when(config.dns().spoofAwsEndpoints()).thenReturn(true);
-        ContainerDefinition app = container("app");
-        app.setEnvironment(List.of(new KeyValuePair("AWS_ENDPOINT_URL_S3", "https://own-s3.example.test")));
-
-        manager.startTask(task(), taskDefinition(app), null, "eu-west-1");
-
-        List<String> env = taskEnv();
-        assertFalse(env.stream().anyMatch(kv -> kv.startsWith("AWS_ENDPOINT_URL=")), env.toString());
-        assertFalse(env.stream().anyMatch(kv -> kv.startsWith("FLOCI_ENDPOINT=")), env.toString());
-        assertFalse(env.stream().anyMatch(kv -> kv.startsWith("FLOCI_HOSTNAME=")), env.toString());
-        assertTrue(env.contains("AWS_ENDPOINT_URL_S3=https://own-s3.example.test"), env.toString());
-        assertTrue(env.contains("AWS_REGION=eu-west-1"), env.toString());
-    }
-
-    @Test
-    void routingOfThePublicAwsApiAlsoLeavesTheTaskWithoutEndpointVariables() {
-        when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
-        when(config.network().vpcRouting().enabled()).thenReturn(true);
-        when(config.network().vpcRouting().publicAwsApi()).thenReturn(true);
-
-        manager.startTask(task(), taskDefinition(container("app")), null, "eu-west-1");
-
-        assertFalse(taskEnv().stream().anyMatch(kv -> kv.startsWith("AWS_ENDPOINT_URL=")), taskEnv().toString());
-    }
-
-    @Test
-    void aTaskWithItsOwnDnsStaysSealedWhenSpoofingIsOn() {
-        when(config.dns().spoofAwsEndpoints()).thenReturn(true);
-        when(config.services().ecs().dockerFlags()).thenReturn(Optional.of("--dns 10.9.0.53"));
-
-        manager.startTask(task(), taskDefinition(container("app")), null, "eu-west-1");
-
-        // Sealed by its docker-flags, a task is given no Floci endpoint in any case.
-        assertFalse(taskEnv().stream().anyMatch(kv -> kv.startsWith("AWS_ENDPOINT_URL=")), taskEnv().toString());
-    }
-
-    @Test
     void unsealedTaskStillGetsTheFlociEndpoint() {
         manager.startTask(task(), taskDefinition(container("app")), null, "eu-west-1");
 

@@ -25,7 +25,6 @@ import io.floci.aws.core.common.docker.DockerPlatforms;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.StreamingDocker;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
-import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.efs.EfsService;
@@ -605,9 +604,9 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         env.addAll(awsEnv.sdkBaselineEnv(lambdaRegion,
                 awsConfigPath.isPresent() ? Optional.of("/opt/aws-config") : Optional.empty(),
                 awsEnv.flociEndpointWithTls(useEmbeddedDns), roleCredentials, lambdaAccountId));
-        // The function reaches AWS by its regional names when Floci answers them, in a VPC or on the embedded DNS.
-        if (useEmbeddedDns && WorkloadEndpointEnvironment.reachesAwsByName(config, vpcNetwork != null)) {
-            WorkloadEndpointEnvironment.strip(env);
+        if (vpcNetwork != null && config.network().vpcRouting().enabled()
+                && config.network().vpcRouting().publicAwsApi()) {
+            env.removeIf(value -> value.startsWith("AWS_ENDPOINT_URL="));
         }
         LambdaRuntimeEnv.addFunctionEnvironment(env, fn, roleCredentials.isPresent());
         if (provisioned) {

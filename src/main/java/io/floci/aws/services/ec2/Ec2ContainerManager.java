@@ -38,7 +38,6 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.SharedMounts;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
-import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2MetadataServer.DnsSuspension;
 import io.floci.aws.services.ec2.Ec2VolumeBlockDeviceManager.PreparedMount;
@@ -1443,8 +1442,9 @@ public class Ec2ContainerManager {
         }
         List<String> environment = localAwsEnvironment(region, serviceEndpoint, hasInstanceProfile,
                 LaunchedContainerAwsEnv.iamEnforced(config));
-        if (WorkloadEndpointEnvironment.reachesAwsByName(config, enforceSecurityGroups)) {
-            WorkloadEndpointEnvironment.strip(environment);
+        if (enforceSecurityGroups && config.network().vpcRouting().enabled()
+                && config.network().vpcRouting().publicAwsApi()) {
+            environment.removeIf(value -> value.startsWith("AWS_ENDPOINT_URL="));
         }
         // Image runtime keeps the image's startup contract; minimal and systemd retain their commands.
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image.dockerImage())
