@@ -26442,7 +26442,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public NetworkInterfaceAttachment detachNetworkInterface(String region, String attachmentId, boolean force) {
         NetworkInterfaceAttachment observed;
         synchronized (privateIpAllocationLock) {
-            observed = attachedNetworkInterface(region, attachmentId).getAttachment();
+            observed = attachedNetworkInterface(region, attachmentId).value().getAttachment();
         }
         String hostAccount = observed.getInstanceOwnerId() != null ? observed.getInstanceOwnerId() : callerAccountId();
         // Match attach's lock order: do not wait for a device while holding the allocation monitor.
@@ -26451,15 +26451,37 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    private NetworkInterface attachedNetworkInterface(String region, String attachmentId) {
+    /**
+     * The interface holding {@code attachmentId}, with its owning account: one of the caller's, or another account's
+     * attached to an instance of the caller's, which the instance owner may detach as AWS lets it under the
+     * {@code INSTANCE-ATTACH} permission that attached it.
+     */
+    private AccountAwareStorageBackend.OwnedEntry<NetworkInterface> attachedNetworkInterface(String region,
+                                                                                            String attachmentId) {
         if (attachmentId == null || attachmentId.isBlank()) {
             throw new AwsException("MissingParameter", "The request must contain the parameter AttachmentId", 400);
         }
-        return networkInterfaces.scan(k -> k.startsWith(region + "::")).stream()
+        String caller = callerAccountId();
+        Optional<NetworkInterface> own = networkInterfaces.scan(k -> k.startsWith(region + "::")).stream()
                 .filter(n -> n.getAttachment() != null && attachmentId.equals(n.getAttachment().getAttachmentId()))
-                .findFirst()
-                .orElseThrow(() -> new AwsException("InvalidAttachmentID.NotFound",
-                        "The attachment ID '" + attachmentId + "' does not exist", 400));
+                .findFirst();
+        if (own.isPresent()) {
+            return new AccountAwareStorageBackend.OwnedEntry<>(caller, own.get());
+        }
+        if (networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware) {
+            for (Map.Entry<String, NetworkInterface> entry : aware.scanAllAccountsWithRawKeys().entrySet()) {
+                NetworkInterface candidate = entry.getValue();
+                NetworkInterfaceAttachment attachment = candidate.getAttachment();
+                if (attachment != null && attachmentId.equals(attachment.getAttachmentId())
+                        && entry.getKey().contains("/" + region + "::")
+                        && caller.equals(attachment.getInstanceOwnerId())
+                        && candidate.getOwnerId() != null && !caller.equals(candidate.getOwnerId())) {
+                    return new AccountAwareStorageBackend.OwnedEntry<>(candidate.getOwnerId(), candidate);
+                }
+            }
+        }
+        throw new AwsException("InvalidAttachmentID.NotFound",
+                "The attachment ID '" + attachmentId + "' does not exist", 400);
     }
 
     private NetworkInterfaceAttachment detachNetworkInterfaceAndUnplug(String region, String attachmentId) {
@@ -26468,8 +26490,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         NetworkInterfaceAttachment result;
         synchronized (attachmentTopologyLock(region)) {
         synchronized (privateIpAllocationLock) {
-            NetworkInterface ni = attachedNetworkInterface(region, attachmentId);
-            requireNoServiceNetworkInterfaceCleanup(region, ni.getNetworkInterfaceId());
+            AccountAwareStorageBackend.OwnedEntry<NetworkInterface> held = attachedNetworkInterface(region, attachmentId);
+            NetworkInterface ni = held.value();
+            requireNoServiceNetworkInterfaceCleanup(held.account(), region, ni.getNetworkInterfaceId());
             NetworkInterfaceAttachment detached = ni.getAttachment();
             if (detached.getDeviceIndex() == 0) {
                 throw new AwsException("OperationNotPermitted",
@@ -26486,7 +26509,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .findFirst().orElse(null);
             ni.setAttachment(null);
             ni.setStatus("available");
-            networkInterfaces.put(key(region, ni.getNetworkInterfaceId()), ni);
+            putNetworkInterface(held.account(), region, ni);
             detachFromInstance(hostAccount, region, detached.getInstanceId(), ni.getNetworkInterfaceId());
             instanceRoutesOfVpcChanged(ni.getOwnerId(), region, ni.getVpcId());
             unpluggedInstance = holder;
