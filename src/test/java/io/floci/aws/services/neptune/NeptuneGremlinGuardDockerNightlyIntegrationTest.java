@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.services.neptune.model.NeptuneCluster;
+import io.floci.aws.testing.BoundedClose;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.core.docker.ContainerDetector;
 import io.quarkus.test.junit.QuarkusTest;
@@ -119,7 +120,7 @@ class NeptuneGremlinGuardDockerNightlyIntegrationTest {
             assertEquals(1L, g.with("evaluationTimeout", 30_000L).V().has("person", "name", "guarded").count()
                     .next(), "a remote traversal, its with() options included");
         } finally {
-            proxy.close();
+            BoundedClose.close(proxy);
         }
     }
 
@@ -157,8 +158,8 @@ class NeptuneGremlinGuardDockerNightlyIntegrationTest {
             HttpResponse<String> overGet = get("localhost", a.getPort(), reachOther);
             assertEquals(400, overGet.statusCode(), overGet.body());
         } finally {
-            direct.close();
-            proxy.close();
+            BoundedClose.close(direct);
+            BoundedClose.close(proxy);
         }
     }
 

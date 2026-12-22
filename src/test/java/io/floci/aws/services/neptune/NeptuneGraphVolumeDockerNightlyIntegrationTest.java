@@ -7,6 +7,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.neptune.container.NeptuneContainerHandle;
 import io.floci.aws.services.neptune.container.NeptuneContainerManager;
 import io.floci.aws.services.neptune.model.NeptuneDbType;
+import io.floci.aws.testing.BoundedClose;
 import io.floci.aws.testing.DockerAvailability;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -17,7 +18,6 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.neo4j.driver.AuthTokens;
 import org.neo4j.driver.Driver;
-import org.neo4j.driver.GraphDatabase;
 import org.neo4j.driver.Session;
 
 import java.net.URI;
@@ -136,7 +136,7 @@ class NeptuneGraphVolumeDockerNightlyIntegrationTest {
     }
 
     private static Driver bolt(NeptuneContainerHandle handle) {
-        return GraphDatabase.driver("bolt://" + handle.getHost() + ":" + handle.getPort(), AuthTokens.none());
+        return BoundedClose.driver("bolt://" + handle.getHost() + ":" + handle.getPort(), AuthTokens.none());
     }
 
     /**
