@@ -231,6 +231,6 @@ The following are current, known gaps:
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers` and `Schedulers` are stored and returned but change nothing: one container with LocalExecutor runs every task, with no Celery workers and no autoscaling.
 - `MinWebservers`, `MaxWebservers`, `WeeklyMaintenanceWindowStart`, `KmsKey`, `EndpointManagement`, `IdentityCenterConfiguration`, `Teams` and the `*S3ObjectVersion` members are accepted but neither stored nor returned; files are always read at their latest S3 version.
 - `LoggingConfiguration` is stored and returned, but no CloudWatch Logs groups are created and no logs are delivered.
-- DAG code runs with Floci's baseline credentials, not the environment's `ExecutionRoleArn`.
+- With IAM enforcement off, DAG code runs with Floci's baseline credentials, not the environment's `ExecutionRoleArn`.
 - The web login always signs in as an Airflow Admin.
 - No CloudWatch metrics and no EventBridge status change events, and `AWS::MWAA::Environment` in CloudFormation does not create an environment.

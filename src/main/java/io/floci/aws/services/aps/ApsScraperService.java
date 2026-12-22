@@ -53,9 +53,9 @@ import java.util.stream.Collectors;
  * collect to a workspace or a CloudWatch dataset, each run by {@link ScraperCollectors}. A scraper is answered
  * CREATING, UPDATING or DELETING at once, as AMP answers 202, and settles in the background: ACTIVE once its collector
  * runs, CREATION_FAILED or UPDATE_FAILED with the reason it cannot, and gone once its collector is. A scraper whose
- * source cluster runs no API server, as in EKS's metadata-only mode, is ACTIVE with nothing to scrape. A managed Kafka
- * exporter is checked when the scraper is created or updated; a managed OpenSearch exporter fails the scraper with a
- * reason.
+ * source cluster runs no API server, as in EKS's metadata-only mode, is ACTIVE with nothing to scrape. A managed
+ * exporter's job, and a managed Kafka exporter's cluster, are checked when the scraper is created or updated; a
+ * managed OpenSearch exporter's domain is resolved as its collector starts.
  *
  * <p>Every change of a collector runs on one thread, in the order asked, so a delete always follows the start it
  * overtakes. Every write of a scraper holds {@link ApsScraperStore}'s lock. A tick every minute renews the running
@@ -282,6 +282,8 @@ public class ApsScraperService {
             if (request.has("exporters")) {
                 scraper.setExporters(jsonOrNull(request.get("exporters")));
             }
+            // An update resolves the OpenSearch domain anew, as a recreated one needs.
+            scraper.setOpenSearchDomainCreatedAt(null);
             scraper.setStatus(UPDATING);
             scraper.setStatusReason(null);
             scraper.setLastModifiedAt(Instant.now());
@@ -434,18 +436,14 @@ public class ApsScraperService {
         if (scraper == null || !(CREATING.equals(scraper.getStatus()) || UPDATING.equals(scraper.getStatus()))) {
             return;
         }
-        Optional<String> failure = unsupported(scraper);
+        Optional<String> failure;
         try {
-            if (failure.isEmpty()) {
-                failure = collectors.start(accountId, region, scraper);
-            } else {
-                collectors.stop(accountId, region, scraper);
-            }
+            failure = collectors.start(accountId, region, scraper);
         } catch (ScraperCollectors.Stopped e) {
             return;
         } catch (RuntimeException e) {
-            LOG.warnv(e, "The collector of AMP scraper {0} did not start or stop", scraperId);
-            failure = Optional.of(failure.orElse("The collector did not start: " + e.getMessage()));
+            LOG.warnv(e, "The collector of AMP scraper {0} did not start", scraperId);
+            failure = Optional.of("The collector did not start: " + e.getMessage());
         }
         Scraper current;
         synchronized (store.lock()) {
@@ -459,6 +457,7 @@ public class ApsScraperService {
                 current.setStatusReason(failure.map(ApsScraperService::statusReason).orElse(null));
                 current.setCollectorSubnetId(scraper.getCollectorSubnetId());
                 current.setCollectorAddress(scraper.getCollectorAddress());
+                current.setOpenSearchDomainCreatedAt(scraper.getOpenSearchDomainCreatedAt());
                 store.scrapers().put(ApsScraperStore.key(region, scraperId), current);
             }
         }
@@ -568,6 +567,7 @@ public class ApsScraperService {
                 }
                 current.setCollectorSubnetId(scraper.getCollectorSubnetId());
                 current.setCollectorAddress(scraper.getCollectorAddress());
+                current.setOpenSearchDomainCreatedAt(scraper.getOpenSearchDomainCreatedAt());
                 store.scrapers().put(ApsScraperStore.key(region, scraper.getScraperId()), current);
             }
         }
@@ -591,31 +591,35 @@ public class ApsScraperService {
 
     // ── Helpers ──
 
-    /** Why Floci cannot run the scraper: it has a managed OpenSearch exporter, which Floci does not run yet. */
-    private static Optional<String> unsupported(Scraper scraper) {
-        if (scraper.getExporters() != null) {
-            for (JsonNode exporter : JSON.readTree(scraper.getExporters())) {
-                if (exporter.has("openSearchConfiguration")) {
-                    return Optional.of("Floci does not run a managed OpenSearch exporter yet.");
-                }
-            }
-        }
-        return Optional.empty();
-    }
-
     /**
-     * Rejects a managed Kafka exporter that cannot run as asked, as AWS validates the cluster when a scraper is created
-     * or updated (the user guide's "Permission to create or update a scraper and to validate the cluster"): a filter
-     * the model does not allow, a cluster that misses one of its prerequisites, or a scrape configuration without the
-     * {@value KafkaExporter#JOB} job, which "is rejected". {@code exporters} and {@code configurationBlob} are the
-     * scraper's once the request applies: an update without exporters keeps the ones it has. One that could run is
-     * refused too, for now ({@link ScraperCollectorManager#KAFKA_EXPORTER_REFUSED}).
+     * Rejects a managed exporter that cannot run as asked: a scrape configuration without the exporter's job, which
+     * "is rejected" for either exporter, and for a Kafka exporter, as AWS validates the cluster when a scraper is
+     * created or updated (the user guide's "Permission to create or update a scraper and to validate the cluster"), a
+     * filter the model does not allow or a cluster that misses one of its prerequisites. The guide documents no such
+     * check of an OpenSearch domain. {@code exporters} and {@code configurationBlob} are the scraper's once the request
+     * applies: an update without exporters keeps the ones it has. One that could run is refused too, for now
+     * ({@link ScraperCollectorManager#exporterRefused}).
      */
     private void requireRunnableExporter(String region, String exporters, String configurationBlob) {
-        JsonNode kafka = KafkaExporter.configuration(exporters);
-        if (kafka == null) {
+        ManagedExporter exporter = ManagedExporter.of(exporters);
+        if (exporter == null) {
             return;
         }
+        if (exporter.kind() == ManagedExporter.Kind.KAFKA) {
+            requireRunnableKafkaExporter(region, exporter.configuration());
+        }
+        if (!ManagedExporter.hasJob(configurationBlob, exporter.kind().job())) {
+            throw ApsRequestShapes.validation("The scrape configuration must have a scrape_configs job named "
+                    + exporter.kind().job() + " for the managed " + exporter.kind().title() + " exporter.",
+                    "FIELD_VALIDATION_FAILED");
+        }
+        // Last, so a request AWS refuses too is told AWS's reason. Floci's own: the exporter would reach its broker or
+        // domain node only over Floci's shared network, and collectors run on their VPC network alone.
+        throw ApsRequestShapes.validation(ScraperCollectorManager.exporterRefused(exporter.kind()), "OTHER");
+    }
+
+    /** {@link #requireRunnableExporter}'s checks of the {@code kafka} exporter's filters and cluster. */
+    private void requireRunnableKafkaExporter(String region, JsonNode kafka) {
         for (String filter : List.of("topicFilter", "consumerGroupFilter")) {
             Optional<String> invalid = KafkaExporter.invalidFilter("kafkaConfiguration." + filter, text(kafka, filter));
             if (invalid.isPresent()) {
@@ -629,13 +633,6 @@ public class ApsScraperService {
         if (unmet.isPresent()) {
             throw ApsRequestShapes.validation(unmet.get(), "FIELD_VALIDATION_FAILED");
         }
-        if (!KafkaExporter.hasJob(configurationBlob)) {
-            throw ApsRequestShapes.validation("The scrape configuration must have a scrape_configs job named "
-                    + KafkaExporter.JOB + " for the managed Kafka exporter.", "FIELD_VALIDATION_FAILED");
-        }
-        // Last, so a request AWS refuses too is told AWS's reason. Floci's own: the exporter would reach its broker
-        // only over Floci's shared network, and collectors run on their VPC network alone.
-        throw ApsRequestShapes.validation(ScraperCollectorManager.KAFKA_EXPORTER_REFUSED, "OTHER");
     }
 
     /**
@@ -778,6 +775,7 @@ public class ApsScraperService {
         copy.setExporters(source.getExporters());
         copy.setCollectorSubnetId(source.getCollectorSubnetId());
         copy.setCollectorAddress(source.getCollectorAddress());
+        copy.setOpenSearchDomainCreatedAt(source.getOpenSearchDomainCreatedAt());
         return copy;
     }
 

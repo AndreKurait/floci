@@ -278,8 +278,8 @@ public class SsmStateManagerService implements Resettable {
         if (targets.isEmpty() && !agentTargets.isEmpty()) {
             return null;
         }
-        Map<String, SsmAssociation.InstanceExecution> nodeExecutions =
-                new HashMap<>(association.getInstanceExecutions());
+        String version = SsmService.associationVersion(association);
+        Map<String, SsmAssociation.InstanceExecution> nodeExecutions = new HashMap<>();
         int maxErrorsLimit = resolveMaxErrorsLimit(association.getMaxErrors(), targets.size());
 
         Map<String, Integer> statusCounts = new LinkedHashMap<>();
@@ -317,11 +317,10 @@ public class SsmStateManagerService implements Resettable {
             targetStore.put(targetKey(region, association.getAssociationId(), executionId, info.getInstanceId()),
                     targetRecord);
             nodeExecutions.put(info.getInstanceId(), new SsmAssociation.InstanceExecution(
-                    SsmService.associationVersion(association), evaluation.status(), now,
+                    version, evaluation.status(), now,
                     evaluation.executionSummary(), evaluation.errorCode(), null));
             refreshInstanceAssociationState(info, region);
         }
-        association.setInstanceExecutions(nodeExecutions);
 
         String aggregateStatus = failedCount > 0 ? "Failed" : "Success";
         AssociationExecution execution = new AssociationExecution();
@@ -337,20 +336,10 @@ public class SsmStateManagerService implements Resettable {
 
         executionStore.put(executionKey(region, association.getAssociationId(), executionId), execution);
 
-        String associationStatus = aggregateStatus;
-        if (!agentTargets.isEmpty()) {
-            Set<String> targeted = matching.values().stream().flatMap(List::stream)
-                    .map(InstanceInformation::getInstanceId).collect(Collectors.toSet());
-            associationStatus = SsmService.executionOverview(association, targeted).getStatus();
-        }
-        association.setStatus(new SsmAssociation.AssociationStatus(associationStatus, associationStatus, now, null));
-        association.setOverview(new SsmAssociation.AssociationOverview(
-                associationStatus, associationStatus, statusCounts.isEmpty() ? null : statusCounts));
-        association.setLastExecutionDate(now);
-        if ("Success".equals(aggregateStatus)) {
-            association.setLastSuccessfulExecutionDate(now);
-        }
-        ssmService.saveAssociation(association, region);
+        Set<String> targeted = agentTargets.isEmpty() ? Set.of() : matching.values().stream().flatMap(List::stream)
+                .map(InstanceInformation::getInstanceId).collect(Collectors.toSet());
+        ssmService.recordSimulatedExecutions(association, version, nodeExecutions, targeted, aggregateStatus,
+                statusCounts, now, region);
 
         LOG.debugv("Executed SSM association {0} ({1}) in {2}: executionId={3} targets={4} status={5}",
                 association.getAssociationId(), association.getName(), region, executionId,

@@ -3038,22 +3038,24 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return Optional.empty();
         }
         return serviceRequestRefusal(RequestResources.statementRequests(operation, statement, names, partitioned,
-                requestPartition(), requestRegion(), requestContext.getAccountId()));
+                requestPartition(), requestRegion(), requestContext.getAccountId()), null);
     }
 
     /**
-     * As {@link #statementRefusal}, for one request the operation's service makes as the caller: Athena writing a
-     * statement's result to the caller's output location.
+     * As {@link #statementRefusal}, for one request {@code service} makes as the caller, with the keys of a call it
+     * makes for the principal ({@link #withForwardedCall}): Athena writing a statement's result to the caller's output
+     * location.
      */
-    public Optional<String> serviceRequestRefusal(String action, String resource) {
-        return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)));
+    public Optional<String> serviceRequestRefusal(String service, String action, String resource) {
+        return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)), service);
     }
 
     private String requestRegion() {
         return requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
     }
 
-    private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests) {
+    /** {@code service} is the one {@code aws:CalledVia} names as making the requests, null for none named. */
+    private Optional<String> serviceRequestRefusal(List<RequestResources.StatementRequest> requests, String service) {
         String akid = requestContext.getAccessKeyId();
         if (!enforces() || akid == null || LEGACY_ACCESS_KEY_ID.equals(akid)) {
             return Optional.empty();
@@ -3068,7 +3070,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             Map<String, List<String>> callContext = new HashMap<>();
             caller.arns().ifPresent(arns -> arns.putPrincipalKeys(callContext));
             IamConditionContextResolver.putForwardedCallValues(callContext);
-            Map<String, List<String>> context = conditionContextResolver.withResourceContext(callContext,
+            Map<String, List<String>> context = conditionContextResolver.withResourceContext(
+                    service == null ? callContext : withForwardedCall(callContext, service),
                     request.action(), request.resource());
             Decided decided = decideAs(caller, accountId, region, request.action(), request.resource(), context,
                     null, null, requestConnection());

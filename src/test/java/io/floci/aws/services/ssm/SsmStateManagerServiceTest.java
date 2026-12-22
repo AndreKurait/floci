@@ -21,6 +21,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -28,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -176,6 +178,56 @@ class SsmStateManagerServiceTest {
                 Set.of(live.getInstanceId(), silent.getInstanceId()), REGION);
         assertEquals("Success", ssmService.describeAssociation(assoc.getAssociationId(), null, null, REGION)
                 .getOverview().getStatus());
+    }
+
+    /** An agent's report that arrives while the run is on the other nodes stays, and the association counts it. */
+    @Test
+    void anAgentsReportDuringARunIsKept() {
+        InstanceInformation live = managedInstance("i-0aaaaaaaaaaaaaaa1", "3.1.0.0");
+        InstanceInformation silent = managedInstance("i-0bbbbbbbbbbbbbbb2", "3.1.0.0");
+        when(commandService.messageGatewayConnected(live.getInstanceId(), REGION)).thenReturn(true);
+        when(commandService.describeInstanceInformation(REGION)).thenReturn(List.of(live, silent));
+        SsmAssociation assoc = ssmService.createAssociation(
+                SsmStateManagerService.UPDATE_SSM_AGENT_DOCUMENT, "mixed", null, null,
+                List.of(new SsmAssociation.Target("InstanceIds", List.of("*"))),
+                null, "rate(1 day)", null, null, null, false, Map.of(), REGION);
+        SsmAssociation.InstanceExecution report =
+                new SsmAssociation.InstanceExecution("1", "Success", START, "updated", null, null);
+        doAnswer(saved -> {
+            ssmService.recordAssociationExecution(assoc.getAssociationId(), "1", live.getInstanceId(), report,
+                    Set.of(live.getInstanceId(), silent.getInstanceId()), REGION);
+            return null;
+        }).when(commandService).saveInstanceInformation(eq(silent), eq(REGION));
+
+        stateManager.startAssociationsOnce(List.of(assoc.getAssociationId()), REGION);
+
+        SsmAssociation stored = ssmService.describeAssociation(assoc.getAssociationId(), null, null, REGION);
+        assertEquals(Set.of(live.getInstanceId(), silent.getInstanceId()), stored.getInstanceExecutions().keySet());
+        assertEquals(report, stored.getInstanceExecutions().get(live.getInstanceId()));
+        assertEquals("Success", stored.getOverview().getStatus());
+    }
+
+    @Test
+    void anAssociationDeletedDuringItsRunIsNotStoredAgain() {
+        InstanceInformation instance = managedInstance("i-0bbbbbbbbbbbbbbb2", "3.1.0.0");
+        when(commandService.describeInstanceInformation(REGION)).thenReturn(List.of(instance));
+        SsmAssociation assoc = ssmService.createAssociation(
+                SsmStateManagerService.UPDATE_SSM_AGENT_DOCUMENT, "deleted", null, null,
+                List.of(new SsmAssociation.Target("InstanceIds", List.of("*"))),
+                null, "rate(1 day)", null, null, null, false, Map.of(), REGION);
+        AtomicBoolean deleted = new AtomicBoolean();
+        doAnswer(saved -> {
+            if (deleted.compareAndSet(false, true)) {
+                ssmService.deleteAssociation(assoc.getAssociationId(), null, null, REGION);
+            }
+            return null;
+        }).when(commandService).saveInstanceInformation(eq(instance), eq(REGION));
+
+        stateManager.startAssociationsOnce(List.of(assoc.getAssociationId()), REGION);
+
+        assertTrue(deleted.get());
+        assertEquals("AssociationDoesNotExist", assertThrows(AwsException.class, () ->
+                ssmService.describeAssociation(assoc.getAssociationId(), null, null, REGION)).getErrorCode());
     }
 
     @Test

@@ -280,7 +280,7 @@ public class AthenaService {
                 if (outputLocation != null) {
                     writeSingleColumnResult(id, outputLocation, "partition", rows);
                 } else {
-                    writeEmptyResult(reportedLocation);
+                    writeEmptyResult(configuredLocation, reportedLocation);
                 }
                 markSucceeded(id, execution);
             } catch (Exception e) {
@@ -307,7 +307,7 @@ public class AthenaService {
                 } else {
                     createGlueDatabase(createDatabaseDdl);
                 }
-                writeEmptyResult(reportedLocation);
+                writeEmptyResult(configuredLocation, reportedLocation);
                 markSucceeded(id, execution);
             } catch (Exception e) {
                 markFailed(id, execution, e);
@@ -1161,18 +1161,22 @@ public class AthenaService {
     }
 
     /**
-     * Fails a DDL statement, before it changes anything, when the caller may not write its result to the location
-     * configured for it. With none configured Floci chose where the result goes, so it needs no permission.
+     * Fails a DDL statement under IAM enforcement, before it changes anything, when the caller may not write its result
+     * to the location configured for it, or that location's bucket does not exist: as for a query, Floci creates none
+     * for the caller. With none configured Floci chose where the result goes, so it needs no permission.
      */
     private void requireResultWrite(String configuredLocation, String location) {
-        if (configuredLocation == null) {
+        if (configuredLocation == null || !iamEnforcementFilter.enforces()) {
             return;
         }
-        String refusal = iamEnforcementFilter.serviceRequestRefusal("s3:PutObject",
+        String refusal = iamEnforcementFilter.serviceRequestRefusal(CALLED_VIA, "s3:PutObject",
                 regionResolver.buildGlobalArn("s3", "", extractBucket(location) + "/" + extractKey(location)))
                 .orElse(null);
         if (refusal != null) {
             throw insufficientPermissions(refusal);
+        }
+        if (!s3Service.bucketExists(extractBucket(location))) {
+            throw new AwsException("NoSuchBucket", "The specified bucket does not exist", 404);
         }
     }
 
@@ -1824,9 +1828,15 @@ public class AthenaService {
         };
     }
 
-    /** Writes the empty text file Athena leaves for DDL that returns nothing, which clients read back. */
-    private void writeEmptyResult(String location) {
-        ensureOutputBucket(location);
+    /**
+     * Writes the empty text file Athena leaves for DDL that returns nothing, which clients read back. Its bucket is
+     * created only where creating it takes no permission of the caller's: with IAM enforcement off, or where no
+     * location was configured and the file goes to Floci's own bucket.
+     */
+    private void writeEmptyResult(String configuredLocation, String location) {
+        if (configuredLocation == null || !iamEnforcementFilter.enforces()) {
+            ensureOutputBucket(location);
+        }
         s3Service.putObject(extractBucket(location), extractKey(location), new byte[0], "text/plain", null);
     }
 

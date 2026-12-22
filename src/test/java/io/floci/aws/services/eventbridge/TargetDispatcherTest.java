@@ -643,7 +643,7 @@ class TargetDispatcherTest {
             assertAttribute(attributes, "EXHAUSTED_RETRY_CONDITION", "MaximumRetryAttempts");
             assertAttribute(attributes, "RETRY_ATTEMPTS", "1");
             assertAttribute(attributes, "ERROR_CODE", "INTERNAL_ERROR");
-            verify(sqsService, never()).sendMessage(TARGET_URL, EVENT, null, null, null, REGION);
+            verify(sqsService, never()).sendMessage(eq(TARGET_URL), eq(EVENT), isNull(), isNull(), isNull(), eq(REGION));
         }
     }
 

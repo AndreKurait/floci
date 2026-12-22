@@ -2313,11 +2313,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                     "The association version must match the latest version.", 400);
         }
         Map<String, SsmAssociation.InstanceExecution> executions = new HashMap<>(association.getInstanceExecutions());
-        SsmAssociation.InstanceExecution previous = executions.get(instanceId);
-        if (previous != null && expectedVersion.equals(previous.associationVersion())
-                && (previous.executionDate().isAfter(execution.executionDate())
-                || (previous.executionDate().equals(execution.executionDate())
-                && isTerminalExecution(previous.status()) && !isTerminalExecution(execution.status())))) {
+        if (supersedes(executions.get(instanceId), execution)) {
             return;
         }
         executions.put(instanceId, execution);
@@ -2332,6 +2328,59 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                 association.getLastExecutionDate(), null));
         association.setOverview(overview);
         associationStore.put(regionKey(region, associationId), association);
+    }
+
+    /**
+     * Records what a simulated run of {@code association}'s {@code version} answered for its nodes. Only their
+     * executions are merged into the stored ones, so a report {@link #recordAssociationExecution} took since the run
+     * began stays, and the association's status counts it: over {@code targeted}, or the run's own
+     * {@code runStatus} where that is empty, no node running its own agent. Nothing is recorded for an association
+     * deleted or updated since; an update's own run follows it. {@code association} is left as stored.
+     */
+    synchronized void recordSimulatedExecutions(SsmAssociation association, String version,
+                                                Map<String, SsmAssociation.InstanceExecution> simulated,
+                                                Set<String> targeted, String runStatus,
+                                                Map<String, Integer> statusCounts, Instant executedAt,
+                                                String region) {
+        String storageKey = regionKey(region, association.getAssociationId());
+        SsmAssociation stored = associationStore.get(storageKey).orElse(null);
+        if (stored == null || !version.equals(associationVersion(stored))) {
+            return;
+        }
+        Map<String, SsmAssociation.InstanceExecution> executions = new HashMap<>(stored.getInstanceExecutions());
+        simulated.forEach((instanceId, execution) -> {
+            if (!supersedes(executions.get(instanceId), execution)) {
+                executions.put(instanceId, execution);
+            }
+        });
+        stored.setInstanceExecutions(executions);
+        String status = targeted.isEmpty() ? runStatus : executionOverview(stored, targeted).getStatus();
+        Instant last = stored.getLastExecutionDate();
+        if (last == null || executedAt.isAfter(last)) {
+            stored.setLastExecutionDate(executedAt);
+        }
+        if ("Success".equals(runStatus)) {
+            stored.setLastSuccessfulExecutionDate(executedAt);
+        }
+        stored.setStatus(new SsmAssociation.AssociationStatus(status, status, stored.getLastExecutionDate(), null));
+        stored.setOverview(new SsmAssociation.AssociationOverview(
+                status, status, statusCounts.isEmpty() ? null : statusCounts));
+        associationStore.put(storageKey, stored);
+
+        association.setInstanceExecutions(stored.getInstanceExecutions());
+        association.setLastExecutionDate(stored.getLastExecutionDate());
+        association.setLastSuccessfulExecutionDate(stored.getLastSuccessfulExecutionDate());
+        association.setStatus(stored.getStatus());
+        association.setOverview(stored.getOverview());
+    }
+
+    /** Whether {@code previous} is the later report of the same version of the association, so it stays. */
+    private static boolean supersedes(SsmAssociation.InstanceExecution previous,
+                                      SsmAssociation.InstanceExecution execution) {
+        return previous != null && Objects.equals(execution.associationVersion(), previous.associationVersion())
+                && (previous.executionDate().isAfter(execution.executionDate())
+                || (previous.executionDate().equals(execution.executionDate())
+                && isTerminalExecution(previous.status()) && !isTerminalExecution(execution.status())));
     }
 
     /** What the targeted nodes' executions of the association's current version add up to. */
