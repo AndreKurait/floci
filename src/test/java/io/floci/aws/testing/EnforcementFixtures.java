@@ -676,7 +676,7 @@ public final class EnforcementFixtures {
 
     /** A name for one test's resource or user: {@code prefix} and eight characters of a random UUID. */
     public static String uniqueName(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+        return UniqueNames.Hex8.unique(prefix);
     }
 
     /** An IAM policy document of {@code statements}, each as {@link #statement} gives one, joined by commas. */
