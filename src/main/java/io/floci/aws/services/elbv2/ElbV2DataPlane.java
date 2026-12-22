@@ -1401,6 +1401,17 @@ public class ElbV2DataPlane implements Resettable {
                             }
                             return null;
                         });
+                        return;
+                    }
+                    // A network TLS listener has no binding on Floci's address: its stream restarts from its entry.
+                    NetworkTlsListener tls = tlsListeners.get(arn);
+                    if (tls != null && !stopping && vpcNetworks != null && vpcNetworks.frontendsEnabled()) {
+                        onPort(tls.binding().port(), state -> {
+                            if (tlsListeners.get(arn) == tls && !ownedListeners.containsKey(arn)) {
+                                startOwnedNetworkTlsStream(arn, tls.binding());
+                            }
+                            return null;
+                        });
                     }
                 });
             }

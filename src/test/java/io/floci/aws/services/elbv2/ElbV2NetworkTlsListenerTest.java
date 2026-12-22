@@ -55,6 +55,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -211,6 +212,45 @@ class ElbV2NetworkTlsListenerTest {
             assertRelaysToTheTarget(trust(certificate), tls.port());
             verify(networks, atLeastOnce()).selectFrontend(LISTENER, LB, port);
             assertEquals("selectFrontend", lastFrontendChange(networks), "the TLS listener's frontend stays selected");
+        } finally {
+            plane.shutdown();
+            target.close();
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * Pin (exposure-reviewer, fork #1740): a network TLS listener's stream whose frontend publication fails starts
+     * again after the retry delay, as an owned listener on Floci's address does. Fails without the TLS branch of the
+     * retry: the listener has no binding on Floci's address, so nothing starts its stream again and the frontend is
+     * published once.
+     */
+    @Test
+    @Timeout(40)
+    void aNetworkTlsStreamWhoseFrontendPublicationFailsStartsAgain() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        GeneratedCertificate certificate = new CertificateGenerator().generateSelfSignedCertificate(
+                "router.example.test", List.of(), KeyAlgorithm.RSA_2048);
+        NetServer target = echoTarget(vertx);
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        doThrow(new IllegalStateException("the frontend is not ready")).doNothing()
+                .when(networks).publishFrontend(eq(LISTENER), eq(LB), eq(443), any(), any());
+        ElbV2DataPlane plane = plane(vertx, networks, target.actualPort());
+        try {
+            Listener listener = new Listener();
+            listener.setListenerArn(LISTENER);
+            listener.setLoadBalancerArn(LB);
+            listener.setPort(443);
+            servesTls(plane, listener, certificate);
+            publishRuntime(plane, listener, REGION, null, List.of(forwardRule()));
+
+            ArgumentCaptor<Backend> backend = ArgumentCaptor.forClass(Backend.class);
+            verify(networks, timeout(10_000).times(2)).publishFrontend(eq(LISTENER), eq(LB), eq(443), any(),
+                    backend.capture());
+            verify(networks, timeout(10_000)).withdrawFrontend(eq(LISTENER), any());
+            Backend retried = backend.getAllValues().getLast();
+            assertTrue(retried.tls(), "the retried backend is the TLS stream");
+            assertRelaysToTheTarget(trust(certificate), retried.port());
         } finally {
             plane.shutdown();
             target.close();
