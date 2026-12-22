@@ -2065,7 +2065,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         }
         Map<String, String> environment = fn.getEnvironment() == null ? Map.of() : fn.getEnvironment();
         return appConfigAgentRelay.start(containerId, vpcNetwork != null ? vpcNetwork.helperId() : containerId,
-                accountId, region, fn.getFunctionArn(), accessKeyId, awsEnv.flociEndpoint(useEmbeddedDns),
+                accountId, region, fn.getFunctionArn(), accessKeyId, awsEnv.flociEndpointWithTls(useEmbeddedDns),
                 environment.get("AWS_APPCONFIG_EXTENSION_HTTP_PORT"));
     }
 

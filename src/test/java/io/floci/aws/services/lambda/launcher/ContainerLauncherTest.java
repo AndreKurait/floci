@@ -696,6 +696,31 @@ class ContainerLauncherTest {
         verify(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any());
     }
 
+    /**
+     * The AppConfig agent's relay reaches Floci by the transport the function's SDK gets: over HTTPS with TLS on, so the
+     * function's agent token never crosses the Docker network in cleartext, and over plain HTTP with TLS off.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theAppConfigAgentRelayReachesFlociByTheSdksTransport(boolean tls) {
+        when(config.tls().enabled()).thenReturn(tls);
+        when(config.services().lambda().containerReadinessCommand()).thenReturn(Optional.of("probe"));
+        when(config.services().lambda().containerReadinessTimeoutSeconds()).thenReturn(10);
+        LambdaFunction function = imageFunction();
+        function.setLayers(List.of("arn:aws:lambda:us-east-1:027255383542:layer:AWS-AppConfig-Extension:356"));
+        AppConfigAgentRelay relays = mock(AppConfigAgentRelay.class);
+        launcher.appConfigAgentRelay = relays;
+        ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
+        when(dockerClient.execCreateCmd("container-123")).thenReturn(create);
+        when(create.exec()).thenThrow(new IllegalStateException("readiness probe unavailable"));
+
+        assertThrows(IllegalStateException.class, () -> launcher.launch(function));
+
+        ArgumentCaptor<String> endpoint = ArgumentCaptor.forClass(String.class);
+        verify(relays).start(eq("container-123"), any(), any(), any(), any(), any(), endpoint.capture(), any());
+        assertTrue(endpoint.getValue().startsWith(tls ? "https://" : "http://"), endpoint.getValue());
+    }
+
     @Test
     void failedOutputReadinessCancelsThePrearmedWatcherWithoutStarting() throws Exception {
         when(logStreamer.attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any()))
