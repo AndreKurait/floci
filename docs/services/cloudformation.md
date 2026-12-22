@@ -100,6 +100,10 @@ preserving changes to other attributes.
 way: on creation and update, attributes omitted by an update retain their current
 values, and a failed stack update restores only the attributes it changed.
 
+`AWS::ElasticLoadBalancingV2::Listener` applies `ListenerAttributes` on creation and update. A key the update
+drops is removed, so the listener goes back to the default that key gives (for a Network Load Balancer,
+`tcp.idle_timeout.seconds` is 350 seconds), and a failed stack update puts back the values it changed.
+
 ## Native drift detection
 
 `DetectStackResourceDrift` and `DetectStackDrift` compare the committed template's

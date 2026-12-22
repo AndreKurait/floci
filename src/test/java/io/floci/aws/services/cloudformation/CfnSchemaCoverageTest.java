@@ -148,6 +148,7 @@ class CfnSchemaCoverageTest {
             "ElbClassicCfnPolicies.prepare(", Set.of("Policies"),
             "ElbV2CfnLoadBalancerAttributes.declared(", Set.of("LoadBalancerAttributes"),
             "ElbV2CfnTargetGroupAttributes.declared(", Set.of("TargetGroupAttributes"),
+            "ElbV2CfnListenerAttributes.declared(", Set.of("ListenerAttributes"),
             "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"),
             "ctx.resolvePolicyDocument(", Set.of("PolicyDocument"));
     /**

@@ -83,6 +83,7 @@ public final class CfnRollback {
     public static final String LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR = "__FlociLoadBalancerSubnetsUpdateSnapshot";
     public static final String LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociLoadBalancerAttributesUpdateSnapshot";
     public static final String TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociTargetGroupAttributesUpdateSnapshot";
+    public static final String LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociListenerAttributesUpdateSnapshot";
 
     /**
      * Holds what an update that kept an ELBv2 target group changed in its registrations: the targets

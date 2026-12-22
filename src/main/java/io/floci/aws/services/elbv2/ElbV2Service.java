@@ -1644,6 +1644,19 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         persistRegion(listeners, region);
     }
 
+    /** Puts back the listener attributes an update changed: a null value removes the attribute, as the default applies. */
+    public void restoreListenerAttributes(String region, String arn, Map<String, String> previous) {
+        Listener listener = requireListener(region, arn);
+        previous.forEach((key, value) -> {
+            if (value == null) {
+                listener.getAttributes().remove(key);
+            } else {
+                listener.getAttributes().put(key, value);
+            }
+        });
+        persistRegion(listeners, region);
+    }
+
     private void validateListenerAttributes(Map<String, String> newAttrs) {
         if (newAttrs == null) {
             return;

@@ -83,6 +83,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> UPDATE_SNAPSHOTS = List.of(
             CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.TARGET_GROUP_TARGETS_UPDATE_SNAPSHOT_ATTR,
@@ -92,12 +93,14 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private final ElbV2Service elbV2Service;
     private final ElbV2CfnLoadBalancerAttributes loadBalancerAttributes;
     private final ElbV2CfnTargetGroupAttributes targetGroupAttributes;
+    private final ElbV2CfnListenerAttributes listenerAttributes;
 
     @Inject
     public ElbV2CfnProvisioner(ElbV2Service elbV2Service) {
         this.elbV2Service = elbV2Service;
         this.loadBalancerAttributes = new ElbV2CfnLoadBalancerAttributes(elbV2Service);
         this.targetGroupAttributes = new ElbV2CfnTargetGroupAttributes(elbV2Service);
+        this.listenerAttributes = new ElbV2CfnListenerAttributes(elbV2Service);
     }
 
     @Override
@@ -263,6 +266,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         if (LISTENER_CERTIFICATE.equals(resource.getResourceType())) {
             restorePriorCertificates(resource);
             return true;
+        }
+        if (LISTENER.equals(resource.getResourceType())) {
+            listenerAttributes.restore(resource);
         }
         return false;
     }
@@ -775,6 +781,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
         r.setPhysicalId(listener.getListenerArn());
         r.getAttributes().put("ListenerArn", listener.getListenerArn());
+        boolean created = prior == null || (lbArn != null && !lbArn.equals(prior.getLoadBalancerArn()));
+        listenerAttributes.apply(r, ElbV2CfnListenerAttributes.declared(props, ctx.engine()),
+                ElbV2CfnListenerAttributes.dropped(props, ctx), ctx, created);
     }
 
     /**

@@ -314,7 +314,6 @@ AWS::ElastiCache::ReplicationGroup	SnapshotName	accepted and ignored, a warning 
 AWS::ElastiCache::ReplicationGroup	SnapshottingClusterId	accepted and ignored, a warning is logged
 AWS::ElastiCache::ServerlessCache	FinalSnapshotName	accepted and ignored
 AWS::ElasticLoadBalancingV2::Listener	AlpnPolicy	accepted and ignored
-AWS::ElasticLoadBalancingV2::Listener	ListenerAttributes	accepted and ignored
 AWS::ElasticLoadBalancingV2::Listener	MutualAuthentication	accepted and ignored
 AWS::ElasticLoadBalancingV2::Listener	Tags	accepted and ignored
 AWS::ElasticLoadBalancingV2::ListenerRule	Tags	accepted and ignored
