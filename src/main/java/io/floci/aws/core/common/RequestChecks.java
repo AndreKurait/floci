@@ -156,14 +156,13 @@ public final class RequestChecks {
             return List.of();
         }
         JsonNode body = request.body();
-        Map<String, String> tags = new LinkedHashMap<>();
-        List<String> tagKeys = new ArrayList<>();
-        List<String> arns = new ArrayList<>();
-        if (body != null) {
-            body.path("Tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-            body.path("TagKeys").forEach(key -> tagKeys.add(JsonNodes.asText(key)));
-            body.path("ResourceARNList").forEach(arn -> arns.add(JsonNodes.asText(arn)));
-        }
+        // Read as the handler reads them (TaggingApiMembers); a member it would answer as missing names nothing here.
+        Map<String, String> tags = body == null ? null : TaggingApiMembers.tagsOrNull(body.get("Tags"));
+        List<String> tagKeys = body == null ? null : TaggingApiMembers.stringsOrNull(body.get("TagKeys"));
+        List<String> arns = body == null ? null : TaggingApiMembers.stringsOrNull(body.get("ResourceARNList"));
+        tags = tags == null ? Map.of() : tags;
+        tagKeys = tagKeys == null ? List.of() : tagKeys;
+        arns = arns == null ? List.of() : arns;
         List<Check> checks = new ArrayList<>();
         for (String arn : arns) {
             for (TaggingApiActions.Side side : sides) {

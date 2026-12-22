@@ -323,6 +323,23 @@ class RequestChecksTest {
     }
 
     /**
+     * The role path reads a write's members as its handler does ({@link TaggingApiMembers}): a list given as an object,
+     * or tags given as an array, is a member the handler answers as missing, so it names nothing to check either.
+     */
+    @Test
+    void aTaggingApiWritesMembersOfAnotherShapeNameNothingAsTheHandlerReadsThem() throws Exception {
+        String queue = "arn:aws:sqs:us-east-1:000000000000:q1";
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of())),
+                checks("tag:TagResources", "{\"ResourceARNList\":{\"a\":\"" + queue + "\"},\"Tags\":{\"team\":\"a\"}}"));
+        assertEquals(List.of(new RequestChecks.Check("tag:UntagResources", "*", Map.of()),
+                        new RequestChecks.Check("sqs:UntagQueue", queue, Map.of("aws:TagKeys", List.of()), null,
+                                "untag " + queue, null)),
+                checks("tag:UntagResources", "{\"ResourceARNList\":[\"" + queue + "\"],\"TagKeys\":{\"k\":\"team\"}}"));
+        assertEquals(Map.of("team", "a"), TaggingApiMembers.tagsOrNull(MAPPER.readTree("{\"team\":\"a\"}")));
+        assertEquals(null, TaggingApiMembers.stringsOrNull(MAPPER.readTree("{\"k\":\"v\"}")));
+    }
+
+    /**
      * An API Gateway resource is tagged by method on its tags resource and also needs {@code apigateway:PATCH} on the
      * resource itself, so the role path checks the PATCH where the resource's own tags decide it.
      */
