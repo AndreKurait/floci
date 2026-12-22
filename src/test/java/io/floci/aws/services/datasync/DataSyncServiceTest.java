@@ -20,6 +20,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -87,6 +88,57 @@ class DataSyncServiceTest {
         assertTrue(service.storedTags(arn.replace(REGION, "us-west-2")).isEmpty());
         assertTrue(service.storedTags(arn + "0").isEmpty());
         assertTrue(service.storedTags("arn:aws:s3:::floci-bucket").isEmpty());
+    }
+
+    /** Tags are an authorization input: a store that refuses the write leaves the tags the next reader sees. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfAnAgentALocationAndATask() {
+        AtomicBoolean refuse = new AtomicBoolean();
+        InMemoryStorageFactory factory = new InMemoryStorageFactory("000000000000")
+                .withStore("datasync-agents.json", refusingStore(refuse))
+                .withStore("datasync-locations.json", refusingStore(refuse))
+                .withStore("datasync-tasks.json", refusingStore(refuse));
+        DataSyncService tagged = new DataSyncService(factory, new RegionResolver(REGION, "000000000000"), mapper);
+        DataSyncAgent agent = tagged.createAgent(json("""
+                {"ActivationKey": "AAAAA-1AAAA-BB1CC-DDDDD-EEEEE", "Tags": [{"Key": "team", "Value": "web"},
+                 {"Key": "env", "Value": "prod"}]}
+                """), REGION);
+        DataSyncLocation source = tagged.createLocation(DataSyncLocationType.NFS, json("""
+                {"Subdirectory": "/export", "ServerHostname": "nfs.example.com",
+                 "OnPremConfig": {"AgentArns": ["agent"]}, "Tags": [{"Key": "team", "Value": "web"},
+                 {"Key": "env", "Value": "prod"}]}
+                """), REGION);
+        DataSyncLocation destination = tagged.createLocation(DataSyncLocationType.S3, json("""
+                {"S3BucketArn": "arn:aws:s3:::floci-bucket",
+                 "S3Config": {"BucketAccessRoleArn": "arn:aws:iam::000000000000:role/datasync"}}
+                """), REGION);
+        DataSyncTask task = tagged.createTask(json("""
+                {"SourceLocationArn": "%s", "DestinationLocationArn": "%s", "Name": "nightly",
+                 "Tags": [{"Key": "team", "Value": "web"}, {"Key": "env", "Value": "prod"}]}
+                """.formatted(source.getLocationArn(), destination.getLocationArn())), REGION);
+        Map<String, String> tags = Map.of("team", "web", "env", "prod");
+        refuse.set(true);
+
+        for (String arn : List.of(agent.getAgentArn(), source.getLocationArn(), task.getTaskArn())) {
+            assertEquals(tags, tagged.storedTags(arn));
+            assertThrows(IllegalStateException.class,
+                    () -> tagged.tagResource(arn, Map.of("env", "dev", "extra", "x")));
+            assertEquals(tags, tagged.storedTags(arn));
+            assertThrows(IllegalStateException.class, () -> tagged.untagResource(arn, List.of("team", "env")));
+            assertEquals(tags, tagged.storedTags(arn));
+        }
+    }
+
+    private static <T> InMemoryStorage<String, T> refusingStore(AtomicBoolean refuse) {
+        return new InMemoryStorage<>() {
+            @Override
+            public synchronized void put(String key, T value) {
+                if (refuse.get()) {
+                    throw new IllegalStateException("the store refused the write");
+                }
+                super.put(key, value);
+            }
+        };
     }
 
     /** An agent stored before storage was account-aware is read in place: the lookup migrates nothing. */

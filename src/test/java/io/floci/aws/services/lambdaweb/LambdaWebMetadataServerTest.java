@@ -10,6 +10,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -50,6 +51,22 @@ class LambdaWebMetadataServerTest {
     void stop() {
         server.stop();
         vertx.close();
+    }
+
+    /** Built outside CDI, the server is on loopback, never every address as it was. */
+    @Test
+    void aServerBuiltOutsideCdiListensOnLoopbackOnly() {
+        assertTrue(accepts("127.0.0.1"));
+        assertFalse(accepts("127.0.0.2"), "another address of this host must not reach the server");
+    }
+
+    private boolean accepts(String address) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(address, port), 1000);
+            return true;
+        } catch (IOException refused) {
+            return false;
+        }
     }
 
     @Test

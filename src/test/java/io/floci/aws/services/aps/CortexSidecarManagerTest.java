@@ -4,11 +4,13 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLiveness;
+import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerDetector;
@@ -75,6 +77,9 @@ class CortexSidecarManagerTest {
     private final EmulatorConfig.ApsStorageConfig apsStorage = mock(EmulatorConfig.ApsStorageConfig.class);
     private final EmulatorConfig config = config(aps, storage, apsStorage);
     private final ContainerDetector containerDetector = mock(ContainerDetector.class);
+    private final BackendNetworks networks = mock(BackendNetworks.class);
+    private final ContainerReachableEndpoint reachable = mock(ContainerReachableEndpoint.class);
+    private String apiHost = "0.0.0.0";
     private final CortexLogShipper logShipper = mock(CortexLogShipper.class);
     private final AtomicInteger readyProbes = new AtomicInteger();
     private final AtomicInteger unreadyAnswers = new AtomicInteger();
@@ -98,6 +103,64 @@ class CortexSidecarManagerTest {
     }
 
     @Test
+    void nativelyCortexIsOnAmpsBackendNetworkAloneWithFlocisDnsAndTheUsualEndpoint() throws IOException {
+        when(aps.cortexUrl()).thenReturn(Optional.empty());
+        when(aps.cortexImage()).thenReturn("cortex:test");
+        int port = startFakeCortex();
+        when(containerBuilder.newContainer("cortex:test")).thenReturn(builder);
+        when(networks.network("aps")).thenReturn("floci-aws-backend-aps");
+        when(reachable.baseUrl()).thenReturn("http://localhost.floci.io:4566");
+        when(lifecycleManager.createAndStart(any(), beforeStart())).thenReturn(new ContainerInfo("cortex-1",
+                Map.of(CortexSidecarManager.CORTEX_PORT, new EndpointInfo("127.0.0.1", port))));
+
+        CortexSidecarManager manager = manager();
+        manager.ensureReady();
+
+        verify(builder).withNetworkMode("floci-aws-backend-aps");
+        verify(builder).withLabels(BackendNetworks.memberLabels("aps"));
+        verify(builder, never()).withDockerNetwork(any());
+        verify(builder).withEmbeddedDns();
+        assertEquals("http://localhost.floci.io:4566", manager.flociEndpoint());
+    }
+
+    @Test
+    void inAContainerCortexPublishesNothingGetsNoDnsAndCallsFlociBackOnItsNetwork() throws IOException {
+        when(aps.cortexUrl()).thenReturn(Optional.empty());
+        when(aps.cortexImage()).thenReturn("cortex:test");
+        int port = startFakeCortex();
+        when(containerBuilder.newContainer("cortex:test")).thenReturn(builder);
+        when(networks.network("aps")).thenReturn("floci-aws-backend-aps");
+        when(networks.exposesOnlyToItsNetwork()).thenReturn(true);
+        when(networks.joinsBackendNetwork(any())).thenReturn(true);
+        when(networks.flociAddressOn("floci-aws-backend-aps")).thenReturn(Optional.of("172.30.0.2"));
+        when(reachable.port()).thenReturn(4566);
+        when(lifecycleManager.createAndStart(any(), beforeStart())).thenReturn(new ContainerInfo("cortex-1",
+                Map.of(CortexSidecarManager.CORTEX_PORT, new EndpointInfo("127.0.0.1", port))));
+
+        CortexSidecarManager manager = manager();
+        manager.ensureReady();
+
+        verify(builder).withExposedPort(CortexSidecarManager.CORTEX_PORT);
+        verify(builder, never()).withLoopbackPortBinding(anyInt(), anyInt());
+        verify(builder, never()).withEmbeddedDns();
+        assertEquals("http://172.30.0.2:4566", manager.flociEndpoint(), "Floci at its address on AMP's network");
+        manager.stopManagedContainers();
+        verify(reachable, never()).baseUrl();
+    }
+
+    @Test
+    void inAContainerWithItsApiOnOneAddressFlociRefusesToStartCortexItCouldNotHearFrom() {
+        when(aps.cortexUrl()).thenReturn(Optional.empty());
+        when(networks.joinsBackendNetwork(any())).thenReturn(true);
+        apiHost = "172.18.0.5";
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> manager().ensureReady());
+
+        assertTrue(refused.getMessage().contains(CortexSidecarManager.URL_ENV), refused.getMessage());
+        verifyNoInteractions(containerBuilder);
+    }
+
+    @Test
     void theManagedContainerRunsSingleProcessMultiTenantCortexOnLoopbackOnly() throws IOException {
         when(aps.cortexUrl()).thenReturn(Optional.empty());
         when(aps.cortexImage()).thenReturn("quay.io/cortexproject/cortex:v1.22.0");
@@ -111,6 +174,7 @@ class CortexSidecarManagerTest {
         assertEquals("http://127.0.0.1:" + port, manager.ensureReady());
         verify(builder).withCmd(CortexSidecarManager.command());
         verify(builder).withLoopbackPortBinding(CortexSidecarManager.CORTEX_PORT, 0);
+        verify(builder, never()).withExposedPort(anyInt());
         verify(builder, never()).withDynamicPort(anyInt());
         verify(builder, never()).withPortBinding(anyInt(), anyInt());
         verify(lifecycleManager).removeIfExistsStrict(anyString());
@@ -530,7 +594,8 @@ class CortexSidecarManagerTest {
     }
 
     private CortexSidecarManager manager() {
-        return new CortexSidecarManager(containerBuilder, lifecycleManager, containerDetector, config, logShipper);
+        return new CortexSidecarManager(containerBuilder, lifecycleManager, containerDetector, config, networks,
+                reachable, () -> apiHost, logShipper);
     }
 
     /** Memory mode, AMP naming no mode of its own, and named volumes, unless a test says otherwise. */
@@ -573,6 +638,26 @@ class CortexSidecarManagerTest {
         verify(lifecycleManager).ensureVolume(eq(VOLUME), anyMap());
         verify(builder).withNamedVolume(VOLUME, "/data");
         verify(builder, never()).withBind(anyString(), anyString());
+    }
+
+    @Test
+    void cortexOnAVolumeStaysOnAmpsBackendNetworkPublishingNothingInAContainer() throws IOException {
+        when(apsStorage.mode()).thenReturn(Optional.of("persistent"));
+        when(networks.network("aps")).thenReturn("floci-aws-backend-aps");
+        when(networks.exposesOnlyToItsNetwork()).thenReturn(true);
+        when(networks.joinsBackendNetwork(any())).thenReturn(true);
+        when(networks.flociAddressOn("floci-aws-backend-aps")).thenReturn(Optional.of("172.30.0.2"));
+        when(reachable.port()).thenReturn(4566);
+        managedContainerStarts();
+
+        manager().ensureReady();
+
+        verify(builder).withNamedVolume(VOLUME, "/data");
+        verify(builder).withNetworkMode("floci-aws-backend-aps");
+        verify(builder).withLabels(BackendNetworks.memberLabels("aps"));
+        verify(builder).withExposedPort(CortexSidecarManager.CORTEX_PORT);
+        verify(builder, never()).withLoopbackPortBinding(anyInt(), anyInt());
+        verify(builder, never()).withDockerNetwork(any());
     }
 
     @Test

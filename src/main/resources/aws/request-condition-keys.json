@@ -3,9 +3,27 @@
     "generator": "tools/aws/regen_request_condition_keys.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
     "botocore": "botocore 1.45.5 (local/aws/botocore)",
-    "note": "make request-condition-keys-check re-derives members, their shapes and the protocols from botocore; make request-condition-keys-verify checks actions against AWS."
+    "note": "make request-condition-keys-check re-derives members, their SDK input paths, shapes and protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
+    "account:DisableRegion": [
+      "account:TargetRegion"
+    ],
+    "account:EnableRegion": [
+      "account:TargetRegion"
+    ],
+    "account:GetRegionOptStatus": [
+      "account:TargetRegion"
+    ],
+    "acm-pca:BatchCreateCertificateAuthorityReplica": [
+      "acm-pca:ReplicaRegion"
+    ],
+    "acm-pca:CreateCertificateAuthorityReplica": [
+      "acm-pca:ReplicaRegion"
+    ],
+    "acm-pca:IssueCertificate": [
+      "acm-pca:TemplateArn"
+    ],
     "acm:RequestCertificate": [
       "acm:Export",
       "acm:KeyAlgorithm"
@@ -2326,6 +2344,12 @@
     "sts:SetSourceIdentity": [
       "sts:SourceIdentity"
     ],
+    "swf:RegisterActivityType": [
+      "swf:version"
+    ],
+    "swf:RegisterWorkflowType": [
+      "swf:version"
+    ],
     "timestream-influxdb:RestoreFromDbBackup": [
       "timestream-influxdb:RestoreMode"
     ],
@@ -2361,6 +2385,15 @@
     ]
   },
   "keyTypes": {
+    "account:TargetRegion": [
+      "String"
+    ],
+    "acm-pca:ReplicaRegion": [
+      "String"
+    ],
+    "acm-pca:TemplateArn": [
+      "ARN"
+    ],
     "acm:Export": [
       "String"
     ],
@@ -4020,6 +4053,9 @@
     "sts:TransitiveTagKeys": [
       "ArrayOfString"
     ],
+    "swf:version": [
+      "String"
+    ],
     "timestream-influxdb:RestoreMode": [
       "String"
     ],
@@ -4501,6 +4537,36 @@
     ]
   },
   "members": {
+    "account:DisableRegion": {
+      "account:TargetRegion": [
+        "RegionName"
+      ]
+    },
+    "account:EnableRegion": {
+      "account:TargetRegion": [
+        "RegionName"
+      ]
+    },
+    "account:GetRegionOptStatus": {
+      "account:TargetRegion": [
+        "RegionName"
+      ]
+    },
+    "acm-pca:BatchCreateCertificateAuthorityReplica": {
+      "acm-pca:ReplicaRegion": [
+        "Replicas.*.ReplicaRegion"
+      ]
+    },
+    "acm-pca:CreateCertificateAuthorityReplica": {
+      "acm-pca:ReplicaRegion": [
+        "ReplicaRegion"
+      ]
+    },
+    "acm-pca:IssueCertificate": {
+      "acm-pca:TemplateArn": [
+        "TemplateArn"
+      ]
+    },
     "acm:RequestCertificate": {
       "acm:Export": [
         "Options.Export"
@@ -8799,6 +8865,16 @@
         "TokenType"
       ]
     },
+    "swf:RegisterActivityType": {
+      "swf:version": [
+        "version"
+      ]
+    },
+    "swf:RegisterWorkflowType": {
+      "swf:version": [
+        "version"
+      ]
+    },
     "timestream-influxdb:RestoreFromDbBackup": {
       "timestream-influxdb:RestoreMode": [
         "restoreMode"
@@ -8864,6 +8940,24 @@
     }
   },
   "memberShapes": {
+    "account:DisableRegion": {
+      "RegionName": "RegionName"
+    },
+    "account:EnableRegion": {
+      "RegionName": "RegionName"
+    },
+    "account:GetRegionOptStatus": {
+      "RegionName": "RegionName"
+    },
+    "acm-pca:BatchCreateCertificateAuthorityReplica": {
+      "Replicas.*.ReplicaRegion": "AwsRegion"
+    },
+    "acm-pca:CreateCertificateAuthorityReplica": {
+      "ReplicaRegion": "AwsRegion"
+    },
+    "acm-pca:IssueCertificate": {
+      "TemplateArn": "Arn"
+    },
     "acm:RequestCertificate": {
       "KeyAlgorithm": "KeyAlgorithm",
       "Options.Export": "CertificateExport"
@@ -10921,6 +11015,12 @@
       "SubjectMode": "webIdentityTokenSubjectModeType",
       "TokenType": "webIdentityTokenTypeType"
     },
+    "swf:RegisterActivityType": {
+      "version": "Version"
+    },
+    "swf:RegisterWorkflowType": {
+      "version": "Version"
+    },
     "timestream-influxdb:RestoreFromDbBackup": {
       "restoreMode": "RestoreMode"
     },
@@ -10956,6 +11056,24 @@
     }
   },
   "memberTypes": {
+    "account:DisableRegion": {
+      "RegionName": "string"
+    },
+    "account:EnableRegion": {
+      "RegionName": "string"
+    },
+    "account:GetRegionOptStatus": {
+      "RegionName": "string"
+    },
+    "acm-pca:BatchCreateCertificateAuthorityReplica": {
+      "Replicas.*.ReplicaRegion": "string"
+    },
+    "acm-pca:CreateCertificateAuthorityReplica": {
+      "ReplicaRegion": "string"
+    },
+    "acm-pca:IssueCertificate": {
+      "TemplateArn": "string"
+    },
     "acm:RequestCertificate": {
       "KeyAlgorithm": "string",
       "Options.Export": "string"
@@ -13013,6 +13131,12 @@
       "SubjectMode": "string",
       "TokenType": "string"
     },
+    "swf:RegisterActivityType": {
+      "version": "string"
+    },
+    "swf:RegisterWorkflowType": {
+      "version": "string"
+    },
     "timestream-influxdb:RestoreFromDbBackup": {
       "restoreMode": "string"
     },
@@ -13069,6 +13193,271 @@
       ]
     }
   },
+  "inputMembers": {
+    "bedrock-agentcore:DeleteMemoryRecord": {
+      "?namespace": "namespace"
+    },
+    "bedrock-agentcore:GetMemoryRecord": {
+      "?namespace": "namespace"
+    },
+    "bedrock:InvokeModel": {
+      "^X-Amzn-Bedrock-GuardrailIdentifier": "guardrailIdentifier",
+      "^X-Amzn-Bedrock-GuardrailVersion": "guardrailVersion",
+      "^X-Amzn-Bedrock-Service-Tier": "serviceTier"
+    },
+    "bedrock:InvokeModelWithResponseStream": {
+      "^X-Amzn-Bedrock-GuardrailIdentifier": "guardrailIdentifier",
+      "^X-Amzn-Bedrock-GuardrailVersion": "guardrailVersion",
+      "^X-Amzn-Bedrock-Service-Tier": "serviceTier"
+    },
+    "cloudformation:CreateChangeSet": {
+      "ResourceTypes.member.*": "ResourceTypes.*"
+    },
+    "cloudformation:CreateStack": {
+      "ResourceTypes.member.*": "ResourceTypes.*"
+    },
+    "cloudformation:UpdateStack": {
+      "ResourceTypes.member.*": "ResourceTypes.*"
+    },
+    "connect:DisassociatePhoneNumberContactFlow": {
+      "?instanceId": "InstanceId"
+    },
+    "connect:DisassociateTrafficDistributionGroupUser": {
+      "?InstanceId": "InstanceId"
+    },
+    "connect:ListContactReferences": {
+      "?referenceTypes": "ReferenceTypes.*"
+    },
+    "ec2-instance-connect:OpenTunnel": {
+      "?maxTunnelDuration": "maxTunnelDuration",
+      "?privateIpAddress": "privateIpAddress",
+      "?remotePort": "remotePort"
+    },
+    "eks:DisassociateAccessPolicy": {
+      "/policyArn": "policyArn"
+    },
+    "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": {
+      "SecurityGroups.member.*": "SecurityGroups.*"
+    },
+    "elasticloadbalancing:AttachLoadBalancerToSubnets": {
+      "Subnets.member.*": "Subnets.*"
+    },
+    "elasticloadbalancing:CreateLoadBalancer": {
+      "SecurityGroups.member.*": "SecurityGroups.*",
+      "Subnets.member.*": "Subnets.*"
+    },
+    "elasticloadbalancing:SetSecurityGroups": {
+      "SecurityGroups.member.*": "SecurityGroups.*"
+    },
+    "elasticloadbalancing:SetSubnets": {
+      "Subnets.member.*": "Subnets.*"
+    },
+    "iot:GetConnection": {
+      "?includeSocketInformation": "includeSocketInformation"
+    },
+    "iot:SendDirectMessage": {
+      "?topic": "topic"
+    },
+    "iotjobsdata:DescribeJobExecution": {
+      "/jobId": "jobId"
+    },
+    "iotjobsdata:UpdateJobExecution": {
+      "/jobId": "jobId"
+    },
+    "route53:ChangeResourceRecordSets": {
+      "ChangeBatch.Changes.Change.Action": "ChangeBatch.Changes.*.Action",
+      "ChangeBatch.Changes.Change.ResourceRecordSet.Name": "ChangeBatch.Changes.*.ResourceRecordSet.Name",
+      "ChangeBatch.Changes.Change.ResourceRecordSet.Type": "ChangeBatch.Changes.*.ResourceRecordSet.Type"
+    },
+    "route53:ListHostedZonesByVPC": {
+      "?vpcid": "VPCId",
+      "?vpcregion": "VPCRegion"
+    },
+    "s3:CompleteMultipartUpload": {
+      "^If-Match": "IfMatch",
+      "^If-None-Match": "IfNoneMatch",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
+    },
+    "s3:CopyObject": {
+      "^If-Match": "IfMatch",
+      "^If-None-Match": "IfNoneMatch",
+      "^x-amz-acl": "ACL",
+      "^x-amz-copy-source": "CopySource",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-metadata-directive": "MetadataDirective",
+      "^x-amz-object-annotation-directive": "AnnotationDirective",
+      "^x-amz-server-side-encryption": "ServerSideEncryption",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "SSEKMSKeyId",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm",
+      "^x-amz-storage-class": "StorageClass",
+      "^x-amz-website-redirect-location": "WebsiteRedirectLocation"
+    },
+    "s3:CreateBucket": {
+      "LocationConstraint": "CreateBucketConfiguration.LocationConstraint",
+      "^x-amz-acl": "ACL",
+      "^x-amz-bucket-namespace": "BucketNamespace",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-object-ownership": "ObjectOwnership"
+    },
+    "s3:CreateMultipartUpload": {
+      "^x-amz-acl": "ACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-server-side-encryption": "ServerSideEncryption",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "SSEKMSKeyId",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm",
+      "^x-amz-storage-class": "StorageClass",
+      "^x-amz-website-redirect-location": "WebsiteRedirectLocation"
+    },
+    "s3:DeleteObject": {
+      "^If-Match": "IfMatch"
+    },
+    "s3:DeleteObjectAnnotation": {
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:ListObjectAnnotations": {
+      "?annotation-prefix": "AnnotationPrefix",
+      "?max-annotation-results": "MaxAnnotationResults"
+    },
+    "s3:ListObjectVersions": {
+      "?delimiter": "Delimiter",
+      "?max-keys": "MaxKeys",
+      "?prefix": "Prefix"
+    },
+    "s3:ListObjects": {
+      "?delimiter": "Delimiter",
+      "?max-keys": "MaxKeys",
+      "?prefix": "Prefix"
+    },
+    "s3:ListObjectsV2": {
+      "?delimiter": "Delimiter",
+      "?max-keys": "MaxKeys",
+      "?prefix": "Prefix"
+    },
+    "s3:PutBucketAcl": {
+      "^x-amz-acl": "ACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP"
+    },
+    "s3:PutObject": {
+      "^If-Match": "IfMatch",
+      "^If-None-Match": "IfNoneMatch",
+      "^x-amz-acl": "ACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-server-side-encryption": "ServerSideEncryption",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "SSEKMSKeyId",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm",
+      "^x-amz-storage-class": "StorageClass",
+      "^x-amz-website-redirect-location": "WebsiteRedirectLocation"
+    },
+    "s3:PutObjectAcl": {
+      "^x-amz-acl": "ACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP"
+    },
+    "s3:PutObjectAnnotation": {
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:UploadPart": {
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
+    },
+    "s3:UploadPartCopy": {
+      "^x-amz-copy-source": "CopySource",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
+    },
+    "s3tables:CreateTable": {
+      "/namespace": "namespace"
+    },
+    "s3tables:DeleteNamespace": {
+      "/namespace": "namespace"
+    },
+    "s3tables:DeleteTable": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:DeleteTablePolicy": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:GetNamespace": {
+      "/namespace": "namespace"
+    },
+    "s3tables:GetTable": {
+      "?name": "name",
+      "?namespace": "namespace"
+    },
+    "s3tables:GetTableEncryption": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:GetTableMaintenanceConfiguration": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:GetTableMaintenanceJobStatus": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:GetTableMetadataLocation": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:GetTablePolicy": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:GetTableStorageClass": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:ListTableMigrations": {
+      "?name": "name",
+      "?namespace": "namespace"
+    },
+    "s3tables:ListTables": {
+      "?namespace": "namespace"
+    },
+    "s3tables:PutTableMaintenanceConfiguration": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:PutTablePolicy": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:RenameTable": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "s3tables:UpdateTableMetadataLocation": {
+      "/name": "name",
+      "/namespace": "namespace"
+    },
+    "sagemaker:InvokeEndpoint": {
+      "^X-Amzn-SageMaker-Target-Model": "TargetModel"
+    },
+    "sts:AssumeRole": {
+      "TransitiveTagKeys.member.*": "TransitiveTagKeys.*"
+    }
+  },
   "memberApis": {
     "apigateway:CreateAuthorizer": {
       "authorizerType": [
@@ -13098,6 +13487,12 @@
     }
   },
   "protocols": {
+    "account:DisableRegion": "rest-json",
+    "account:EnableRegion": "rest-json",
+    "account:GetRegionOptStatus": "rest-json",
+    "acm-pca:BatchCreateCertificateAuthorityReplica": "smithy-rpc-v2-cbor",
+    "acm-pca:CreateCertificateAuthorityReplica": "smithy-rpc-v2-cbor",
+    "acm-pca:IssueCertificate": "smithy-rpc-v2-cbor",
     "acm:RequestCertificate": "json",
     "acm:UpdateCertificateOptions": "json",
     "apigateway:CreateApi": "rest-json",
@@ -13593,6 +13988,8 @@
     "sts:AssumeRole": "query",
     "sts:GetScopedCredentials": "query",
     "sts:GetWebIdentityToken": "query",
+    "swf:RegisterActivityType": "json",
+    "swf:RegisterWorkflowType": "json",
     "timestream-influxdb:RestoreFromDbBackup": "json",
     "transcribe:StartCallAnalyticsJob": "smithy-rpc-v2-cbor",
     "transcribe:StartMedicalScribeJob": "smithy-rpc-v2-cbor",
@@ -13738,6 +14135,7 @@
     }
   },
   "entryLists": {
+    "acm-pca:BatchCreateCertificateAuthorityReplica": "Replicas",
     "aws-marketplace:StartChangeSet": "ChangeSet",
     "bedrock-agentcore:BatchDeleteMemoryRecords": "records",
     "ecs:RegisterDaemonTaskDefinition": "containerDefinitions",

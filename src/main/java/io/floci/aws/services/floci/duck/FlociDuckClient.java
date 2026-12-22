@@ -53,6 +53,9 @@ public class FlociDuckClient {
      */
     static final List<String> READ_PREFIXES = List.of("s3a://", "s3n://");
 
+    /** An S3 path an {@code s3://}, {@code s3a://} or {@code s3n://} literal names, up to the quote that ends it. */
+    private static final Pattern S3_PATH = Pattern.compile("s3[an]?://([a-z0-9][a-z0-9.-]{1,62})(/[^'\"\\s]*)?");
+
     /** The statement types of a {@code COPY ... TO}, which floci-duck admits only when a request names them. */
     public static final List<String> COPY_STATEMENT = List.of("COPY");
 
@@ -159,7 +162,7 @@ public class FlociDuckClient {
             body.put("output_s3_path", outputS3Path);
         }
 
-        post(duckUrl + "/execute", body, "execute");
+        post(duckUrl + "/execute", body, "execute", secretAccessKey, sessionToken);
     }
 
     /**
@@ -214,8 +217,8 @@ public class FlociDuckClient {
                 accessKeyId, secretAccessKey, sessionToken, sql, setupDdl, null);
         Map<String, Object> body = buildBaseBody(sql, effectiveSetup, accessKeyId, secretAccessKey, statementTypes);
 
-        String responseBody = post(duckUrl + "/query", body, "query");
-        return parseQueryRows(responseBody);
+        String responseBody = post(duckUrl + "/query", body, "query", secretAccessKey, sessionToken);
+        return parseQueryRows(responseBody, secretAccessKey, sessionToken);
     }
 
     static String injectSessionToken(String setupDdl, String sessionToken) {
@@ -224,6 +227,45 @@ public class FlociDuckClient {
         }
         String setToken = "SET s3_session_token = '" + sessionToken.replace("'", "''") + "';\n";
         return setupDdl == null || setupDdl.isBlank() ? setToken : setToken + setupDdl;
+    }
+
+    /**
+     * Every S3 path {@code texts} name, the SQL, setup and output path a request sends floci-duck, as
+     * {@code bucket/key-prefix}: the key up to its last slash before a glob character, as a glob reads every key under
+     * that prefix, or the whole key without one. A path into an Iceberg table's {@code metadata/} folder gives the
+     * table's location, the part before that folder, as the table's data files lie beside it.
+     */
+    public static List<String> s3Paths(String... texts) {
+        Set<String> paths = new LinkedHashSet<>();
+        for (String text : texts) {
+            if (text == null || text.isEmpty()) {
+                continue;
+            }
+            Matcher matcher = S3_PATH.matcher(text);
+            while (matcher.find()) {
+                String key = matcher.group(2) == null ? "" : matcher.group(2).substring(1);
+                int glob = firstGlob(key);
+                if (glob >= 0) {
+                    key = key.substring(0, key.lastIndexOf('/', glob) + 1);
+                }
+                int metadata = key.startsWith("metadata/") ? 0 : key.indexOf("/metadata/") + 1;
+                if (metadata > 0 || key.startsWith("metadata/")) {
+                    key = key.substring(0, metadata);
+                }
+                paths.add(matcher.group(1) + "/" + key);
+            }
+        }
+        return List.copyOf(paths);
+    }
+
+    private static int firstGlob(String key) {
+        for (int i = 0; i < key.length(); i++) {
+            char c = key.charAt(i);
+            if (c == '*' || c == '?' || c == '[' || c == '{') {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /**
@@ -253,9 +295,8 @@ public class FlociDuckClient {
                 continue;
             }
             secrets.append("CREATE OR REPLACE TEMPORARY SECRET floci_bucket_").append(index++).append(" (TYPE s3")
-                    .append(", KEY_ID ").append(literal(accessKeyId == null || accessKeyId.isEmpty() ? "test" : accessKeyId))
-                    .append(", SECRET ").append(literal(secretAccessKey == null || secretAccessKey.isEmpty()
-                            ? "test" : secretAccessKey));
+                    .append(", KEY_ID ").append(literal(signingKey(accessKeyId)))
+                    .append(", SECRET ").append(literal(signingSecret(accessKeyId, secretAccessKey)));
             if (sessionToken != null && !sessionToken.isBlank()) {
                 secrets.append(", SESSION_TOKEN ").append(literal(sessionToken));
             }
@@ -270,9 +311,36 @@ public class FlociDuckClient {
         return setupDdl == null || setupDdl.isBlank() ? secrets.toString() : secrets + setupDdl;
     }
 
-    /** {@code value} as a DuckDB string literal. */
+    /**
+     * The access key a request signs its S3 calls with: the one it names, or none. floci-duck holds no S3 credential of
+     * its own for Floci; an empty key makes its S3 calls unsigned rather than falling back to one.
+     */
+    private static String signingKey(String accessKeyId) {
+        return accessKeyId == null ? "" : accessKeyId;
+    }
+
+    /**
+     * The secret a request's key signs with: its own; {@code test} for a key named without one, such as an account's
+     * 12-digit id, which any client of an account signs with when IAM is off; and none for no key.
+     */
+    private static String signingSecret(String accessKeyId, String secretAccessKey) {
+        if (accessKeyId == null || accessKeyId.isEmpty()) {
+            return "";
+        }
+        return secretAccessKey == null || secretAccessKey.isEmpty() ? "test" : secretAccessKey;
+    }
+
+    /**
+     * {@code value} as a DuckDB string literal. This and {@link #escapeLiteral} are the one place a value Floci writes
+     * into floci-duck's SQL as a string is escaped; a location goes through {@link DuckLocations} first.
+     */
     public static String literal(String value) {
-        return "'" + value.replace("'", "''") + "'";
+        return "'" + escapeLiteral(value) + "'";
+    }
+
+    /** {@code value} as it is written between the quotes of a DuckDB string literal: each single quote doubled. */
+    public static String escapeLiteral(String value) {
+        return value.replace("'", "''");
     }
 
     // ── internals ─────────────────────────────────────────────────────────────
@@ -287,10 +355,10 @@ public class FlociDuckClient {
         body.put("s3_endpoint", containerEndpoint.baseUrl());
         body.put("s3_region", config.defaultRegion());
         // A 12-digit access key flows through AccountResolver and selects the
-        // matching account partition for any S3 read/write the SQL performs.
-        // Anything else falls back to the configured default account.
-        body.put("s3_access_key", accessKeyId == null || accessKeyId.isEmpty() ? "test" : accessKeyId);
-        body.put("s3_secret_key", secretAccessKey == null || secretAccessKey.isEmpty() ? "test" : secretAccessKey);
+        // matching account partition for any S3 read/write the SQL performs. A
+        // request naming no key sends empty ones, so its S3 calls are unsigned.
+        body.put("s3_access_key", signingKey(accessKeyId));
+        body.put("s3_secret_key", signingSecret(accessKeyId, secretAccessKey));
         body.put("s3_url_style", "path");
         if (statementTypes != null && !statementTypes.isEmpty()) {
             body.put("allowed_statement_types", statementTypes);
@@ -299,7 +367,12 @@ public class FlociDuckClient {
         return body;
     }
 
-    private String post(String url, Map<String, Object> body, String operation) {
+    /**
+     * Sends {@code body} to floci-duck. Neither the body, which carries the request's S3 credentials, nor the bearer
+     * token is ever logged or put in an error. floci-duck's own error can quote the setup SQL, whose temporary secrets
+     * name the credentials, so {@code secrets} are taken out of it before it becomes this error's message.
+     */
+    private String post(String url, Map<String, Object> body, String operation, String... secrets) {
         try {
             String json = mapper.writeValueAsString(body);
             HttpRequest.Builder request = HttpRequest.newBuilder()
@@ -310,7 +383,7 @@ public class FlociDuckClient {
             HttpResponse<String> response = httpClient.send(request.build(), HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
                 throw new RuntimeException("floci-duck " + operation + " returned HTTP "
-                        + response.statusCode() + ": " + response.body());
+                        + response.statusCode() + ": " + redacted(response.body(), secrets));
             }
             return response.body();
         } catch (RuntimeException e) {
@@ -320,12 +393,24 @@ public class FlociDuckClient {
         }
     }
 
+    /** {@code text} with each of {@code secrets} that is set replaced, as it is and as a SQL literal holds it. */
+    static String redacted(String text, String... secrets) {
+        String result = text == null ? "" : text;
+        for (String secret : secrets) {
+            if (secret != null && !secret.isBlank() && !"test".equals(secret)) {
+                result = result.replace(secret.replace("'", "''"), "[redacted]").replace(secret, "[redacted]");
+            }
+        }
+        return result;
+    }
+
     @SuppressWarnings("unchecked")
-    private List<Map<String, Object>> parseQueryRows(String responseBody) {
+    private List<Map<String, Object>> parseQueryRows(String responseBody, String... secrets) {
         try {
             JsonNode root = mapper.readTree(responseBody);
             if (!"success".equals(JsonNodes.asText(root.path("status")))) {
-                throw new RuntimeException("floci-duck query error: " + JsonNodes.asText(root.path("message")));
+                throw new RuntimeException("floci-duck query error: "
+                        + redacted(JsonNodes.asText(root.path("message")), secrets));
             }
             JsonNode rowsNode = root.path("rows");
             if (rowsNode.isMissingNode() || rowsNode.isNull()) {
