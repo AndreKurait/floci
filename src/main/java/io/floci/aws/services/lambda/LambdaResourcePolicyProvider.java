@@ -81,8 +81,9 @@ public class LambdaResourcePolicyProvider implements ResourcePolicyProvider {
             return List.of();
         }
         if (LAYER_VERSION_RESOURCE.matcher(arn.resource()).matches()) {
-            return List.of(new ResourcePolicy(policyDocument(layerPolicies.policyStatements(resourceArn)),
-                    arn.accountId()));
+            List<Map<String, Object>> statements = AwsManagedLayers.find(resourceArn).isPresent()
+                    ? List.of(publicLayerGrant(resourceArn)) : layerPolicies.policyStatements(resourceArn);
+            return List.of(new ResourcePolicy(policyDocument(statements), arn.accountId()));
         }
         Matcher function = FUNCTION_RESOURCE.matcher(arn.resource());
         if (!function.matches()) {
@@ -92,6 +93,21 @@ public class LambdaResourcePolicyProvider implements ResourcePolicyProvider {
                 readOnly ? lambdaService.runtimeManagementPolicyStatements(arn.accountId(), arn.region(), function.group(1))
                         : lambdaService.policyStatements(arn.accountId(), arn.region(), function.group(1));
         return List.of(new ResourcePolicy(policyDocument(statements), arn.accountId()));
+    }
+
+    /**
+     * The grant a layer AWS publishes for every account carries, as its owner's AddLayerVersionPermission with
+     * {@code --principal *} writes it: any account may get the layer version, so attaching it is decided by the
+     * caller's own policies alone.
+     */
+    private static Map<String, Object> publicLayerGrant(String layerVersionArn) {
+        Map<String, Object> statement = new LinkedHashMap<>();
+        statement.put("Sid", "aws-managed-layer");
+        statement.put("Effect", "Allow");
+        statement.put("Principal", "*");
+        statement.put("Action", "lambda:GetLayerVersion");
+        statement.put("Resource", layerVersionArn);
+        return statement;
     }
 
     private String policyDocument(List<Map<String, Object>> statements) {

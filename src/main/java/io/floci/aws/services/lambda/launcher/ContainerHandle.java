@@ -36,6 +36,7 @@ public class ContainerHandle {
     private ExtensionShutdownWait extensionShutdownWait;
     private String dnsResolverVolume;
     private boolean runtimeApiReleased;
+    private AppConfigAgentRelay.Relay appConfigAgentRelay;
 
     public ContainerHandle(String containerId, String functionName,
                            RuntimeApiServer runtimeApiServer, ContainerState state) {
@@ -71,6 +72,9 @@ public class ContainerHandle {
     }
 
     public String getContainerId() { return containerId; }
+    /** The relay serving the function the AWS AppConfig agent, or null when it attaches no such layer. */
+    AppConfigAgentRelay.Relay getAppConfigAgentRelay() { return appConfigAgentRelay; }
+    void setAppConfigAgentRelay(AppConfigAgentRelay.Relay relay) { this.appConfigAgentRelay = relay; }
     public String getFunctionName() { return functionName; }
     public boolean isHotReload() { return hotReload; }
     public String getExecutionRoleAccessKeyId() { return executionRoleAccessKeyId; }

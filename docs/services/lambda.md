@@ -721,6 +721,27 @@ is omitted; an explicitly empty weights map or routing object clears them. Scala
 the `AdditionalVersionWeights` field are rejected before alias changes. These are alias configuration and deletion rules;
 weighted invocation and provisioned allocation support are unchanged.
 
+**AWS-managed layers:** a layer AWS publishes for every account attaches to a function by its ARN with no
+configuration (`lambda/aws-managed-layers.tsv` lists each region's owner account, from the AppConfig and
+CloudWatch Lambda Insights documentation). Lambda Insights attaches and mounts nothing. The AWS AppConfig agent
+(`AWS-AppConfig-Extension`, also `-Arm64`) is served on the function's `localhost:2772`, or the port its
+`AWS_APPCONFIG_EXTENSION_HTTP_PORT` names, by a small relay container in the function's network namespace that
+forwards to Floci, which answers `GET /applications/{application}/environments/{environment}/configurations/{profile}`
+for the function's own account and region, with `flag=` selection on a feature flag profile. A layer of one of
+these names in any other account or region is refused as every other account's layer is. The agent's multi-account
+retrieval (`AWS_APPCONFIG_EXTENSION_ROLE_ARN`), prefetch list and poll interval are not modelled: each request reads
+the deployed configuration. Under IAM enforcement the agent reads as the function's execution role session, as the
+agent does with the function's credentials:
+- the session must be allowed `appconfig:StartConfigurationSession` and then `appconfig:GetLatestConfiguration` on
+  `application/<id>/environment/<id>/configuration/<profile id>`;
+- the decision reads the session's identity, boundary and session policies and the account's SCPs, with
+  `lambda:SourceFunctionArn` naming the function;
+- a function with no session, or a session refused either action, is answered 403 with nothing read;
+- the configuration is then read by the IDs that check was made on.
+
+Under enforcement, attaching an AWS-managed layer is decided as `lambda:GetLayerVersion` on its layer version, which
+the layer grants to any principal, as a public layer's policy does.
+
 **Layers:** `PublishLayerVersion`, `GetLayerVersion`, `GetLayerVersionByArn`, `ListLayerVersions`,
 `ListLayers`, and `DeleteLayerVersion` are implemented, with real local storage under
 `{lambda.codePath}/layers/{name}/{version}`. `ListLayers` and `ListLayerVersions` honour

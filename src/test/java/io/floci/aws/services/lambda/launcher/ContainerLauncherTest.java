@@ -653,6 +653,45 @@ class ContainerLauncherTest {
         verify(dockerClient, never()).copyArchiveFromContainerCmd("container-123", "/opt/extensions");
     }
 
+    /**
+     * A function with the AppConfig agent layer has its relay started once its container runs, before the readiness
+     * probe; a launch that then fails stops the relay with the container, so neither the relay container nor the
+     * token it is served under outlives the failed launch.
+     */
+    @Test
+    void aLaunchThatFailsAfterTheAppConfigAgentRelayStartedStopsTheRelay() {
+        when(config.services().lambda().containerReadinessCommand()).thenReturn(Optional.of("probe"));
+        when(config.services().lambda().containerReadinessTimeoutSeconds()).thenReturn(10);
+        LambdaFunction function = imageFunction();
+        function.setLayers(List.of("arn:aws:lambda:us-east-1:027255383542:layer:AWS-AppConfig-Extension:356"));
+        AppConfigAgentRelay relays = mock(AppConfigAgentRelay.class);
+        AppConfigAgentRelay.Relay relay = new AppConfigAgentRelay.Relay("relay-1", "token-1");
+        when(relays.start(eq("container-123"), any(), any(), any(), any(), any(), any(), any())).thenReturn(relay);
+        launcher.appConfigAgentRelay = relays;
+        ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
+        ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);
+        when(dockerClient.execCreateCmd("container-123")).thenReturn(create);
+        when(create.exec()).thenReturn(created);
+        when(created.getId()).thenReturn("probe-exec");
+        ExecStartCmd start = mock(ExecStartCmd.class, RETURNS_SELF);
+        when(dockerClient.execStartCmd("probe-exec")).thenReturn(start);
+        when(start.exec(any())).thenAnswer(call -> {
+            verify(relays).start(eq("container-123"), any(), any(), any(), any(), any(), any(), any());
+            ResultCallback<Frame> callback = call.getArgument(0);
+            callback.onStart(mock(Closeable.class));
+            callback.onComplete();
+            return callback;
+        });
+        InspectExecCmd inspect = mock(InspectExecCmd.class, RETURNS_DEEP_STUBS);
+        when(dockerClient.inspectExecCmd("probe-exec")).thenReturn(inspect);
+        when(inspect.exec().getExitCodeLong()).thenReturn(127L);
+
+        assertThrows(IllegalStateException.class, () -> launcher.launch(function));
+
+        verify(relays).stop(relay);
+        verify(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any());
+    }
+
     @Test
     void failedOutputReadinessCancelsThePrearmedWatcherWithoutStarting() throws Exception {
         when(logStreamer.attachBeforeStartForAccount(any(), any(), any(), any(), any(), any(), any()))
