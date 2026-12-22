@@ -379,18 +379,22 @@ public class AthenaService {
                                 + (icebergWrite != null ? icebergWrite.setupSql() : "")
                                 + TrinoSqlCompatibility.FUNCTION_MACROS + ddlBuilder.build(database, statement)
                                 + (s3Tables != null ? s3Tables.searchPathSql() : "");
-                        String duckQuery = TrinoSqlCompatibility.translate(
-                                icebergWrite != null ? icebergWrite.query() : statement);
-                        if (outputLocation != null && !iamEnforcementFilter.enforces()) {
-                            ensureOutputBucket(outputLocation);
-                        }
-                        // floci-duck runs a query that returns rows as COPY (<query>) TO ... on one line, so a line
-                        // comment ending the query would comment out the ) TO ... after it; a line break ends it.
-                        String engineQuery = duckQuery + "\n";
+                        AthenaColumnNames.Named named = outputLocation != null ? AthenaColumnNames.name(statement)
+                                : new AthenaColumnNames.Named(
+                                        icebergWrite != null ? icebergWrite.query() : statement, null);
+                        String translated = TrinoSqlCompatibility.translate(named.sql());
                         List<String> statementTypes = outputLocation != null ? List.of()
-                                : engineStatementTypes(duckQuery);
-                        try (QueryCredentials credentials = queryCredentials(accountId, caller, engineQuery, setupDdl,
+                                : engineStatementTypes(translated);
+                        // Naming the columns only wraps the query, so its credentials reach what it reads either way.
+                        try (QueryCredentials credentials = queryCredentials(accountId, caller, translated, setupDdl,
                                 outputLocation, icebergWrite)) {
+                            String duckQuery = withColumnNames(translated, named.placeholder(), setupDdl, credentials);
+                            if (outputLocation != null && !iamEnforcementFilter.enforces()) {
+                                ensureOutputBucket(outputLocation);
+                            }
+                            // floci-duck runs a query that returns rows as COPY (<query>) TO ... on one line, so a line
+                            // comment ending the query would comment out the ) TO ... after it; a line break ends it.
+                            String engineQuery = duckQuery + "\n";
                             if (credentials.forwarded()) {
                                 duckClient.execute(engineQuery, setupDdl, outputLocation, credentials.accessKeyId(),
                                         credentials.secretAccessKey(), credentials.sessionToken(), statementTypes);
@@ -1876,16 +1880,35 @@ public class AthenaService {
     }
 
     /**
+     * {@code query}, in DuckDB's syntax, with its columns named as Athena names them: as it is when {@code placeholder}
+     * is null, or else by the names DuckDB describes it with, read with the query's own credentials.
+     */
+    private String withColumnNames(String query, String placeholder, String setupDdl, QueryCredentials credentials) {
+        if (placeholder == null) {
+            return query;
+        }
+        List<String> columns = describe(query, setupDdl, credentials).stream()
+                .map(column -> String.valueOf(column.get("column_name")))
+                .toList();
+        return AthenaColumnNames.renamed(query, columns, placeholder);
+    }
+
+    /** DuckDB's description of the result columns of {@code query}, which reads what the query reads, as its caller. */
+    private List<Map<String, Object>> describe(String query, String setupDdl, QueryCredentials credentials) {
+        return credentials.forwarded()
+                ? duckClient.query("DESCRIBE " + query, setupDdl, credentials.accessKeyId(),
+                        credentials.secretAccessKey(), credentials.sessionToken())
+                : duckClient.query("DESCRIBE " + query, setupDdl, credentials.accessKeyId());
+    }
+
+    /**
      * The DuckDB type of each result column, in order. The result CSV carries only the column names,
      * so the types come from DuckDB describing the same query, as the account that ran it. The query has already succeeded, so a
      * failure here only costs the types: its columns are reported as varchar.
      */
     private List<String> describeColumnTypes(String query, String setupDdl, QueryCredentials credentials) {
         try {
-            List<Map<String, Object>> columns = credentials.forwarded()
-                    ? duckClient.query("DESCRIBE " + query, setupDdl, credentials.accessKeyId(),
-                            credentials.secretAccessKey(), credentials.sessionToken())
-                    : duckClient.query("DESCRIBE " + query, setupDdl, credentials.accessKeyId());
+            List<Map<String, Object>> columns = describe(query, setupDdl, credentials);
             return columns.stream()
                     .map(column -> String.valueOf(column.get("column_type")))
                     .toList();

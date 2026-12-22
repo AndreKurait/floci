@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
@@ -114,6 +115,28 @@ class AthenaForwardAccessTest {
         verify(enforcement, times(1)).endForwardAccessSession(ACCOUNT, SESSION.accessKeyId());
         // A bucket the caller names is not created for it as the account.
         verify(s3, never()).createBucket(anyString(), anyString());
+    }
+
+    /** Naming the unnamed columns of a query with a {@code *} takes describing it first, which reads its tables too. */
+    @Test
+    void theColumnsOfAQueryAreNamedAsTheCallersForwardAccessSessionAndNeverAsTheAccount() {
+        String described = "SELECT *, upper(name) AS \"floci_unnamed_0\" FROM events";
+        when(duck.query(eq("DESCRIBE " + described), anyString(), eq(SESSION.accessKeyId()),
+                eq(SESSION.secretAccessKey()), eq(SESSION.sessionToken()))).thenReturn(List.of(
+                        Map.of("column_name", "name", "column_type", "VARCHAR"),
+                        Map.of("column_name", "floci_unnamed_0", "column_type", "VARCHAR")));
+
+        String id = service.startQueryExecution("SELECT *, upper(name) FROM events", "primary", null,
+                new ResultConfiguration("s3://athena-results/"));
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+
+        verify(duck).execute(eq("SELECT #1 AS \"name\", #2 AS \"_col1\" FROM (" + described + "\n)\n"), anyString(),
+                eq("s3://athena-results/" + id + ".csv"), eq(SESSION.accessKeyId()), eq(SESSION.secretAccessKey()),
+                eq(SESSION.sessionToken()), eq(List.of()));
+        verify(duck, never()).query(anyString(), any(), eq(ACCOUNT));
+        verify(enforcement).forwardAccessSession(eq(ACCOUNT), eq(CALLER), eq("athena.amazonaws.com"),
+                eq(List.of("data/events/")), eq(List.of("athena-results/" + id + ".csv")), any());
+        verify(enforcement, times(1)).endForwardAccessSession(ACCOUNT, SESSION.accessKeyId());
     }
 
     @Test
