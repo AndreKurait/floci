@@ -324,6 +324,32 @@ class EcrRegistryAuthenticationHttpTest {
         assertEquals("layer-bytes", forwardedBody.get());
     }
 
+    // Catches: a path the registry decodes to another repository or operation than the one that was checked.
+    @Test
+    void anEscapedPathIsRefusedBeforeTheRegistryDecodesIt() throws Exception {
+        String token = "Basic " + auth.issue("us-east-1").authorizationToken();
+        for (HttpMethod method : List.of(HttpMethod.GET, HttpMethod.HEAD, HttpMethod.PUT)) {
+            assertEquals(403, request(method, "/v2/app/manifests/v1%2Fmanifests%2Flatest", token));
+            assertEquals(403, request(method, "/v2/app/manifests/l%61test", token));
+        }
+        assertEquals(403, request(HttpMethod.POST, "/v2/app/blobs/uploads/v1%2fblobs%2fuploads%2f", token));
+        assertEquals(403, request(HttpMethod.GET, "/v2/app/blobs/uploads%2Fid", token));
+        assertEquals(0, backendRequests.get());
+        verifyNoInteractions(manager);
+    }
+
+    // Catches: refusing a digest whose colon the client escaped, which names the same blob or manifest.
+    @Test
+    void aDigestWithAnEscapedColonIsStillServed() throws Exception {
+        String token = "Basic " + auth.issue("us-east-1").authorizationToken();
+        for (String colon : List.of(":", "%3A", "%3a")) {
+            for (String path : List.of("/blobs/sha256", "/manifests/sha256")) {
+                assertEquals(200, request(HttpMethod.GET, "/v2/app" + path + colon + "a".repeat(64), token));
+                assertEquals("/v2/111111111111/us-east-1/app" + path + colon + "a".repeat(64), forwardedUri.get());
+            }
+        }
+    }
+
     /** A mount the registry is sent reads only the request's own account's storage, whatever the client named. */
     private static void assertMountless(String uri) {
         String query = uri.contains("?") ? uri.substring(uri.indexOf('?') + 1) : "";

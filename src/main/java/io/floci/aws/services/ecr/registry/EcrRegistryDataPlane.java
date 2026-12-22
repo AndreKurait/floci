@@ -67,6 +67,8 @@ public class EcrRegistryDataPlane {
     private static final String MANIFESTS_PATH = "/manifests/";
     private static final Pattern REPOSITORY_OPERATION = Pattern.compile(
             "^(.+)/(?:manifests/[^/]+|blobs/uploads(?:/[^/]*)?|blobs/[^/]+|tags/list)$");
+    /** Any escape in a registry path but a digest's {@code :}, the one character a client has reason to escape. */
+    private static final Pattern UNCHECKED_ESCAPE = Pattern.compile("%(?!3[Aa])");
     private static final long REPOSITORY_LOCK_POLL_MILLIS = 5;
     /**
      * The most a manifest PUT waiting for its repository's write lock may buffer. A manifest
@@ -862,6 +864,11 @@ public class EcrRegistryDataPlane {
             throw new AwsException("DENIED", "Unsupported registry operation", 403);
         }
         String operation = path.substring(prefix.length());
+        // The registry matches its routes on the decoded path, so an escape could name another repository or operation
+        // there than the one checked here.
+        if (UNCHECKED_ESCAPE.matcher(operation).find()) {
+            throw new AwsException("DENIED", "Unsupported registry operation", 403);
+        }
         String action = null;
         if (operation.startsWith("/manifests/")) {
             action = switch (method) {
