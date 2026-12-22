@@ -18,6 +18,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -164,32 +165,30 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
      */
     @Test
     void theKeysPolicyDecidesWhetherItsExecutionsAreLogged() {
-        String group = "/aws/vendedlogs/states/" + UUID.randomUUID();
-        logs("CreateLogGroup", Map.of("logGroupName", group)).then().statusCode(200);
-        cleanup.register(() -> logs("DeleteLogGroup", Map.of("logGroupName", group)));
-        String machine = encryptedMachine("EXPRESS", role(policy(List.of(
-                Map.of("Effect", "Allow", "Action", "kms:Decrypt", "Resource", key),
-                Map.of("Effect", "Allow", "Action", "logs:*", "Resource", "*")))));
-        states.request(ACCOUNT, "UpdateStateMachine", Map.of("stateMachineArn", machine, "loggingConfiguration",
-                Map.of("level", "FATAL", "destinations", List.of(Map.of("cloudWatchLogsLogGroup", Map.of("logGroupArn",
-                        "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:" + group + ":*")))),
-                "definition", """
-                        {"StartAt":"Stop","States":{"Stop":{"Type":"Fail","Error":"Orders.Rejected"}}}"""))
-                .then().statusCode(200);
+        String group = logGroup();
+        String machine = loggedMachine(group, "arn:aws:logs:us-east-1:" + ACCOUNT + ":*");
 
-        assertEquals(200, start("StartSyncExecution", machine).statusCode());
-        executionLogs.deliver();
-        assertEquals(List.of(), logs("DescribeLogStreams", Map.of("logGroupName", group))
-                .jsonPath().getList("logStreams"));
+        assertEquals(0, loggedBySyncExecution(machine, group));
 
-        states.kms(ACCOUNT, "PutKeyPolicy", Map.of("KeyId", key, "PolicyName", "default", "Policy", policy(List.of(
-                Map.of("Effect", "Allow", "Principal", Map.of("AWS", "arn:aws:iam::" + ACCOUNT + ":root"),
-                        "Action", "kms:*", "Resource", "*"),
-                Map.of("Effect", "Allow", "Principal", Map.of("Service", "delivery.logs.amazonaws.com"),
-                        "Action", "kms:Decrypt", "Resource", "*")))));
-        assertEquals(200, start("StartSyncExecution", machine).statusCode());
-        executionLogs.deliver();
-        assertEquals(1, logs("FilterLogEvents", Map.of("logGroupName", group)).jsonPath().getList("events").size());
+        letLogDeliveryDecrypt();
+        assertEquals(1, loggedBySyncExecution(machine, group));
+    }
+
+    /**
+     * "the state machine's execution role needs the following policy", which allows kms:GenerateDataKey where
+     * {@code kms:EncryptionContext:SourceArn} is the account's {@code arn:aws:logs:us-east-1:123456789012:*}. A
+     * Synchronous Express execution itself needs no more than kms:Decrypt.
+     */
+    @Test
+    void theRolesPermissionOnTheKeyDecidesWhetherItsExecutionsAreLogged() {
+        letLogDeliveryDecrypt();
+        String group = logGroup();
+
+        assertEquals(0, loggedBySyncExecution(loggedMachine(group, null), group));
+        assertEquals(0, loggedBySyncExecution(
+                loggedMachine(group, "arn:aws:logs:us-west-2:" + ACCOUNT + ":*"), group));
+        assertEquals(1, loggedBySyncExecution(
+                loggedMachine(group, "arn:aws:logs:us-east-1:" + ACCOUNT + ":*"), group));
     }
 
     @Test
@@ -370,6 +369,50 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
     private String allowIf(String operator, Map<String, String> conditions) {
         return policy(List.of(Map.of("Effect", "Allow", "Action", List.of("kms:Decrypt", "kms:GenerateDataKey"),
                 "Resource", key, "Condition", Map.of(operator, conditions))));
+    }
+
+    private String logGroup() {
+        String group = "/aws/vendedlogs/states/" + UUID.randomUUID();
+        logs("CreateLogGroup", Map.of("logGroupName", group)).then().statusCode(200);
+        cleanup.register(() -> logs("DeleteLogGroup", Map.of("logGroupName", group)));
+        return group;
+    }
+
+    /**
+     * An encrypted Express state machine that fails and logs it to {@code group}, whose role may have a data key of
+     * the encryption context {@code SourceArn} {@code logsArn}, or none for null.
+     */
+    private String loggedMachine(String group, String logsArn) {
+        List<Map<String, Object>> statements = new ArrayList<>(List.of(
+                Map.of("Effect", "Allow", "Action", "kms:Decrypt", "Resource", key),
+                Map.of("Effect", "Allow", "Action", "logs:*", "Resource", "*")));
+        if (logsArn != null) {
+            statements.add(Map.of("Effect", "Allow", "Action", "kms:GenerateDataKey", "Resource", key, "Condition",
+                    Map.of("StringEquals", Map.of("kms:EncryptionContext:SourceArn", logsArn))));
+        }
+        String machine = encryptedMachine("EXPRESS", role(policy(statements)));
+        states.request(ACCOUNT, "UpdateStateMachine", Map.of("stateMachineArn", machine, "loggingConfiguration",
+                Map.of("level", "FATAL", "destinations", List.of(Map.of("cloudWatchLogsLogGroup", Map.of("logGroupArn",
+                        "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:" + group + ":*")))),
+                "definition", """
+                        {"StartAt":"Stop","States":{"Stop":{"Type":"Fail","Error":"Orders.Rejected"}}}"""))
+                .then().statusCode(200);
+        return machine;
+    }
+
+    private void letLogDeliveryDecrypt() {
+        states.kms(ACCOUNT, "PutKeyPolicy", Map.of("KeyId", key, "PolicyName", "default", "Policy", policy(List.of(
+                Map.of("Effect", "Allow", "Principal", Map.of("AWS", "arn:aws:iam::" + ACCOUNT + ":root"),
+                        "Action", "kms:*", "Resource", "*"),
+                Map.of("Effect", "Allow", "Principal", Map.of("Service", "delivery.logs.amazonaws.com"),
+                        "Action", "kms:Decrypt", "Resource", "*")))));
+    }
+
+    /** The events {@code group} holds once an execution of {@code machine} has run and its events were delivered. */
+    private int loggedBySyncExecution(String machine, String group) {
+        assertEquals(200, start("StartSyncExecution", machine).statusCode());
+        executionLogs.deliver();
+        return logs("FilterLogEvents", Map.of("logGroupName", group)).jsonPath().getList("events").size();
     }
 
     private Response logs(String operation, Map<String, ?> request) {

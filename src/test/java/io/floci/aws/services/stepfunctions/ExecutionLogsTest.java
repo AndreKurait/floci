@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -38,13 +39,16 @@ class ExecutionLogsTest {
     private static final String GROUP_ARN = "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:" + GROUP + ":*";
     private static final String MACHINE_ARN = "arn:aws:states:us-east-1:" + ACCOUNT + ":stateMachine:orders";
     private static final String EXECUTION_ARN = "arn:aws:states:us-east-1:" + ACCOUNT + ":execution:orders:run";
+    private static final String ROLE_ARN = "arn:aws:iam::" + ACCOUNT + ":role/orders";
     private static final String KEY = "arn:aws:kms:us-east-1:" + ACCOUNT + ":key/11111111-2222-3333-4444-555555555555";
     // 2024-04-24T11:54:30.672Z, the event of the published log line
     private static final long TIME = 1_713_959_670_672L;
 
     private final RecordingSink sink = new RecordingSink();
     private final ServiceCallAuthorizer authorizer = mock(ServiceCallAuthorizer.class);
-    private final ExecutionLogs logs = new ExecutionLogs(sink, authorizer, null, MAPPER, false, 1_000);
+    private final StepFunctionsKeyAuthorizer keyAuthorizer = mock(StepFunctionsKeyAuthorizer.class);
+    private final ExecutionLogs logs =
+            new ExecutionLogs(sink, authorizer, null, keyAuthorizer, MAPPER, false, 1_000);
 
     /** The line published in the README of aws-samples/masking-sensitive-express-step-functions, member for member. */
     @Test
@@ -193,10 +197,16 @@ class ExecutionLogsTest {
         assertEquals(List.of(), sink.puts);
     }
 
-    /** "you must allow delivery.logs.amazonaws.com to do kms:Decrypt action from your AWS KMS key policy". */
+    /**
+     * "you must allow delivery.logs.amazonaws.com to do kms:Decrypt action from your AWS KMS key policy", and "the
+     * state machine's execution role needs the following policy", which allows kms:GenerateDataKey.
+     */
     @ParameterizedTest
-    @CsvSource({"ALLOW,1", "DENY,0"})
-    void anEncryptedExecutionsKeyHasToLetTheLogServiceDecrypt(Decision decision, int delivered) {
+    @CsvSource({"ALLOW,,1", "DENY,,0", "ALLOW,not authorized,0"})
+    void anEncryptedExecutionsKeyHasToLetItsRoleEncryptAndTheLogServiceDecrypt(Decision decision, String refusal,
+                                                                               int delivered) {
+        when(keyAuthorizer.logEncryptionRefusal(ROLE_ARN, new EncryptionKey(KEY, MACHINE_ARN)))
+                .thenReturn(Optional.ofNullable(refusal));
         Execution execution = execution("ALL", true, GROUP_ARN);
         execution.getStartedConfiguration().setEncryptionConfiguration(
                 MAPPER.createObjectNode().put("type", "CUSTOMER_MANAGED_KMS_KEY").put("kmsKeyId", KEY));
@@ -223,7 +233,7 @@ class ExecutionLogsTest {
 
     @Test
     void anExecutionIsNotHeldUpByEventsThatWait() {
-        ExecutionLogs bounded = new ExecutionLogs(sink, authorizer, null, MAPPER, false, 2);
+        ExecutionLogs bounded = new ExecutionLogs(sink, authorizer, null, null, MAPPER, false, 2);
         Consumer<HistoryEvent> recorder = bounded.of(execution("ALL", true, GROUP_ARN));
         for (int id = 1; id <= 5; id++) {
             recorder.accept(event(id, "PassStateEntered", TIME, null));
@@ -278,6 +288,7 @@ class ExecutionLogsTest {
                 .put("logGroupArn", logGroupArn);
         StateMachine stateMachine = new StateMachine();
         stateMachine.setName("orders");
+        stateMachine.setRoleArn(ROLE_ARN);
         stateMachine.setLoggingConfiguration(configuration);
         Execution execution = new Execution();
         execution.setExecutionArn(EXECUTION_ARN);

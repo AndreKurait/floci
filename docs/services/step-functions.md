@@ -328,10 +328,14 @@ table does not list (`Activity*`, `EvaluationFailed`, `MapRunStarted`, `MapRunSu
 Without `includeExecutionData` a line has no `input`, `output` or `parameters`, and the cause of a failed `.sync` task
 no input of its child; with it, an `input` or `output` over 248 KiB is cut and its `truncated` flag is `true`. Lines are
 written once a second and never delay or fail an execution: those for a log group that is gone, or that belongs to
-another account, are dropped. With IAM enforcement on, so are those of a state machine whose customer managed key does
-not allow `delivery.logs.amazonaws.com` to `kms:Decrypt`. Floci records no `LambdaFunctionScheduleFailed`,
-`LambdaFunctionStartFailed`, `TaskStartFailed`, `TaskSubmitFailed`, `MapRunAborted`, `MapStateAborted` or
-`ParallelStateAborted`, and no events of the child executions of a Distributed `Map`, so none are logged.
+another account, are dropped. With IAM enforcement on, so are those of a state machine with a customer managed key,
+unless its execution role is allowed `kms:GenerateDataKey` on the key, with `kms:EncryptionContext:SourceArn` as
+`arn:aws:logs:<region>:<account>:*`, and the key's policy allows `delivery.logs.amazonaws.com` to `kms:Decrypt`. The
+[encryption page](https://docs.aws.amazon.com/step-functions/latest/dg/encryption-at-rest.html) asks for both and does
+not say what fails without them: Floci checks them at delivery, and refuses no request. Floci records no
+`LambdaFunctionScheduleFailed`, `LambdaFunctionStartFailed`, `TaskStartFailed`, `TaskSubmitFailed`, `MapRunAborted`,
+`MapStateAborted` or `ParallelStateAborted`, and no events of the child executions of a Distributed `Map`, so none are
+logged.
 
 With IAM enforcement on, `CreateStateMachine` and `UpdateStateMachine` check the role of a state machine whose `level`
 is not `OFF`, and answer `AccessDeniedException` when Step Functions may not assume it for that state machine

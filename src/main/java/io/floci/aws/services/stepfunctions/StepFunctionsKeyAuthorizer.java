@@ -10,6 +10,7 @@ import io.floci.aws.services.kms.KmsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -171,6 +172,26 @@ public class StepFunctionsKeyAuthorizer {
                         throw refused(refusal);
                     });
         }
+    }
+
+    /**
+     * Returns why the execution role {@code roleArn} may not have the data key that the log events of an execution
+     * encrypted with {@code key} are encrypted with on their way to CloudWatch Logs, or nothing when it may. The
+     * guide: "If you enable state machine encryption with a AWS KMS key, and your state machine has CloudWatch Logs
+     * integration enabled, the state machine's execution role needs the following policy". That policy allows
+     * {@code kms:GenerateDataKey} on the key where {@code kms:EncryptionContext:SourceArn} is
+     * {@code arn:aws:logs:us-east-1:123456789012:*}, which is therefore the context the request carries.
+     */
+    Optional<String> logEncryptionRefusal(String roleArn, EncryptionKey key) {
+        if (!iamEnforcementFilter.enforces()) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn resource = AwsArnUtils.parse(key.resourceArn());
+        ObjectNode request = JsonNodeFactory.instance.objectNode();
+        request.putObject("EncryptionContext").put("SourceArn",
+                AwsArnUtils.Arn.of("logs", resource.region(), resource.accountId(), "*").toString());
+        return roleAccess.namedResourceRefusal(roleArn, "kms:GenerateDataKey", "key", key.keyId(),
+                resource.accountId(), resource.region(), request);
     }
 
     private static AwsException refused(String refusal) {

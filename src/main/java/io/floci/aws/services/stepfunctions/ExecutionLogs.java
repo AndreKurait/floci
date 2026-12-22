@@ -91,9 +91,12 @@ public class ExecutionLogs implements Resettable, ShutdownHook {
     private static final DateTimeFormatter STREAM_HOUR =
             DateTimeFormatter.ofPattern("yyyy-MM-dd-HH").withZone(ZoneOffset.UTC);
 
-    /** Where a state machine's events go, and the customer managed key that encrypts its executions, or null. */
+    /**
+     * Where a state machine's events go, its execution role, and the customer managed key that encrypts its
+     * executions, or null.
+     */
     record Log(String stateMachineArn, String stateMachineName, String accountId, String region, String logGroup,
-               boolean includeExecutionData, String keyId) {
+               boolean includeExecutionData, String roleArn, EncryptionKey key) {
     }
 
     private record Entry(String executionArn, HistoryEvent event) {
@@ -102,20 +105,24 @@ public class ExecutionLogs implements Resettable, ShutdownHook {
     private final ContainerLogSink sink;
     private final ServiceCallAuthorizer authorizer;
     private final ServiceRoleCallAuthorizer roles;
+    private final StepFunctionsKeyAuthorizer keyAuthorizer;
     private final ObjectMapper objectMapper;
     private final LogDeliveryBuffer<Log, Entry> buffer;
 
     @Inject
     public ExecutionLogs(ContainerLogSink sink, ServiceCallAuthorizer authorizer, ServiceRoleCallAuthorizer roles,
-                         ObjectMapper objectMapper, EmulatorConfig config) {
-        this(sink, authorizer, roles, objectMapper, config.services().stepfunctions().enabled(), MAX_PENDING_EVENTS);
+                         StepFunctionsKeyAuthorizer keyAuthorizer, ObjectMapper objectMapper, EmulatorConfig config) {
+        this(sink, authorizer, roles, keyAuthorizer, objectMapper, config.services().stepfunctions().enabled(),
+                MAX_PENDING_EVENTS);
     }
 
     ExecutionLogs(ContainerLogSink sink, ServiceCallAuthorizer authorizer, ServiceRoleCallAuthorizer roles,
-                  ObjectMapper objectMapper, boolean enabled, int maxPendingEvents) {
+                  StepFunctionsKeyAuthorizer keyAuthorizer, ObjectMapper objectMapper, boolean enabled,
+                  int maxPendingEvents) {
         this.sink = sink;
         this.authorizer = authorizer;
         this.roles = roles;
+        this.keyAuthorizer = keyAuthorizer;
         this.objectMapper = objectMapper;
         this.buffer = new LogDeliveryBuffer<>("stepfunctions-execution-logs", enabled, INTERVAL_SECONDS,
                 Clock.systemUTC(), maxPendingEvents, log -> "log events of state machine " + log.stateMachineArn(),
@@ -225,7 +232,8 @@ public class ExecutionLogs implements Resettable, ShutdownHook {
         return Optional.of(new Log(execution.getStateMachineArn(), stateMachine.getName(), accountId,
                 logGroup.region(), name.endsWith(":*") ? name.substring(0, name.length() - ":*".length()) : name,
                 JsonNodes.asBoolean(configuration.path("includeExecutionData"), false),
-                EncryptionKey.keyId(stateMachine.getEncryptionConfiguration()).orElse(null)));
+                stateMachine.getRoleArn(), EncryptionKey.of(stateMachine.getEncryptionConfiguration(),
+                        execution.getStateMachineArn()).orElse(null)));
     }
 
     /** Delivers every event kept so far, unless a reset is under way. */
@@ -266,13 +274,13 @@ public class ExecutionLogs implements Resettable, ShutdownHook {
     }
 
     private void write(Log log, List<Entry> entries) {
-        // The guide, for a state machine encrypted with a customer managed key: "you must allow
-        // delivery.logs.amazonaws.com to do kms:Decrypt action from your AWS KMS key policy".
-        if (log.keyId() != null && authorizer.authorize("delivery.logs", "kms:Decrypt", log.keyId(),
-                log.stateMachineArn(), log.accountId()) != Decision.ALLOW) {
-            LOG.debugv("Dropped {0} log events of state machine {1}: its key does not let CloudWatch Logs decrypt them",
-                    entries.size(), log.stateMachineArn());
-            return;
+        if (log.key() != null) {
+            Optional<String> refusal = encryptionRefusal(log);
+            if (refusal.isPresent()) {
+                LOG.debugv("Dropped {0} log events of state machine {1}: {2}", entries.size(), log.stateMachineArn(),
+                        refusal.get());
+                return;
+            }
         }
         String stream = null;
         List<ContainerLogSink.Event> batch = new ArrayList<>();
@@ -293,6 +301,23 @@ public class ExecutionLogs implements Resettable, ShutdownHook {
             batchBytes += bytes;
         }
         put(log, stream, batch);
+    }
+
+    /**
+     * Why the events of a state machine encrypted with a customer managed key cannot be encrypted by its execution
+     * role and decrypted by CloudWatch Logs, or nothing. The guide asks for both permissions and names no operation
+     * that is refused without them, so they are checked where the key is used: "Logging a workflow will not work
+     * without above grant", as AWS's blog post on these keys says of the second.
+     */
+    private Optional<String> encryptionRefusal(Log log) {
+        Optional<String> refusal = keyAuthorizer.logEncryptionRefusal(log.roleArn(), log.key());
+        if (refusal.isPresent()) {
+            return refusal;
+        }
+        // "you must allow delivery.logs.amazonaws.com to do kms:Decrypt action from your AWS KMS key policy"
+        return authorizer.authorize("delivery.logs", "kms:Decrypt", log.key().keyId(), log.stateMachineArn(),
+                log.accountId()) == Decision.ALLOW ? Optional.empty()
+                : Optional.of("its key does not let CloudWatch Logs decrypt them");
     }
 
     private void put(Log log, String stream, List<ContainerLogSink.Event> events) {
