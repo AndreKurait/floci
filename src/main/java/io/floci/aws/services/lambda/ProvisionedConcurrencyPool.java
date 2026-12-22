@@ -81,6 +81,8 @@ public class ProvisionedConcurrencyPool implements Resettable {
     private final ScheduledExecutorService scheduler;
     private final KeyedWorkQueue<String> reconciliation = new KeyedWorkQueue<>(
             "lambda-capacity-work", 1, 1, ignored -> reconcileSafely());
+    /** A teardown is announced ({@link #beginTeardown}): nothing new is launched, and what runs keeps serving. */
+    private boolean draining;
     private boolean stopped;
     private int activeLaunches;
     private long shutdownDeadlineNanos;
@@ -236,7 +238,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
         List<ContainerHandle> retired = List.of();
         Status result;
         synchronized (lock) {
-            if (stopped) {
+            if (stopped || draining) {
                 throw new AwsException("ResourceConflictException", "Lambda executor is stopping", 409);
             }
             if (hasPendingTeardown(target)) {
@@ -466,7 +468,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
     void reconcileSafely() {
         List<ContainerHandle> retry;
         synchronized (lock) {
-            if (stopped) {
+            if (stopped || draining) {
                 return;
             }
             retry = new ArrayList<>(pendingTeardown);
@@ -478,7 +480,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
     void reconcile() {
         List<ContainerHandle> retired = new ArrayList<>();
         synchronized (lock) {
-            if (stopped) {
+            if (stopped || draining) {
                 return;
             }
             for (Allocation previous : new ArrayList<>(allocations.values())) {
@@ -678,6 +680,17 @@ public class ProvisionedConcurrencyPool implements Resettable {
         }
     }
 
+    /** Whether a queued launch may still start; one a teardown overtook leaves the queue without a container. */
+    private boolean admitLaunch(Allocation allocation) {
+        synchronized (lock) {
+            if (stopped || draining) {
+                finishedLaunching(allocation);
+                return false;
+            }
+            return true;
+        }
+    }
+
     private void initialize(Allocation allocation, LambdaFunction fn) {
         ContainerHandle handle = null;
         boolean retained = false;
@@ -685,6 +698,9 @@ public class ProvisionedConcurrencyPool implements Resettable {
         try {
             int relaunches = 0;
             while (true) {
+                if (!admitLaunch(allocation)) {
+                    return;
+                }
                 handle = launchProvisionedEnvironment(fn);
                 long launchedAtMs = clock.millis();
                 synchronized (lock) {
@@ -985,6 +1001,14 @@ public class ProvisionedConcurrencyPool implements Resettable {
             storage.clear();
             configured.forEach(value -> concurrencyLimiter.clearProvisioned(value.functionArn(), value.qualifier()));
             stopped = false;
+            draining = false;
+        }
+    }
+
+    /** Launches nothing more; the environments already here serve until {@link #stopManagedContainers} stops them. */
+    void beginTeardown() {
+        synchronized (lock) {
+            draining = true;
         }
     }
 
@@ -1042,6 +1066,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
     public void afterReset() {
         synchronized (lock) {
             stopped = false;
+            draining = false;
         }
     }
 

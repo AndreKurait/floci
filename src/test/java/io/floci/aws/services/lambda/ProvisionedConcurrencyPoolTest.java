@@ -1536,6 +1536,50 @@ class ProvisionedConcurrencyPoolTest {
         }
     }
 
+    /**
+     * The services that stop before Lambda take a while, and a reconciliation meanwhile used to replace every
+     * environment that ended, only for the drain to remove the replacements again.
+     */
+    @Test
+    void anAnnouncedTeardownLaunchesNoReplacementAndKeepsServingUntilTheDrain() throws Exception {
+        put(2);
+        Environment first = launched();
+        Environment second = launched();
+        first.initialized.complete(null);
+        second.initialized.complete(null);
+        ready();
+
+        pool.beginTeardown();
+        first.alive = false;
+        first.handle.setState(ContainerState.STOPPED);
+        pool.reconcileSafely();
+
+        assertEquals(2, launcher.launchCalls.get());
+        assertEquals(409, assertThrows(AwsException.class, () -> put(3)).getHttpStatus());
+        assertSame(second.handle, pool.acquire(version, "live"));
+        pool.stopManagedContainers();
+        assertEquals(1, second.stops.get());
+        pool.afterReset();
+        put(1);
+        launched().initialized.complete(null);
+        ready();
+    }
+
+    /** A launch between attempts, or still queued, starts no container once a teardown is announced. */
+    @Test
+    void anAnnouncedTeardownDropsALaunchThatHasNotStarted() throws Exception {
+        put(1);
+        Environment exitedAtOnce = launched();
+
+        pool.beginTeardown();
+        exitedAtOnce.initialized.completeExceptionally(new IllegalStateException("Lambda runtime exited: 1"));
+        await().atMost(Duration.ofSeconds(5)).until(() -> exitedAtOnce.stops.get() == 1);
+        pool.stopManagedContainers();
+
+        assertEquals(1, launcher.launchCalls.get());
+        assertEquals(1, exitedAtOnce.stops.get());
+    }
+
     @Test
     void shutdownWaitsForAndRemovesALaunchThatReturnsAfterAdmissionCloses() throws Exception {
         useTimelinePool(15);

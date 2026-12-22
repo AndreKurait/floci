@@ -73,6 +73,37 @@ class ContainerTeardownsTest {
     }
 
     @Test
+    void aBoundedStopNeverRunsMoreThanItsWidthAndAttemptsEveryResource() {
+        AtomicInteger running = new AtomicInteger();
+        AtomicInteger most = new AtomicInteger();
+        Set<Integer> attempted = ConcurrentHashMap.newKeySet();
+        CountDownLatch full = new CountDownLatch(ContainerTeardowns.STOP_WIDTH);
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> ContainerTeardowns.stopEach(
+                IntStream.range(0, 40).boxed().toList(), id -> {
+                    most.accumulateAndGet(running.incrementAndGet(), Math::max);
+                    try {
+                        full.countDown();
+                        assertTrue(full.await(5, TimeUnit.SECONDS), "The width was never used");
+                        attempted.add(id);
+                        if (id % 10 == 0) {
+                            throw new IllegalStateException("resource " + id);
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(interrupted);
+                    } finally {
+                        running.decrementAndGet();
+                    }
+                }, "Some resources stayed"));
+
+        assertEquals("Some resources stayed", failure.getMessage());
+        assertEquals(4, failure.getSuppressed().length);
+        assertEquals(40, attempted.size());
+        assertEquals(ContainerTeardowns.STOP_WIDTH, most.get());
+    }
+
+    @Test
     void preparesEveryServiceBeforeTheFirstDrain() {
         assertPreparesBeforeDraining(false);
     }

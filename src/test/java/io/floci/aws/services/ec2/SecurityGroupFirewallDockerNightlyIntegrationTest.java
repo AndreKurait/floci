@@ -14,6 +14,7 @@ import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
+import io.floci.aws.services.ec2.net.NamespaceLinks;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
@@ -316,6 +317,69 @@ class SecurityGroupFirewallDockerNightlyIntegrationTest {
                 lifecycle.removeIfExists(backend);
             }
             if (network != null) {
+                docker.removeNetworkCmd(network).exec();
+            }
+        }
+    }
+
+    /**
+     * What the process shutdown does to a namespace before it removes the helper: Docker deletes the interfaces of the
+     * containers it removes one after another, so hundreds of helpers took minutes. Whatever shares the namespace is
+     * cut off at once, and Docker still releases the helper's address on each network.
+     */
+    @Test
+    void deletingANamespacesInterfacesCutsItOffAndDockerStillReleasesItsNetworks() throws Exception {
+        Assumptions.assumeTrue(firewall.enabled());
+        DockerAvailability.assumeLinuxDocker(docker);
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String eni = "eni-links-" + suffix;
+        List<String> networks = new ArrayList<>();
+        String backend = null;
+        SecurityGroupFirewallManager.Namespace source = null;
+        try {
+            for (String name : List.of("floci-sg-links-a-" + suffix, "floci-sg-links-b-" + suffix)) {
+                networks.add(docker.createNetworkCmd().withName(name).exec().getId());
+            }
+            backend = lifecycle.createAndStart(builder.newContainer("alpine:3.21")
+                    .withName("floci-sg-links-backend-" + suffix)
+                    .withDockerNetwork(Optional.of("floci-sg-links-a-" + suffix))
+                    .withEntrypoint(List.of("sh", "-c"))
+                    .withCmd(List.of("exec nc -lk -p 8080 -e /bin/cat"))
+                    .build()).containerId();
+            String backendAddress = docker.inspectContainerCmd(backend).exec().getNetworkSettings()
+                    .getNetworks().get("floci-sg-links-a-" + suffix).getIpAddress();
+            source = firewall.createNamespace("ec2", "sg-links-" + suffix, "000000000000",
+                    "us-east-1", Optional.of("floci-sg-links-a-" + suffix), Map.of());
+            String helper = source.helperId();
+            docker.connectToNetworkCmd().withNetworkId(networks.getLast()).withContainerId(helper).exec();
+            firewall.register(endpoint(eni, "10.0.0.2", source, group("sg-links", true, "0.0.0.0/0")),
+                    helper, Map.of());
+            await().atMost(Duration.ofSeconds(10)).until(() -> connect(helper, backendAddress) == 0);
+
+            assertTrue(NamespaceLinks.delete(docker, helper));
+
+            assertNotEquals(0, connect(helper, backendAddress, DENIED_TIMEOUT_SECONDS));
+            assertEquals("", ContainerExec.run(docker, helper,
+                    new String[]{"sh", "-c", "ip -o link show type veth"}, 5).stdout());
+            assertTrue(NamespaceLinks.delete(docker, helper), "A namespace without interfaces needs nothing more");
+            docker.stopContainerCmd(helper).withTimeout(0).exec();
+            assertFalse(NamespaceLinks.delete(docker, helper), "Nothing runs in a stopped helper");
+            firewall.unregister(eni);
+            assertThrows(NotFoundException.class, () -> docker.inspectContainerCmd(helper).exec());
+            for (String network : networks) {
+                Map<String, Network.ContainerNetworkConfig> attached =
+                        docker.inspectNetworkCmd().withNetworkId(network).exec().getContainers();
+                assertFalse(attached != null && attached.containsKey(helper));
+            }
+        } finally {
+            firewall.unregister(eni);
+            if (source != null) {
+                lifecycle.removeIfExists(source.helperId());
+            }
+            if (backend != null) {
+                lifecycle.removeIfExists(backend);
+            }
+            for (String network : networks) {
                 docker.removeNetworkCmd(network).exec();
             }
         }

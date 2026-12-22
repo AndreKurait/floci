@@ -80,6 +80,7 @@ public class WarmPool implements ContainerTeardown, Resettable {
             r -> { Thread t = new Thread(r, "warm-pool-evictor"); t.setDaemon(true); return t; });
 
     private static final class LifecycleState {
+        private boolean draining;
         private boolean stopped;
         private int activeLaunches;
         private long deadlineNanos;
@@ -191,6 +192,20 @@ public class WarmPool implements ContainerTeardown, Resettable {
     @Override
     public int teardownOrder() {
         return -1;
+    }
+
+    /**
+     * Refuses new environments from the moment a teardown is announced: the services that stop before this one would
+     * otherwise wait behind launches whose containers the drain then only removes again.
+     */
+    @Override
+    public void beginTeardown() {
+        synchronized (capLock) {
+            lifecycleState.draining = true;
+        }
+        if (provisioned != null) {
+            provisioned.beginTeardown();
+        }
     }
 
     /**
@@ -353,7 +368,7 @@ public class WarmPool implements ContainerTeardown, Resettable {
     }
 
     private void requireCurrentAdmission(LifecycleState admission) {
-        if (admission.stopped || admission != lifecycleState) {
+        if (admission.draining || admission.stopped || admission != lifecycleState) {
             throw new AwsException("ResourceConflictException", "Lambda executor is stopping", 409);
         }
     }

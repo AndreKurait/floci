@@ -34,6 +34,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -223,6 +224,26 @@ class ElbV2VpcNetworkManagerTest {
         verify(firewall, never()).unregister(anyString());
         verifyNoInteractions(ec2);
         assertTrue(manager.teardownOrder() < 0);
+    }
+
+    @Test
+    void shutdownRetiresFrontendsWithTheirHelpersAndAResetStopsThemFirst() {
+        ElbV2FrontendManager frontends = mock(ElbV2FrontendManager.class);
+        ElbV2VpcNetworkManager owner = new ElbV2VpcNetworkManager(config, ec2, firewall, lifecycle, networks,
+                frontends);
+        DockerClient docker = nativeDocker();
+        Container first = helper("first", "this-run/4566", "elbv2");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(first));
+
+        owner.stopManagedContainers();
+        verify(frontends).retire("eni-first");
+
+        owner.beginShutdown();
+        owner.stopManagedContainers();
+        verify(frontends).retireWithHelper("eni-first");
+        verify(frontends).retire("eni-first");
+        verify(lifecycle, times(2)).removeIfExistsStrict("first");
     }
 
     @Test

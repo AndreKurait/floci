@@ -16,6 +16,7 @@ import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.SweepWorker;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource;
@@ -31,9 +32,11 @@ import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.TransientDockerFailure;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.net.NamespaceLinks;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.LabelAliases;
 import io.floci.core.lifecycle.Resettable;
 import io.quarkus.runtime.StartupEvent;
@@ -84,7 +87,7 @@ import java.util.stream.Stream;
 
 /** Owns the protected namespace and the Floci-only nftables table for each managed ENI. */
 @ApplicationScoped
-public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resettable {
+public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClientVpcSource, Resettable {
 
     private static final Logger LOG = Logger.getLogger(SecurityGroupFirewallManager.class);
     private static final int MIN_NAMESPACE_SETUP_TIMEOUT_SECONDS = 10;
@@ -108,6 +111,10 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
     private final ConcurrentMap<String, Set<DnsOrigin>> routeOrigins = new ConcurrentHashMap<>();
     private final AtomicBoolean emulatorOriginRefreshQueued = new AtomicBoolean();
     private boolean peerPoliciesNeedRefresh;
+    /** Whether the process is shutting down, not resetting ({@link #beginShutdown}). */
+    private volatile boolean shuttingDown;
+    /** Whether {@link #stopManagedContainers} is making the shutdown's one refresh, guarded by this monitor. */
+    private boolean lastRefresh;
     /** What each admitted helper's nftables table currently enforces, recorded only after it installed. */
     private final Map<String, Applied> applied = new HashMap<>();
     /** Hot-attached interfaces, by the primary interface whose protected namespace holds their devices. */
@@ -229,6 +236,81 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
         return vpcRouting.get().interfaceEndpointNames(vpc.accountId(), vpc.region(), vpc.vpcId());
     }
 
+    /**
+     * Marks the coming teardown as the process shutdown. From here a retirement costs only its own namespace, and no
+     * policy is written, nor a namespace created or admitted: every peer is being retired as well, so refreshing all
+     * of them for each one, under this monitor, made the shutdown of a few hundred workloads take minutes. No address
+     * is handed on meanwhile, because nothing new is launched.
+     */
+    @Override
+    public void beginShutdown() {
+        shuttingDown = true;
+        if (enabled()) {
+            peerRefresh.execute(this::wakeAdmissions);
+        }
+    }
+
+    /** Lets admissions still waiting for their peers give up now, not when their own timeout expires. */
+    private synchronized void wakeAdmissions() {
+        notifyAll();
+    }
+
+    /** After every service has retired its own workloads. */
+    @Override
+    public int teardownOrder() {
+        return 90;
+    }
+
+    /**
+     * On the process shutdown, tries once more to remove each helper whose removal failed, then refreshes the policies
+     * of the workloads that stay, such as a stopped persistent instance or a node EKS keeps running, once for all the
+     * retirements before it. A reset, whose retirements each refreshed their peers, needs neither.
+     */
+    @Override
+    public void stopManagedContainers() {
+        if (!shuttingDown || !enabled()) {
+            return;
+        }
+        retryRequestedHelperCleanup();
+        synchronized (this) {
+            if (!peerPoliciesNeedRefresh || endpoints.isEmpty()) {
+                return;
+            }
+            lastRefresh = true;
+            try {
+                reconcileAll();
+                peerPoliciesNeedRefresh = false;
+            } catch (RuntimeException failure) {
+                // What stays admits only addresses nothing holds any more, and the next start installs its policies.
+                LOG.warnv(failure, "Could not refresh the security-group policies of the workloads that stay");
+            } finally {
+                lastRefresh = false;
+            }
+        }
+    }
+
+    /** Whether the caller, which holds the monitor, leaves its policy work to {@link #stopManagedContainers}. */
+    private boolean leftToShutdown() {
+        if (!shuttingDown || lastRefresh) {
+            return false;
+        }
+        peerPoliciesNeedRefresh = true;
+        return true;
+    }
+
+    /** Ends a refresh the shutdown overtook at its next helper, so its monitor is free for the retirements. */
+    private void requireRefreshing() {
+        if (shuttingDown && !lastRefresh) {
+            throw new IllegalStateException("The shutdown overtook a security-group policy refresh");
+        }
+    }
+
+    private void requireRunning() {
+        if (shuttingDown) {
+            throw new IllegalStateException("Security-group enforcement is shutting down");
+        }
+    }
+
     void startDnsOriginObserver(@Observes StartupEvent event) {
         if (enabled()) {
             dnsOriginObserver.start();
@@ -245,6 +327,9 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
 
     /** Observe Docker outside the firewall monitor; never inspect a container on a DNS query. */
     void retireDnsOrigins() {
+        if (shuttingDown) {
+            return;
+        }
         try {
             observeDnsOrigins();
         } finally {
@@ -355,6 +440,16 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
         }
     }
 
+    /** Removes a retired batch's helpers, a few at once; each is attempted, and the failures are thrown together. */
+    private void removeRequestedHelpers(Set<String> helpers) {
+        if (helpers.size() == 1) {
+            removeRequestedHelper(helpers.iterator().next());
+            return;
+        }
+        ContainerTeardowns.stopEach(List.copyOf(helpers), this::removeRequestedHelper,
+                "Could not remove every retired security-group helper");
+    }
+
     /** Removes a requested helper outside the monitor; a concurrent caller joins the removal in progress. */
     private void removeRequestedHelper(String helper) {
         CompletableFuture<Void> removal;
@@ -385,6 +480,9 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
             if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
                 vpcRouting.get().prepareNamespaceRemoval(helper);
             }
+            if (shuttingDown) {
+                isolateForRemoval(helper);
+            }
             lifecycleManager.removeIfExistsStrict(helper);
             synchronized (this) {
                 // Wait for policy batches and observer quarantine to release their writer leases.
@@ -402,6 +500,19 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
             synchronized (this) {
                 helperRemovalsInProgress.remove(helper, removal);
             }
+        }
+    }
+
+    /**
+     * Cuts a namespace off before its helper goes, in place of the quarantine and the peer refresh a retirement
+     * outside a shutdown makes. One whose interfaces could not be deleted, such as a stopped one, is quarantined.
+     */
+    private void isolateForRemoval(String helper) {
+        if (NamespaceLinks.delete(dockerClient, helper)) {
+            return;
+        }
+        synchronized (this) {
+            quarantine(helper);
         }
     }
 
@@ -683,6 +794,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
         if (!enabled()) {
             throw new IllegalStateException("Security-group enforcement is disabled");
         }
+        requireRunning();
         Info daemon = dockerClient.infoCmd().exec();
         if (!"linux".equalsIgnoreCase(daemon.getOsType())) {
             throw new IllegalStateException("Security-group enforcement requires a Linux Docker daemon");
@@ -899,6 +1011,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
                                              Arrival arrival) {
         // The monitor is held from here until admit() has installed this endpoint's own policy.
         currentArrival = arrival;
+        requireRunning();
         if (ownerCleanups.values().stream().anyMatch(cleanup -> Objects.equals(cleanup.eniId, endpoint.eniId())
                 || cleanup.capturedHelpers.contains(helperId))) {
             throw new IllegalStateException("Caller cleanup still reserves this ENI or helper");
@@ -968,6 +1081,10 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
                     pendingHelperCleanup.computeIfAbsent(endpoint.eniId(), ignored -> new HashSet<>()).add(helperId);
                 }
             }
+            if (shuttingDown) {
+                // The launch that failed here removes its helper, and nothing else is written.
+                throw e;
+            }
             try {
                 quarantine(helperId);
             } finally {
@@ -996,6 +1113,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
         long failures = peerRefreshFailures;
         long deadline = System.nanoTime() + ADMISSION_TIMEOUT_NANOS;
         while (true) {
+            requireRunning();
             ProtectedEndpoint current = endpoints.get(eniId);
             if (current == null || !current.helperId().equals(target.helperId())) {
                 throw new IllegalStateException("Protected endpoint " + eniId + " was retired before admission");
@@ -1038,7 +1156,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
         long deadline = System.nanoTime() + COALESCE_NANOS;
         try {
             long remaining;
-            while (arriving.get() > 0 && (remaining = deadline - System.nanoTime()) > 0) {
+            while (!shuttingDown && arriving.get() > 0 && (remaining = deadline - System.nanoTime()) > 0) {
                 TimeUnit.NANOSECONDS.timedWait(this, remaining);
             }
         } catch (InterruptedException e) {
@@ -1051,7 +1169,11 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
         } catch (RuntimeException e) {
             peerRefreshFailures++;
             lastPeerRefreshFailure = e;
-            LOG.errorv(e, "Could not refresh peer security-group policies");
+            if (leftToShutdown()) {
+                LOG.debugv(e, "Left a refresh of peer security-group policies to the shutdown");
+            } else {
+                LOG.errorv(e, "Could not refresh peer security-group policies");
+            }
         } finally {
             notifyAll();
         }
@@ -1404,7 +1526,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
 
     /** A completed batch remains its callers' barrier even when another batch starts. */
     private void reconcileRetirements() {
-        if (!peerPoliciesNeedRefresh) {
+        if (!peerPoliciesNeedRefresh || leftToShutdown()) {
             return;
         }
         RetirementRefresh refresh = retirementRefresh;
@@ -1440,7 +1562,14 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
             }
             reconcileAll();
             peerPoliciesNeedRefresh = false;
-        } catch (RuntimeException | Error failure) {
+        } catch (RuntimeException failure) {
+            if (!leftToShutdown()) {
+                refresh.failure = failure;
+                throw failure;
+            }
+            // The namespace is removed all the same: its peers, unless they stay, retire next.
+            LOG.debugv(failure, "Left the peers of a security-group retirement to the shutdown");
+        } catch (Error failure) {
             refresh.failure = failure;
             throw failure;
         } finally {
@@ -1466,9 +1595,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
     private void completeUnregister(Set<String> helpers, Map<String, ProtectedEndpoint> capturedEndpoints,
                                     Set<String> previousPublicAddresses) {
         try {
-            for (String helper : helpers) {
-                removeRequestedHelper(helper);
-            }
+            removeRequestedHelpers(helpers);
             synchronized (this) {
                 capturedEndpoints.forEach(this::unregisterRouting);
                 if (!previousPublicAddresses.equals(publicInstanceAddresses())) {
@@ -1517,7 +1644,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
                 .anyMatch(endpoint -> endpoint.helperId().equals(helper)));
         helpers.retainAll(pendingHelperCleanup.getOrDefault(eniId, Set.of()));
         requestedHelperCleanup.addAll(helpers);
-        if (owned) {
+        if (owned && !shuttingDown) {
             quarantine(current.helperId());
         }
         return helpers;
@@ -1708,6 +1835,9 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
     }
 
     private void retireStoppedHelpers() {
+        if (leftToShutdown()) {
+            return;
+        }
         List<Map.Entry<String, ProtectedEndpoint>> snapshot = new ArrayList<>(endpoints.entrySet());
         Map<String, Boolean> running = new ConcurrentHashMap<>();
         Set<String> inspected = new HashSet<>();
@@ -1748,11 +1878,19 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
      * their own accepts before peers learn them. {@code force} re-installs unchanged policies too.
      */
     private void converge(boolean force) {
+        if (leftToShutdown()) {
+            return;
+        }
         while (true) {
             try {
                 convergePolicies(force);
                 return;
             } catch (RuntimeException failure) {
+                if (shuttingDown) {
+                    // A pass the shutdown interrupts fails on every helper it has left; all of them are going.
+                    peerPoliciesNeedRefresh = true;
+                    throw failure;
+                }
                 quarantineAll(endpoints.values().stream().map(ProtectedEndpoint::helperId).toList());
                 // Docker answers 404 for a removed helper and 409 for a stopped one that still exists;
                 // either way retiring the helpers that no longer run may let the pass complete.
@@ -1807,6 +1945,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
             }
             boolean changed = false;
             for (ProtectedEndpoint target : unknown) {
+                requireRefreshing();
                 // Withdraw old accepts before any peer learns a changed identity.
                 changed |= install(target, peers, vpcResolvers, origins, self, publicInstances,
                         force && round == 0);
@@ -1826,6 +1965,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
             // worker finishes before publication or quarantine can write to any helper again.
             PolicyApplyBatch.run(byHelper.values().stream().<Runnable>map(batch -> () -> {
                 for (Installation plan : batch) {
+                    requireRefreshing();
                     apply(plan.state().helperId(), plan.state().rules());
                 }
             }).toList(), policyWriteConcurrency());
@@ -2184,6 +2324,9 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
     private void quarantineAll(List<String> helperIds) {
         RuntimeException failure = null;
         for (String helperId : new LinkedHashSet<>(helperIds)) {
+            if (leftToShutdown()) {
+                break;
+            }
             try {
                 quarantine(helperId);
             } catch (RuntimeException stopFailure) {
@@ -2476,6 +2619,7 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
                                            Optional<String> dockerNetwork, Map<Integer, Integer> portBindings,
                                            Map<String, String> extraLabels, String hostIp, List<String> workloadHosts,
                                            boolean ipv6, List<String> linkLocalIps, List<String> extraHosts) {
+        requireRunning();
         ContainerBuilder.Builder builder = helperBuilder(SHARED_HELPER_PREFIX, service, resourceId, accountId,
                 region, dockerNetwork, portBindings, hostIp)
                 .withLabels(Map.of(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))

@@ -282,6 +282,21 @@ public class ElbV2FrontendManager {
         dnsNodes = List.copyOf(nodes.values());
     }
 
+    /**
+     * As {@link #retire} for the process shutdown, which removes each helper, and the listeners inside it, right after:
+     * nothing is stopped or unpublished first, which cost several commands in every helper and which VPC routing, once
+     * it drains, refuses anyway.
+     */
+    synchronized void retireWithHelper(String eni) {
+        Node node = nodes.remove(eni);
+        if (node == null) {
+            return;
+        }
+        node.ready = false;
+        sources.revoke(node);
+        dnsNodes = List.copyOf(nodes.values());
+    }
+
     void releaseRoute(String account, String region, String eni) {
         routing.unregister(account, region, eni);
     }

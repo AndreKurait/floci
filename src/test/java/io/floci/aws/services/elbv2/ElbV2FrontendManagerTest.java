@@ -25,7 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ElbV2FrontendManagerTest {
@@ -34,8 +36,8 @@ class ElbV2FrontendManagerTest {
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final VpcRoutingManager routing = mock(VpcRoutingManager.class);
     private final LoadBalancerProxySources sources = new LoadBalancerProxySources();
-    private final ElbV2FrontendManager manager = new ElbV2FrontendManager(config,
-            mock(ContainerLifecycleManager.class), routing, sources);
+    private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+    private final ElbV2FrontendManager manager = new ElbV2FrontendManager(config, lifecycle, routing, sources);
     private final LoadBalancer balancer = new LoadBalancer();
 
     @Test
@@ -50,6 +52,26 @@ class ElbV2FrontendManagerTest {
         assertTrue(manager.addresses(balancer, null).isEmpty());
         manager.retire("eni-owned");
         assertTrue(manager.addresses(balancer, owner).isEmpty());
+    }
+
+    /**
+     * On shutdown VPC routing drains first and refuses new listener publications, and the helper goes with its
+     * listeners: the frontend is withdrawn without a command in it.
+     */
+    @Test
+    void aPublicFrontendRetiresWithItsHelperOnceRoutingDrains() {
+        when(routing.publicFrontendTransport(ACCOUNT, REGION, "eni-owned")).thenReturn(Optional.of("172.16.0.10"));
+        prepare("internet-facing");
+        assertEquals(List.of("172.16.0.10"), manager.addresses(balancer, null));
+        doThrow(new IllegalStateException("VPC packet routing is shutting down or resetting")).when(routing)
+                .publishFrontendListeners(any(), any(), any(), any(), any(), any(), any());
+
+        manager.retireWithHelper("eni-owned");
+        manager.retireWithHelper("eni-owned");
+
+        assertTrue(manager.addresses(balancer, null).isEmpty());
+        assertNull(sources.ticket("172.16.0.10"));
+        verifyNoInteractions(lifecycle);
     }
 
     @Test
