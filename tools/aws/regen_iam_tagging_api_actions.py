@@ -58,11 +58,9 @@ Run from anywhere in the repo:
 from __future__ import annotations
 
 import argparse
-import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -635,15 +633,9 @@ def tag_on_create_problems(namespaces: dict[str, dict[str, dict]], table: dict,
 
 
 def _page_text(page: str) -> str:
-    """A page as text, spaces collapsed and none left before a stop or a comma a link ended at."""
-    collapsed = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", page))).strip()
-    return re.sub(r" ([.,:])", r"\1", collapsed)
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
+    """A page as text, read as the vendored source's pages are (`fetch_tagging_api_permissions.text`), with no space
+    left before a stop or a comma a link ended at."""
+    return re.sub(r" ([.,:])", r"\1", fetch_tagging_api_permissions.text(page))
 
 
 def all_sources(document: dict) -> list[dict]:
@@ -661,7 +653,7 @@ def all_sources(document: dict) -> list[dict]:
     return unique
 
 
-def source_problems(document: dict, fetch=fetch_url) -> list[str]:
+def source_problems(document: dict, fetch=fetch_tagging_api_permissions.fetch_url) -> list[str]:
     """A quoted sentence its page no longer carries."""
     pages: dict[str, str] = {}
     problems = []
