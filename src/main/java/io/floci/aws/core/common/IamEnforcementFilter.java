@@ -50,6 +50,7 @@ import io.floci.aws.services.iam.StsSourceIdentity;
 import io.floci.aws.services.iam.TokenCreator;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.memorydb.MemoryDbParameterGroupTarget;
@@ -134,6 +135,12 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_
 public class IamEnforcementFilter implements ContainerRequestFilter {
 
     private static final Logger LOG = Logger.getLogger(IamEnforcementFilter.class);
+    /**
+     * What an instance-identity credential may do with no identity policy of its own: register its instance for Default
+     * Host Management Configuration. Service control policies and explicit Denies are evaluated beside it.
+     */
+    private static final String INSTANCE_REGISTRATION_GRANT = "{\"Version\":\"2012-10-17\",\"Statement\":[{"
+            + "\"Effect\":\"Allow\",\"Action\":\"ssm:RegisterManagedInstance\",\"Resource\":\"*\"}]}";
     private static final String MEMORYDB_PARAMETER_GROUP_REQUEST =
             IamEnforcementFilter.class.getName() + ".memorydbParameterGroupRequest";
 
@@ -542,10 +549,15 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return;
         }
 
-        if ("ssm:RegisterManagedInstance".equals(action)
-                && iamService.ec2InstanceIdentitySession(akid).isPresent()) {
-            // SSM binds registration to the verified instance; identity credentials grant no IAM policies.
-            return;
+        Optional<String> registeringInstanceAccount = "ssm:RegisterManagedInstance".equals(action)
+                ? iamService.ec2InstanceIdentitySession(akid).map(SessionCredential::getOriginAccountId)
+                : Optional.empty();
+        if (registeringInstanceAccount.isPresent()) {
+            // The instance-identity credential carries no identity policies by design, and Default Host Management
+            // Configuration registers the instance it signs for without one (SsmEc2RegistrationService binds the call
+            // to that instance). So the call needs no identity-policy Allow, but the account's service control
+            // policies and any explicit Deny still decide it, with the node's account and organization as its keys.
+            caller = CallerContext.of(List.of(INSTANCE_REGISTRATION_GRANT));
         }
         if ("codedeploy-commands".equals(credentialScope)) {
             // The default agent binds verified instance credentials to the command host.
@@ -638,6 +650,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
 
         Map<String, List<String>> conditionContext = conditionContextResolver.resolve(credentialScope, action, ctx);
+        if (registeringInstanceAccount.isPresent()) {
+            conditionContext = withRegisteringNode(conditionContext, registeringInstanceAccount.get());
+        }
         if (forwardAccess.isPresent()) {
             conditionContext = withForwardedCall(conditionContext, forwardAccess.get().service());
         }
@@ -2201,6 +2216,19 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * {@code aws:CalledVia}, {@code aws:CalledViaFirst} and {@code aws:CalledViaLast} naming the service. The keys of
      * the connection the request came on are the request's own, as the service's requests come from its own address.
      */
+    /**
+     * {@code context} with the keys the Systems Manager service authorization reference gives
+     * {@code ssm:RegisterManagedInstance}: {@code ssm:NodeAccountId}, the registering node's account, and
+     * {@code ssm:NodeOrgId}, that account's organization when it has one.
+     */
+    private Map<String, List<String>> withRegisteringNode(Map<String, List<String>> context, String nodeAccount) {
+        Map<String, List<String>> registering = context == null ? new HashMap<>() : new HashMap<>(context);
+        registering.put("ssm:NodeAccountId", List.of(nodeAccount));
+        iamService.organizationContextOf(nodeAccount)
+                .ifPresent(organization -> registering.put("ssm:NodeOrgId", List.of(organization.organizationId())));
+        return registering;
+    }
+
     public static Map<String, List<String>> withForwardedCall(Map<String, List<String>> context, String service) {
         Map<String, List<String>> forwarded = context == null ? new HashMap<>() : new HashMap<>(context);
         IamConditionContextResolver.putForwardedCallValues(forwarded);

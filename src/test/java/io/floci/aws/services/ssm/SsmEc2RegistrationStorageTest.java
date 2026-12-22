@@ -8,6 +8,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.services.ssm.model.ServiceSetting;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testing.StorageFactories;
 import io.floci.aws.testing.ThreadStates;
@@ -78,7 +79,7 @@ class SsmEc2RegistrationStorageTest {
         StorageFactory factory = StorageFactories.open(directory, mode, ACCOUNT);
         SsmEc2RegistrationService.Registration registered;
         try {
-            SsmEc2RegistrationService service = new SsmEc2RegistrationService(factory, iam, ec2, context);
+            SsmEc2RegistrationService service = new SsmEc2RegistrationService(factory, iam, ec2, hostManagementOn(), context);
             assertEquals(Map.of("InstanceId", INSTANCE_ID), service.register(request, REGION));
             AccountAwareStorageBackend<SsmEc2RegistrationService.Registration> store = registrations(factory);
             registered = store.getForAccount(ACCOUNT, REGION + "::" + INSTANCE_ID).orElseThrow();
@@ -93,7 +94,7 @@ class SsmEc2RegistrationStorageTest {
         }
         StorageFactory reopened = StorageFactories.open(directory, mode, ACCOUNT);
         try {
-            SsmEc2RegistrationService service = new SsmEc2RegistrationService(reopened, iam, ec2, context);
+            SsmEc2RegistrationService service = new SsmEc2RegistrationService(reopened, iam, ec2, hostManagementOn(), context);
             assertEquals(registered,
                     registrations(reopened).getForAccount(ACCOUNT, REGION + "::" + INSTANCE_ID).orElseThrow());
             assertEquals(Map.of("InstanceId", INSTANCE_ID), service.register(request, REGION));
@@ -134,7 +135,7 @@ class SsmEc2RegistrationStorageTest {
                 new AccountAwareStorageBackend<>(backing, null, ACCOUNT);
         StorageFactory factory = mock(StorageFactory.class);
         doReturn(store).when(factory).create(eq("ssm"), eq("ssm-ec2-registrations.json"), any());
-        SsmEc2RegistrationService service = new SsmEc2RegistrationService(factory, iam, ec2, context);
+        SsmEc2RegistrationService service = new SsmEc2RegistrationService(factory, iam, ec2, hostManagementOn(), context);
         AtomicReference<SsmEc2RegistrationService.Registration> first = new AtomicReference<>();
         backing.parkNextWrite();
         ExecutorService executor = Executors.newFixedThreadPool(2);
@@ -170,5 +171,14 @@ class SsmEc2RegistrationStorageTest {
     private static AccountAwareStorageBackend<SsmEc2RegistrationService.Registration> registrations(
             StorageFactory factory) {
         return factory.create("ssm", "ssm-ec2-registrations.json", new TypeReference<>() {});
+    }
+
+    /** An SSM service with Default Host Management Configuration turned on, as registration requires. */
+    private static SsmService hostManagementOn() {
+        SsmService ssm = mock(SsmService.class);
+        when(ssm.getServiceSetting(eq(SsmEc2RegistrationService.DEFAULT_HOST_MANAGEMENT_ROLE), any()))
+                .thenReturn(new ServiceSetting(SsmEc2RegistrationService.DEFAULT_HOST_MANAGEMENT_ROLE,
+                        "service-role/AWSSystemsManagerDefaultEC2InstanceManagementRole", null, "Customized", null));
+        return ssm;
     }
 }

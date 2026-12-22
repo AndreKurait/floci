@@ -27,12 +27,20 @@ import java.util.Base64;
 import java.util.Map;
 import java.util.Objects;
 
-/** Registers an EC2 agent's public key, and binds its heartbeat, using that instance's authenticated IMDS identity. */
+/**
+ * Registers an EC2 agent's public key, and binds its heartbeat, using that instance's authenticated IMDS identity.
+ * Registration is Default Host Management Configuration's, which has to be turned on for the account and Region: its
+ * role setting named.
+ */
 @ApplicationScoped
 public class SsmEc2RegistrationService {
+    /** The Default Host Management Configuration setting; {@code $None} while the configuration is off. */
+    static final String DEFAULT_HOST_MANAGEMENT_ROLE = "/ssm/managed-instance/default-ec2-instance-management-role";
+
     private final StorageBackend<String, Registration> registrations;
     private final IamService iam;
     private final Ec2Service ec2;
+    private final SsmService ssm;
     private final RequestContext context;
     private final StripedLocks registrationLocks = new StripedLocks(64);
 
@@ -40,11 +48,12 @@ public class SsmEc2RegistrationService {
     public record Registration(String instanceId, String publicKey, String keyType, Instant registeredAt) {}
 
     @Inject
-    public SsmEc2RegistrationService(StorageFactory storage, IamService iam, Ec2Service ec2,
+    public SsmEc2RegistrationService(StorageFactory storage, IamService iam, Ec2Service ec2, SsmService ssm,
                                      RequestContext context) {
         this.registrations = storage.create("ssm", "ssm-ec2-registrations.json", new TypeReference<>() {});
         this.iam = iam;
         this.ec2 = ec2;
+        this.ssm = ssm;
         this.context = context;
     }
 
@@ -63,6 +72,10 @@ public class SsmEc2RegistrationService {
         if (!identity.accountId().equals(instance.getOwnerId()) || instance.getState() == null
                 || !"running".equals(instance.getState().getName())) {
             throw denied();
+        }
+        if ("$None".equals(ssm.getServiceSetting(DEFAULT_HOST_MANAGEMENT_ROLE, region).getSettingValue())) {
+            throw new AwsException("AccessDeniedException", "Default Host Management Configuration is not turned on "
+                    + "for this account and Region.", 400);
         }
         if (request.hasNonNull("ActivationId") || request.hasNonNull("ActivationCode")) {
             throw new AwsException("ValidationException", "EC2 identity registration does not use an activation.", 400);

@@ -268,6 +268,15 @@ running instance in the request's account and region. Signature verification
 applies even when global signature validation is disabled. These credentials
 receive no general IAM or SSM permissions.
 
+Registration is part of Default Host Management Configuration, so it requires the
+`/ssm/managed-instance/default-ec2-instance-management-role` service setting to name a
+role for the account and Region; while the setting is `$None`, the request is refused
+with `AccessDeniedException`. With IAM enforcement on, the call needs no identity-policy
+Allow, since the identity credentials carry none, but the account's service control
+policies and any explicit Deny still decide it. Its context carries `ssm:NodeAccountId`,
+the instance's account, and `ssm:NodeOrgId`, that account's organization, so an SCP keyed
+on either decides which nodes may register.
+
 The EC2 agent supplies its instance ID as `Fingerprint`, `PublicKeyType=Rsa` and an RSA `PublicKey` of at
 least 2048 bits, encoded as base64 X.509 DER or a `PUBLIC KEY` PEM block. The existing lowercase
 `rsa` key type remains supported; other spellings and key algorithms are rejected.

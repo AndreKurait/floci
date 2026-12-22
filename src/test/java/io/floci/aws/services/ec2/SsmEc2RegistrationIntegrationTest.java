@@ -1,10 +1,12 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.services.ssm.SsmService;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -39,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -49,10 +52,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SsmEc2RegistrationIntegrationTest {
     private static final String ACCOUNT = "246813579012";
     private static final String REGION = "us-east-1";
+    private static final String DEFAULT_HOST_MANAGEMENT_ROLE = "/ssm/managed-instance/default-ec2-instance-management-role";
     @Inject IamService iam;
     @Inject Ec2Service ec2;
     @Inject ObjectMapper mapper;
     @Inject Clock clock;
+    @Inject SsmService ssm;
     @TestHTTPResource URI endpoint;
     private Instance instance;
     private Ec2InstanceCredentials issuer;
@@ -76,6 +81,9 @@ class SsmEc2RegistrationIntegrationTest {
                 .formParam("InstanceType", "t3.micro").formParam("MinCount", "1").formParam("MaxCount", "1")
                 .post("/").then().statusCode(200).extract().path("RunInstancesResponse.instancesSet.item.instanceId");
         instance = ec2.findInstanceForAccount(ACCOUNT, REGION, id).orElseThrow();
+        // Default Host Management Configuration is what registers an instance by its identity.
+        RequestScopes.runAs(ACCOUNT, REGION, () -> ssm.updateServiceSetting(DEFAULT_HOST_MANAGEMENT_ROLE,
+                "service-role/AWSSystemsManagerDefaultEC2InstanceManagementRole", REGION));
         instance.setState(InstanceState.running());
         issuer = new Ec2InstanceCredentials(iam);
         issuer.register(instance);
@@ -87,6 +95,7 @@ class SsmEc2RegistrationIntegrationTest {
 
     @AfterEach
     void cleanup() {
+        RequestScopes.runAs(ACCOUNT, REGION, () -> ssm.resetServiceSetting(DEFAULT_HOST_MANAGEMENT_ROLE, REGION));
         if (issuer != null) {
             issuer.clear();
         }
@@ -111,6 +120,17 @@ class SsmEc2RegistrationIntegrationTest {
         assertTrue(unrelated.asString().contains("AccessDenied"));
         List<String> policies = iam.resolveCallerContext(credential.getAccessKeyId()).identityPolicies();
         assertTrue(policies == null || policies.isEmpty());
+    }
+
+    /** On AWS, Default Host Management Configuration registers nothing until its role setting names a role. */
+    @Test
+    void registrationNeedsDefaultHostManagementConfigurationTurnedOn() throws Exception {
+        RequestScopes.runAs(ACCOUNT, REGION, () -> ssm.resetServiceSetting(DEFAULT_HOST_MANAGEMENT_ROLE, REGION));
+        String body = registration(instance.getInstanceId(), publicKey);
+
+        signed("RegisterManagedInstance", REGION, body, body, false).then().defaultParser(Parser.JSON).statusCode(400)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", containsString("Default Host Management Configuration"));
     }
 
     @Test
