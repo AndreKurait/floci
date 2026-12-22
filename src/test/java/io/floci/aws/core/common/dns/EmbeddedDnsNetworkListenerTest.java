@@ -21,11 +21,13 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -77,6 +79,25 @@ class EmbeddedDnsNetworkListenerTest {
         }
         assertEquals(Optional.empty(), server.getServerIp());
         assertEquals(List.of(), server.networkResolverIps());
+    }
+
+    /**
+     * {@code resolverOnLocalAddress} holds the server's monitor while it waits for a bind, which the event loop that
+     * makes the pool for the first forwarded query may have to finish: the pool must not wait for that monitor.
+     */
+    @Test
+    void theForwardPoolIsMadeWhileAnAddressIsBeingBound() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        EmbeddedDnsServer server = new EmbeddedDnsServer(List.of());
+        try {
+            synchronized (server) {
+                assertNotNull(CompletableFuture.supplyAsync(() -> server.forwardPool(vertx),
+                        task -> Thread.ofPlatform().daemon().start(task)).get(5, TimeUnit.SECONDS));
+            }
+        } finally {
+            server.stop();
+            vertx.close().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+        }
     }
 
     /** Once its network is gone, the address may be another network's gateway, whose containers it does not serve. */

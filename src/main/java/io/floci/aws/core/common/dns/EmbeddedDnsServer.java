@@ -160,6 +160,11 @@ public class EmbeddedDnsServer {
     /** Whether the listeners handed to containers forward names Floci does not own (floci.dns.forward-enabled). */
     private volatile boolean containerListenersForward = true;
     private volatile WorkerExecutor forwardPool;
+    /**
+     * Guards the making of {@link #forwardPool}, not this object's monitor: {@link #resolverOnLocalAddress} holds that
+     * while it waits for a bind, which the event loop making the pool for the first forwarded query may have to finish.
+     */
+    private final Object forwardPoolLock = new Object();
     private final List<Listeners> listeners = new CopyOnWriteArrayList<>();
     /** The listeners {@link #resolverOnLocalAddress} opened, by address; guarded by this object's monitor. */
     private final SequencedMap<String, Listeners> networkResolvers = new LinkedHashMap<>();
@@ -671,8 +676,10 @@ public class EmbeddedDnsServer {
         } catch (TimeoutException failure) {
             throw new CompletionException("Timed out stopping the embedded DNS listeners", failure);
         } finally {
-            if (forwardPool != null) {
-                forwardPool.close();
+            synchronized (forwardPoolLock) {
+                if (forwardPool != null) {
+                    forwardPool.close();
+                }
             }
         }
     }
@@ -1707,10 +1714,10 @@ public class EmbeddedDnsServer {
         return pool.executeBlocking(task, false);
     }
 
-    private WorkerExecutor forwardPool(Vertx vertx) {
+    WorkerExecutor forwardPool(Vertx vertx) {
         WorkerExecutor pool = forwardPool;
         if (pool == null) {
-            synchronized (this) {
+            synchronized (forwardPoolLock) {
                 pool = forwardPool;
                 if (pool == null) {
                     pool = vertx.createSharedWorkerExecutor(FORWARD_POOL_NAME, FORWARD_POOL_SIZE);
