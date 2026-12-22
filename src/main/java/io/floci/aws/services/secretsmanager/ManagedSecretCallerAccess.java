@@ -1,5 +1,6 @@
 package io.floci.aws.services.secretsmanager;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamEnforcementFilter;
@@ -60,7 +61,7 @@ public class ManagedSecretCallerAccess {
             }
             if ("secretsmanager:CreateSecret".equals(action)) {
                 request.put("secretsmanager:Name", List.of(name));
-                putKmsKeyId(request, kmsKeyId);
+                putKmsKey(request, kmsKeyId, region);
             }
             requireMay(service, action, GET_RANDOM_PASSWORD.equals(action) ? "*" : secretArn, request);
         }
@@ -79,13 +80,16 @@ public class ManagedSecretCallerAccess {
     public void requireMay(String service, String action, String secretArn, String kmsKeyId) {
         Map<String, List<String>> request = new HashMap<>();
         request.put("secretsmanager:SecretId", List.of(secretArn));
-        putKmsKeyId(request, kmsKeyId);
+        putKmsKey(request, kmsKeyId, AwsArnUtils.parse(secretArn).region());
         requireMay(service, action, secretArn, request);
     }
 
-    private static void putKmsKeyId(Map<String, List<String>> request, String kmsKeyId) {
+    /** The key as the request names it, and its ARN, as a CreateSecret or UpdateSecret of the caller's carries them. */
+    private void putKmsKey(Map<String, List<String>> request, String kmsKeyId, String region) {
         if (kmsKeyId != null) {
             request.put("secretsmanager:KmsKeyId", List.of(kmsKeyId));
+            kms.findKeyArnOfAccount(kmsKeyId, regionResolver.getAccountId(), region)
+                    .ifPresent(arn -> request.put("secretsmanager:KmsKeyArn", List.of(arn)));
         }
     }
 

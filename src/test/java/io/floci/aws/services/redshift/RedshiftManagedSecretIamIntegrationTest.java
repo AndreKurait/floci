@@ -200,6 +200,11 @@ class RedshiftManagedSecretIamIntegrationTest {
         createNamespace(serverlessCaller, null);
         assertRefused("AccessDeniedException", 403, UPDATE_SECRET, () -> serverlessCaller.updateNamespace(request ->
                 request.namespaceName(id).manageAdminPassword(true).adminPasswordSecretKmsKeyId(denied)));
+        // The key's ID names it too, and its ARN is the same.
+        allow(STORE, use, denyKey(UPDATE_SECRET, denied).replace("KmsKeyId", "KmsKeyArn"));
+        assertRefused("AccessDeniedException", 403, UPDATE_SECRET, () -> serverlessCaller.updateNamespace(request ->
+                request.namespaceName(id).manageAdminPassword(true)
+                        .adminPasswordSecretKmsKeyId(denied.substring(denied.lastIndexOf('/') + 1))));
         assertNull(namespace().adminPasswordSecretKmsKeyId());
         serverlessCaller.updateNamespace(request -> request.namespaceName(id).manageAdminPassword(true)
                 .adminPasswordSecretKmsKeyId(other));

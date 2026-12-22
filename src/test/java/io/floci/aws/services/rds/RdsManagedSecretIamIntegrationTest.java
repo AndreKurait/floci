@@ -123,13 +123,18 @@ class RdsManagedSecretIamIntegrationTest {
     void aPolicyOnTheKeyOfTheSecretAppliesToTheKeyTheRequestNames() {
         String denied = key();
         String other = key();
-        allow(STORE, statement("Allow", "kms:*", "*"), """
-                {"Effect": "Deny", "Action": "%s", "Resource": "*",
-                 "Condition": {"StringEquals": {"secretsmanager:KmsKeyId": "%s"}}}
-                """.formatted(CREATE_SECRET, denied));
+        for (String condition : List.of("secretsmanager:KmsKeyId", "secretsmanager:KmsKeyArn")) {
+            allow(STORE, statement("Allow", "kms:*", "*"), """
+                    {"Effect": "Deny", "Action": "%s", "Resource": "*",
+                     "Condition": {"StringEquals": {"%s": "%s"}}}
+                    """.formatted(CREATE_SECRET, condition, denied));
 
-        assertDenied(CREATE_SECRET, () -> createCluster(caller, denied));
-        assertDenied(CREATE_SECRET, () -> createInstance(denied));
+            assertDenied(CREATE_SECRET, () -> createCluster(caller, denied));
+            assertDenied(CREATE_SECRET, () -> createInstance(denied));
+            assertNothingCreated();
+        }
+        // The key's ID names it too, and its ARN is the same.
+        assertDenied(CREATE_SECRET, () -> createCluster(caller, denied.substring(denied.lastIndexOf('/') + 1)));
         assertNothingCreated();
 
         assertEquals(other, createCluster(caller, other).masterUserSecret().kmsKeyId());
