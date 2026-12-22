@@ -176,12 +176,14 @@ final class TagOnCreate {
 
     /**
      * As {@link #of(String, ContainerRequestContext)}, for a JSON request that is not an HTTP request of its own (a
-     * state machine's task to its integrated service).
+     * state machine's task to its integrated service). {@code header} reads the header a member of the body stands for,
+     * as a direct request sends an S3 object's tags in {@code x-amz-tagging} where the body has {@code Tagging}, null
+     * where the request has none.
      */
-    static Optional<Tagging> ofBody(String operation, JsonNode body) {
+    static Optional<Tagging> ofBody(String operation, JsonNode body, Function<String, String> header) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         return entry == null ? Optional.empty()
-                : of(operation, entry, Map.of(), body, null, null, null, needed -> true);
+                : of(operation, entry, Map.of(), body, null, null, header, needed -> true);
     }
 
     /**

@@ -26,8 +26,9 @@ import java.util.function.Function;
 public final class S3ObjectActions {
 
     /**
-     * The member botocore gives each header {@link #settingActionsNamingNoMember} reads, for a request one service sends
-     * another as JSON rather than as headers: every header the generated table names for an S3 operation
+     * The member botocore gives each header {@link #settingActionsNamingNoMember} reads, and the two the tag-on-create
+     * table reads an object's tags from ({@code TagOnCreate}), for a request one service sends another as JSON rather
+     * than as headers: every header the generated table names for an S3 operation
      * ({@link IamAuthorizedActions#settingHeaders}), each the {@code locationName} of the member named here in the
      * operation's botocore input shape.
      */
@@ -42,7 +43,9 @@ public final class S3ObjectActions {
             Map.entry("x-amz-object-lock-legal-hold", "ObjectLockLegalHoldStatus"),
             Map.entry("x-amz-object-lock-event-hold", "ObjectLockEventHold"),
             Map.entry("x-amz-object-lock-event-hold-duration-days", "ObjectLockEventHoldDurationDays"),
-            Map.entry("x-amz-object-lock-event-hold-duration-years", "ObjectLockEventHoldDurationYears"));
+            Map.entry("x-amz-object-lock-event-hold-duration-years", "ObjectLockEventHoldDurationYears"),
+            Map.entry("x-amz-tagging", "Tagging"),
+            Map.entry("x-amz-tagging-directive", "TaggingDirective"));
 
     /** Every header {@link #headersOfMembers} reads from a member. */
     static Set<String> headersReadFromMembers() {

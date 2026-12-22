@@ -167,7 +167,9 @@ public final class RequestChecks {
                         : RequestResources.ofForm(operation, form, partition, region, accountId, stored);
         // A request naming none of its resources is checked on *, as the filter checks it.
         List<String> resources = named.isEmpty() ? List.of("*") : named;
-        Optional<TagOnCreate.Tagging> tagging = form == null ? TagOnCreate.ofBody(operation, body)
+        SentRequest sent = form == null ? SentRequest.json(body) : new SentRequest(null, form);
+        Optional<TagOnCreate.Tagging> tagging = form == null
+                ? TagOnCreate.ofBody(operation, body, S3ObjectActions.headersOfMembers(sent::value))
                 : TagOnCreate.ofForm(operation, form);
         // The operation's own action takes the tags where the table says it does, once for each reading of them.
         List<Map<String, List<String>>> contexts = tagging.filter(TagOnCreate.Tagging::requestTags)
@@ -238,7 +240,6 @@ public final class RequestChecks {
             combined.putAll(context);
             besideContexts.add(combined);
         }
-        SentRequest sent = form == null ? SentRequest.json(body) : new SentRequest(null, form);
         checks.addAll(companionChecks(operation, sent, besideContexts, resources, partition, region, accountId));
         checks.addAll(settingChecks(operation, sent, besideContexts, resources, checks));
         checks.addAll(taggingApiChecks(operation, body));

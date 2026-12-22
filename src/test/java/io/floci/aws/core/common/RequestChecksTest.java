@@ -416,6 +416,36 @@ class RequestChecksTest {
                         + "\"ObjectLockEventHoldDurationDays\":30}")));
     }
 
+    /**
+     * An object's {@code Tagging} member is the tag set a direct request sends in {@code x-amz-tagging}: it needs
+     * {@code s3:PutObjectTagging} on the object, and the tags are offered as {@code s3:RequestObjectTag} keys to that
+     * check. A CopyObject's applies only under a {@code TaggingDirective} of {@code REPLACE}, as its header does.
+     */
+    @Test
+    void anObjectsTaggingMemberIsTheTagSetItsHeaderWouldCarry() throws Exception {
+        List<RequestChecks.Check> put = checks("s3:PutObject",
+                "{\"Bucket\":\"b\",\"Key\":\"k\",\"Tagging\":\"team=data&env=dev\"}");
+
+        assertEquals(List.of("s3:PutObject", "s3:PutObjectTagging"), actions(put));
+        RequestChecks.Check tagging = put.stream().filter(check -> check.action().equals("s3:PutObjectTagging"))
+                .findFirst().orElseThrow();
+        assertEquals("arn:aws:s3:::b/k", tagging.resource());
+        assertEquals(List.of("data"), tagging.context().get("s3:RequestObjectTag/team"));
+        assertEquals(List.of("dev"), tagging.context().get("s3:RequestObjectTag/env"));
+        assertEquals(List.of("s3:PutObject", "s3:PutObjectTagging"), actions(checks(
+                "s3:CreateMultipartUpload", "{\"Bucket\":\"b\",\"Key\":\"k\",\"Tagging\":\"team=data\"}")));
+
+        String copy = "{\"Bucket\":\"b\",\"Key\":\"k\",\"CopySource\":\"src/o\",\"Tagging\":\"team=data\"";
+        assertEquals(List.of(), taggingChecks(checks("s3:CopyObject", copy + "}")));
+        assertEquals(List.of(), taggingChecks(checks("s3:CopyObject", copy + ",\"TaggingDirective\":\"COPY\"}")));
+        assertEquals(List.of("s3:PutObjectTagging"),
+                taggingChecks(checks("s3:CopyObject", copy + ",\"TaggingDirective\":\"REPLACE\"}")));
+    }
+
+    private static List<String> taggingChecks(List<RequestChecks.Check> checks) {
+        return actions(checks).stream().filter("s3:PutObjectTagging"::equals).toList();
+    }
+
     private static List<String> actions(List<RequestChecks.Check> checks) {
         return checks.stream().map(RequestChecks.Check::action).distinct().toList();
     }
