@@ -26,7 +26,8 @@ import java.util.regex.Pattern;
 
 /**
  * MemoryDB's subnet groups, which say the VPC a cluster is in. The {@code default} one, which a cluster that names
- * none is in, is the default VPC with its default subnets; it is only stored once a request changes or tags it.
+ * none is in, is the default VPC with its default subnets; it is only stored once a request changes or tags it, and
+ * follows the default VPC when that is deleted and made again.
  */
 @ApplicationScoped
 public class MemoryDbSubnetGroups {
@@ -123,6 +124,18 @@ public class MemoryDbSubnetGroups {
         return group;
     }
 
+    /** Runs {@code store}, which stores a cluster in the group {@code name}, while that group cannot be deleted. */
+    synchronized void join(String name, String region, Runnable store) {
+        get(name, region);
+        store.run();
+    }
+
+    /** The tags stored for the group {@code arn} names, read for IAM, so without creating the default VPC. */
+    Map<String, String> storedTags(String arn, String region) {
+        return groups.scan(key -> key.startsWith(region + ":")).stream().filter(group -> arn.equals(group.getArn()))
+                .findFirst().map(SubnetGroup::getTags).orElse(Map.of());
+    }
+
     void save(SubnetGroup group, String region) {
         groups.put(key(region, group.getName()), group);
     }
@@ -136,7 +149,8 @@ public class MemoryDbSubnetGroups {
         if (name == null) {
             return vpcs.inAnyVpcOf(accountId, region);
         }
-        SubnetGroup group = groups.getForAccount(accountId, key(region, name)).orElse(null);
+        SubnetGroup group = groups.getForAccount(accountId, key(region, name))
+                .filter(stored -> inItsVpc(stored, accountId, region)).orElse(null);
         if (group != null) {
             return vpcs.in(accountId, region, group.getVpcId(), group.getSubnetAvailabilityZones().keySet());
         }
@@ -145,11 +159,21 @@ public class MemoryDbSubnetGroups {
     }
 
     private Optional<SubnetGroup> find(String name, String region) {
-        return groups.get(key(region, name)).or(() -> DEFAULT.equals(name) ? builtinDefault(region) : Optional.empty());
+        Optional<SubnetGroup> stored = groups.get(key(region, name));
+        return stored.filter(group -> inItsVpc(group, regionResolver.getAccountId(), region))
+                .or(() -> DEFAULT.equals(name) ? builtinDefault(region, stored) : Optional.empty());
     }
 
-    /** The default VPC with its default subnets; empty for a Region whose default VPC or those are deleted. */
-    private Optional<SubnetGroup> builtinDefault(String region) {
+    /** Whether {@code stored} still tells its VPC, as a default group does not once the default VPC is made again. */
+    private boolean inItsVpc(SubnetGroup stored, String accountId, String region) {
+        return !DEFAULT.equals(stored.getName()) || ec2.defaultVpcIdOf(accountId, region).equals(stored.getVpcId());
+    }
+
+    /**
+     * The default VPC with its default subnets, described and tagged as {@code stored} for an earlier default VPC is;
+     * empty for a Region whose default VPC or those are deleted.
+     */
+    private Optional<SubnetGroup> builtinDefault(String region, Optional<SubnetGroup> stored) {
         List<Subnet> subnets = ec2.describeSubnets(region, List.of(), Map.of("default-for-az", List.of("true")));
         if (subnets.isEmpty()) {
             return Optional.empty();
@@ -159,6 +183,10 @@ public class MemoryDbSubnetGroups {
         group.setArn(arn(region, DEFAULT));
         group.setVpcId(subnets.getFirst().getVpcId());
         group.setSubnetAvailabilityZones(zones(subnets, subnets.stream().map(Subnet::getSubnetId).sorted().toList()));
+        stored.ifPresent(before -> {
+            group.setDescription(before.getDescription());
+            group.setTags(before.getTags());
+        });
         return Optional.of(group);
     }
 

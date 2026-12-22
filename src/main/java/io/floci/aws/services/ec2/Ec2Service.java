@@ -3680,6 +3680,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // account- and region-scoped id going forward; these resolvers only cover lookups against what
     // may already be on disk. Without this, a region seeded under the old scheme would silently
     // lose its default VPC/security group to every caller that resolves them by computed id.
+    // A default VPC made again by CreateDefaultVpc has an id of its own, and is found by its flag.
     public String resolveDefaultVpcId(String region) {
         return defaultVpcIdOnFile(region, callerAccountId(), id -> vpcs.get(key(region, id)).isPresent());
     }
@@ -3694,13 +3695,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * The default VPC's account- and region-scoped id where {@code held} holds a VPC under it, else the first legacy
      * id it holds one under, else the scoped id; {@code held} decides how the store is read.
      */
-    private static String defaultVpcIdOnFile(String region, String account, Predicate<String> held) {
+    private String defaultVpcIdOnFile(String region, String account, Predicate<String> held) {
         String scoped = defaultVpcId(region, account);
         if (held.test(scoped)) {
             return scoped;
         }
         // Legacy literals from before ids became account- and region-scoped.
-        return legacyDefaultVpcIds(region).stream().filter(held).findFirst().orElse(scoped);
+        return legacyDefaultVpcIds(region).stream().filter(held).findFirst()
+                .or(() -> AccountAwareStorageBackend.readAllInAccount(vpcs, account, k -> k.startsWith(region + "::"))
+                        .stream().filter(Vpc::isDefault).map(Vpc::getVpcId).findFirst())
+                .orElse(scoped);
     }
 
     /** The default VPC's ids from before ids became account- and region-scoped. */
@@ -20984,7 +20988,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /** The default VPC's id in {@code accountId}'s {@code region}, as {@link #resolveDefaultVpcId} finds it. */
-    String defaultVpcIdOf(String accountId, String region) {
+    public String defaultVpcIdOf(String accountId, String region) {
         return heldDefaultVpcId(region, accountId);
     }
 

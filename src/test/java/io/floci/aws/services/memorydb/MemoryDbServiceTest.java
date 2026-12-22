@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.elasticache.proxy.SigV4Validator;
 import io.floci.aws.services.memorydb.container.MemoryDbContainerHandle;
 import io.floci.aws.services.memorydb.container.MemoryDbContainerManager;
@@ -17,11 +18,14 @@ import io.floci.aws.services.memorydb.model.ClusterStatus;
 import io.floci.aws.services.memorydb.model.User;
 import io.floci.aws.services.memorydb.proxy.MemoryDbAuthProxy;
 import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
+import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.NamedVpcs;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.LinkedHashMap;
@@ -893,6 +897,39 @@ class MemoryDbServiceTest {
         // Delete must not reach for a container that was never created.
         service.deleteCluster("no-docker-cluster");
         verify(containerManager, never()).stop(any());
+    }
+
+    // Catches: a cluster left in a subnet group that was deleted while the cluster was being created.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aClusterWhoseSubnetGroupIsDeletedMeanwhileIsNotCreated(boolean mock) {
+        Ec2Service ec2 = Ec2ServiceFixtures.mockModeService();
+        String region = "us-east-1";
+        String vpc = ec2.createVpc(region, "10.61.0.0/16", false).getVpcId();
+        String subnet = ec2.createSubnet(region, vpc, "10.61.1.0/24", region + "a").getSubnetId();
+        service.subnetGroups = new MemoryDbSubnetGroups(new InMemoryStorageFactory("000000000000"), regionResolver,
+                ec2, new NamedVpcs());
+        service.createSubnetGroup("orders", null, List.of(subnet), Map.of(), region);
+        Cluster spec = new Cluster();
+        spec.setName("placed");
+        spec.setAclName("open-access");
+        spec.setSubnetGroupName("orders");
+        // Asked after the group was looked up and before the cluster is stored.
+        when(mdbConfig.mock()).thenAnswer(asked -> {
+            if (service.describeSubnetGroups(null, region).stream()
+                    .anyMatch(group -> "orders".equals(group.getName()))) {
+                service.deleteSubnetGroup("orders", region);
+            }
+            return mock;
+        });
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createCluster(spec, region));
+
+        assertEquals("SubnetGroupNotFoundFault", refused.getErrorCode());
+        assertTrue(service.describeClusters(null, region).isEmpty());
+        verify(containerManager, never()).tryStart(any(), any(), any(), any(), any(), any());
+        spec.setSubnetGroupName(null);
+        assertEquals("default", service.createCluster(spec, region).getSubnetGroupName());
     }
 
     // The known limit: one stored without its subnet group may be in any VPC of the account and Region.

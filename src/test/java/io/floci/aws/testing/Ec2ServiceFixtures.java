@@ -16,6 +16,7 @@ import jakarta.enterprise.inject.Instance;
 
 import java.time.Clock;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.mockito.Mockito.mock;
@@ -110,6 +111,17 @@ public final class Ec2ServiceFixtures {
         String subnetId = service.createSubnet(region, vpcId, vpcCidr.replace(".0.0/16", ".1.0/24"), region + "a")
                 .getSubnetId();
         return service.createTransitGatewayVpcAttachment(region, gatewayId, vpcId, List.of(subnetId), null, tags);
+    }
+
+    /** Deletes the calling account's default VPC in {@code region} and makes it again; the new one's id. */
+    public static String replaceDefaultVpc(Ec2Service service, String region) {
+        String before = service.createDefaultVpc(region).getVpcId();
+        service.describeSubnets(region, List.of(), Map.of("vpc-id", List.of(before)))
+                .forEach(subnet -> service.deleteSubnet(region, subnet.getSubnetId()));
+        service.describeInternetGateways(region, List.of(), Map.of("attachment.vpc-id", List.of(before)))
+                .forEach(gateway -> service.detachInternetGateway(region, gateway.getInternetGatewayId(), before));
+        service.deleteVpc(region, before);
+        return service.createDefaultVpc(region).getVpcId();
     }
 
     /** Security group {@code groupId} named {@code groupName} in {@code vpcId}, with no rules. */

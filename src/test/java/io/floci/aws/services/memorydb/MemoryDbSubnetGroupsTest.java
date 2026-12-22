@@ -18,10 +18,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** {@link MemoryDbSubnetGroups} over a real {@link Ec2Service}: which VPC a group, and so a cluster, is in. */
 class MemoryDbSubnetGroupsTest {
@@ -123,6 +125,64 @@ class MemoryDbSubnetGroupsTest {
         assertEquals(List.of("default", "a-first"),
                 groups.describe(null, REGION).stream().map(SubnetGroup::getName).toList());
         assertEquals("ours", groups.get("default", REGION).getDescription());
+    }
+
+    // Catches: a cluster of the default group reached from the VPC that was the default one before.
+    @Test
+    void theDefaultGroupFollowsADefaultVpcMadeAgain() {
+        SubnetGroup before = groups.update("default", "ours", List.of(), REGION);
+        before.setTags(Map.of("team", "a"));
+        groups.save(before, REGION);
+        assertEquals(VpcResource.in(new VpcNetworkOwner(ACCOUNT, REGION, before.getVpcId()),
+                List.copyOf(before.getSubnetAvailabilityZones().keySet())),
+                groups.vpcOf(ACCOUNT, REGION, "cache", "default"));
+
+        String again = Ec2ServiceFixtures.replaceDefaultVpc(ec2, REGION);
+        assertEquals(VpcResource.in(new VpcNetworkOwner(ACCOUNT, REGION, again), List.of()),
+                groups.vpcOf(ACCOUNT, REGION, "cache", "default"));
+        assertFault("SubnetGroupNotFoundFault", () -> groups.get("default", REGION));
+
+        Subnet subnet = ec2.createSubnet(REGION, again, "172.31.0.0/20", REGION + "a");
+        subnet.setDefaultForAz(true);
+        SubnetGroup now = groups.get("default", REGION);
+        assertEquals(again, now.getVpcId());
+        assertEquals(List.of(subnet.getSubnetId()), List.copyOf(now.getSubnetAvailabilityZones().keySet()));
+        assertEquals("ours", now.getDescription());
+        assertEquals(Map.of("team", "a"), now.getTags());
+    }
+
+    // Catches: an IAM check of a request that names the default group creating the Region's default VPC.
+    @Test
+    void iamsReadOfTheDefaultGroupsTagsLeavesTheRegionAsItWas() {
+        String region = "eu-west-1";
+        String arn = "arn:aws:memorydb:eu-west-1:" + ACCOUNT + ":subnetgroup/default";
+        String defaultVpc = Ec2Service.defaultVpcId(region, ACCOUNT);
+        VpcResources vpcs = new VpcResources(ec2);
+
+        assertEquals(Map.of(), groups.storedTags(arn, region));
+        assertSame(VpcNetworkOwner.UNKNOWN, vpcs.vpcOf(ACCOUNT, region, defaultVpc, List.of()));
+
+        SubnetGroup standard = groups.get("default", region);
+        assertEquals(defaultVpc, vpcs.vpcOf(ACCOUNT, region, defaultVpc, List.of()).vpcId());
+        standard.setTags(Map.of("team", "a"));
+        groups.save(standard, region);
+        assertEquals(Map.of("team", "a"), groups.storedTags(arn, region));
+        assertEquals(Map.of(), groups.storedTags(arn.replace(ACCOUNT, "222222222222"), region));
+    }
+
+    // Catches: a cluster stored in a group that a concurrent request has just found unused, and deletes.
+    @Test
+    void aClusterIsStoredInAGroupOnlyWhileThatIsThere() {
+        groups.create("orders", null, List.of(first), Map.of(), REGION);
+        AtomicInteger stored = new AtomicInteger();
+
+        groups.join("orders", REGION, () -> {
+            assertTrue(Thread.holdsLock(groups), "a delete must wait for the cluster to be stored");
+            stored.incrementAndGet();
+        });
+        groups.delete("orders", REGION, () -> !Thread.holdsLock(groups));
+        assertFault("SubnetGroupNotFoundFault", () -> groups.join("orders", REGION, stored::incrementAndGet));
+        assertEquals(1, stored.get());
     }
 
     @Test

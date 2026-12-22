@@ -163,7 +163,7 @@ public class MemoryDbService {
             if (config.services().memorydb().mock()) {
                 LOG.infov("Creating MemoryDB cluster {0} in mock mode (no container)", name);
                 cluster.setClusterEndpoint(new Endpoint(resolveEndpointHost(), REDIS_PORT));
-                clusters.putAllAtomicallyForAccount(cluster.getAccountId(), Map.of(resourceKey, cluster));
+                storeInItsSubnetGroup(cluster);
             } else {
                 startBackend(cluster, authRequired);
             }
@@ -751,6 +751,10 @@ public class MemoryDbService {
      * them; empty for an ARN of another account or Region, or one naming no resource MemoryDB holds.
      */
     public synchronized Map<String, String> storedTags(String resourceArn) {
+        if (AwsArnUtils.resourceIfArnFor(resourceArn, "memorydb").orElse("")
+                .startsWith(MemoryDbResourceType.SUBNET_GROUP.prefix())) {
+            return new LinkedHashMap<>(subnetGroups.storedTags(resourceArn, currentRegion()));
+        }
         try {
             return new LinkedHashMap<>(taggedResource(resourceArn).tags());
         } catch (AwsException expected) {
@@ -994,6 +998,18 @@ public class MemoryDbService {
                 .orElseThrow(() -> new AwsException("ClusterNotFoundFault", "Cluster not found.", 400));
     }
 
+    /** Stores a new cluster, unless its subnet group was deleted since it was looked up. */
+    private void storeInItsSubnetGroup(Cluster cluster) {
+        Runnable store = () -> clusters.putAllAtomicallyForAccount(cluster.getAccountId(),
+                Map.of(key(cluster.getRegion(), cluster.getName()), cluster));
+        if (MemoryDbSubnetGroups.DEFAULT.equals(cluster.getSubnetGroupName())) {
+            // The default group cannot be deleted.
+            store.run();
+        } else {
+            subnetGroups.join(cluster.getSubnetGroupName(), cluster.getRegion(), store);
+        }
+    }
+
     private void startBackend(Cluster cluster, boolean authRequired) {
         String name = cluster.getName();
         String identity = identityName(cluster.getAccountId(), cluster.getRegion(), name);
@@ -1003,8 +1019,7 @@ public class MemoryDbService {
         cluster.setProxyPort(proxyPort);
         cluster.setStatus(ClusterStatus.CREATING);
         try {
-            clusters.putAllAtomicallyForAccount(cluster.getAccountId(),
-                    Map.of(key(cluster.getRegion(), name), cluster));
+            storeInItsSubnetGroup(cluster);
         } catch (RuntimeException e) {
             releaseOwnedProxyPort(ownerKey, proxyPort);
             throw e;

@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.mock;
 
@@ -122,6 +123,19 @@ class VpcResourcesTest {
         assertEquals("cluster one names the subnet group gone, which does not exist, so its VPC cannot be told and"
                 + " no workload in a VPC can connect to it. Create the subnet group to let its VPC in",
                 warnings.getFirst());
+    }
+
+    // Catches: a default VPC that was deleted and made again taken for the first one.
+    @Test
+    void aDefaultVpcMadeAgainIsTheDefaultVpc() {
+        String before = service.resolveDefaultVpcId(REGION);
+        String again = Ec2ServiceFixtures.replaceDefaultVpc(service, REGION);
+
+        assertNotEquals(before, again);
+        assertEquals(again, service.resolveDefaultVpcId(REGION));
+        assertEquals(owner(again), resources.vpcOf(ACCOUNT, REGION, null, List.of()));
+        assertEquals(VpcResource.in(owner(again), List.of()), resources.in(ACCOUNT, REGION, null, List.of()));
+        assertNotEquals(again, resources.vpcOf(OTHER_ACCOUNT, REGION, null, List.of()).vpcId());
     }
 
     @Test
