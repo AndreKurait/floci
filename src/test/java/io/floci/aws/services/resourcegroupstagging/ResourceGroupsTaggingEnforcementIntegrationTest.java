@@ -3,12 +3,16 @@ package io.floci.aws.services.resourcegroupstagging;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.GlueRequests;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.OrganizationsRequests;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
@@ -61,6 +65,12 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
+
+    /** The shared Glue and Organizations senders send their bodies as text of the AWS JSON content types. */
+    @BeforeAll
+    static void encodeAwsJsonBodies() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
 
     @Test
     void aCallerAllowedTheQueuesTagActionTagsIt() {
@@ -560,12 +570,7 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     }
 
     private Response glue(String action, ObjectNode body) {
-        return given().port(baseUri.getPort())
-                .header("Authorization", auth(ACCOUNT, "glue"))
-                .header("X-Amz-Target", "AWSGlue." + action)
-                .contentType("application/x-amz-json-1.1")
-                .body(body.toString().getBytes(StandardCharsets.UTF_8))
-                .post("/");
+        return GlueRequests.call(action, ACCOUNT, "us-east-1", body.toString()).extract().response();
     }
 
     private Map<String, String> glueTags(String arn) {
@@ -620,11 +625,6 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     private Response org(String account, String action, Map<String, String> body) {
         ObjectNode request = JSON.createObjectNode();
         body.forEach(request::put);
-        return given().port(baseUri.getPort())
-                .header("Authorization", auth(account, "organizations"))
-                .header("X-Amz-Target", "AWSOrganizationsV20161128." + action)
-                .contentType("application/x-amz-json-1.1")
-                .body(request.toString().getBytes(StandardCharsets.UTF_8))
-                .post("/");
+        return OrganizationsRequests.request(account, action, request.toString()).port(baseUri.getPort()).post("/");
     }
 }
