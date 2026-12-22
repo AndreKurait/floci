@@ -310,6 +310,40 @@ class VpcAddressRelaysTest {
         assertFalse(restarted.targetsPort(7001));
     }
 
+    // Catches: a relay an earlier Floci left, which Docker does not confirm removed, kept forwarding to that Floci's
+    // target while it holds its address.
+    @Test
+    void aRelayARestartCannotRemoveIsStoppedSoItForwardsNothing() {
+        relays.serve(relay("ep1", 5432, 7001), null);
+        fixture.leased.clear();
+        VpcAddressRelays restarted = fixture.relays("test-endpoint", "floci-net");
+        String name = restarted.containerName("ep1");
+        doThrow(new IllegalStateException("daemon down")).when(lifecycleManager).removeIfExistsStrict(name);
+        when(lifecycleManager.stop(name, 0)).thenReturn(true);
+
+        restarted.recoverAll();
+
+        InOrder order = inOrder(lifecycleManager, ec2);
+        order.verify(lifecycleManager).stop(name, 0);
+        order.verify(ec2).reserveVpcPrivateIp(ACCOUNT, REGION, "subnet-1", "10.0.1.20");
+        assertEquals(Optional.of("10.0.1.20"), restarted.address("ep1"));
+    }
+
+    // Catches: a relay Docker does not confirm removed as its endpoint stops, or as another relay replaces it, kept
+    // forwarding while it stays tracked.
+    @Test
+    void aRelayDockerDidNotRemoveIsStoppedSoItForwardsNothing() {
+        relays.serve(relay("ep1", 5432, 7001), null);
+        doThrow(new IllegalStateException("daemon down")).when(lifecycleManager).removeIfExistsStrict("relay-1");
+
+        assertThrows(IllegalStateException.class, () -> relays.stop("ep1"));
+        verify(lifecycleManager).stop("relay-1", 0);
+
+        assertThrows(IllegalStateException.class, () -> relays.serve(relay("ep1", 5432, 7002), null));
+        verify(lifecycleManager, times(2)).stop("relay-1", 0);
+        assertEquals(Optional.of("10.0.1.20"), relays.address("ep1"));
+    }
+
     @Test
     void aRestartRemovesARelayOfThisFlociThatWasNeverWrittenDown() {
         Container survivor = new Container();
