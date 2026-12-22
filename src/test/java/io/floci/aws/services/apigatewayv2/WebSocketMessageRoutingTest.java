@@ -417,8 +417,9 @@ class WebSocketMessageRoutingTest {
             // Should route to the "42" route (numeric converted to string)
             String response = capture.getResponse(15, TimeUnit.SECONDS);
             assertNotNull(response, "Should receive a response when numeric field is converted to string");
-            // The sendMessage Lambda handles this route, so we should get its response
-            assertTrue(response.contains("42"),
+            // The sendMessage Lambda handles this route, so we should get its response. "42" alone would also match
+            // the random request ID of an error.
+            assertTrue(response.contains("sendMessage-handler") && response.contains("42"),
                     "Response should come from the route matching '42', got: " + response);
 
             WebSocketTestSupport.closeAndAwait(ws);
