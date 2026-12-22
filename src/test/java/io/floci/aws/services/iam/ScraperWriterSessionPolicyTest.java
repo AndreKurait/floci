@@ -38,6 +38,8 @@ class ScraperWriterSessionPolicyTest {
     private static final String WORKSPACE = "arn:aws:aps:us-east-1:" + ACCOUNT + ":workspace/ws-scraped";
     private static final String OTHER_WORKSPACE = "arn:aws:aps:us-east-1:" + ACCOUNT + ":workspace/ws-other";
     private static final String SCRAPER = "arn:aws:aps:us-east-1:" + ACCOUNT + ":scraper/s-1";
+    /** A dataset in a Region other than the scraper's, the one its collector signs for. */
+    private static final String DATASET = "arn:aws:cloudwatch:us-west-2:" + ACCOUNT + ":dataset/default";
     private static final String ALL_OF_AMP = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"aps:*","Resource":"*"}]}
             """;
@@ -103,12 +105,28 @@ class ScraperWriterSessionPolicyTest {
         assertNotEquals(first.getAccessKeyId(), renewed.getAccessKeyId());
         for (SessionCredential writer : List.of(first, renewed)) {
             CallerContext caller = iamService.resolveCallerContext(writer.getAccessKeyId(), nearExpiry);
-            // The CloudWatch OTLP endpoint's request, as Floci checks it.
-            assertEquals(Decision.ALLOW, decide(caller, "cloudwatch:PutMetricData", "*"));
-            assertEquals(Decision.DENY, decide(caller, "cloudwatch:GetMetricData", "*"));
-            assertEquals(Decision.DENY, decide(caller, "cloudwatch:DeleteAlarms", "*"));
+            // The CloudWatch OTLP endpoint's request, as Floci checks it, in the dataset's Region.
+            assertEquals(Decision.ALLOW, decide(caller, "cloudwatch:PutMetricData", "*", calledIn("us-west-2")));
+            assertEquals(Decision.DENY, decide(caller, "cloudwatch:GetMetricData", "*", calledIn("us-west-2")));
+            assertEquals(Decision.DENY, decide(caller, "cloudwatch:DeleteAlarms", "*", calledIn("us-west-2")));
             assertEquals(Decision.DENY, decide(caller, "aps:RemoteWrite", WORKSPACE));
         }
+    }
+
+    // Catches: a CloudWatch collector's writer session that may put metric data in any Region, as its policy names
+    // every resource, the OTLP endpoint's request naming none; or in the scraper's Region rather than its dataset's.
+    @Test
+    void aCloudWatchCollectorsWriterSessionPutsMetricDataOnlyInItsDatasetsRegion() {
+        iamService.putRolePolicy("scraper-writer", "all-of-cloudwatch", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"cloudwatch:*","Resource":"*"}]}
+                """);
+        Instant now = clock.instant();
+        CallerContext caller = iamService.resolveCallerContext(writerSession(true, now).getAccessKeyId(), now);
+
+        assertEquals(Decision.ALLOW, decide(caller, "cloudwatch:PutMetricData", "*", calledIn("us-west-2")));
+        assertEquals(Decision.DENY, decide(caller, "cloudwatch:PutMetricData", "*", calledIn("us-east-1")));
+        assertEquals(Decision.DENY, decide(caller, "cloudwatch:PutMetricData", "*", calledIn("eu-west-1")));
+        assertEquals(Decision.DENY, decide(caller, "cloudwatch:PutMetricData", "*"));
     }
 
     @Test
@@ -132,8 +150,8 @@ class ScraperWriterSessionPolicyTest {
 
     /** As {@link #writerSession(Instant)}, of a collector writing to a CloudWatch dataset where {@code cloudWatch}. */
     private SessionCredential writerSession(boolean cloudWatch, Instant now) {
-        return ScraperCollectorManager.writerSession(sessions, scraper(), roleArn, cloudWatch, "", ACCOUNT, now)
-                .orElseThrow();
+        return ScraperCollectorManager.writerSession(sessions, scraper(), roleArn, cloudWatch,
+                cloudWatch ? DATASET : WORKSPACE, ACCOUNT, now).orElseThrow();
     }
 
     private Scraper scraper() {
@@ -145,6 +163,15 @@ class ScraperWriterSessionPolicyTest {
     }
 
     private Decision decide(CallerContext caller, String action, String resource) {
-        return evaluator.evaluate(caller, List.of(), action, resource, Map.of());
+        return decide(caller, action, resource, Map.of());
+    }
+
+    private Decision decide(CallerContext caller, String action, String resource, Map<String, List<String>> context) {
+        return evaluator.evaluate(caller, List.of(), action, resource, context);
+    }
+
+    /** The keys of a request called in {@code region}, as Floci's enforcement filter sets them for every request. */
+    private static Map<String, List<String>> calledIn(String region) {
+        return Map.of("aws:RequestedRegion", List.of(region));
     }
 }

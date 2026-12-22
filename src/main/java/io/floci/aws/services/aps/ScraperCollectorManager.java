@@ -325,7 +325,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             return outsideItsVpc;
         }
 
-        Role writer = writerRole(scraper, targetRoleArn, cloudWatch, workspaceArn);
+        String destinationArn = cloudWatch ? datasetArn : workspaceArn;
+        Role writer = writerRole(scraper, targetRoleArn, cloudWatch, destinationArn);
         Role source = role(scraper, sourceRoleArn, "source", null);
         Instant now = clock.instant();
         Optional<SessionCredential> writerSession = writer.current(sessions, accountId, now);
@@ -341,7 +342,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         Collector collector = new Collector(accountId, region, scraper.getScraperId(), scraper.getArn(), cluster,
                 writer, source, cloudWatch, kafka == null ? null : kafka.path("clusterArn").asString());
         try {
-            return launch(collector, scraper, subnetIds, cloudWatch ? datasetArn : workspaceArn,
+            return launch(collector, scraper, subnetIds, destinationArn,
                     writerSession.get(), sourceSession.get(), now, admitted, kafka);
         } catch (NoAddress | OffItsVpcNetwork | HostSideTarget e) {
             // Docker removed the container already: no subnet gave it an address, it would not run on its VPC's
@@ -906,11 +907,14 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     void keepRunning(String accountId, String region, Scraper scraper, Cluster cluster, String containerId,
                      boolean cloudWatch, boolean keysHanded, String kafkaClusterArn, String exporterContainerId,
                      RedpandaManager.SiblingBroker broker) {
-        // The writer's session is limited as start's is, to what its collector writes.
-        String workspaceArn = scraper.getDestination() == null ? ""
-                : JSON.readTree(scraper.getDestination()).path("ampConfiguration").path("workspaceArn").asString();
+        // The writer's session is limited as start's is, to what its collector writes and where.
+        JsonNode destination = scraper.getDestination() == null ? JSON.createObjectNode()
+                : JSON.readTree(scraper.getDestination());
+        String destinationArn = cloudWatch
+                ? destination.path("cloudWatchConfiguration").path("datasetArn").asString()
+                : destination.path("ampConfiguration").path("workspaceArn").asString();
         Collector collector = new Collector(accountId, region, scraper.getScraperId(), scraper.getArn(), cluster,
-                writerRole(scraper, null, cloudWatch, workspaceArn),
+                writerRole(scraper, null, cloudWatch, destinationArn),
                 role(scraper, null, "source", null), cloudWatch, kafkaClusterArn);
         Instant now = clock.instant();
         collector.containerId = containerId;
@@ -1600,10 +1604,10 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
 
     /**
      * The role a collector of {@code scraper} writes as, with its session policy ({@link #writerPolicy}): to
-     * {@code workspaceArn}, or, for a {@link CloudWatchCollector} ({@code cloudWatch}), to its dataset.
+     * {@code destinationArn}, its workspace, or, for a {@link CloudWatchCollector} ({@code cloudWatch}), its dataset.
      */
-    private static Role writerRole(Scraper scraper, String targetRoleArn, boolean cloudWatch, String workspaceArn) {
-        return role(scraper, targetRoleArn, "writer", writerPolicy(cloudWatch, workspaceArn));
+    private static Role writerRole(Scraper scraper, String targetRoleArn, boolean cloudWatch, String destinationArn) {
+        return role(scraper, targetRoleArn, "writer", writerPolicy(cloudWatch, destinationArn));
     }
 
     /**
@@ -1619,13 +1623,14 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
 
     /**
      * As {@link #writerSession(EcsTaskRoleCredentials, Scraper, String, String, String, Instant)}, for a collector
-     * writing to a CloudWatch dataset ({@code cloudWatch}) too: limited by {@link #putMetricDataOnly} then, the
-     * session a {@link CloudWatchCollector} reads from the container credentials endpoint or is handed as keys.
+     * writing to a CloudWatch dataset ({@code cloudWatch}, {@code destinationArn} the dataset's) too: limited by
+     * {@link #putMetricDataOnly} in the dataset's Region then, the session a {@link CloudWatchCollector} is handed as
+     * keys.
      */
     public static Optional<SessionCredential> writerSession(EcsTaskRoleCredentials sessions, Scraper scraper,
                                                             String targetRoleArn, boolean cloudWatch,
-                                                            String workspaceArn, String accountId, Instant now) {
-        return writerRole(scraper, targetRoleArn, cloudWatch, workspaceArn).current(sessions, accountId, now);
+                                                            String destinationArn, String accountId, Instant now) {
+        return writerRole(scraper, targetRoleArn, cloudWatch, destinationArn).current(sessions, accountId, now);
     }
 
     /**
@@ -1645,23 +1650,31 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
 
     /**
      * The session policy of a {@link CloudWatchCollector}'s writer session: {@code cloudwatch:PutMetricData}, which
-     * Floci's CloudWatch OTLP endpoint is authorized as, and nothing else, so the credential handed to the collector
-     * writes metrics only, whatever else the role it is minted from may do. It names {@code *}, where that endpoint's
-     * request is checked: the request resources table gives the action no resource a request names.
+     * Floci's CloudWatch OTLP endpoint is authorized as, in {@code region}, the Region of the dataset it writes to,
+     * and nothing else, so the credential handed to the collector writes metrics only, and only there, whatever else
+     * the role it is minted from may do. It names {@code *}, where that endpoint's request is checked: the request
+     * resources table gives the action no resource a request names, so the Region is held by
+     * {@code aws:RequestedRegion}, the Region every request is decided in.
      */
-    public static String putMetricDataOnly() {
+    public static String putMetricDataOnly(String region) {
         ObjectNode policy = JSON.createObjectNode();
         policy.put("Version", "2012-10-17");
         ObjectNode statement = policy.putArray("Statement").addObject();
         statement.put("Effect", "Allow");
         statement.put("Action", "cloudwatch:PutMetricData");
         statement.put("Resource", "*");
+        statement.putObject("Condition").putObject("StringEquals").put("aws:RequestedRegion", region);
         return JSON.writeValueAsString(policy);
     }
 
-    /** The writer session's policy: {@link #putMetricDataOnly} for a CloudWatch collector, else the workspace's. */
-    static String writerPolicy(boolean cloudWatch, String workspaceArn) {
-        return cloudWatch ? putMetricDataOnly() : remoteWriteOnly(workspaceArn);
+    /**
+     * The writer session's policy: for a CloudWatch collector, {@link #putMetricDataOnly} in the Region of
+     * {@code destinationArn}, its dataset, the Region the collector signs for; else {@link #remoteWriteOnly} on
+     * {@code destinationArn}, its workspace.
+     */
+    static String writerPolicy(boolean cloudWatch, String destinationArn) {
+        return cloudWatch ? putMetricDataOnly(AwsArnUtils.parse(destinationArn).region())
+                : remoteWriteOnly(destinationArn);
     }
 
     private static String token(Cluster cluster, String region, SessionCredential session, Instant now) {

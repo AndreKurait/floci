@@ -124,6 +124,31 @@ class CloudWatchQueryGetIamEnforcementIntegrationTest {
                 .contentType("application/json").body("{}").post("/v1/metrics").then().statusCode(200);
     }
 
+    // Catches: an OTLP request decided with no aws:RequestedRegion, or another Region's, which a policy limiting
+    // PutMetricData to one Region, as an AMP CloudWatch collector's writer session is, would then not hold to.
+    @Test
+    void otlpIngestionIsDecidedInTheRegionItsSignatureNames() {
+        String user = "otlp-region-" + UUID.randomUUID();
+        String admin = auth("000000000000", "iam");
+        String accessKey = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), admin, user).accessKeyId();
+        given().header("Authorization", admin).contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "PutUserPolicy").formParam("Version", "2010-05-08")
+                .formParam("UserName", user).formParam("PolicyName", "otlp-in-eu-west-1")
+                .formParam("PolicyDocument", """
+                        {"Version":"2012-10-17","Statement":[{
+                          "Effect":"Allow","Action":"cloudwatch:PutMetricData","Resource":"*",
+                          "Condition":{"StringEquals":{"aws:RequestedRegion":"eu-west-1"}}
+                        }]}
+                        """)
+                .post("/").then().statusCode(200);
+
+        given().header("Authorization", auth(accessKey, "eu-west-1", "monitoring"))
+                .contentType("application/json").body("{}").post("/v1/metrics").then().statusCode(200);
+        given().header("Authorization", auth(accessKey, "us-east-1", "monitoring"))
+                .contentType("application/json").body("{}").post("/v1/metrics").then().statusCode(403)
+                .body("code", equalTo(7));
+    }
+
     @Test
     void internalRouteCannotBeCalledDirectly() {
         given().header("Authorization", auth("000000000000", "monitoring"))

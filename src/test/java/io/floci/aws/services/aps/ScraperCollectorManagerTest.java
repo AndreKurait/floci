@@ -158,9 +158,11 @@ class ScraperCollectorManagerTest {
         assertEquals(3, statement.size(), statement::toString);
     }
 
+    // Catches: a CloudWatch writer session whose policy names no Region, so it may put metric data in any.
     @Test
-    void aCloudWatchWriterSessionMayOnlyPutMetricData() {
-        JsonNode policy = JSON.readTree(ScraperCollectorManager.writerPolicy(true, WORKSPACE));
+    void aCloudWatchWriterSessionMayOnlyPutMetricDataInItsDatasetsRegion() {
+        JsonNode policy = JSON.readTree(ScraperCollectorManager.writerPolicy(true,
+                "arn:aws:cloudwatch:ap-south-1:000000000000:dataset/default"));
 
         assertEquals("2012-10-17", policy.path("Version").asString());
         assertEquals(1, policy.path("Statement").size());
@@ -168,7 +170,9 @@ class ScraperCollectorManagerTest {
         assertEquals("Allow", statement.path("Effect").asString());
         assertEquals("cloudwatch:PutMetricData", statement.path("Action").asString());
         assertEquals("*", statement.path("Resource").asString());
-        assertEquals(3, statement.size(), statement::toString);
+        assertEquals(JSON.readTree("{\"StringEquals\": {\"aws:RequestedRegion\": \"ap-south-1\"}}"),
+                statement.path("Condition"));
+        assertEquals(4, statement.size(), statement::toString);
         assertEquals(ScraperCollectorManager.remoteWriteOnly(WORKSPACE),
                 ScraperCollectorManager.writerPolicy(false, WORKSPACE));
     }
@@ -514,7 +518,7 @@ class ScraperCollectorManagerTest {
         verify(start.spec, never()).withLinkLocalIp(anyString());
         verify(start.endpoint, never()).serve(any(), anyString());
         verify(start.sessions, atLeastOnce()).issue(endsWith("#writer#" + start.scraper.getRoleArn()), anyString(),
-                anyString(), anyString(), Mockito.eq(ScraperCollectorManager.putMetricDataOnly()), any());
+                anyString(), anyString(), Mockito.eq(ScraperCollectorManager.putMetricDataOnly("eu-west-1")), any());
         // It exports to Floci's address on the VPC network, and is copied no credential file.
         assertEquals(Set.of(CloudWatchCollector.CONFIG_FILE, ScraperCollectorManager.SERVICE_ACCOUNT + "/ca.crt",
                 ScraperCollectorManager.SERVICE_ACCOUNT + "/token"), start.copied.keySet());
@@ -568,7 +572,8 @@ class ScraperCollectorManagerTest {
         for (Start start : List.of(agent, cloudWatch)) {
             String roleArn = start.scraper.getRoleArn();
             String policy = start == agent
-                    ? ScraperCollectorManager.remoteWriteOnly(WORKSPACE) : ScraperCollectorManager.putMetricDataOnly();
+                    ? ScraperCollectorManager.remoteWriteOnly(WORKSPACE)
+                    : ScraperCollectorManager.putMetricDataOnly("eu-west-1");
             verify(start.sessions).issue(endsWith("#writer#" + roleArn), Mockito.eq(roleArn),
                     Mockito.eq("000000000000"), Mockito.eq("s-1"), Mockito.eq(policy), Mockito.eq(MINTED));
             verify(start.sessions).issue(endsWith("#source#" + roleArn), Mockito.eq(roleArn),
@@ -1475,7 +1480,7 @@ class ScraperCollectorManagerTest {
         RedpandaManager redpanda = Mockito.mock(RedpandaManager.class);
         when(redpanda.siblingBroker(cluster)).thenReturn(Optional.of(first),
                 Optional.of(new RedpandaManager.SiblingBroker("broker", 9092, "172.17.0.9")));
-        Scraper scraper = scraper("s-1");
+        Scraper scraper = cloudWatchScraper("s-1");
         ScraperCollectorManager manager = renewingManager(docker, Mockito.mock(ContainerCredentialsEndpoint.class),
                 Clock.fixed(MINTED, ZoneOffset.UTC), scraper, msk, redpanda);
         manager.keepRunning("000000000000", "eu-west-1", scraper, null, "c-1", true, false, kafkaCluster, "e-1",
@@ -1511,7 +1516,7 @@ class ScraperCollectorManagerTest {
         Clock clock = Mockito.mock(Clock.class);
         // Started, a minute later, then within the last five minutes of its session.
         when(clock.instant()).thenReturn(MINTED, MINTED.plusSeconds(60), MINTED.plusSeconds(SESSION_SECONDS - 60));
-        Scraper scraper = scraper("s-1");
+        Scraper scraper = cloudWatchScraper("s-1");
         ScraperCollectorManager manager = renewingManager(docker, endpoint, clock, scraper);
         manager.keepRunning("000000000000", "eu-west-1", scraper, namedCluster(), "c-1", true, true);
 
@@ -1533,7 +1538,7 @@ class ScraperCollectorManagerTest {
         when(docker.getDockerClient()).thenReturn(client);
         Clock clock = Mockito.mock(Clock.class);
         when(clock.instant()).thenReturn(MINTED, MINTED.plusSeconds(SESSION_SECONDS - 60));
-        Scraper scraper = scraper("s-1");
+        Scraper scraper = cloudWatchScraper("s-1");
         ScraperCollectorManager manager = renewingManager(docker, Mockito.mock(ContainerCredentialsEndpoint.class),
                 clock, scraper);
         manager.keepRunning("000000000000", "eu-west-1", scraper, namedCluster(), "c-1", true, false);
@@ -1551,7 +1556,7 @@ class ScraperCollectorManagerTest {
     void aCloudWatchCollectorsWriterSessionIsIssuedWithThePutMetricDataPolicy() {
         Clock clock = Mockito.mock(Clock.class);
         when(clock.instant()).thenReturn(MINTED);
-        Scraper scraper = scraper("s-1");
+        Scraper scraper = cloudWatchScraper("s-1");
         EcsTaskRoleCredentials sessions = Mockito.mock(EcsTaskRoleCredentials.class);
         ScraperCollectorManager manager = renewingManager(Mockito.mock(ContainerLifecycleManager.class),
                 Mockito.mock(ContainerCredentialsEndpoint.class), clock, scraper, sessions);
@@ -1559,8 +1564,8 @@ class ScraperCollectorManagerTest {
         manager.keepRunning("000000000000", "eu-west-1", scraper, namedCluster(), "c-1", true, false);
 
         verify(sessions).issue(endsWith("#writer#" + scraper.getRoleArn()), Mockito.eq(scraper.getRoleArn()),
-                Mockito.eq("000000000000"), Mockito.eq("s-1"), Mockito.eq(ScraperCollectorManager.putMetricDataOnly()),
-                Mockito.eq(MINTED));
+                Mockito.eq("000000000000"), Mockito.eq("s-1"),
+                Mockito.eq(ScraperCollectorManager.putMetricDataOnly("eu-west-1")), Mockito.eq(MINTED));
     }
 
     // Catches: a collector with a Kafka exporter kept with an unlimited writer session, or a session issued for the
@@ -1686,6 +1691,13 @@ class ScraperCollectorManagerTest {
         Scraper scraper = new Scraper();
         scraper.setScraperId(scraperId);
         scraper.setArn("arn:aws:aps:eu-west-1:000000000000:scraper/" + scraperId);
+        return scraper;
+    }
+
+    /** As {@link #scraper}, writing to {@link #DATASET}, as a CloudWatch collector's scraper does. */
+    private static Scraper cloudWatchScraper(String scraperId) {
+        Scraper scraper = scraper(scraperId);
+        scraper.setDestination("{\"cloudWatchConfiguration\": {\"datasetArn\": \"" + DATASET + "\"}}");
         return scraper;
     }
 }

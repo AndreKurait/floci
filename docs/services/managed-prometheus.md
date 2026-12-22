@@ -614,7 +614,9 @@ than 1 MB.
   session (`FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS`, 21600), about every 5 hours 55
   minutes. It does not read the container credentials endpoint a CodeBuild build reads
   (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`): a container reaches that endpoint from a link-local
-  address on the network it is created on, and the collector runs on its VPC's network alone.
+  address on the network it is created on, and the collector runs on its VPC's network alone. The
+  session may only `cloudwatch:PutMetricData`, and only in the dataset's Region
+  (`aws:RequestedRegion`), whatever else the writer's role may do.
 - **Its own telemetry** is its log alone: the collector's internal metrics are off
   (`service.telemetry.metrics.level: none`), so it opens no metrics listener of its own.
 - **Not yet.** AWS documents that the collector also adds the EKS cluster's name and ARN, its
