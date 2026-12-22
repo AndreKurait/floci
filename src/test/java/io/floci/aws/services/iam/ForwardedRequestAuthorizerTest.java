@@ -99,7 +99,7 @@ class ForwardedRequestAuthorizerTest {
         Map<String, List<String>> carried = Map.of("kms:EncryptionContext:SecretVersionId", List.of("v1"));
         Map<String, List<String>> keys = Map.of("kms:EncryptionContext:SecretVersionId", List.of("v1"),
                 "aws:ResourceTag/team", List.of("a"));
-        when(conditions.jsonRequestConditions("kms:Decrypt", DECRYPT.context().request(HOLDER, VERSION), REGION, OWNER))
+        when(conditions.carriedConditions(DECRYPT, DECRYPT.context().request(HOLDER, VERSION), REGION, OWNER))
                 .thenReturn(carried);
         when(conditions.withResourceContext(carried, "kms:Decrypt", KEY)).thenReturn(keys);
         when(services.authorize("events", "kms:Decrypt", KEY, "arn:source", OWNER, keys))
@@ -130,7 +130,7 @@ class ForwardedRequestAuthorizerTest {
         Forwarded grant = new Forwarded("kms:CreateGrant", "key", "kms:ViaService", "secretsmanager", false, null, null,
                 null, "secretsmanager.amazonaws.com", Map.of("GranteePrincipal",
                         List.of("secretsmanager.<Region>.amazonaws.com"), "Operations", List.of("Decrypt", "Encrypt")),
-                Set.of("Operations"));
+                Set.of("Operations"), Set.of());
         ObjectNode body = JsonNodeFactory.instance.objectNode();
         body.put("GranteePrincipal", "secretsmanager." + REGION + ".amazonaws.com");
         body.putArray("Operations").add("Decrypt").add("Encrypt");

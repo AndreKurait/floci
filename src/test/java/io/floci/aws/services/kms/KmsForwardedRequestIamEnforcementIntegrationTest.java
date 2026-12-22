@@ -20,7 +20,10 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -89,6 +92,38 @@ class KmsForwardedRequestIamEnforcementIntegrationTest {
 
         assertOnlyTheGrantedOperationsAreDelegated(key, roleArn, request -> roleAccess.forwardedRefusal(roleArn,
                 CREATE_GRANT, key, REGION, request));
+    }
+
+    /** Whom a policy lets a grant be for is its to limit, so a grant for nobody knows whom is not one for nobody. */
+    @Test
+    void aGrantWhoseGranteeIsUnknownMeetsEachDenyOnItAndNoAllow() {
+        Forwarded grant = new Forwarded("kms:CreateGrant", "key", "kms:ViaService", "ec2", false, null, null, null,
+                "ec2.amazonaws.com", Map.of("Operations", List.of("Decrypt")), Set.of("Operations"),
+                Set.of("GranteePrincipal", "Constraints"));
+        String key = customerKey();
+        String userName = "unknown-grantee-" + UUID.randomUUID().toString().substring(0, 8);
+        String accessKeyId = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), userName)
+                .accessKeyId();
+        String allow = "{\"Effect\":\"Allow\",\"Action\":\"kms:CreateGrant\",\"Resource\":\"*\"}";
+        String other = ",\"Condition\":{\"%s\":{\"%s\":\"arn:aws:iam::" + ACCOUNT + ":role/other\"}}}";
+        Map<String, Boolean> refusedByStatements = Map.of(allow, false,
+                allow + "," + allow.replace("Allow", "Deny").replaceFirst("}$",
+                        other.formatted("StringEquals", "kms:GranteePrincipal")), true,
+                allow.replaceFirst("}$", other.formatted("StringNotEquals", "kms:GranteePrincipal")), true,
+                allow.replaceFirst("}$", other.formatted("ForAllValues:StringEquals", "kms:EncryptionContextKeys")),
+                true);
+
+        refusedByStatements.forEach((statements, refused) -> {
+            String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
+            EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), userName, "inline", policy);
+            String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
+                    "unknown-grantee-" + UUID.randomUUID().toString().substring(0, 8), policy);
+
+            assertEquals(refused, decided(request -> iamEnforcementFilter.forwardedRefusal(auth(accessKeyId, "ec2"),
+                    grant, key, REGION, request), "{\"Operations\":[\"Decrypt\"]}").isPresent(), policy);
+            assertEquals(refused, decided(request -> roleAccess.forwardedRefusal(roleArn, grant, key, REGION, request),
+                    "{\"Operations\":[\"Decrypt\"]}").isPresent(), policy);
+        });
     }
 
     @Test

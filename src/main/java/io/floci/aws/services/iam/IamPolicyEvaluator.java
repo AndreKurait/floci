@@ -241,6 +241,16 @@ public class IamPolicyEvaluator {
 
     private static final Logger LOG = Logger.getLogger(IamPolicyEvaluator.class);
 
+    /**
+     * The key a request context lists its unknown condition keys under: those the request may carry, but whose value
+     * nothing gives, such as the grantee of a grant AWS documents a service creating without saying for whom. Each is a
+     * key's name, or the start of one followed by {@code *}. A condition on one, or a policy variable naming one, can't
+     * be decided, so a Deny is taken to apply and an Allow not to, whatever the operator. Left out instead, the key
+     * would be read as absent, which a Deny's {@code StringEquals} doesn't match and an Allow's {@code StringNotEquals}
+     * does. This is no condition key of AWS's.
+     */
+    public static final String UNKNOWN_KEYS = "floci:UnknownKeys";
+
     // Parsing is a pure function of the document text, so entries never go stale. The bound
     // only guards against growth from many distinct session policies.
     static final int MAX_CACHED_DOCUMENTS = 2048;
@@ -1934,6 +1944,15 @@ public class IamPolicyEvaluator {
         if (patterns == null) {
             return false;
         }
+        List<String> unknown = policyVariables(stmt) ? unknownKeys(ctx) : List.of();
+        if (!unknown.isEmpty()) {
+            List<String> known = patterns.stream().filter(pattern -> !namesUnknownKey(List.of(pattern), unknown))
+                    .toList();
+            if (known.size() < patterns.size() && stmt.isDeny() == (stmt.getResources() != null)) {
+                return stmt.isDeny();
+            }
+            patterns = known;
+        }
         String alias = logGroupResourceAlias(action, resource);
         boolean matched = matchesAnyResource(patterns, resource, ctx, policyVariables(stmt))
                 || alias != null && matchesAnyResource(patterns, alias, ctx, policyVariables(stmt));
@@ -2037,7 +2056,8 @@ public class IamPolicyEvaluator {
      * Returns true if ALL blocks pass (or there are no conditions); a block whose operator Floci does not evaluate
      * never passes. {@code deny} says the statement is a Deny, which decides how a key the request spells more than
      * one way is read ({@link Spellings}): every comparison of a key, across all its blocks, reads the same spelling,
-     * an Allow's holding for every spelling and a Deny's for at least one.
+     * an Allow's holding for every spelling and a Deny's for at least one. It decides a comparison of an unknown key
+     * too ({@link #UNKNOWN_KEYS}).
      */
     private boolean matchesConditions(Map<String, Map<String, List<String>>> conditions,
                                        Map<String, List<String>> ctx, boolean policyVariables, boolean deny) {
@@ -2055,15 +2075,41 @@ public class IamPolicyEvaluator {
                     .computeIfAbsent(key.toLowerCase(Locale.ROOT), lowered -> new ArrayList<>())
                     .add(new KeyComparison(parsed, condValues, substitute)));
         }
+        List<String> unknown = unknownKeys(ctx);
         for (Map.Entry<String, List<KeyComparison>> key : comparisonsByKey.entrySet()) {
             Predicate<List<String>> holds = ctxValues -> key.getValue().stream().allMatch(comparison ->
-                    keyHolds(comparison.parsed(), comparison.condValues(), ctxValues, ctx, comparison.substitute()));
+                    isUnknown(key.getKey(), unknown)
+                            || comparison.substitute() && namesUnknownKey(comparison.condValues(), unknown) ? deny
+                            : keyHolds(comparison.parsed(), comparison.condValues(), ctxValues, ctx,
+                                    comparison.substitute()));
             List<List<String>> spellings = Spellings.of(ctx.get(key.getKey()));
             if (deny ? spellings.stream().noneMatch(holds) : !spellings.stream().allMatch(holds)) {
                 return false;
             }
         }
         return true;
+    }
+
+    /** The unknown keys {@code ctx}, a normalized context, lists ({@link #UNKNOWN_KEYS}), in lowercase. */
+    private static List<String> unknownKeys(Map<String, List<String>> ctx) {
+        return ctx.getOrDefault(UNKNOWN_KEYS.toLowerCase(Locale.ROOT), List.of()).stream()
+                .map(key -> key.toLowerCase(Locale.ROOT)).toList();
+    }
+
+    private static boolean isUnknown(String key, List<String> unknown) {
+        String lowered = key.toLowerCase(Locale.ROOT);
+        return unknown.stream().anyMatch(name -> name.endsWith("*")
+                ? lowered.startsWith(name.substring(0, name.length() - 1)) : lowered.equals(name));
+    }
+
+    /** Whether a policy variable in one of {@code values} names one of the {@code unknown} keys. */
+    private boolean namesUnknownKey(List<String> values, List<String> unknown) {
+        if (unknown.isEmpty()) {
+            return false;
+        }
+        List<String> named = new ArrayList<>();
+        collectPolicyVariableKeys(values, named);
+        return named.stream().anyMatch(key -> isUnknown(key, unknown));
     }
 
     /** One operator's comparison of one condition key, {@code substitute} saying its values take policy variables. */

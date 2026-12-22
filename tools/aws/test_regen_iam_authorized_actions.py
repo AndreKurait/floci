@@ -3399,7 +3399,8 @@ def test_a_forwarded_request_may_name_the_service_it_is_called_via_and_give_memb
     ({"GranteePrincipal": "dynamodb.<Region>.amazonaws.com", "Operations": "Decrypt"}, False),
     ({"GranteePrincipal": "dynamodb.<Region>.amazonaws.com", "Operations": None}, False),
     ({"Operations": ["Decrypt"]}, False),
-    ({"GranteePrincipal": None, "RetiringPrincipal": None, "Operations": ["Decrypt"]}, False),
+    ({"GranteePrincipal": ["dynamodb.<Region>.amazonaws.com"], "Operations": ["Decrypt"]}, False),
+    ({"GranteePrincipal": None, "Constraints": None, "Operations": ["Decrypt"]}, True),
 ])
 def test_a_forwarded_grant_must_give_its_operations_and_its_grantee(request_, holds):
     document = anchored()
