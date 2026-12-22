@@ -1143,6 +1143,22 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * Every Resource Groups Tagging API write the per-entry rows check through the tagging API action table, keyed
+     * {@code <namespace>:<Operation>}, with its sides ({@link #taggingSides}): the operations whose per-entry rows name
+     * a side ({@link PerEntry#byResourceType}), and no other.
+     */
+    public static Map<String, List<TaggingApiActions.Side>> taggingWrites() {
+        Map<String, List<TaggingApiActions.Side>> writes = new LinkedHashMap<>();
+        Holder.TABLE.perEntry().keySet().forEach(operation -> {
+            List<TaggingApiActions.Side> sides = taggingSides(operation);
+            if (!sides.isEmpty()) {
+                writes.put(operation, sides);
+            }
+        });
+        return Map.copyOf(writes);
+    }
+
+    /**
      * The actions {@code operation}, as {@code <namespace>:<Operation>}, needs beside its own when its request sets a
      * precondition; none for an operation the file gives none.
      */

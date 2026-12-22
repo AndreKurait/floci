@@ -25,9 +25,11 @@ public final class RequestChecks {
 
     /** The checks of a create's tagging actions any one of which will do ({@link TagOnCreate.Tagging#anyTagging}). */
     private static final String TAGGING_ON_CREATE = "tagging on create";
-    /** The Resource Groups Tagging API's writes, and the side of each resource's tagging each needs. */
-    private static final Map<String, TaggingApiActions.Side> TAGGING_API_WRITES = Map.of(
-            "tag:TagResources", TaggingApiActions.Side.TAG, "tag:UntagResources", TaggingApiActions.Side.UNTAG);
+    /**
+     * The Resource Groups Tagging API's writes, and the sides of each resource's tagging each needs, as the generated
+     * per-entry rows give them ({@link IamAuthorizedActions#taggingWrites}), the rows the writes' handler reads.
+     */
+    static final Map<String, List<TaggingApiActions.Side>> TAGGING_API_WRITES = IamAuthorizedActions.taggingWrites();
 
     /**
      * One action on one resource, with the condition keys the request gives it, and the part of the request it checks
@@ -138,20 +140,15 @@ public final class RequestChecks {
      * ({@link IamAuthorizedActions.PerEntry#byResourceType}, {@link TaggingApiActions}). The type's candidates are one
      * {@code anyOf} group for each resource, each with the keys the request gives it, {@code aws:RequestTag/<key>} and
      * {@code aws:TagKeys} for its {@code Tags} or {@code aws:TagKeys} for its {@code TagKeys}; each action the type
-     * also needs is a check of its own. A resource the tables give no action for, one the tagging API does not tag,
-     * and a write the authorized-actions table gives no such row are each an {@code unresolved} check. Where the
-     * handler answers a refused resource in its entry of {@code FailedResourcesMap} and writes the others, a call
-     * checked so is refused whole: no service calls the tagging API as a role yet, and the refusal never lets through
-     * what the direct request would refuse.
+     * also needs is a check of its own. A resource the tables give no action for, and one the tagging API does not
+     * tag, are each an {@code unresolved} check. Where the handler answers a refused resource in its entry of
+     * {@code FailedResourcesMap} and writes the others, a call checked so is refused whole: no service calls the
+     * tagging API as a role yet, and the refusal never lets through what the direct request would refuse.
      */
     private static List<Check> taggingApiChecks(String operation, SentRequest request) {
-        if (!TAGGING_API_WRITES.containsKey(operation)) {
+        List<TaggingApiActions.Side> sides = TAGGING_API_WRITES.get(operation);
+        if (sides == null) {
             return List.of();
-        }
-        List<TaggingApiActions.Side> sides = IamAuthorizedActions.taggingSides(operation);
-        if (sides.isEmpty()) {
-            return List.of(Check.unresolved(operation, "*", "the generated IAM tables give " + operation
-                    + " no tagging action of the service owning each resource"));
         }
         JsonNode body = request.body();
         Map<String, String> tags = new LinkedHashMap<>();

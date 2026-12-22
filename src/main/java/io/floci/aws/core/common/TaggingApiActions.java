@@ -104,19 +104,19 @@ public final class TaggingApiActions {
         /**
          * The condition keys the write gives {@code action}: for a tag, {@code aws:RequestTag/<key>} for each tag and
          * {@code aws:TagKeys} holding their keys; for an untag, {@code aws:TagKeys} holding the keys it removes; each
-         * only where the Service Reference lists it for the action or the resource's type. Nothing else: the tagging
+         * only where the Service Reference lists it for the action or the resource's type. A tag's keys are the ones a
+         * request passing those tags carries ({@link TagOnCreate#requestTagContext(Map)}). Nothing else: the tagging
          * API makes nothing, so a key a create has, such as {@code ec2:CreateAction}, is not given.
          */
         public Map<String, List<String>> conditions(String action, Map<String, String> tags, List<String> tagKeys) {
             List<String> listed = requestKeys.getOrDefault(action, List.of());
             Map<String, List<String>> conditions = new LinkedHashMap<>();
             if (side == Side.TAG && tags != null) {
-                if (listed.contains(REQUEST_TAG)) {
-                    tags.forEach((key, value) -> conditions.put(REQUEST_TAG_PREFIX + key, List.of(value)));
-                }
-                if (listed.contains(TAG_KEYS)) {
-                    conditions.put(TAG_KEYS, List.copyOf(tags.keySet()));
-                }
+                TagOnCreate.requestTagContext(tags).forEach((key, values) -> {
+                    if (listed.contains(key.startsWith(REQUEST_TAG_PREFIX) ? REQUEST_TAG : key)) {
+                        conditions.put(key, values);
+                    }
+                });
             } else if (side == Side.UNTAG && tagKeys != null && listed.contains(TAG_KEYS)) {
                 conditions.put(TAG_KEYS, List.copyOf(tagKeys));
             }

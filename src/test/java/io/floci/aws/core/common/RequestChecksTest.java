@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -350,6 +351,35 @@ class RequestChecksTest {
                 .filter(reason -> reason != null).toList();
         assertEquals(List.of("the generated IAM tables give no tagging action for " + unmapped,
                 "the Resource Groups Tagging API does not tag the resource type of " + object), reasons);
+    }
+
+    /**
+     * The tagging API writes the role path checks are exactly the operations whose generated per-entry rows name a
+     * side of the tagging API action table, read here from the vendored file itself. A regeneration that dropped
+     * TagResources' or UntagResources' row would leave its role-path calls with no per-resource check, so the two are
+     * pinned as well.
+     */
+    @Test
+    void theTaggingApiWritesAreTheGeneratedByResourceTypeRows() throws Exception {
+        Map<String, List<TaggingApiActions.Side>> generated = new TreeMap<>();
+        try (InputStream in = RequestChecksTest.class.getClassLoader()
+                .getResourceAsStream("aws/iam-authorized-actions.json")) {
+            MAPPER.readTree(in).path("perEntry").properties().forEach(namespace -> namespace.getValue().properties()
+                    .forEach(operation -> {
+                        List<TaggingApiActions.Side> sides = new ArrayList<>();
+                        operation.getValue().forEach(row -> {
+                            if (row.has("byResourceType")) {
+                                sides.add(TaggingApiActions.Side.of(row.path("byResourceType").asString()));
+                            }
+                        });
+                        if (!sides.isEmpty()) {
+                            generated.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(sides));
+                        }
+                    }));
+        }
+        assertEquals(generated, new TreeMap<>(RequestChecks.TAGGING_API_WRITES));
+        assertEquals(Map.of("tag:TagResources", List.of(TaggingApiActions.Side.TAG),
+                "tag:UntagResources", List.of(TaggingApiActions.Side.UNTAG)), RequestChecks.TAGGING_API_WRITES);
     }
 
     /** An operation the request-resource table does not read needs nothing here. */
