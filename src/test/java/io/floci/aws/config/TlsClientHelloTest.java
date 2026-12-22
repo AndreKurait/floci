@@ -1,5 +1,6 @@
 package io.floci.aws.config;
 
+import io.netty.handler.codec.DecoderException;
 import io.vertx.core.buffer.Buffer;
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +15,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TlsClientHelloTest {
@@ -68,6 +70,58 @@ class TlsClientHelloTest {
         byte[] name = "bad host".getBytes();
         assertNull(TlsClientHello.serverName(handBuiltHello(name)));
         assertEquals("ok.example.test", TlsClientHello.serverName(handBuiltHello("ok.example.test.".getBytes())));
+    }
+
+    @Test
+    void readsARealClientHelloSplitAcrossIndividualNetworkBytes() throws Exception {
+        byte[] packet = clientHello("service.example.test").getBytes();
+        try (TlsClientHello hello = new TlsClientHello()) {
+            for (int index = 0; index < packet.length; index++) {
+                assertEquals(index == packet.length - 1, hello.append(Buffer.buffer(new byte[]{packet[index]})));
+            }
+            assertEquals("service.example.test", hello.hostname());
+        }
+    }
+
+    @Test
+    void readsAClientHelloAcrossMultipleTlsRecords() throws Exception {
+        byte[] packet = clientHello("service.example.test").getBytes();
+        int middle = (packet.length - 5) / 2;
+        Buffer first = record(packet, 5, middle);
+        Buffer second = record(packet, 5 + middle, packet.length - 5 - middle);
+        try (TlsClientHello hello = new TlsClientHello()) {
+            assertFalse(hello.append(first));
+            assertTrue(hello.append(second));
+            assertEquals("service.example.test", hello.hostname());
+        }
+    }
+
+    @Test
+    void completesWithoutSelectingAHostnameWhenTheClientOmitsSni() throws Exception {
+        try (TlsClientHello hello = new TlsClientHello()) {
+            assertTrue(hello.append(clientHello(null)));
+            assertNull(hello.hostname());
+        }
+    }
+
+    @Test
+    void refusesOversizedHandshakeBeforeAllocatingItsDeclaredPayload() {
+        byte[] packet = {22, 3, 3, 0, 4, 1, 1, 0, 1};
+        try (TlsClientHello hello = new TlsClientHello()) {
+            assertThrows(DecoderException.class, () -> hello.append(Buffer.buffer(packet)));
+        }
+    }
+
+    @Test
+    void discardsAnIncompleteHandshakeOnClose() {
+        try (TlsClientHello hello = new TlsClientHello()) {
+            assertFalse(hello.append(Buffer.buffer(new byte[]{22, 3})));
+        }
+    }
+
+    private static Buffer record(byte[] original, int offset, int length) {
+        return Buffer.buffer(new byte[]{22, original[1], original[2], (byte) (length >> 8), (byte) length})
+                .appendBytes(original, offset, length);
     }
 
     static Buffer clientHello(String serverName) throws Exception {

@@ -7,6 +7,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Event;
 import com.github.dockerjava.api.model.EventType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ApplicationLoaderThreads;
 import io.quarkus.runtime.ShutdownEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -19,6 +20,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.IntConsumer;
@@ -46,6 +48,13 @@ public class DockerExitEvents {
     private static final Duration MAX_RESUBSCRIBE_DELAY = Duration.ofSeconds(30);
     private static final Duration FIRST_INSPECT_RETRY_DELAY = Duration.ofMillis(200);
     private static final int MAX_INSPECT_ATTEMPTS = 5;
+    /**
+     * Where an exit's handler runs. A report comes from an events stream's thread, which has the loader of whichever
+     * thread opened the stream, or from a sweep's retry on a common pool worker, so the handler runs with the
+     * application's class loader set.
+     */
+    private static final Executor EXIT_THREADS = ApplicationLoaderThreads.virtual(DockerExitEvents.class,
+            "floci-container-exit");
 
     private final DockerClient dockerClient;
     private final DockerClient streamingDocker;
@@ -274,7 +283,7 @@ public class DockerExitEvents {
             return;
         }
         registered.remove(registration.containerId(), registration);
-        Thread.ofVirtual().name("floci-container-exit").start(() -> {
+        EXIT_THREADS.execute(() -> {
             int exitCode = known != null ? known : inspectedExitCode(registration.containerId(), fallback);
             try {
                 registration.onExit().accept(exitCode);

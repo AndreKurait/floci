@@ -16,9 +16,9 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -321,10 +321,6 @@ class ServerCertificateIamEnforcementIntegrationTest {
         userIam(akid, "UpdateServerCertificate", Map.of("ServerCertificateName", from,
                 "NewServerCertificateName", to)).statusCode(200);
         adminIam("GetServerCertificate", Map.of("ServerCertificateName", to)).statusCode(200);
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 
     private static CertificateGenerator.GeneratedCertificate material() {

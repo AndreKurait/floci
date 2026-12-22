@@ -1,11 +1,13 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.docdb.DocDbResourceType;
+import io.floci.aws.services.neptune.NeptuneResourceType;
+import io.floci.aws.services.rds.RdsResourceType;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.util.Collection;
-import java.util.Set;
 
 /**
  * Query-protocol operations that RDS, DocumentDB, and Neptune answer identically, since
@@ -14,8 +16,6 @@ import java.util.Set;
  * land on any of the three handlers, so a correction here reaches all of them at once.
  */
 public final class RdsFamilyQuerySupport {
-
-    private static final Set<String> CLUSTER_SERVICES = Set.of("rds", "docdb", "neptune");
 
     private RdsFamilyQuerySupport() {
     }
@@ -48,7 +48,12 @@ public final class RdsFamilyQuerySupport {
             return wanted;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(wanted);
-        boolean clusterArn = CLUSTER_SERVICES.contains(arn.service()) && "cluster".equals(arn.resourceType());
+        boolean clusterArn = switch (arn.service()) {
+            case "rds" -> RdsResourceType.DB_CLUSTER.stem().equals(arn.resourceType());
+            case "docdb" -> DocDbResourceType.CLUSTER.stem().equals(arn.resourceType());
+            case "neptune" -> NeptuneResourceType.CLUSTER.stem().equals(arn.resourceType());
+            default -> false;
+        };
         boolean sameScope = !AwsArnUtils.isArn(instanceArn)
                 || (arn.region().equals(AwsArnUtils.parse(instanceArn).region())
                 && arn.accountId().equals(AwsArnUtils.parse(instanceArn).accountId()));

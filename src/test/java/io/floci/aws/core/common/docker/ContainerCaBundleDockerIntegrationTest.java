@@ -6,6 +6,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.SelfSignedTlsProfile;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.floci.core.docker.ContainerDetector;
 import io.quarkus.test.junit.QuarkusTest;
@@ -62,7 +63,7 @@ class ContainerCaBundleDockerIntegrationTest {
 
     @BeforeEach
     void requireDockerOnTheHost() {
-        Assumptions.assumeTrue(isDockerAvailable(), "Docker daemon must be available");
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient), "Docker daemon must be available");
         Assumptions.assumeFalse(containerDetector.isRunningInContainer(),
                 "the container dials host.docker.internal, which only names a host-side Floci");
     }
@@ -203,14 +204,5 @@ class ContainerCaBundleDockerIntegrationTest {
             out.append("(could not read logs: ").append(e.getMessage()).append(')');
         }
         return out.toString();
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
     }
 }

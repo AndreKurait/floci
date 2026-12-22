@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -93,9 +94,5 @@ class RoutedPathIamEnforcementIntegrationTest {
                 .accessKeyId();
         keys.put(userName, accessKeyId);
         return userName;
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 }

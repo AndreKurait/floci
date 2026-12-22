@@ -3,6 +3,7 @@ package io.floci.aws.core.common.docker;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.VersionCmd;
 import com.github.dockerjava.api.model.DeviceRequest;
+import com.github.dockerjava.api.model.HealthCheck;
 import com.github.dockerjava.api.model.Version;
 import com.github.dockerjava.api.model.VersionComponent;
 import com.github.dockerjava.api.model.VersionPlatform;
@@ -16,13 +17,18 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.reflect.RecordComponent;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static io.floci.aws.testing.DockerDaemonVersionFixtures.stubDaemonVersion;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -33,6 +39,47 @@ import static org.mockito.Mockito.when;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ContainerBuilderTest {
+
+    @Test
+    void limitsHealthCheckAndTrustedEndpointSurviveTogether() {
+        HealthCheck health = new HealthCheck().withTest(List.of("CMD", "true"));
+        ContainerSpec spec = new TestFixture().builder.newContainer("alpine")
+                .withUlimit("nofile", 1024, 2048)
+                .withHealthCheck(health)
+                .withHttpsFlociEndpoint("https://floci:4566")
+                .build();
+
+        assertEquals(Map.of("nofile", new ContainerSpec.ResourceLimit(1024, 2048)), spec.ulimits());
+        assertSame(health, spec.healthCheck());
+        assertEquals("https://floci:4566", spec.httpsFlociEndpoint());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ulimits", "httpsFlociEndpoint", "endpointIpv4Address"})
+    void priorCanonicalConstructorsRetainTheirSettings(String absent) throws Exception {
+        HealthCheck health = new HealthCheck().withTest(List.of("CMD", "true"));
+        ContainerSpec original = new TestFixture().builder.newContainer("alpine")
+                .withUlimit("nofile", 1024, 2048)
+                .withHealthCheck(health)
+                .withHttpsFlociEndpoint("https://floci:4566")
+                .build();
+        // The constructors from before the endpoint address was added lack it as well.
+        Set<String> omitted = Set.copyOf(List.of(absent, "endpointIpv4Address"));
+        List<RecordComponent> components = Arrays.stream(ContainerSpec.class.getRecordComponents())
+                .filter(component -> !omitted.contains(component.getName())).toList();
+        Class<?>[] types = components.stream().map(RecordComponent::getType).toArray(Class<?>[]::new);
+        Object[] values = new Object[components.size()];
+        for (int index = 0; index < components.size(); index++) {
+            values[index] = components.get(index).getAccessor().invoke(original);
+        }
+        ContainerSpec restored = ContainerSpec.class.getConstructor(types).newInstance(values);
+
+        assertSame(health, restored.healthCheck());
+        assertEquals("ulimits".equals(absent) ? Map.of() : original.ulimits(), restored.ulimits());
+        assertEquals("httpsFlociEndpoint".equals(absent) ? null : original.httpsFlociEndpoint(),
+                restored.httpsFlociEndpoint());
+        assertNull(restored.endpointIpv4Address());
+    }
 
     @Test
     void withoutEnvRemovesEveryEntryOfThatVariableAndNoOther() {

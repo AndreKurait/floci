@@ -1,0 +1,3670 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.md",
+      "https://servicereference.us-east-1.amazonaws.com/v1/{namespace}/{namespace}.json"
+    ],
+    "fetcher": "tools/aws/fetch_service_authorization_tagging.py",
+    "retrieved": "2026-12-22",
+    "note": "Each page of the Service Authorization Reference of a namespace with tagging-only actions, with how its actions table is laid out, and each tagging-only action's description on each page that lists it, copied as it stands; and the request-tag keys the Service Reference lists for each action the tagging API action table may name and for each resource type listing any."
+  },
+  "pages": [
+    {
+      "namespace": "access-analyzer",
+      "page": "list_accessanalyzer",
+      "layout": "list"
+    },
+    {
+      "namespace": "acm",
+      "page": "list_acm",
+      "layout": "list"
+    },
+    {
+      "namespace": "acm-pca",
+      "page": "list_acm-pca",
+      "layout": "list"
+    },
+    {
+      "namespace": "airflow",
+      "page": "list_mwaa",
+      "layout": "list"
+    },
+    {
+      "namespace": "app-integrations",
+      "page": "list_appintegrations",
+      "layout": "list"
+    },
+    {
+      "namespace": "appconfig",
+      "page": "list_appconfig",
+      "layout": "list"
+    },
+    {
+      "namespace": "application-autoscaling",
+      "page": "list_application-autoscaling",
+      "layout": "list"
+    },
+    {
+      "namespace": "appsync",
+      "page": "list_appsync",
+      "layout": "list"
+    },
+    {
+      "namespace": "aps",
+      "page": "list_amp",
+      "layout": "list"
+    },
+    {
+      "namespace": "athena",
+      "page": "list_athena",
+      "layout": "list"
+    },
+    {
+      "namespace": "aws-marketplace",
+      "page": "list_marketplace-agreement",
+      "layout": "table"
+    },
+    {
+      "namespace": "aws-marketplace",
+      "page": "list_marketplace-catalog",
+      "layout": "list"
+    },
+    {
+      "namespace": "aws-marketplace",
+      "page": "list_marketplace-deployment",
+      "layout": "list"
+    },
+    {
+      "namespace": "aws-marketplace",
+      "page": "list_marketplace-discovery",
+      "layout": "list"
+    },
+    {
+      "namespace": "aws-marketplace",
+      "page": "list_marketplace-entitlement",
+      "layout": "table"
+    },
+    {
+      "namespace": "aws-marketplace",
+      "page": "list_marketplace-image-build",
+      "layout": "list"
+    },
+    {
+      "namespace": "aws-marketplace",
+      "page": "list_meteringmarketplace",
+      "layout": "table"
+    },
+    {
+      "namespace": "aws-marketplace",
+      "page": "list_private-marketplace",
+      "layout": "list"
+    },
+    {
+      "namespace": "aws-marketplace",
+      "page": "list_marketplace-procurement-integration",
+      "layout": "list"
+    },
+    {
+      "namespace": "aws-marketplace",
+      "page": "list_marketplace-reporting",
+      "layout": "list"
+    },
+    {
+      "namespace": "aws-marketplace",
+      "page": "list_marketplace-seller-reporting",
+      "layout": "list"
+    },
+    {
+      "namespace": "backup",
+      "page": "list_backup",
+      "layout": "list"
+    },
+    {
+      "namespace": "batch",
+      "page": "list_batch",
+      "layout": "list"
+    },
+    {
+      "namespace": "bcm-data-exports",
+      "page": "list_bcm-data-exports",
+      "layout": "list"
+    },
+    {
+      "namespace": "bcm-pricing-calculator",
+      "page": "list_bcm-pricing-calculator",
+      "layout": "list"
+    },
+    {
+      "namespace": "bedrock",
+      "page": "list_bedrock",
+      "layout": "list"
+    },
+    {
+      "namespace": "bedrock-agentcore",
+      "page": "list_bedrock-agentcore",
+      "layout": "list"
+    },
+    {
+      "namespace": "budgets",
+      "page": "list_budgets",
+      "layout": "list"
+    },
+    {
+      "namespace": "ce",
+      "page": "list_ce",
+      "layout": "list"
+    },
+    {
+      "namespace": "cloudformation",
+      "page": "list_cloudcontrol",
+      "layout": "table"
+    },
+    {
+      "namespace": "cloudformation",
+      "page": "list_cloudformation",
+      "layout": "list"
+    },
+    {
+      "namespace": "cloudfront",
+      "page": "list_cloudfront",
+      "layout": "list"
+    },
+    {
+      "namespace": "cloudtrail",
+      "page": "list_cloudtrail",
+      "layout": "list"
+    },
+    {
+      "namespace": "cloudwatch",
+      "page": "list_cloudwatch",
+      "layout": "list, inline, scenarios"
+    },
+    {
+      "namespace": "codeartifact",
+      "page": "list_codeartifact",
+      "layout": "list"
+    },
+    {
+      "namespace": "codeguru-reviewer",
+      "page": "list_codeguru-reviewer",
+      "layout": "list"
+    },
+    {
+      "namespace": "codepipeline",
+      "page": "list_codepipeline",
+      "layout": "list"
+    },
+    {
+      "namespace": "cognito-identity",
+      "page": "list_cognito-identity",
+      "layout": "list"
+    },
+    {
+      "namespace": "cognito-idp",
+      "page": "list_cognito-idp",
+      "layout": "list"
+    },
+    {
+      "namespace": "comprehend",
+      "page": "list_comprehend",
+      "layout": "list"
+    },
+    {
+      "namespace": "config",
+      "page": "list_config",
+      "layout": "list"
+    },
+    {
+      "namespace": "connect",
+      "page": "list_connect",
+      "layout": "list"
+    },
+    {
+      "namespace": "controltower",
+      "page": "list_controltower",
+      "layout": "list"
+    },
+    {
+      "namespace": "cur",
+      "page": "list_cur",
+      "layout": "list"
+    },
+    {
+      "namespace": "datasync",
+      "page": "list_datasync",
+      "layout": "list"
+    },
+    {
+      "namespace": "detective",
+      "page": "list_detective",
+      "layout": "list"
+    },
+    {
+      "namespace": "dlm",
+      "page": "list_dlm",
+      "layout": "list"
+    },
+    {
+      "namespace": "dms",
+      "page": "list_dms",
+      "layout": "list"
+    },
+    {
+      "namespace": "dsql",
+      "page": "list_dsql",
+      "layout": "list"
+    },
+    {
+      "namespace": "dynamodb",
+      "page": "list_dynamodb",
+      "layout": "list"
+    },
+    {
+      "namespace": "ec2",
+      "page": "list_ec2",
+      "layout": "list, inline, scenarios"
+    },
+    {
+      "namespace": "ecr",
+      "page": "list_ecr",
+      "layout": "list"
+    },
+    {
+      "namespace": "ecs",
+      "page": "list_ecs",
+      "layout": "list"
+    },
+    {
+      "namespace": "eks",
+      "page": "list_eks",
+      "layout": "list"
+    },
+    {
+      "namespace": "elasticache",
+      "page": "list_elasticache",
+      "layout": "list"
+    },
+    {
+      "namespace": "elasticbeanstalk",
+      "page": "list_elasticbeanstalk",
+      "layout": "list"
+    },
+    {
+      "namespace": "elasticfilesystem",
+      "page": "list_efs",
+      "layout": "list"
+    },
+    {
+      "namespace": "elasticloadbalancing",
+      "page": "list_elb",
+      "layout": "list"
+    },
+    {
+      "namespace": "elasticloadbalancing",
+      "page": "list_elb-v2",
+      "layout": "list"
+    },
+    {
+      "namespace": "elasticmapreduce",
+      "page": "list_emr",
+      "layout": "list"
+    },
+    {
+      "namespace": "emr-containers",
+      "page": "list_emr-containers",
+      "layout": "list"
+    },
+    {
+      "namespace": "emr-serverless",
+      "page": "list_emr-serverless",
+      "layout": "list"
+    },
+    {
+      "namespace": "es",
+      "page": "list_es",
+      "layout": "list"
+    },
+    {
+      "namespace": "events",
+      "page": "list_eventbridge",
+      "layout": "list"
+    },
+    {
+      "namespace": "firehose",
+      "page": "list_firehose",
+      "layout": "list"
+    },
+    {
+      "namespace": "fis",
+      "page": "list_fis",
+      "layout": "list"
+    },
+    {
+      "namespace": "globalaccelerator",
+      "page": "list_globalaccelerator",
+      "layout": "list"
+    },
+    {
+      "namespace": "glue",
+      "page": "list_glue",
+      "layout": "list"
+    },
+    {
+      "namespace": "guardduty",
+      "page": "list_guardduty",
+      "layout": "list"
+    },
+    {
+      "namespace": "iam",
+      "page": "list_iam",
+      "layout": "list"
+    },
+    {
+      "namespace": "inspector2",
+      "page": "list_inspector2",
+      "layout": "list"
+    },
+    {
+      "namespace": "iot",
+      "page": "list_iot",
+      "layout": "list"
+    },
+    {
+      "namespace": "kafka",
+      "page": "list_kafka",
+      "layout": "list"
+    },
+    {
+      "namespace": "kinesis",
+      "page": "list_kinesis",
+      "layout": "list"
+    },
+    {
+      "namespace": "kinesisanalytics",
+      "page": "list_kinesisanalytics",
+      "layout": "list"
+    },
+    {
+      "namespace": "kinesisanalytics",
+      "page": "list_kinesisanalyticsv2",
+      "layout": "list"
+    },
+    {
+      "namespace": "kinesisvideo",
+      "page": "list_kinesis-video-streams",
+      "layout": "list"
+    },
+    {
+      "namespace": "kms",
+      "page": "list_kms",
+      "layout": "list"
+    },
+    {
+      "namespace": "lakeformation",
+      "page": "list_lakeformation",
+      "layout": "table"
+    },
+    {
+      "namespace": "lambda",
+      "page": "list_lambda",
+      "layout": "list"
+    },
+    {
+      "namespace": "lightsail",
+      "page": "list_lightsail",
+      "layout": "list"
+    },
+    {
+      "namespace": "logs",
+      "page": "list_logs",
+      "layout": "list"
+    },
+    {
+      "namespace": "macie2",
+      "page": "list_macie2",
+      "layout": "list"
+    },
+    {
+      "namespace": "memorydb",
+      "page": "list_memorydb",
+      "layout": "list"
+    },
+    {
+      "namespace": "mq",
+      "page": "list_mq",
+      "layout": "list"
+    },
+    {
+      "namespace": "network-firewall",
+      "page": "list_network-firewall",
+      "layout": "list"
+    },
+    {
+      "namespace": "oam",
+      "page": "list_oam",
+      "layout": "list"
+    },
+    {
+      "namespace": "observabilityadmin",
+      "page": "list_observabilityadmin",
+      "layout": "list"
+    },
+    {
+      "namespace": "organizations",
+      "page": "list_organizations",
+      "layout": "list"
+    },
+    {
+      "namespace": "payment-cryptography",
+      "page": "list_payment-cryptography",
+      "layout": "list"
+    },
+    {
+      "namespace": "pipes",
+      "page": "list_pipes",
+      "layout": "list"
+    },
+    {
+      "namespace": "quicksight",
+      "page": "list_quicksight",
+      "layout": "list"
+    },
+    {
+      "namespace": "ram",
+      "page": "list_ram",
+      "layout": "list"
+    },
+    {
+      "namespace": "rds",
+      "page": "list_rds",
+      "layout": "list"
+    },
+    {
+      "namespace": "redshift",
+      "page": "list_redshift",
+      "layout": "list"
+    },
+    {
+      "namespace": "redshift-serverless",
+      "page": "list_redshift-serverless",
+      "layout": "list"
+    },
+    {
+      "namespace": "rekognition",
+      "page": "list_rekognition",
+      "layout": "list"
+    },
+    {
+      "namespace": "resource-explorer-2",
+      "page": "list_resource-explorer-2",
+      "layout": "list"
+    },
+    {
+      "namespace": "resource-groups",
+      "page": "list_resource-groups",
+      "layout": "list"
+    },
+    {
+      "namespace": "route53",
+      "page": "list_route53",
+      "layout": "list"
+    },
+    {
+      "namespace": "route53resolver",
+      "page": "list_route53resolver",
+      "layout": "list"
+    },
+    {
+      "namespace": "rum",
+      "page": "list_rum",
+      "layout": "list"
+    },
+    {
+      "namespace": "s3",
+      "page": "list_s3",
+      "layout": "list"
+    },
+    {
+      "namespace": "s3tables",
+      "page": "list_s3tables",
+      "layout": "list"
+    },
+    {
+      "namespace": "s3vectors",
+      "page": "list_s3vectors",
+      "layout": "list"
+    },
+    {
+      "namespace": "sagemaker",
+      "page": "list_sagemaker",
+      "layout": "list"
+    },
+    {
+      "namespace": "scheduler",
+      "page": "list_scheduler",
+      "layout": "list"
+    },
+    {
+      "namespace": "secretsmanager",
+      "page": "list_secretsmanager",
+      "layout": "list"
+    },
+    {
+      "namespace": "securityhub",
+      "page": "list_securityhub",
+      "layout": "list"
+    },
+    {
+      "namespace": "servicediscovery",
+      "page": "list_servicediscovery",
+      "layout": "list"
+    },
+    {
+      "namespace": "servicequotas",
+      "page": "list_service-quotas",
+      "layout": "list"
+    },
+    {
+      "namespace": "ses",
+      "page": "list_pinpoint-email",
+      "layout": "list"
+    },
+    {
+      "namespace": "ses",
+      "page": "list_ses",
+      "layout": "list"
+    },
+    {
+      "namespace": "ses",
+      "page": "list_mailmanager",
+      "layout": "list"
+    },
+    {
+      "namespace": "ses",
+      "page": "list_sesv2",
+      "layout": "list"
+    },
+    {
+      "namespace": "signer",
+      "page": "list_signer",
+      "layout": "list"
+    },
+    {
+      "namespace": "sns",
+      "page": "list_sns",
+      "layout": "list"
+    },
+    {
+      "namespace": "sqs",
+      "page": "list_sqs",
+      "layout": "list"
+    },
+    {
+      "namespace": "ssm",
+      "page": "list_ssm",
+      "layout": "list"
+    },
+    {
+      "namespace": "sso",
+      "page": "list_iam-identity-center",
+      "layout": "list"
+    },
+    {
+      "namespace": "states",
+      "page": "list_stepfunctions",
+      "layout": "list"
+    },
+    {
+      "namespace": "sts",
+      "page": "list_sts",
+      "layout": "list"
+    },
+    {
+      "namespace": "swf",
+      "page": "list_swf",
+      "layout": "list"
+    },
+    {
+      "namespace": "tag",
+      "page": "list_resourcegroupstaggingapi",
+      "layout": "table"
+    },
+    {
+      "namespace": "textract",
+      "page": "list_textract",
+      "layout": "list"
+    },
+    {
+      "namespace": "timestream-influxdb",
+      "page": "list_timestream-influxdb",
+      "layout": "list"
+    },
+    {
+      "namespace": "transcribe",
+      "page": "list_transcribe",
+      "layout": "list"
+    },
+    {
+      "namespace": "transfer",
+      "page": "list_transfer",
+      "layout": "list"
+    },
+    {
+      "namespace": "translate",
+      "page": "list_translate",
+      "layout": "list"
+    },
+    {
+      "namespace": "verifiedpermissions",
+      "page": "list_verifiedpermissions",
+      "layout": "list"
+    },
+    {
+      "namespace": "wafv2",
+      "page": "list_wafv2",
+      "layout": "list"
+    },
+    {
+      "namespace": "xray",
+      "page": "list_xray",
+      "layout": "list"
+    }
+  ],
+  "actions": [
+    {
+      "action": "access-analyzer:TagResource",
+      "page": "list_accessanalyzer",
+      "description": "Grants permission to add a tag to a resource"
+    },
+    {
+      "action": "access-analyzer:UntagResource",
+      "page": "list_accessanalyzer",
+      "description": "Grants permission to remove a tag from a resource"
+    },
+    {
+      "action": "acm:AddTagsToCertificate",
+      "page": "list_acm",
+      "description": "Grants permission to add one or more tags to a certificate"
+    },
+    {
+      "action": "acm:RemoveTagsFromCertificate",
+      "page": "list_acm",
+      "description": "Grants permission to remove one or more tags from a certificate"
+    },
+    {
+      "action": "acm:TagResource",
+      "page": "list_acm",
+      "description": "Grants permission to add tags to a resource"
+    },
+    {
+      "action": "acm:UntagResource",
+      "page": "list_acm",
+      "description": "Grants permission to remove tags from a resource"
+    },
+    {
+      "action": "acm-pca:TagCertificateAuthority",
+      "page": "list_acm-pca",
+      "description": "Grants permission to add one or more tags to an AWS Private CA"
+    },
+    {
+      "action": "acm-pca:UntagCertificateAuthority",
+      "page": "list_acm-pca",
+      "description": "Grants permission to remove one or more tags from an AWS Private CA"
+    },
+    {
+      "action": "airflow:TagResource",
+      "page": "list_mwaa",
+      "description": "Grants permission to tag an Amazon MWAA environment"
+    },
+    {
+      "action": "airflow:UntagResource",
+      "page": "list_mwaa",
+      "description": "Grants permission to untag an Amazon MWAA environment"
+    },
+    {
+      "action": "app-integrations:TagResource",
+      "page": "list_appintegrations",
+      "description": "Grants permission to tag an Amazon AppIntegration resource"
+    },
+    {
+      "action": "app-integrations:UntagResource",
+      "page": "list_appintegrations",
+      "description": "Grants permission to untag an Amazon AppIntegration resource"
+    },
+    {
+      "action": "appconfig:TagResource",
+      "page": "list_appconfig",
+      "description": "Grants permission to tag an appconfig resource"
+    },
+    {
+      "action": "appconfig:UntagResource",
+      "page": "list_appconfig",
+      "description": "Grants permission to untag an appconfig resource"
+    },
+    {
+      "action": "application-autoscaling:TagResource",
+      "page": "list_application-autoscaling",
+      "description": "Grants permission to tag a scalable target"
+    },
+    {
+      "action": "application-autoscaling:UntagResource",
+      "page": "list_application-autoscaling",
+      "description": "Grants permission to remove tags from a scalable target"
+    },
+    {
+      "action": "appsync:TagResource",
+      "page": "list_appsync",
+      "description": "Grants permission to tag a resource"
+    },
+    {
+      "action": "appsync:UntagResource",
+      "page": "list_appsync",
+      "description": "Grants permission to untag a resource"
+    },
+    {
+      "action": "aps:TagResource",
+      "page": "list_amp",
+      "description": "Grants permission to tag an AMP resource"
+    },
+    {
+      "action": "aps:UntagResource",
+      "page": "list_amp",
+      "description": "Grants permission to untag an AMP resource"
+    },
+    {
+      "action": "athena:TagResource",
+      "page": "list_athena",
+      "description": "Grants permission to add a tag to a resource"
+    },
+    {
+      "action": "athena:UntagResource",
+      "page": "list_athena",
+      "description": "Grants permission to remove a tag from a resource"
+    },
+    {
+      "action": "aws-marketplace:TagResource",
+      "page": "list_marketplace-catalog",
+      "description": "Grants permission to add new tags to a resource. Supported resources: Entity, ChangeSet, InvoiceSubmissionTask, IssuedTaxInvoice, VerificationEvidence, TaxComplianceProfile, and TaxComplianceProfileChangeTask"
+    },
+    {
+      "action": "aws-marketplace:TagResource",
+      "page": "list_marketplace-deployment",
+      "description": "Grants permission to tag a deployment parameter or deployment configuration resource"
+    },
+    {
+      "action": "aws-marketplace:TagResource",
+      "page": "list_marketplace-seller-reporting",
+      "description": "Grants permission to add or overwrite tags on a data subscription owned by the calling account"
+    },
+    {
+      "action": "aws-marketplace:UntagResource",
+      "page": "list_marketplace-catalog",
+      "description": "Grants permission to remove tags from a resource. Supported resources: Entity, ChangeSet, InvoiceSubmissionTask, IssuedTaxInvoice, VerificationEvidence, TaxComplianceProfile, and TaxComplianceProfileChangeTask"
+    },
+    {
+      "action": "aws-marketplace:UntagResource",
+      "page": "list_marketplace-deployment",
+      "description": "Grants permission to untag a deployment parameter or deployment configuration resource"
+    },
+    {
+      "action": "aws-marketplace:UntagResource",
+      "page": "list_marketplace-seller-reporting",
+      "description": "Grants permission to remove tags from a data subscription owned by the calling account"
+    },
+    {
+      "action": "backup:TagResource",
+      "page": "list_backup",
+      "description": "Grants permission to tag a resource"
+    },
+    {
+      "action": "backup:UntagResource",
+      "page": "list_backup",
+      "description": "Grants permission to untag a resource"
+    },
+    {
+      "action": "batch:SetCapacityTags",
+      "page": "list_batch",
+      "description": "Grants permission to set capacity tags on an AWS Batch compute environment in your account"
+    },
+    {
+      "action": "batch:TagResource",
+      "page": "list_batch",
+      "description": "Grants permission to tag an AWS Batch resource in your account"
+    },
+    {
+      "action": "batch:UntagResource",
+      "page": "list_batch",
+      "description": "Grants permission to untag an AWS Batch resource in your account"
+    },
+    {
+      "action": "bcm-data-exports:TagResource",
+      "page": "list_bcm-data-exports",
+      "description": "Grants permission to tag a resource"
+    },
+    {
+      "action": "bcm-data-exports:UntagResource",
+      "page": "list_bcm-data-exports",
+      "description": "Grants permission to untag a resource"
+    },
+    {
+      "action": "bcm-pricing-calculator:ListTagsForResource",
+      "page": "list_bcm-pricing-calculator",
+      "description": "Grants permission to return a list of tags for a resource"
+    },
+    {
+      "action": "bcm-pricing-calculator:TagResource",
+      "page": "list_bcm-pricing-calculator",
+      "description": "Grants permission to add a tag to a resource"
+    },
+    {
+      "action": "bcm-pricing-calculator:UntagResource",
+      "page": "list_bcm-pricing-calculator",
+      "description": "Grants permission to remove a tag from a resource"
+    },
+    {
+      "action": "bedrock:TagResource",
+      "page": "list_bedrock",
+      "description": "Grants permission to Tag a Bedrock resource"
+    },
+    {
+      "action": "bedrock:UntagResource",
+      "page": "list_bedrock",
+      "description": "Grants permission to Untag a Bedrock resource"
+    },
+    {
+      "action": "bedrock-agentcore:TagResource",
+      "page": "list_bedrock-agentcore",
+      "description": "Grants permission to Tag a Bedrock-AgentCore resource"
+    },
+    {
+      "action": "bedrock-agentcore:UntagResource",
+      "page": "list_bedrock-agentcore",
+      "description": "Grants permission to Untag a Bedrock-AgentCore resource"
+    },
+    {
+      "action": "budgets:TagResource",
+      "page": "list_budgets",
+      "description": "Grants permission to apply resource tags to a budget or budget action. Also needed to create a budget or budget action with tags"
+    },
+    {
+      "action": "budgets:UntagResource",
+      "page": "list_budgets",
+      "description": "Grants permission to remove resource tags from a budget or budget action"
+    },
+    {
+      "action": "ce:TagResource",
+      "page": "list_ce",
+      "description": "Grants permission to tag a Cost Explorer resource"
+    },
+    {
+      "action": "ce:UntagResource",
+      "page": "list_ce",
+      "description": "Grants permission to remove tags from a Cost Explorer resource"
+    },
+    {
+      "action": "cloudformation:TagResource",
+      "page": "list_cloudformation",
+      "description": "Grants permission to tag cloudformation resources"
+    },
+    {
+      "action": "cloudformation:UntagResource",
+      "page": "list_cloudformation",
+      "description": "Grants permission to untag cloudformation resources"
+    },
+    {
+      "action": "cloudfront:TagResource",
+      "page": "list_cloudfront",
+      "description": "Grants permission to add tags to a CloudFront resource"
+    },
+    {
+      "action": "cloudfront:UntagResource",
+      "page": "list_cloudfront",
+      "description": "Grants permission to remove tags from a CloudFront resource"
+    },
+    {
+      "action": "cloudtrail:AddTags",
+      "page": "list_cloudtrail",
+      "description": "Grants permission to add one or more tags to a trail, event data store, channel or dashboard, up to a limit of 50"
+    },
+    {
+      "action": "cloudtrail:RemoveTags",
+      "page": "list_cloudtrail",
+      "description": "Grants permission to remove tags from a trail, event data store, channel or dashboard"
+    },
+    {
+      "action": "cloudwatch:TagResource",
+      "page": "list_cloudwatch",
+      "description": "Grants permission to add tags to an Amazon CloudWatch resource"
+    },
+    {
+      "action": "cloudwatch:UntagResource",
+      "page": "list_cloudwatch",
+      "description": "Grants permission to remove a tag from an Amazon CloudWatch resource"
+    },
+    {
+      "action": "codeartifact:TagResource",
+      "page": "list_codeartifact",
+      "description": "Grants permission to tag a CodeArtifact resource"
+    },
+    {
+      "action": "codeartifact:UntagResource",
+      "page": "list_codeartifact",
+      "description": "Grants permission to remove a tag from a CodeArtifact resource"
+    },
+    {
+      "action": "codeguru-reviewer:TagResource",
+      "page": "list_codeguru-reviewer",
+      "description": "Grants permission to attach resource tags to an associated repository ARN"
+    },
+    {
+      "action": "codeguru-reviewer:UnTagResource",
+      "page": "list_codeguru-reviewer",
+      "description": "Grants permission to disassociate resource tags from an associated repository ARN"
+    },
+    {
+      "action": "codepipeline:TagResource",
+      "page": "list_codepipeline",
+      "description": "Grants permission to tag a CodePipeline resource"
+    },
+    {
+      "action": "codepipeline:UntagResource",
+      "page": "list_codepipeline",
+      "description": "Grants permission to remove a tag from a CodePipeline resource"
+    },
+    {
+      "action": "cognito-identity:TagResource",
+      "page": "list_cognito-identity",
+      "description": "Grants permission to assign a set of tags to an Amazon Cognito identity pool"
+    },
+    {
+      "action": "cognito-identity:UntagResource",
+      "page": "list_cognito-identity",
+      "description": "Grants permission to remove the specified tags from an Amazon Cognito identity pool"
+    },
+    {
+      "action": "cognito-idp:TagResource",
+      "page": "list_cognito-idp",
+      "description": "Grants permission to tag a user pool"
+    },
+    {
+      "action": "cognito-idp:UntagResource",
+      "page": "list_cognito-idp",
+      "description": "Grants permission to untag a user pool"
+    },
+    {
+      "action": "comprehend:TagResource",
+      "page": "list_comprehend",
+      "description": "Grants permission to tag a resource with given key value pairs"
+    },
+    {
+      "action": "comprehend:UntagResource",
+      "page": "list_comprehend",
+      "description": "Grants permission to untag a resource with given key"
+    },
+    {
+      "action": "config:TagResource",
+      "page": "list_config",
+      "description": "Grants permission to associate the specified tags to a resource with the specified resourceArn"
+    },
+    {
+      "action": "config:UntagResource",
+      "page": "list_config",
+      "description": "Grants permission to delete specified tags from a resource"
+    },
+    {
+      "action": "connect:TagResource",
+      "page": "list_connect",
+      "description": "Grants permission to tag an Amazon Connect resource"
+    },
+    {
+      "action": "connect:UntagResource",
+      "page": "list_connect",
+      "description": "Grants permission to untag an Amazon Connect resource"
+    },
+    {
+      "action": "controltower:TagResource",
+      "page": "list_controltower",
+      "description": "Grants permission to add tags to a resource"
+    },
+    {
+      "action": "controltower:UntagResource",
+      "page": "list_controltower",
+      "description": "Grants permission to remove tags from a resource"
+    },
+    {
+      "action": "cur:TagResource",
+      "page": "list_cur",
+      "description": "Grants permission to tag a resource"
+    },
+    {
+      "action": "cur:UntagResource",
+      "page": "list_cur",
+      "description": "Grants permission to untag a resource"
+    },
+    {
+      "action": "datasync:TagResource",
+      "page": "list_datasync",
+      "description": "Grants permission to apply a key-value pair to an AWS resource"
+    },
+    {
+      "action": "datasync:UntagResource",
+      "page": "list_datasync",
+      "description": "Grants permission to remove one or more tags from the specified resource"
+    },
+    {
+      "action": "detective:TagResource",
+      "page": "list_detective",
+      "description": "Grants permission to assign tag values to a behavior graph"
+    },
+    {
+      "action": "detective:UntagResource",
+      "page": "list_detective",
+      "description": "Grants permission to remove tag values from a behavior graph"
+    },
+    {
+      "action": "dlm:TagResource",
+      "page": "list_dlm",
+      "description": "Grants permission to add or update tags of a resource"
+    },
+    {
+      "action": "dlm:UntagResource",
+      "page": "list_dlm",
+      "description": "Grants permission to remove tags associated with a resource"
+    },
+    {
+      "action": "dms:AddTagsToResource",
+      "page": "list_dms",
+      "description": "Grants permission to add metadata tags to DMS resources, including replication instances, endpoints, security groups, and migration tasks"
+    },
+    {
+      "action": "dms:RemoveTagsFromResource",
+      "page": "list_dms",
+      "description": "Grants permission to remove metadata tags from a DMS resource"
+    },
+    {
+      "action": "dsql:TagResource",
+      "page": "list_dsql",
+      "description": "Grants permission to add tags to Aurora DSQL resources"
+    },
+    {
+      "action": "dsql:UntagResource",
+      "page": "list_dsql",
+      "description": "Grants permission to remove tags from Aurora DSQL resources"
+    },
+    {
+      "action": "dynamodb:TagResource",
+      "page": "list_dynamodb",
+      "description": "Grants permission to associate a set of tags with an Amazon DynamoDB resource"
+    },
+    {
+      "action": "dynamodb:UntagResource",
+      "page": "list_dynamodb",
+      "description": "Grants permission to remove the association of tags from an Amazon DynamoDB resource"
+    },
+    {
+      "action": "ec2:CreateTags",
+      "page": "list_ec2",
+      "description": "Grants permission to add or overwrite one or more tags for Amazon EC2 resources"
+    },
+    {
+      "action": "ec2:DeleteTags",
+      "page": "list_ec2",
+      "description": "Grants permission to delete one or more tags from Amazon EC2 resources"
+    },
+    {
+      "action": "ecr:TagResource",
+      "page": "list_ecr",
+      "description": "Grants permission to tag an Amazon ECR resource"
+    },
+    {
+      "action": "ecr:UntagResource",
+      "page": "list_ecr",
+      "description": "Grants permission to untag an Amazon ECR resource"
+    },
+    {
+      "action": "ecs:TagResource",
+      "page": "list_ecs",
+      "description": "Grants permission to tag the specified resource"
+    },
+    {
+      "action": "ecs:UntagResource",
+      "page": "list_ecs",
+      "description": "Grants permission to untag the specified resource"
+    },
+    {
+      "action": "eks:TagResource",
+      "page": "list_eks",
+      "description": "Grants permission to tag the specified resource"
+    },
+    {
+      "action": "eks:UntagResource",
+      "page": "list_eks",
+      "description": "Grants permission to untag the specified resource"
+    },
+    {
+      "action": "elasticache:AddTagsToResource",
+      "page": "list_elasticache",
+      "description": "Grants permission to add tags to an ElastiCache resource"
+    },
+    {
+      "action": "elasticache:RemoveTagsFromResource",
+      "page": "list_elasticache",
+      "description": "Grants permission to remove tags from a ElastiCache resource"
+    },
+    {
+      "action": "elasticbeanstalk:AddTags",
+      "page": "list_elasticbeanstalk",
+      "description": "Grants permission to add tags to an Elastic Beanstalk resource and to update tag values"
+    },
+    {
+      "action": "elasticbeanstalk:RemoveTags",
+      "page": "list_elasticbeanstalk",
+      "description": "Grants permission to remove tags from an Elastic Beanstalk resource"
+    },
+    {
+      "action": "elasticbeanstalk:UpdateTagsForResource",
+      "page": "list_elasticbeanstalk",
+      "description": "Doesn't grant permission to update tags. To grant permission to add tags to an Elastic Beanstalk resource, remove tags, and to update tag values, specify elasticbeanstalk:AddTags and elasticbeanstalk:RemoveTags"
+    },
+    {
+      "action": "elasticfilesystem:CreateTags",
+      "page": "list_efs",
+      "description": "Grants permission to create or overwrite tags associated with a file system; deprecated, see TagResource"
+    },
+    {
+      "action": "elasticfilesystem:DeleteTags",
+      "page": "list_efs",
+      "description": "Grants permission to delete the specified tags from a file system; deprecated, see UntagResource"
+    },
+    {
+      "action": "elasticfilesystem:TagResource",
+      "page": "list_efs",
+      "description": "Grants permission to create or overwrite tags associated with the specified Amazon EFS resource"
+    },
+    {
+      "action": "elasticfilesystem:UntagResource",
+      "page": "list_efs",
+      "description": "Grants permission to delete the specified tags from an Amazon EFS resource"
+    },
+    {
+      "action": "elasticloadbalancing:AddTags",
+      "page": "list_elb",
+      "description": "Grants permission to add the specified tags to the specified load balancer. Each load balancer can have a maximum of 10 tags"
+    },
+    {
+      "action": "elasticloadbalancing:AddTags",
+      "page": "list_elb-v2",
+      "description": "Grants permission to add the specified tags to the specified load balancer. Each load balancer can have a maximum of 10 tags"
+    },
+    {
+      "action": "elasticloadbalancing:RemoveTags",
+      "page": "list_elb",
+      "description": "Grants permission to remove one or more tags from the specified load balancer"
+    },
+    {
+      "action": "elasticloadbalancing:RemoveTags",
+      "page": "list_elb-v2",
+      "description": "Grants permission to remove one or more tags from the specified load balancer"
+    },
+    {
+      "action": "elasticloadbalancing:TagResource",
+      "page": "list_elb-v2",
+      "description": "Grants permission to add tags to a proxy"
+    },
+    {
+      "action": "elasticloadbalancing:UntagResource",
+      "page": "list_elb-v2",
+      "description": "Grants permission to remove tags from a proxy"
+    },
+    {
+      "action": "elasticmapreduce:AddTags",
+      "page": "list_emr",
+      "description": "Grants permission to add tags to an Amazon EMR resource"
+    },
+    {
+      "action": "elasticmapreduce:RemoveTags",
+      "page": "list_emr",
+      "description": "Grants permission to remove tags from an Amazon EMR resource"
+    },
+    {
+      "action": "emr-containers:TagResource",
+      "page": "list_emr-containers",
+      "description": "Grants permission to tag the specified resource"
+    },
+    {
+      "action": "emr-containers:UntagResource",
+      "page": "list_emr-containers",
+      "description": "Grants permission to untag the specified resource"
+    },
+    {
+      "action": "emr-serverless:TagResource",
+      "page": "list_emr-serverless",
+      "description": "Grants permission to tag the specified resource"
+    },
+    {
+      "action": "emr-serverless:UntagResource",
+      "page": "list_emr-serverless",
+      "description": "Grants permission to untag the specified resource"
+    },
+    {
+      "action": "es:AddTags",
+      "page": "list_es",
+      "description": "Grants permission to attach resource tags to an OpenSearch Service domain, data source, application, ingestion job, or ingestion stream"
+    },
+    {
+      "action": "es:RemoveTags",
+      "page": "list_es",
+      "description": "Grants permission to remove resource tags from an OpenSearch Service domain, data source, application, ingestion job, or ingestion stream"
+    },
+    {
+      "action": "events:TagResource",
+      "page": "list_eventbridge",
+      "description": "Grants permission to add a tag to an Amazon EventBridge resource"
+    },
+    {
+      "action": "events:UntagResource",
+      "page": "list_eventbridge",
+      "description": "Grants permission to remove a tag from an Amazon EventBridge resource"
+    },
+    {
+      "action": "firehose:TagDeliveryStream",
+      "page": "list_firehose",
+      "description": "Grants permission to add or update tags for the specified delivery stream"
+    },
+    {
+      "action": "firehose:UntagDeliveryStream",
+      "page": "list_firehose",
+      "description": "Grants permission to remove tags from the specified delivery stream"
+    },
+    {
+      "action": "fis:TagResource",
+      "page": "list_fis",
+      "description": "Grants permission to tag AWS FIS resources"
+    },
+    {
+      "action": "fis:UntagResource",
+      "page": "list_fis",
+      "description": "Grants permission to untag AWS FIS resources"
+    },
+    {
+      "action": "globalaccelerator:TagResource",
+      "page": "list_globalaccelerator",
+      "description": "Grants permission to add tags to a globalaccelerator resource"
+    },
+    {
+      "action": "globalaccelerator:UntagResource",
+      "page": "list_globalaccelerator",
+      "description": "Grants permission to remove tags from a globalaccelerator resource"
+    },
+    {
+      "action": "glue:TagResource",
+      "page": "list_glue",
+      "description": "Grants permission to add tags to a resource"
+    },
+    {
+      "action": "glue:UntagResource",
+      "page": "list_glue",
+      "description": "Grants permission to remove tags associated with a resource"
+    },
+    {
+      "action": "guardduty:TagResource",
+      "page": "list_guardduty",
+      "description": "Grants permission to add tags to a GuardDuty resource"
+    },
+    {
+      "action": "guardduty:UntagResource",
+      "page": "list_guardduty",
+      "description": "Grants permission to remove tags from a GuardDuty resource"
+    },
+    {
+      "action": "iam:TagInstanceProfile",
+      "page": "list_iam",
+      "description": "Grants permission to add tags to an instance profile"
+    },
+    {
+      "action": "iam:TagMFADevice",
+      "page": "list_iam",
+      "description": "Grants permission to add tags to a virtual mfa device"
+    },
+    {
+      "action": "iam:TagOpenIDConnectProvider",
+      "page": "list_iam",
+      "description": "Grants permission to add tags to an OpenID Connect provider"
+    },
+    {
+      "action": "iam:TagPolicy",
+      "page": "list_iam",
+      "description": "Grants permission to add tags to a managed policy"
+    },
+    {
+      "action": "iam:TagRole",
+      "page": "list_iam",
+      "description": "Grants permission to add tags to an IAM role"
+    },
+    {
+      "action": "iam:TagSAMLProvider",
+      "page": "list_iam",
+      "description": "Grants permission to add tags to a SAML Provider"
+    },
+    {
+      "action": "iam:TagServerCertificate",
+      "page": "list_iam",
+      "description": "Grants permission to add tags to a server certificate"
+    },
+    {
+      "action": "iam:TagUser",
+      "page": "list_iam",
+      "description": "Grants permission to add tags to an IAM user"
+    },
+    {
+      "action": "iam:TagWorkloadIdentityProvider",
+      "page": "list_iam",
+      "description": "Grants permission to add tags to a workload identity provider"
+    },
+    {
+      "action": "iam:TagWorkloadIdentityTemplate",
+      "page": "list_iam",
+      "description": "Grants permission to add tags to a workload identity template"
+    },
+    {
+      "action": "iam:UntagInstanceProfile",
+      "page": "list_iam",
+      "description": "Grants permission to remove the specified tags from the instance profile"
+    },
+    {
+      "action": "iam:UntagMFADevice",
+      "page": "list_iam",
+      "description": "Grants permission to remove the specified tags from the virtual mfa device"
+    },
+    {
+      "action": "iam:UntagOpenIDConnectProvider",
+      "page": "list_iam",
+      "description": "Grants permission to remove the specified tags from the OpenID Connect provider"
+    },
+    {
+      "action": "iam:UntagPolicy",
+      "page": "list_iam",
+      "description": "Grants permission to remove the specified tags from the managed policy"
+    },
+    {
+      "action": "iam:UntagRole",
+      "page": "list_iam",
+      "description": "Grants permission to remove the specified tags from the role"
+    },
+    {
+      "action": "iam:UntagSAMLProvider",
+      "page": "list_iam",
+      "description": "Grants permission to remove the specified tags from the SAML Provider"
+    },
+    {
+      "action": "iam:UntagServerCertificate",
+      "page": "list_iam",
+      "description": "Grants permission to remove the specified tags from the server certificate"
+    },
+    {
+      "action": "iam:UntagUser",
+      "page": "list_iam",
+      "description": "Grants permission to remove the specified tags from the user"
+    },
+    {
+      "action": "iam:UntagWorkloadIdentityProvider",
+      "page": "list_iam",
+      "description": "Grants permission to remove tags from a workload identity provider"
+    },
+    {
+      "action": "iam:UntagWorkloadIdentityTemplate",
+      "page": "list_iam",
+      "description": "Grants permission to remove tags from a workload identity template"
+    },
+    {
+      "action": "inspector2:TagResource",
+      "page": "list_inspector2",
+      "description": "Grants permission to add or update the tags for an Amazon Inspector resource"
+    },
+    {
+      "action": "inspector2:UntagResource",
+      "page": "list_inspector2",
+      "description": "Grants permission to remove tags from an Amazon Inspector resource"
+    },
+    {
+      "action": "iot:TagResource",
+      "page": "list_iot",
+      "description": "Grants permission to tag a specified resource"
+    },
+    {
+      "action": "iot:UntagResource",
+      "page": "list_iot",
+      "description": "Grants permission to untag a specified resource"
+    },
+    {
+      "action": "kafka:TagResource",
+      "page": "list_kafka",
+      "description": "Grants permission to tag an MSK resource"
+    },
+    {
+      "action": "kafka:UntagResource",
+      "page": "list_kafka",
+      "description": "Grants permission to remove tags from an MSK resource"
+    },
+    {
+      "action": "kinesis:AddTagsToStream",
+      "page": "list_kinesis",
+      "description": "Grants permission to add or update tags for the specified Amazon Kinesis stream. Each stream can have up to 50 tags"
+    },
+    {
+      "action": "kinesis:RemoveTagsFromStream",
+      "page": "list_kinesis",
+      "description": "Grants permission to remove tags from the specified Kinesis data stream. Removed tags are deleted and cannot be recovered after this operation successfully completes"
+    },
+    {
+      "action": "kinesis:TagResource",
+      "page": "list_kinesis",
+      "description": "Grants permission to add or update tags for the specified Amazon Kinesis resource. Each resource can have up to 50 tags"
+    },
+    {
+      "action": "kinesis:UntagResource",
+      "page": "list_kinesis",
+      "description": "Grants permission to remove tags from the specified Kinesis data resource. Removed tags are deleted and cannot be recovered after this operation successfully completes"
+    },
+    {
+      "action": "kinesisanalytics:TagResource",
+      "page": "list_kinesisanalytics",
+      "description": "Grants permission to add tags to the application"
+    },
+    {
+      "action": "kinesisanalytics:TagResource",
+      "page": "list_kinesisanalyticsv2",
+      "description": "Grants permission to add tags to the resource like an application, snapshot"
+    },
+    {
+      "action": "kinesisanalytics:UntagResource",
+      "page": "list_kinesisanalytics",
+      "description": "Grants permission to remove the specified tags from the application"
+    },
+    {
+      "action": "kinesisanalytics:UntagResource",
+      "page": "list_kinesisanalyticsv2",
+      "description": "Grants permission to remove the specified tags from the resource like application, snapshot"
+    },
+    {
+      "action": "kinesisvideo:TagResource",
+      "page": "list_kinesis-video-streams",
+      "description": "Grants permission to attach set of tags to your resource"
+    },
+    {
+      "action": "kinesisvideo:TagStream",
+      "page": "list_kinesis-video-streams",
+      "description": "Grants permission to attach set of tags to your Kinesis video streams"
+    },
+    {
+      "action": "kinesisvideo:UntagResource",
+      "page": "list_kinesis-video-streams",
+      "description": "Grants permission to remove one or more tags from your resource"
+    },
+    {
+      "action": "kinesisvideo:UntagStream",
+      "page": "list_kinesis-video-streams",
+      "description": "Grants permission to remove one or more tags from your Kinesis video streams"
+    },
+    {
+      "action": "kms:TagResource",
+      "page": "list_kms",
+      "description": "Controls permission to create or update tags that are attached to an AWS KMS key"
+    },
+    {
+      "action": "kms:UntagResource",
+      "page": "list_kms",
+      "description": "Controls permission to delete tags that are attached to an AWS KMS key"
+    },
+    {
+      "action": "lakeformation:AddLFTagsToResource",
+      "page": "list_lakeformation",
+      "description": "Grants permission to attach Lake Formation tags to catalog resources"
+    },
+    {
+      "action": "lakeformation:RemoveLFTagsFromResource",
+      "page": "list_lakeformation",
+      "description": "Grants permission to remove lakeformation tags from catalog resources"
+    },
+    {
+      "action": "lambda:TagResource",
+      "page": "list_lambda",
+      "description": "Grants permission to add tags to an AWS Lambda function, event source mapping, capacity provider, code signing configuration, layer, network connector, MicroVM image resource, a web function resource, or a runtime resource"
+    },
+    {
+      "action": "lambda:UntagResource",
+      "page": "list_lambda",
+      "description": "Grants permission to remove tags from an AWS Lambda function, event source mapping, capacity provider, code signing configuration, layer, network connector, MicroVM image resource, a web function resource, or a runtime resource"
+    },
+    {
+      "action": "lightsail:TagResource",
+      "page": "list_lightsail",
+      "description": "Grants permission to tag a resource"
+    },
+    {
+      "action": "lightsail:UntagResource",
+      "page": "list_lightsail",
+      "description": "Grants permission to untag a resource"
+    },
+    {
+      "action": "logs:TagLogGroup",
+      "page": "list_logs",
+      "description": "Grants permission to add or update the specified tags for the specified log group"
+    },
+    {
+      "action": "logs:TagResource",
+      "page": "list_logs",
+      "description": "Grants permission to add or update the specified tags for the specified resource"
+    },
+    {
+      "action": "logs:UntagLogGroup",
+      "page": "list_logs",
+      "description": "Grants permission to remove the specified tags from the specified log group"
+    },
+    {
+      "action": "logs:UntagResource",
+      "page": "list_logs",
+      "description": "Grants permission to remove the specified tags from the specified resource"
+    },
+    {
+      "action": "macie2:TagResource",
+      "page": "list_macie2",
+      "description": "Grants permission to add or update the tags for an Amazon Macie resource"
+    },
+    {
+      "action": "macie2:UntagResource",
+      "page": "list_macie2",
+      "description": "Grants permission to remove tags from an Amazon Macie resource"
+    },
+    {
+      "action": "memorydb:TagResource",
+      "page": "list_memorydb",
+      "description": "Grants permissions to add up to 10 cost allocation tags to the named resource"
+    },
+    {
+      "action": "memorydb:UntagResource",
+      "page": "list_memorydb",
+      "description": "Grants permissions to remove the tags identified by the TagKeys list from a resource"
+    },
+    {
+      "action": "mq:CreateTags",
+      "page": "list_mq",
+      "description": "Grants permission to create tags"
+    },
+    {
+      "action": "mq:DeleteTags",
+      "page": "list_mq",
+      "description": "Grants permission to delete tags"
+    },
+    {
+      "action": "network-firewall:TagResource",
+      "page": "list_network-firewall",
+      "description": "Grants permission to attach tags to a resource"
+    },
+    {
+      "action": "network-firewall:UntagResource",
+      "page": "list_network-firewall",
+      "description": "Grants permission to remove tags from a resource"
+    },
+    {
+      "action": "oam:TagResource",
+      "page": "list_oam",
+      "description": "Grants permission to tag a resource"
+    },
+    {
+      "action": "oam:UntagResource",
+      "page": "list_oam",
+      "description": "Grants permission to untag a resource"
+    },
+    {
+      "action": "observabilityadmin:TagResource",
+      "page": "list_observabilityadmin",
+      "description": "Grants permission to add or update the specified tags for the specified resource"
+    },
+    {
+      "action": "observabilityadmin:UntagResource",
+      "page": "list_observabilityadmin",
+      "description": "Grants permission to remove the specified tags from the specified resource"
+    },
+    {
+      "action": "organizations:TagResource",
+      "page": "list_organizations",
+      "description": "Grants permission to add one or more tags to the specified resource"
+    },
+    {
+      "action": "organizations:UntagResource",
+      "page": "list_organizations",
+      "description": "Grants permission to remove one or more tags from the specified resource"
+    },
+    {
+      "action": "payment-cryptography:TagResource",
+      "page": "list_payment-cryptography",
+      "description": "Grants permission to add or overwrites one or more tags for the specified resource"
+    },
+    {
+      "action": "payment-cryptography:UntagResource",
+      "page": "list_payment-cryptography",
+      "description": "Grants permission to remove the specified tag or tags from the specified resource"
+    },
+    {
+      "action": "pipes:TagResource",
+      "page": "list_pipes",
+      "description": "Grants permission to add tags to a resource"
+    },
+    {
+      "action": "pipes:UntagResource",
+      "page": "list_pipes",
+      "description": "Grants permission to remove tags from a resource"
+    },
+    {
+      "action": "quicksight:TagResource",
+      "page": "list_quicksight",
+      "description": "Grants permission to add tags to a QuickSight resource"
+    },
+    {
+      "action": "quicksight:UntagResource",
+      "page": "list_quicksight",
+      "description": "Grants permission to remove tags from a QuickSight resource"
+    },
+    {
+      "action": "ram:TagResource",
+      "page": "list_ram",
+      "description": "Grants permission to tag the specified resource share or permission"
+    },
+    {
+      "action": "ram:UntagResource",
+      "page": "list_ram",
+      "description": "Grants permission to untag the specified resource share or permission"
+    },
+    {
+      "action": "rds:AddTagsToDataGroup",
+      "page": "list_rds",
+      "description": "Grants permission to add tags to a data group"
+    },
+    {
+      "action": "rds:AddTagsToResource",
+      "page": "list_rds",
+      "description": "Grants permission to add metadata tags to an Amazon RDS resource"
+    },
+    {
+      "action": "rds:RemoveTagsFromDataGroup",
+      "page": "list_rds",
+      "description": "Grants permission to remove tags from a data group"
+    },
+    {
+      "action": "rds:RemoveTagsFromResource",
+      "page": "list_rds",
+      "description": "Grants permission to remove metadata tags from an Amazon RDS resource"
+    },
+    {
+      "action": "redshift:CreateTags",
+      "page": "list_redshift",
+      "description": "Grants permission to add one or more tags to a specified resource"
+    },
+    {
+      "action": "redshift:DeleteTags",
+      "page": "list_redshift",
+      "description": "Grants permission to delete a tag or tags from a resource"
+    },
+    {
+      "action": "redshift-serverless:TagResource",
+      "page": "list_redshift-serverless",
+      "description": "Grants permission to assign one or more tags to a resource"
+    },
+    {
+      "action": "redshift-serverless:UntagResource",
+      "page": "list_redshift-serverless",
+      "description": "Grants permission to remove a tag or set of tags from a resource"
+    },
+    {
+      "action": "rekognition:TagResource",
+      "page": "list_rekognition",
+      "description": "Grants permission to add one or more tags to a resource"
+    },
+    {
+      "action": "rekognition:UntagResource",
+      "page": "list_rekognition",
+      "description": "Grants permission to remove one or more tags from a resource"
+    },
+    {
+      "action": "resource-explorer-2:TagResource",
+      "page": "list_resource-explorer-2",
+      "description": "Grants permission to add one or more tag key and value pairs to the specified resource"
+    },
+    {
+      "action": "resource-explorer-2:UntagResource",
+      "page": "list_resource-explorer-2",
+      "description": "Grants permission to remove one or more tag key and value pairs from the specified resource"
+    },
+    {
+      "action": "resource-groups:Tag",
+      "page": "list_resource-groups",
+      "description": "Grants permission to tag a specified resource group"
+    },
+    {
+      "action": "resource-groups:Untag",
+      "page": "list_resource-groups",
+      "description": "Grants permission to remove tags associated with a specified resource group"
+    },
+    {
+      "action": "route53:ChangeTagsForResource",
+      "page": "list_route53",
+      "description": "Grants permission to add, edit, or delete tags for a health check, health check source, or hosted zone"
+    },
+    {
+      "action": "route53resolver:TagResource",
+      "page": "list_route53resolver",
+      "description": "Grants permission to add one or more tags to a specified resource"
+    },
+    {
+      "action": "route53resolver:UntagResource",
+      "page": "list_route53resolver",
+      "description": "Grants permission to remove one or more tags from a specified resource"
+    },
+    {
+      "action": "rum:TagResource",
+      "page": "list_rum",
+      "description": "Grants permission to tag resources"
+    },
+    {
+      "action": "rum:UntagResource",
+      "page": "list_rum",
+      "description": "Grants permission to untag resources"
+    },
+    {
+      "action": "s3:DeleteJobTagging",
+      "page": "list_s3",
+      "description": "Grants permission to remove tags from an existing Amazon S3 Batch Operations job"
+    },
+    {
+      "action": "s3:DeleteObjectTagging",
+      "page": "list_s3",
+      "description": "Grants permission to use the tagging subresource to remove the entire tag set from the specified object"
+    },
+    {
+      "action": "s3:DeleteObjectVersionTagging",
+      "page": "list_s3",
+      "description": "Grants permission to remove the entire tag set for a specific version of the object"
+    },
+    {
+      "action": "s3:DeleteStorageLensConfigurationTagging",
+      "page": "list_s3",
+      "description": "Grants permission to remove tags from an existing Amazon S3 Storage Lens configuration"
+    },
+    {
+      "action": "s3:PutBucketTagging",
+      "page": "list_s3",
+      "description": "Grants permission to add a set of tags to an existing Amazon S3 bucket"
+    },
+    {
+      "action": "s3:PutJobTagging",
+      "page": "list_s3",
+      "description": "Grants permission to replace tags on an existing Amazon S3 Batch Operations job"
+    },
+    {
+      "action": "s3:PutObjectTagging",
+      "page": "list_s3",
+      "description": "Grants permission to set the supplied tag-set to an object that already exists in a bucket"
+    },
+    {
+      "action": "s3:PutObjectVersionTagging",
+      "page": "list_s3",
+      "description": "Grants permission to set the supplied tag-set for a specific version of an object"
+    },
+    {
+      "action": "s3:PutStorageLensConfigurationTagging",
+      "page": "list_s3",
+      "description": "Grants permission to put or replace tags on an existing Amazon S3 Storage Lens configuration"
+    },
+    {
+      "action": "s3:ReplicateTags",
+      "page": "list_s3",
+      "description": "Grants permission to replicate object tags to the destination bucket"
+    },
+    {
+      "action": "s3:TagResource",
+      "page": "list_s3",
+      "description": "Grants permission to add tags to the specified resource"
+    },
+    {
+      "action": "s3:UntagResource",
+      "page": "list_s3",
+      "description": "Grants permission to remove tags from the specified resource"
+    },
+    {
+      "action": "s3tables:TagResource",
+      "page": "list_s3tables",
+      "description": "Grants permission to tag a S3 Tables resource"
+    },
+    {
+      "action": "s3tables:UntagResource",
+      "page": "list_s3tables",
+      "description": "Grants permission to untag a S3 Tables resource"
+    },
+    {
+      "action": "s3vectors:TagResource",
+      "page": "list_s3vectors",
+      "description": "Grants permission to tag a S3Vector resource"
+    },
+    {
+      "action": "s3vectors:UntagResource",
+      "page": "list_s3vectors",
+      "description": "Grants permission to untag a S3Vector resource"
+    },
+    {
+      "action": "sagemaker:AddTags",
+      "page": "list_sagemaker",
+      "description": "Grants permission to add or overwrite one or more tags for the specified Amazon SageMaker resource"
+    },
+    {
+      "action": "sagemaker:DeleteTags",
+      "page": "list_sagemaker",
+      "description": "Grants permission to delete the specified set of tags from an Amazon SageMaker resource"
+    },
+    {
+      "action": "scheduler:TagResource",
+      "page": "list_scheduler",
+      "description": "Grants permission to tag an Amazon EventBridge Scheduler resource"
+    },
+    {
+      "action": "scheduler:UntagResource",
+      "page": "list_scheduler",
+      "description": "Grants permission to untag an Amazon EventBridge Scheduler resource"
+    },
+    {
+      "action": "secretsmanager:TagResource",
+      "page": "list_secretsmanager",
+      "description": "Grants permission to add tags to a secret"
+    },
+    {
+      "action": "secretsmanager:UntagResource",
+      "page": "list_secretsmanager",
+      "description": "Grants permission to remove tags from a secret"
+    },
+    {
+      "action": "securityhub:TagResource",
+      "page": "list_securityhub",
+      "description": "Grants permission to add tags to a Security Hub resource"
+    },
+    {
+      "action": "securityhub:UntagResource",
+      "page": "list_securityhub",
+      "description": "Grants permission to remove tags from a Security Hub resource"
+    },
+    {
+      "action": "servicediscovery:TagResource",
+      "page": "list_servicediscovery",
+      "description": "Grants permission to add one or more tags to the specified resource"
+    },
+    {
+      "action": "servicediscovery:UntagResource",
+      "page": "list_servicediscovery",
+      "description": "Grants permission to remove one or more tags from the specified resource"
+    },
+    {
+      "action": "servicequotas:TagResource",
+      "page": "list_service-quotas",
+      "description": "Grants permission to associate a set of tags with an existing SQ resource"
+    },
+    {
+      "action": "servicequotas:UntagResource",
+      "page": "list_service-quotas",
+      "description": "Grants permission to remove a set of tags from a SQ resource, where tags to be removed match a set of customer-supplied tag keys"
+    },
+    {
+      "action": "ses:TagResource",
+      "page": "list_pinpoint-email",
+      "description": "Grants permission to add one or more tags (keys and values) to a specified resource"
+    },
+    {
+      "action": "ses:TagResource",
+      "page": "list_mailmanager",
+      "description": "Grants permission to add one or more tags (keys and values) to a specified resource"
+    },
+    {
+      "action": "ses:TagResource",
+      "page": "list_sesv2",
+      "description": "Grants permission to add one or more tags (keys and values) to a specified resource"
+    },
+    {
+      "action": "ses:UntagResource",
+      "page": "list_pinpoint-email",
+      "description": "Grants permission to remove one or more tags (keys and values) from a specified resource"
+    },
+    {
+      "action": "ses:UntagResource",
+      "page": "list_mailmanager",
+      "description": "Grants permission to remove one or more tags (keys and values) from a specified resource"
+    },
+    {
+      "action": "ses:UntagResource",
+      "page": "list_sesv2",
+      "description": "Grants permission to remove one or more tags (keys and values) from a specified resource"
+    },
+    {
+      "action": "signer:TagResource",
+      "page": "list_signer",
+      "description": "Grants permission to add one or more tags to a Signing Profile"
+    },
+    {
+      "action": "signer:UntagResource",
+      "page": "list_signer",
+      "description": "Grants permission to remove one or more tags from a Signing Profile"
+    },
+    {
+      "action": "sns:TagResource",
+      "page": "list_sns",
+      "description": "Grants permission to add tags to the specified Amazon SNS topic"
+    },
+    {
+      "action": "sns:UntagResource",
+      "page": "list_sns",
+      "description": "Grants permission to remove tags from the specified Amazon SNS topic"
+    },
+    {
+      "action": "sqs:TagQueue",
+      "page": "list_sqs",
+      "description": "Grants permission to add tags to the specified SQS queue"
+    },
+    {
+      "action": "sqs:UntagQueue",
+      "page": "list_sqs",
+      "description": "Grants permission to remove tags from the specified SQS queue"
+    },
+    {
+      "action": "ssm:AddTagsToResource",
+      "page": "list_ssm",
+      "description": "Grants permission to add or overwrite one or more tags for a specified AWS resource"
+    },
+    {
+      "action": "ssm:RemoveTagsFromResource",
+      "page": "list_ssm",
+      "description": "Grants permission to remove a specified tag key from a specified resource"
+    },
+    {
+      "action": "sso:TagResource",
+      "page": "list_iam-identity-center",
+      "description": "Grants permission to associate a set of tags with a specified resource"
+    },
+    {
+      "action": "sso:UntagResource",
+      "page": "list_iam-identity-center",
+      "description": "Grants permission to disassociate a set of tags from a specified resource"
+    },
+    {
+      "action": "states:TagResource",
+      "page": "list_stepfunctions",
+      "description": "Grants permission to tag an AWS Step Functions resource"
+    },
+    {
+      "action": "states:UntagResource",
+      "page": "list_stepfunctions",
+      "description": "Grants permission to remove a tag from an AWS Step Functions resource"
+    },
+    {
+      "action": "sts:TagGetWebIdentityToken",
+      "page": "list_sts",
+      "description": "Grants permission to add tags to the JSON Web Token (JWT) generated by the GetWebIdentityToken API"
+    },
+    {
+      "action": "sts:TagSession",
+      "page": "list_sts",
+      "description": "Grants permission to add tags to a STS session"
+    },
+    {
+      "action": "swf:TagResource",
+      "page": "list_swf",
+      "description": "Grants permission to tag an AWS SWF resource"
+    },
+    {
+      "action": "swf:UntagResource",
+      "page": "list_swf",
+      "description": "Grants permission to remove a tag from an AWS SWF resource"
+    },
+    {
+      "action": "tag:TagResources",
+      "page": "list_resourcegroupstaggingapi",
+      "description": "Grants permission to apply one or more tags to the specified resources"
+    },
+    {
+      "action": "tag:UntagResources",
+      "page": "list_resourcegroupstaggingapi",
+      "description": "Grants permission to remove the specified tags from the specified resources"
+    },
+    {
+      "action": "textract:TagResource",
+      "page": "list_textract",
+      "description": "Grants permission to add one or more tags to a resource"
+    },
+    {
+      "action": "textract:UntagResource",
+      "page": "list_textract",
+      "description": "Grants permission to remove one or more tags from a resource"
+    },
+    {
+      "action": "timestream-influxdb:TagResource",
+      "page": "list_timestream-influxdb",
+      "description": "Grants permission to tag a Timestream InfluxDB resource"
+    },
+    {
+      "action": "timestream-influxdb:UntagResource",
+      "page": "list_timestream-influxdb",
+      "description": "Grants permission to untag a Timestream InfluxDB resource"
+    },
+    {
+      "action": "transcribe:TagResource",
+      "page": "list_transcribe",
+      "description": "Grants permission to tag a resource with given key value pairs"
+    },
+    {
+      "action": "transcribe:UntagResource",
+      "page": "list_transcribe",
+      "description": "Grants permission to untag a resource with given key"
+    },
+    {
+      "action": "transfer:TagResource",
+      "page": "list_transfer",
+      "description": "Grants permission to tag an AWS Transfer Family resource"
+    },
+    {
+      "action": "transfer:UntagResource",
+      "page": "list_transfer",
+      "description": "Grants permission to untag an AWS Transfer Family resource"
+    },
+    {
+      "action": "translate:TagResource",
+      "page": "list_translate",
+      "description": "Grants permission to tag a resource with given key value pairs"
+    },
+    {
+      "action": "translate:UntagResource",
+      "page": "list_translate",
+      "description": "Grants permission to untag a resource with given key"
+    },
+    {
+      "action": "verifiedpermissions:TagResource",
+      "page": "list_verifiedpermissions",
+      "description": "Grants permission to add tags to the specified resource"
+    },
+    {
+      "action": "verifiedpermissions:UntagResource",
+      "page": "list_verifiedpermissions",
+      "description": "Grants permission to remove tags from the specified resource"
+    },
+    {
+      "action": "wafv2:TagResource",
+      "page": "list_wafv2",
+      "description": "Grants permission to associate tags with a AWS resource"
+    },
+    {
+      "action": "wafv2:UntagResource",
+      "page": "list_wafv2",
+      "description": "Grants permission to disassociate tags from an AWS resource"
+    },
+    {
+      "action": "xray:TagResource",
+      "page": "list_xray",
+      "description": "Grants permission to add tags to an X-Ray resource"
+    },
+    {
+      "action": "xray:UntagResource",
+      "page": "list_xray",
+      "description": "Grants permission to remove tags from an X-Ray resource"
+    }
+  ],
+  "requestKeys": {
+    "actions": {
+      "access-analyzer:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "access-analyzer:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "acm:AddTagsToCertificate": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "acm:RemoveTagsFromCertificate": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "acm:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "acm:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "acm-pca:TagCertificateAuthority": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "acm-pca:UntagCertificateAuthority": [
+        "aws:TagKeys"
+      ],
+      "airflow:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "airflow:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "apigateway:AddCertificateToDomain": [],
+      "apigateway:CreateAccessAssociation": [],
+      "apigateway:CreatePortal": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "apigateway:CreatePortalProduct": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "apigateway:CreateProductPage": [],
+      "apigateway:CreateProductRestEndpointPage": [],
+      "apigateway:CreateRoutingRule": [],
+      "apigateway:DELETE": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "apigateway:DeletePortal": [],
+      "apigateway:DeletePortalProduct": [],
+      "apigateway:DeletePortalProductSharingPolicy": [],
+      "apigateway:DeleteProductPage": [],
+      "apigateway:DeleteProductRestEndpointPage": [],
+      "apigateway:DeleteRoutingRule": [],
+      "apigateway:DisablePortal": [],
+      "apigateway:GET": [],
+      "apigateway:GetPortal": [],
+      "apigateway:GetPortalProduct": [],
+      "apigateway:GetPortalProductSharingPolicy": [],
+      "apigateway:GetProductPage": [],
+      "apigateway:GetProductRestEndpointPage": [],
+      "apigateway:GetRoutingRule": [],
+      "apigateway:ListPortalProducts": [],
+      "apigateway:ListPortals": [],
+      "apigateway:ListProductPages": [],
+      "apigateway:ListProductRestEndpointPages": [],
+      "apigateway:ListRoutingRules": [],
+      "apigateway:PATCH": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "apigateway:POST": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "apigateway:PUT": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "apigateway:PreviewPortal": [],
+      "apigateway:PublishPortal": [],
+      "apigateway:PutPortalProductSharingPolicy": [],
+      "apigateway:RejectAccessAssociation": [],
+      "apigateway:RemoveCertificateFromDomain": [],
+      "apigateway:SetWebACL": [],
+      "apigateway:UpdateDomainNameManagementPolicy": [],
+      "apigateway:UpdateDomainNamePolicy": [],
+      "apigateway:UpdatePortal": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "apigateway:UpdatePortalProduct": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "apigateway:UpdateProductPage": [],
+      "apigateway:UpdateProductRestEndpointPage": [],
+      "apigateway:UpdateRestApiPolicy": [],
+      "apigateway:UpdateRoutingRule": [],
+      "app-integrations:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "app-integrations:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "appconfig:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "appconfig:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "application-autoscaling:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "application-autoscaling:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "appsync:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "appsync:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "aps:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "aps:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "athena:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "athena:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "aws-marketplace:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "aws-marketplace:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "backup:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "backup:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "batch:SetCapacityTags": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "batch:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "batch:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "bcm-data-exports:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "bcm-data-exports:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "bcm-pricing-calculator:ListTagsForResource": [],
+      "bcm-pricing-calculator:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "bcm-pricing-calculator:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "bedrock:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "bedrock:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "bedrock-agentcore:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "bedrock-agentcore:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "budgets:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "budgets:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "ce:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ce:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "cloudformation:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "cloudformation:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "cloudfront:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "cloudfront:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "cloudtrail:AddTags": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "cloudtrail:RemoveTags": [
+        "aws:TagKeys"
+      ],
+      "cloudwatch:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "cloudwatch:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "codeartifact:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "codeartifact:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "codeguru-reviewer:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "codeguru-reviewer:UnTagResource": [
+        "aws:TagKeys"
+      ],
+      "codepipeline:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "codepipeline:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "cognito-identity:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "cognito-identity:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "cognito-idp:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "cognito-idp:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "comprehend:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "comprehend:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "config:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "config:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "connect:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "connect:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "controltower:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "controltower:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "cur:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "cur:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "datasync:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "datasync:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "detective:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "detective:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "dlm:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "dlm:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "dms:AddTagsToResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "dms:RemoveTagsFromResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "dsql:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "dsql:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "dynamodb:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "dynamodb:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "ec2:CreateTags": [],
+      "ec2:DeleteTags": [
+        "aws:TagKeys"
+      ],
+      "ecr:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ecr:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "ecs:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ecs:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "eks:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "eks:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "elasticache:AddTagsToResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "elasticache:RemoveTagsFromResource": [
+        "aws:TagKeys"
+      ],
+      "elasticbeanstalk:AddTags": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "elasticbeanstalk:RemoveTags": [
+        "aws:TagKeys"
+      ],
+      "elasticbeanstalk:UpdateTagsForResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "elasticfilesystem:CreateTags": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "elasticfilesystem:DeleteTags": [
+        "aws:TagKeys"
+      ],
+      "elasticfilesystem:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "elasticfilesystem:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "elasticloadbalancing:AddTags": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "elasticloadbalancing:RemoveTags": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "elasticloadbalancing:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "elasticloadbalancing:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "elasticmapreduce:AddTags": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "elasticmapreduce:RemoveTags": [
+        "aws:TagKeys"
+      ],
+      "emr-containers:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "emr-containers:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "emr-serverless:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "emr-serverless:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "es:AddTags": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "es:RemoveTags": [
+        "aws:TagKeys"
+      ],
+      "events:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "events:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "firehose:TagDeliveryStream": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "firehose:UntagDeliveryStream": [
+        "aws:TagKeys"
+      ],
+      "fis:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "fis:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "globalaccelerator:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "globalaccelerator:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "glue:GetConnection": [],
+      "glue:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "glue:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "guardduty:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "guardduty:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "iam:TagInstanceProfile": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "iam:TagMFADevice": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "iam:TagOpenIDConnectProvider": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "iam:TagPolicy": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "iam:TagRole": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "iam:TagSAMLProvider": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "iam:TagServerCertificate": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "iam:TagUser": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "iam:TagWorkloadIdentityProvider": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "iam:TagWorkloadIdentityTemplate": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "iam:UntagInstanceProfile": [
+        "aws:TagKeys"
+      ],
+      "iam:UntagMFADevice": [
+        "aws:TagKeys"
+      ],
+      "iam:UntagOpenIDConnectProvider": [
+        "aws:TagKeys"
+      ],
+      "iam:UntagPolicy": [
+        "aws:TagKeys"
+      ],
+      "iam:UntagRole": [
+        "aws:TagKeys"
+      ],
+      "iam:UntagSAMLProvider": [
+        "aws:TagKeys"
+      ],
+      "iam:UntagServerCertificate": [
+        "aws:TagKeys"
+      ],
+      "iam:UntagUser": [
+        "aws:TagKeys"
+      ],
+      "iam:UntagWorkloadIdentityProvider": [
+        "aws:TagKeys"
+      ],
+      "iam:UntagWorkloadIdentityTemplate": [
+        "aws:TagKeys"
+      ],
+      "inspector2:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "inspector2:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "iot:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "iot:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "kafka:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "kafka:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "kinesis:AddTagsToStream": [],
+      "kinesis:RemoveTagsFromStream": [],
+      "kinesis:TagResource": [],
+      "kinesis:UntagResource": [],
+      "kinesisanalytics:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "kinesisanalytics:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "kinesisvideo:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "kinesisvideo:TagStream": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "kinesisvideo:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "kinesisvideo:UntagStream": [
+        "aws:TagKeys"
+      ],
+      "kms:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "kms:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "lakeformation:AddLFTagsToResource": [],
+      "lakeformation:RemoveLFTagsFromResource": [],
+      "lambda:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "lambda:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "lightsail:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "lightsail:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "logs:TagLogGroup": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "logs:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "logs:UntagLogGroup": [
+        "aws:TagKeys"
+      ],
+      "logs:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "macie2:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "macie2:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "memorydb:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "memorydb:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "mq:CreateTags": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "mq:DeleteTags": [
+        "aws:TagKeys"
+      ],
+      "network-firewall:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "network-firewall:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "oam:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "oam:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "observabilityadmin:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "observabilityadmin:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "organizations:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "organizations:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "payment-cryptography:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "payment-cryptography:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "pipes:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "pipes:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "quicksight:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "quicksight:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "ram:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ram:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "rds:AddTagsToDataGroup": [],
+      "rds:AddTagsToResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "rds:RemoveTagsFromDataGroup": [],
+      "rds:RemoveTagsFromResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "redshift:CreateTags": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "redshift:DeleteTags": [
+        "aws:TagKeys"
+      ],
+      "redshift-serverless:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "redshift-serverless:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "rekognition:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "rekognition:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "resource-explorer-2:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "resource-explorer-2:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "resource-groups:Tag": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "resource-groups:Untag": [
+        "aws:TagKeys"
+      ],
+      "route53:ChangeTagsForResource": [],
+      "route53resolver:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "route53resolver:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "rum:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "rum:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "s3:DeleteJobTagging": [],
+      "s3:DeleteObjectTagging": [],
+      "s3:DeleteObjectVersionTagging": [],
+      "s3:DeleteStorageLensConfigurationTagging": [],
+      "s3:GetBucketTagging": [],
+      "s3:PutBucketTagging": [],
+      "s3:PutJobTagging": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "s3:PutObjectTagging": [],
+      "s3:PutObjectVersionTagging": [],
+      "s3:PutStorageLensConfigurationTagging": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "s3:ReplicateTags": [],
+      "s3:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "s3:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "s3tables:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "s3tables:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "s3vectors:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "s3vectors:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "sagemaker:AddTags": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "sagemaker:DeleteTags": [
+        "aws:TagKeys"
+      ],
+      "scheduler:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "scheduler:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "secretsmanager:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "secretsmanager:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "securityhub:TagResource": [],
+      "securityhub:UntagResource": [],
+      "servicediscovery:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "servicediscovery:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "servicequotas:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "servicequotas:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "ses:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ses:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "signer:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "signer:UntagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "sns:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "sns:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "sqs:TagQueue": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "sqs:UntagQueue": [
+        "aws:TagKeys"
+      ],
+      "ssm:AddTagsToResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "ssm:RemoveTagsFromResource": [
+        "aws:TagKeys"
+      ],
+      "sso:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "sso:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "states:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "states:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "sts:TagGetWebIdentityToken": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "sts:TagSession": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "swf:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "swf:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "tag:TagResources": [],
+      "tag:UntagResources": [],
+      "textract:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "textract:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "timestream-influxdb:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "timestream-influxdb:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "transcribe:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transcribe:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "transfer:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "transfer:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "translate:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "translate:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "verifiedpermissions:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "verifiedpermissions:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "wafv2:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "wafv2:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "xray:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "xray:UntagResource": [
+        "aws:TagKeys"
+      ]
+    },
+    "types": {
+      "aps": {
+        "anomalydetector": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "rulegroupsnamespace": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "scraper": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "workspace": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ]
+      },
+      "aws-marketplace": {
+        "DeploymentConfiguration": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "DeploymentParameter": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ]
+      },
+      "budgets": {
+        "budget": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "budgetAction": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ]
+      },
+      "ec2": {
+        "application-status-check": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "capacity-block": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "capacity-manager-data-export": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "capacity-reservation": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "capacity-reservation-cancellation-quote": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "capacity-reservation-fleet": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "capacity-reservation-modification-quote": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "carrier-gateway": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "client-vpn-endpoint": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "coip-pool": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "customer-gateway": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "declarative-policies-report": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "dedicated-host": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "dhcp-options": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "egress-only-internet-gateway": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "elastic-gpu": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "elastic-ip": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "export-image-task": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "export-instance-task": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "fleet": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "fpga-image": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "host-reservation": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "image": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "image-usage-report": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "import-image-task": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "import-snapshot-task": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "instance": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "instance-connect-endpoint": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "instance-event-window": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "internet-gateway": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "ipam": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "ipam-external-resource-verification-token": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "ipam-internet-registry-association": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "ipam-policy": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "ipam-pool": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "ipam-pool-allocation": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "ipam-prefix-list-resolver": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "ipam-prefix-list-resolver-target": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "ipam-resource-discovery": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "ipam-resource-discovery-association": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "ipam-scope": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "ipv4pool-ec2": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "ipv6pool-ec2": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "key-pair": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "launch-template": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "local-gateway": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "local-gateway-route-table": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "local-gateway-route-table-virtual-interface-group-association": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "local-gateway-route-table-vpc-association": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "local-gateway-virtual-interface": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "local-gateway-virtual-interface-group": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "mac-modification-task": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "natgateway": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "network-acl": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "network-insights-access-scope": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "network-insights-access-scope-analysis": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "network-insights-analysis": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "network-insights-path": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "network-interface": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "outpost-lag": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "placement-group": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "prefix-list": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "replace-root-volume-task": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "reserved-instances": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "route-server": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "route-server-endpoint": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "route-server-peer": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "route-table": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "secondary-interface": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "secondary-network": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "secondary-subnet": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "security-group": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "security-group-rule": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "snapshot": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "spot-fleet-request": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "spot-instances-request": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "subnet": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "subnet-cidr-reservation": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "traffic-mirror-filter": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "traffic-mirror-filter-rule": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "traffic-mirror-session": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "traffic-mirror-target": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "transit-gateway": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "transit-gateway-attachment": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "transit-gateway-connect-peer": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "transit-gateway-metering-policy": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "transit-gateway-multicast-domain": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "transit-gateway-policy-table": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "transit-gateway-route-table": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "transit-gateway-route-table-announcement": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "verified-access-endpoint": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "verified-access-endpoint-target": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "verified-access-group": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "verified-access-instance": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "verified-access-policy": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "verified-access-trust-provider": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "volume": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "vpc": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "vpc-block-public-access-exclusion": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "vpc-encryption-control": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "vpc-endpoint": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "vpc-endpoint-connection": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "vpc-endpoint-service": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "vpc-endpoint-service-permission": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "vpc-flow-log": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "vpc-peering-connection": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "vpn-concentrator": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "vpn-connection": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "vpn-gateway": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ]
+      },
+      "elasticache": {
+        "cluster": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "globalreplicationgroup": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "parametergroup": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "replicationgroup": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "reserved-instance": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "securitygroup": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "serverlesscache": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "serverlesscachesnapshot": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "snapshot": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "subnetgroup": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "user": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "usergroup": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ]
+      },
+      "rds-data": {
+        "cluster": [
+          "aws:TagKeys"
+        ]
+      },
+      "s3": {
+        "accessgrant": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "accessgrantsinstance": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "accessgrantslocation": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "job": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "storagelensconfiguration": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ],
+        "storagelensgroup": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ]
+      },
+      "secretsmanager": {
+        "Secret": [
+          "aws:RequestTag/${TagKey}",
+          "aws:TagKeys"
+        ]
+      }
+    }
+  }
+}

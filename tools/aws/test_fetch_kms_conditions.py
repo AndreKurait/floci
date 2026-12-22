@@ -79,6 +79,28 @@ VIA = ("<p>All AWS managed keys use a kms:ViaService condition key in their key 
        "</td></tr></table></div>")
 CONCEPTS = ("<p>You can also identify AWS managed keys by their aliases, which have the format <code>aws/<em>"
             "service-name</em></code>, such as <code>aws/redshift</code>.</p>")
+# The statement on the account the EFS guide's whole policy of its AWS managed key holds, and the page, as it marks the
+# policy up, its other statement the one the KMS guide gives but for its service.
+ACCOUNT_STATEMENT = {"Sid": "Allow direct access to key metadata to the account", "Effect": "Allow",
+                     "Principal": {"AWS": "arn:aws:iam::111122223333:root"},
+                     "Action": ["kms:Describe*", "kms:Get*", "kms:List*", "kms:RevokeGrant"], "Resource": "*"}
+EFS_USE = ('<span>{</span>\n      "Sid": "Allow access to EFS for all principals in the account that are authorized to '
+           'use EFS",\n      "Effect": "Allow",\n      "Principal": <span>{</span>"AWS": "*"},\n      "Action": '
+           '["kms:Encrypt", "kms:Decrypt"],\n      "Resource": "*",\n      "Condition": <span>{</span>"StringEquals": '
+           '<span>{</span>"kms:ViaService": "elasticfilesystem.us-east-2.amazonaws.com", "kms:CallerAccount": '
+           '"111122223333"}}\n    }')
+EFS_ACCOUNT = ('<span>{</span>\n      "Sid": "Allow direct access to key metadata to the account",\n      "Effect": '
+               '"Allow",\n      "Principal": <span>{</span>\n        "AWS": "arn:aws:iam::111122223333:root"\n      },\n'
+               '      "Action": ["kms:Describe*", "kms:Get*", "kms:List*", "kms:RevokeGrant"],\n      "Resource": "*"\n'
+               '    }')
+EFS = ('<h2 id="EFSKMSPolicy">Amazon EFS key policies for AWS KMS</h2><p>Key policies are the primary way.</p>'
+       '<h3 id="efs-aws-managed-key-policy">AWS managed key for Amazon EFS KMS policy</h3>\n'
+       '<p>The KMS policy JSON for the AWS managed key for Amazon EFS,\n  <code class="code">aws/elasticfilesystem</code>'
+       ' is as follows:</p>\n<pre class="programlisting"><div class="code-btn-container"><div class="btn-copy-code" '
+       'title="Copy"><awsui-icon name="copy"></awsui-icon></div></div><!--DEBUG: cli ()--><code class=""><span>{</span>'
+       '\n  "Version": "2012-10-17",\n  "Id": "auto-elasticfilesystem-1",\n  "Statement": [\n    ' + EFS_USE
+       + ',\n    ' + EFS_ACCOUNT + '\n  ]\n}</code></pre>\n<h2 id="key-states-effects">Key states and their effects</h2>'
+       '<p>The state of your KMS key directly affects access.</p>')
 
 
 SECTIONS = (
@@ -227,9 +249,9 @@ def abac(rows: str = ABAC_ROWS) -> str:
 
 
 def pages(rows: str = ROWS, sections: str = SECTIONS, usage: str = USAGE, create_primary: str = CREATE_PRIMARY,
-          abac_page: str | None = None, via: str = VIA, concepts: str = CONCEPTS):
+          abac_page: str | None = None, via: str = VIA, concepts: str = CONCEPTS, efs: str = EFS):
     return {f.PAGE: page(rows), f.GUIDE: guide(sections, via), f.USAGE: usage, f.CREATE_PRIMARY: create_primary,
-            f.ABAC: abac() if abac_page is None else abac_page, f.CONCEPTS: concepts}.__getitem__
+            f.ABAC: abac() if abac_page is None else abac_page, f.CONCEPTS: concepts, f.EFS_KMS: efs}.__getitem__
 
 
 def test_each_key_the_rows_give_the_caller_s_account_or_the_key_of_each_pair_is_read():
@@ -517,7 +539,10 @@ def test_the_statement_of_an_aws_managed_key_its_via_service_names_and_its_alias
                         {"service": "AWS Systems Manager", "viaService": "ssm.AWS_region.amazonaws.com"}],
         "aliasSentence": "You can also identify AWS managed keys by their aliases, which have the format aws/ "
                          "service-name, such as aws/redshift.",
-        "aliasFormat": "aws/service-name"}
+        "aliasFormat": "aws/service-name",
+        "accountSentence": "The KMS policy JSON for the AWS managed key for Amazon EFS, aws/elasticfilesystem is as "
+                           "follows:",
+        "accountStatement": ACCOUNT_STATEMENT}
 
 
 def test_a_guide_saying_an_aws_managed_key_s_policy_otherwise_is_refused():
@@ -543,22 +568,48 @@ def test_a_guide_saying_an_aws_managed_key_s_policy_otherwise_is_refused():
         f.build(pages(concepts=CONCEPTS.replace("which have the format", "in the format")))
 
 
+def test_an_efs_guide_giving_its_aws_managed_key_s_policy_otherwise_is_refused():
+    with pytest.raises(ValueError, match="has no section giving the key policy of its AWS managed key"):
+        f.build(pages(efs=EFS.replace('id="efs-aws-managed-key-policy"', 'id="efs-policy"')))
+    with pytest.raises(ValueError, match="no longer says its sample is the key policy of its AWS managed key"):
+        f.build(pages(efs=EFS.replace("The KMS policy JSON for", "A KMS policy for")))
+    with pytest.raises(ValueError, match="2 samples"):
+        f.build(pages(efs=EFS.replace("</code></pre>", "</code></pre><pre>{}</pre>")))
+    with pytest.raises(ValueError, match="as no JSON"):
+        f.build(pages(efs=EFS.replace("\n  ]\n}", "\n  ]\n")))
+    with pytest.raises(ValueError, match="as no two statements"):
+        f.build(pages(efs=EFS.replace(EFS_USE + ",", "")))
+    # The statement on the account names it alone, by its root ARN, under no condition.
+    with pytest.raises(ValueError, match="no one unconditioned statement on the account"):
+        f.build(pages(efs=EFS.replace("arn:aws:iam::111122223333:root", "arn:aws:iam::111122223333:role/admin")))
+    with pytest.raises(ValueError, match="no one unconditioned statement on the account"):
+        f.build(pages(efs=EFS.replace('"Resource": "*"\n    }', '"Resource": "*", "Condition": {}\n    }')))
+    # Its other statement is the one the KMS guide gives, but for the service and the account its condition names.
+    with pytest.raises(ValueError, match="a statement other than the one"):
+        f.build(pages(efs=EFS.replace('["kms:Encrypt", "kms:Decrypt"]', '["kms:Encrypt"]')))
+    with pytest.raises(ValueError, match="a statement other than the one"):
+        f.build(pages(efs=EFS.replace('"kms:CallerAccount": "111122223333"}', '"aws:SourceAccount": "111122223333"}')))
+
+
 def test_the_file_is_stale_when_a_page_says_something_else():
     vendored = f.build(pages())
-    assert not f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY, abac(), CONCEPTS)
-    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY.replace("PRIMARY", "REPLICA"), abac(), CONCEPTS)
+    assert not f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY, abac(), CONCEPTS, EFS)
+    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY.replace("PRIMARY", "REPLICA"), abac(), CONCEPTS, EFS)
     assert f.stale(vendored, page(ROWS.replace("KeySpec property", "KeySpec value")), guide(), USAGE, CREATE_PRIMARY,
-                   abac(), CONCEPTS)
+                   abac(), CONCEPTS, EFS)
     assert f.stale(vendored, page(), guide(SECTIONS.replace("PendingWindowInDays", "PendingWindow")), USAGE,
-                   CREATE_PRIMARY, abac(), CONCEPTS)
-    assert f.stale(vendored, page(), guide(), USAGE.replace(">Sign<", ">Verify<"), CREATE_PRIMARY, abac(), CONCEPTS)
+                   CREATE_PRIMARY, abac(), CONCEPTS, EFS)
+    assert f.stale(vendored, page(), guide(), USAGE.replace(">Sign<", ">Verify<"), CREATE_PRIMARY, abac(), CONCEPTS, EFS)
     assert f.stale(vendored, page(), guide(SECTIONS.replace("use an <a>alias name</a>", "use an <a>alias id</a>")),
-                   USAGE, CREATE_PRIMARY, abac(), CONCEPTS)
+                   USAGE, CREATE_PRIMARY, abac(), CONCEPTS, EFS)
     assert f.stale(vendored, page(), guide(SECTIONS.replace("<p>IAM policies only</p>",
                                                             "<p>Key policies and IAM policies</p>")), USAGE,
-                   CREATE_PRIMARY, abac(), CONCEPTS)
+                   CREATE_PRIMARY, abac(), CONCEPTS, EFS)
     assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY,
-                   abac(ABAC_ROWS.replace("IAM policy only", "Key policy and IAM policies")), CONCEPTS)
+                   abac(ABAC_ROWS.replace("IAM policy only", "Key policy and IAM policies")), CONCEPTS, EFS)
     assert f.stale(vendored, page(), guide(via=VIA.replace(" (EBS only)", "")), USAGE, CREATE_PRIMARY, abac(),
-                   CONCEPTS)
-    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY, abac(), CONCEPTS.replace("aws/redshift", "aws/s3"))
+                   CONCEPTS, EFS)
+    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY, abac(), CONCEPTS.replace("aws/redshift", "aws/s3"),
+                   EFS)
+    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY, abac(), CONCEPTS,
+                   EFS.replace('"kms:RevokeGrant"', '"kms:RetireGrant"'))

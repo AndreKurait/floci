@@ -49,12 +49,24 @@ LABELS = api("GetLabels", GET_POST,
              uri(f'/workspaces/{WORKSPACE}/api/v1/label/<code class="replaceable">label-name</code>/values',
                  " This URI supports only GET requests."))
 ALERTS = api("ListAlerts", GET, uri("/workspaces/workspaceId/api/v1/alerts"))
+
+
+def signing(*services: str) -> str:
+    examples = "".join(f'<pre class="programlisting"><code class="nohighlight"><code class="prompt" copy="false">$ '
+                       f'</code>awscurl -X POST --region <code class="replaceable">Region</code> \\\n'
+                       f'                  --service {service} "$AMP_QUERY_ENDPOINT?query=up"</code></pre>'
+                       for service in services)
+    return wrap('<h1 class="topictitle" id="AMP-compatible-APIs">Use awscurl to query with Prometheus-compatible APIs'
+                f'</h1><p>Sign each request.</p>{examples}')
+
+
+SIGNING = signing("aps", "aps")
 LINKS = (("QueryMetrics", "AMP-APIReference-QueryMetrics.html"), ("GetLabels", "AMP-APIReference-GetLabels.html"),
          ("ListAlerts", "AMP-APIReference-ListAlerts.html"))
 
 
 def pages(**replaced: str) -> dict[str, str]:
-    found = {QUERY_URL: QUERY, LABELS_URL: LABELS, ALERTS_URL: ALERTS}
+    found = {r.SIGNING_PAGE: SIGNING, QUERY_URL: QUERY, LABELS_URL: LABELS, ALERTS_URL: ALERTS}
     found.update({r.GUIDE + f"AMP-APIReference-{name}.html": page for name, page in replaced.items()})
     return found
 
@@ -62,6 +74,7 @@ def pages(**replaced: str) -> dict[str, str]:
 def test_every_listed_api_is_read_with_each_uri_and_method_in_page_order():
     built = r.build(index(*LINKS), pages())
     assert built["_source"]["page"] == r.INDEX_PAGE
+    assert built["signingName"] == "aps"
     assert built["apis"] == [
         {"name": "QueryMetrics", "page": QUERY_URL, "routes": [
             {"method": "GET", "path": "/workspaces/{workspaceId}/api/v1/query"},
@@ -88,7 +101,7 @@ def test_a_new_api_on_the_index_is_fetched_and_read():
         return sources[url]
 
     found_index, found_pages = r.fetch_all(fetch)
-    assert fetched == [r.INDEX_PAGE, QUERY_URL, LABELS_URL, ALERTS_URL, r.GUIDE + "AMP-APIReference-RemoteWrite.html"]
+    assert fetched == [r.INDEX_PAGE, r.SIGNING_PAGE, QUERY_URL, LABELS_URL, ALERTS_URL, r.GUIDE + "AMP-APIReference-RemoteWrite.html"]
     assert [entry["name"] for entry in r.build(found_index, found_pages)["apis"]][-1] == "RemoteWrite"
 
 
@@ -119,6 +132,12 @@ def test_a_reworded_page_is_refused(index_page, replaced, problem):
         r.build(index_page, pages(**replaced))
 
 
+@pytest.mark.parametrize("page", [signing(), signing("aps", "monitoring"), signing("APS")])
+def test_a_signing_page_signing_for_no_one_service_is_refused(page):
+    with pytest.raises(ValueError, match="not one service"):
+        r.build(index(*LINKS), dict(pages(), **{r.SIGNING_PAGE: page}))
+
+
 def test_two_apis_sharing_a_route_are_refused():
     shared = api("GetLabels", GET, uri(f"/workspaces/{WORKSPACE}/api/v1/query"))
     with pytest.raises(ValueError, match="GET /workspaces/{workspaceId}/api/v1/query is a route of both QueryMetrics "
@@ -132,6 +151,7 @@ def test_stale_compares_everything_but_the_date():
     assert r.stale(built, index(*LINKS), pages(ListAlerts=api("ListAlerts", GET_POST,
                                                               uri("/workspaces/workspaceId/api/v1/alerts"))))
     assert r.stale(built, index(*LINKS[:2]), pages())
+    assert r.stale(dict(built, signingName="monitoring"), index(*LINKS), pages())
 
 
 def test_check_names_an_api_without_its_page_or_routes():
@@ -140,6 +160,8 @@ def test_check_names_an_api_without_its_page_or_routes():
     built["apis"][0]["routes"][0]["method"] = "get"
     assert r.check(built) == ["QueryMetrics is not an API with its page and its routes"]
     assert r.check({"apis": []}) == ["the file lists no API"]
+    assert r.check(dict(r.build(index(*LINKS), pages()), signingName="")) == [
+        "the file gives no service its requests are signed for"]
     moved = r.build(index(*LINKS), pages())
     moved["apis"][2]["routes"][0]["path"] = "/api/v1/alerts"
     assert r.check(moved) == ["ListAlerts is not an API with its page and its routes"]
@@ -160,6 +182,7 @@ def test_the_vendored_file_is_what_its_generator_writes():
     assert r.check(vendored) == []
     assert r.render(vendored) == r.OUTPUT.read_text(encoding="utf-8")
     assert vendored["_source"]["generator"] == "tools/aws/regen_aps_prometheus_apis.py"
+    assert vendored["signingName"] == "aps"
     names = [entry["name"] for entry in vendored["apis"]]
     assert "RemoteWrite" in names and "QueryMetrics" in names and "PutAlertManagerSilences" in names
     labels = next(entry for entry in vendored["apis"] if entry["name"] == "GetLabels")

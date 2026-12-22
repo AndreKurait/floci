@@ -22,9 +22,9 @@ import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.Credentials;
 
 import java.net.URI;
-import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -594,9 +594,5 @@ class PrincipalTagEnforcementIntegrationTest {
      */
     private static software.amazon.awssdk.services.sts.model.Tag sessionTag(String key, String value) {
         return software.amazon.awssdk.services.sts.model.Tag.builder().key(key).value(value).build();
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }

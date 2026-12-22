@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 
@@ -31,10 +32,15 @@ public final class ListenBacklog {
      * fails so a caller's retry cannot leak one socket per attempt.
      */
     public static ServerSocket acceptSocket(int port, int backlog) throws IOException {
+        return acceptSocket(port, backlog, null);
+    }
+
+    /** Binds to the explicit address, or all interfaces when the address is null. */
+    public static ServerSocket acceptSocket(int port, int backlog, InetAddress bindAddress) throws IOException {
         ServerSocket socket = new ServerSocket();
         try {
             socket.setReuseAddress(true);
-            socket.bind(new InetSocketAddress(port), backlog);
+            socket.bind(new InetSocketAddress(bindAddress, port), backlog);
             return socket;
         } catch (IOException e) {
             try {

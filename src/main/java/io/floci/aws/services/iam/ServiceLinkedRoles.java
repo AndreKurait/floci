@@ -1,18 +1,27 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * What AWS does with a service-linked role for a given service principal, from
@@ -32,7 +41,11 @@ import java.util.Optional;
  * <p>A principal the table does not cover keeps the old derived name and keeps accepting a suffix.
  * Both are deliberate: inventing a refusal for a service no recording covers would be worse than
  * accepting one AWS might reject, and the derived name is at least what this emulator has always
- * returned.
+ * returned. The one exception is a name that belongs to another service ({@link #reservedFor}).
+ *
+ * <p>An operator whose own services have principals AWS does not publish may add rows with
+ * {@code floci.services.iam.service-linked-roles-file} ({@link #extendFrom}); the built-in rows cannot be
+ * overridden that way, neither by principal nor by role name.
  */
 public final class ServiceLinkedRoles {
 
@@ -62,10 +75,49 @@ public final class ServiceLinkedRoles {
     }
 
     static final String ROLE_NAME_PREFIX = "AWSServiceRoleFor";
+    /** IAM's limit on a role name, which a service-linked role's name is held to as any other is. */
+    private static final int ROLE_NAME_MAX_LENGTH = 64;
+    /**
+     * A role name an operator's row may give: the service-linked prefix and then 1 or more characters of IAM's
+     * role name class {@code [\w+=,.@-]}, 64 in all. The prefix alone names no service.
+     */
+    static final Pattern OPERATOR_ROLE_NAME = Pattern.compile(ROLE_NAME_PREFIX + "[\\w+=,.@-]{1,"
+            + (ROLE_NAME_MAX_LENGTH - ROLE_NAME_PREFIX.length()) + "}");
+    /**
+     * A principal an operator's row may name: a DNS name of two or more dot-separated labels, each 1-63 lowercase
+     * letters, digits and hyphens that neither begins nor ends with a hyphen, at most 128 characters in all
+     * ({@code AWSServiceName}'s limit). Every built-in principal is such a name under {@code .amazonaws.com}; an
+     * operator's own service need not be AWS's, so any DNS suffix is taken ({@code example.internal}). Nothing else
+     * can reach the role's path or its trust policy: a quote, a slash or a brace is refused here.
+     */
+    static final Pattern OPERATOR_PRINCIPAL = Pattern.compile(
+            "(?=.{1,128}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+");
+    private static final ObjectMapper TRUST_POLICY_MAPPER = JacksonConfig.jsonMapper();
     private static final String RESOURCE_NAME = "iam/service-linked-roles.tsv";
     /** The policies column of a row with none. */
     private static final String NO_POLICIES = "-";
+    /** The source of every row an operator's file adds ({@link #extendFrom}). */
+    static final String OPERATOR_SOURCE = "operator";
     private static final Map<String, Entry> BY_PRINCIPAL = load();
+    /** The built-in rows by role name in lower case, since IAM compares role names ignoring case. */
+    private static final Map<String, Entry> BY_ROLE_NAME = byRoleName(BY_PRINCIPAL);
+    /** The rows an operator's file adds ({@link #extendFrom}); empty unless one is configured. */
+    private static volatile Map<String, Entry> operatorRows = Map.of();
+
+    /**
+     * The AWS managed permissions policy IAM attaches when it creates a service's role, by the
+     * canonical principal. The Amazon OpenSearch Service developer guide's page "Using
+     * service-linked roles to create VPC domains and direct query data sources" says: "The
+     * AWSServiceRoleForAmazonOpenSearchService service-linked role trusts the following services to
+     * assume the role: opensearchservice.amazonaws.com" and "The role permissions policy named
+     * AmazonOpenSearchServiceRolePolicy allows OpenSearch Service to complete the following actions".
+     * The document is in the bundled managed policy catalog, under {@code /aws-service-role/}.
+     *
+     * <p>Only services listed here get a policy. Any other role is created with its trust policy
+     * alone, as before, rather than with a policy guessed from the name.
+     */
+    private static final Map<String, String> MANAGED_POLICY_BY_PRINCIPAL = Map.of(
+            ServicePrincipals.of("opensearchservice"), "AmazonOpenSearchServiceRolePolicy");
 
     private ServiceLinkedRoles() {
     }
@@ -75,7 +127,9 @@ public final class ServiceLinkedRoles {
         if (awsServiceName == null) {
             return Optional.empty();
         }
-        return Optional.ofNullable(BY_PRINCIPAL.get(ServicePrincipals.canonical(awsServiceName)));
+        String principal = ServicePrincipals.canonical(awsServiceName);
+        Entry entry = BY_PRINCIPAL.get(principal);
+        return Optional.ofNullable(entry != null ? entry : operatorRows.get(principal));
     }
 
     /**
@@ -94,12 +148,78 @@ public final class ServiceLinkedRoles {
     }
 
     /**
+     * The name of the AWS managed policy IAM attaches to the service's role, in any partition form
+     * of the principal; empty for a service {@link #MANAGED_POLICY_BY_PRINCIPAL} does not list.
+     */
+    public static Optional<String> managedPolicyName(String awsServiceName) {
+        if (awsServiceName == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(MANAGED_POLICY_BY_PRINCIPAL.get(ServicePrincipals.canonical(awsServiceName)));
+    }
+
+    /** Every principal with a managed policy, for tests that hold the mapping to the catalog. */
+    static Map<String, String> managedPolicies() {
+        return MANAGED_POLICY_BY_PRINCIPAL;
+    }
+
+    /**
      * The path and name ({@code /aws-service-role/AmazonECSServiceRolePolicy}) of each AWS managed
      * policy a principal's role starts with, as the recorded create found them or the role's page
      * of AWS documentation names it. Empty when neither covers the principal.
      */
     public static List<String> policies(String awsServiceName) {
         return find(awsServiceName).map(Entry::policies).orElse(List.of());
+    }
+
+    /**
+     * The trust policy of a principal's service-linked role: one statement letting the service, and only it, assume
+     * the role. Written by the JSON mapper rather than joined as text, so whatever the principal holds stays the
+     * value of {@code Principal.Service} and cannot close it and open another principal.
+     */
+    public static String trustPolicy(String principal) {
+        ObjectNode policy = TRUST_POLICY_MAPPER.createObjectNode();
+        policy.put("Version", "2012-10-17");
+        ObjectNode statement = policy.putArray("Statement").addObject();
+        statement.put("Effect", "Allow");
+        statement.putObject("Principal").put("Service", principal);
+        statement.put("Action", "sts:AssumeRole");
+        return TRUST_POLICY_MAPPER.writeValueAsString(policy);
+    }
+
+    /**
+     * The row of another service that holds {@code roleName}, the name {@code awsServiceName}'s create would make;
+     * empty when the name is the principal's own to take. IAM compares role names ignoring case, so a role made under
+     * such a name would take it from that service, whose own create, or its {@code ensureServiceLinkedRole} on first
+     * use, would then be refused as taken. Two ways reach one, and the rows of an operator are held as well:
+     * <ul>
+     *   <li>a name, with or without a {@code CustomSuffix}, that is another row's role name: the derived name of a
+     *       principal no row covers that recapitalises one ({@code amazonssm.amazonaws.com} with the suffix
+     *       {@code AccountDiscovery} gives {@code AWSServiceRoleForAmazonssm_AccountDiscovery}, the role of
+     *       {@code accountdiscovery.ssm.amazonaws.com}), or a covered principal's name that a suffix extends into
+     *       another row's ({@code observabilityadmin.amazonaws.com} with the suffix {@code TelemetryEnablement});</li>
+     *   <li>the derived name of a principal no row covers, with or without a suffix, that is the {@code _}-joined
+     *       {@code CustomSuffix} form of a row whose service does not refuse one:
+     *       {@code autoscaling_custom.amazonaws.com} gives EC2 Auto Scaling's role for the suffix {@code custom}. A
+     *       covered principal's own suffixed names are its own, so this holds only a name derived as a stand-in.</li>
+     * </ul>
+     */
+    public static Optional<Entry> reservedFor(String awsServiceName, String roleName) {
+        Map<String, Entry> operator = operatorRows;
+        Map<String, Entry> operatorByRoleName = byRoleName(operator);
+        String principal = ServicePrincipals.canonical(awsServiceName);
+        String name = roleName.toLowerCase(Locale.ROOT);
+        Entry holder = BY_ROLE_NAME.get(name);
+        if (holder == null) {
+            holder = operatorByRoleName.get(name);
+        }
+        if (holder != null && !holder.principal().equals(principal)) {
+            return Optional.of(holder);
+        }
+        if (BY_PRINCIPAL.containsKey(principal) || operator.containsKey(principal)) {
+            return Optional.empty();
+        }
+        return suffixedForm(BY_ROLE_NAME, name).or(() -> suffixedForm(operatorByRoleName, name));
     }
 
     /** Suffix support for a principal, {@code UNKNOWN} when nothing records it. */
@@ -139,33 +259,157 @@ public final class ServiceLinkedRoles {
                 throw new IllegalStateException(
                         "service-linked role table not found on the classpath: " + RESOURCE_NAME);
             }
-            Map<String, Entry> rows = new LinkedHashMap<>();
-            BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(in, StandardCharsets.UTF_8));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                String trimmed = line.strip();
-                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
-                    continue;
-                }
-                String[] columns = trimmed.split("\t");
-                if (columns.length != 5) {
-                    throw new IllegalStateException(
-                            RESOURCE_NAME + " needs five tab-separated columns, got: " + trimmed);
-                }
-                // A space separates policies: neither an IAM path nor a policy name can hold one.
-                List<String> policies = NO_POLICIES.equals(columns[4])
-                        ? List.of() : List.of(columns[4].split(" "));
-                Entry entry = new Entry(columns[0], columns[1],
-                        CustomSuffixSupport.valueOf(columns[2].toUpperCase(Locale.ROOT)), columns[3],
-                        policies);
-                rows.put(entry.principal(), entry);
-            }
             // Not Map.copyOf: that does not keep insertion order, and the table is sorted
             // by principal, so iterating it in file order keeps a failure message readable.
-            return Collections.unmodifiableMap(rows);
+            return Collections.unmodifiableMap(parse(new BufferedReader(
+                    new InputStreamReader(in, StandardCharsets.UTF_8)), RESOURCE_NAME));
         } catch (IOException e) {
             throw new IllegalStateException("cannot read " + RESOURCE_NAME, e);
         }
+    }
+
+    /**
+     * Adds the rows of an operator's table to the built-in one, for a service the built-in table does not cover
+     * (a service of the operator's own, whose principal AWS does not publish). The file has the built-in table's
+     * five tab-separated columns, with the same comment and blank-line rules, and gives every row the source
+     * {@code operator}. A file that breaks any of these rules fails the start rather than being half applied:
+     * <ul>
+     *   <li>the principal is a lowercase DNS name ({@link #OPERATOR_PRINCIPAL}), and neither one the built-in table
+     *       covers nor one of the file's own;</li>
+     *   <li>the role name is {@code AWSServiceRoleFor} and IAM's role name characters ({@link #OPERATOR_ROLE_NAME}),
+     *       and, ignoring case as IAM does, neither a built-in row's role name, nor that name with the
+     *       {@code _}-joined {@code CustomSuffix} a service that takes one makes, nor another row's role name. A
+     *       role an operator's row made under such a name would take it from the service, whose own create would then
+     *       be refused as taken;</li>
+     *   <li>each policy is the path and name of a policy the AWS managed policy catalog holds, as the catalog spells
+     *       it, so a typo is refused here rather than left off the role it was meant for.</li>
+     * </ul>
+     * Calling this again replaces the operator's rows, so the result depends on the file alone.
+     *
+     * @throws IllegalStateException when the file cannot be read or a row is refused
+     */
+    public static void extendFrom(String file) {
+        Map<String, Entry> rows;
+        try (BufferedReader reader = Files.newBufferedReader(Path.of(file), StandardCharsets.UTF_8)) {
+            rows = parse(reader, file);
+        } catch (IOException | RuntimeException e) {
+            throw new IllegalStateException("cannot read the service-linked role table " + file + ": "
+                    + e.getMessage(), e);
+        }
+        Set<String> catalog = rows.isEmpty() ? Set.of() : AwsManagedPolicies.POLICIES.stream()
+                .map(def -> def.path() + def.name()).collect(Collectors.toUnmodifiableSet());
+        Map<String, Entry> byRoleName = new HashMap<>();
+        for (Entry entry : rows.values()) {
+            if (BY_PRINCIPAL.containsKey(ServicePrincipals.canonical(entry.principal()))) {
+                throw new IllegalStateException(file + " names " + entry.principal()
+                        + ", which the built-in service-linked role table already covers");
+            }
+            if (!OPERATOR_PRINCIPAL.matcher(entry.principal()).matches()) {
+                throw new IllegalStateException(file + " names the principal " + entry.principal()
+                        + ", which is not a service principal: it must be a DNS name of lowercase labels of"
+                        + " [a-z0-9-] separated by dots, such as example.internal, at most 128 characters");
+            }
+            if (!entry.roleName().startsWith(ROLE_NAME_PREFIX)) {
+                throw new IllegalStateException(file + " gives " + entry.principal() + " the role name "
+                        + entry.roleName() + ", which does not begin with " + ROLE_NAME_PREFIX);
+            }
+            if (!OPERATOR_ROLE_NAME.matcher(entry.roleName()).matches()) {
+                throw new IllegalStateException(file + " gives " + entry.principal() + " the role name "
+                        + entry.roleName() + ", which is not an IAM role name: it must be " + ROLE_NAME_PREFIX
+                        + " followed by 1 to " + (ROLE_NAME_MAX_LENGTH - ROLE_NAME_PREFIX.length())
+                        + " characters of [\\w+=,.@-]");
+            }
+            String roleName = entry.roleName().toLowerCase(Locale.ROOT);
+            Entry builtIn = BY_ROLE_NAME.get(roleName);
+            if (builtIn != null) {
+                throw new IllegalStateException(file + " gives " + entry.principal() + " the role name "
+                        + entry.roleName() + ", which is the built-in service-linked role " + builtIn.roleName()
+                        + " of " + builtIn.principal() + " (role names are compared ignoring case)");
+            }
+            Optional<Entry> suffixed = suffixedForm(BY_ROLE_NAME, roleName);
+            if (suffixed.isPresent()) {
+                throw new IllegalStateException(file + " gives " + entry.principal() + " the role name "
+                        + entry.roleName() + ", which is a CustomSuffix form of the built-in service-linked role "
+                        + suffixed.get().roleName() + " of " + suffixed.get().principal()
+                        + " (role names are compared ignoring case)");
+            }
+            Entry earlier = byRoleName.putIfAbsent(roleName, entry);
+            if (earlier != null) {
+                throw new IllegalStateException(file + " gives both " + earlier.principal() + " and "
+                        + entry.principal() + " the role name " + entry.roleName()
+                        + " (role names are compared ignoring case)");
+            }
+            for (String policy : entry.policies()) {
+                if (!catalog.contains(policy)) {
+                    throw new IllegalStateException(file + " gives " + entry.principal() + " the policy " + policy
+                            + ", which is not the path and name of a policy in the AWS managed policy catalog");
+                }
+            }
+        }
+        // Whatever the file says in the source column, a row an operator supplied is the operator's.
+        Map<String, Entry> stamped = new LinkedHashMap<>();
+        rows.forEach((principal, entry) -> stamped.put(principal, new Entry(entry.principal(), entry.roleName(),
+                entry.customSuffix(), OPERATOR_SOURCE, entry.policies())));
+        operatorRows = Collections.unmodifiableMap(stamped);
+    }
+
+    /**
+     * The row of {@code byRoleName} whose role name, joined to a {@code CustomSuffix} with an underscore, is
+     * {@code roleName} (lower case), for a service that does not refuse a suffix; empty when there is none.
+     */
+    private static Optional<Entry> suffixedForm(Map<String, Entry> byRoleName, String roleName) {
+        for (int at = roleName.indexOf('_'); at > 0; at = roleName.indexOf('_', at + 1)) {
+            Entry row = byRoleName.get(roleName.substring(0, at));
+            if (row != null && row.customSuffix() != CustomSuffixSupport.REFUSED) {
+                return Optional.of(row);
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static Map<String, Entry> byRoleName(Map<String, Entry> rows) {
+        Map<String, Entry> byRoleName = new HashMap<>();
+        rows.values().forEach(entry -> byRoleName.putIfAbsent(entry.roleName().toLowerCase(Locale.ROOT), entry));
+        return Collections.unmodifiableMap(byRoleName);
+    }
+
+    /** The principals of the rows an operator's file added, in the file's order. */
+    static Map<String, Entry> operatorRows() {
+        return operatorRows;
+    }
+
+    /** Drops the rows an operator's file added. */
+    static void clearOperatorRows() {
+        operatorRows = Map.of();
+    }
+
+    private static Map<String, Entry> parse(BufferedReader reader, String origin) throws IOException {
+        Map<String, Entry> rows = new LinkedHashMap<>();
+        String line;
+        while ((line = reader.readLine()) != null) {
+            String trimmed = line.strip();
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                continue;
+            }
+            String[] columns = trimmed.split("\t");
+            if (columns.length != 5) {
+                throw new IllegalStateException(origin + " needs five tab-separated columns, got: " + trimmed);
+            }
+            // A space separates policies: neither an IAM path nor a policy name can hold one.
+            List<String> policies = NO_POLICIES.equals(columns[4])
+                    ? List.of() : List.of(columns[4].split(" "));
+            Entry entry;
+            try {
+                entry = new Entry(ServicePrincipals.canonical(columns[0]), columns[1],
+                        CustomSuffixSupport.valueOf(columns[2].toUpperCase(Locale.ROOT)), columns[3], policies);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException(origin + " has an unknown suffix support '" + columns[2]
+                        + "' in: " + trimmed, e);
+            }
+            if (rows.put(entry.principal(), entry) != null) {
+                throw new IllegalStateException(origin + " names " + entry.principal() + " twice");
+            }
+        }
+        return rows;
     }
 }

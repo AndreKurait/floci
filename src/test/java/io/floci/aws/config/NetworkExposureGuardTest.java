@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -159,20 +160,28 @@ class NetworkExposureGuardTest {
         assertEquals("0.0.0.0", NetworkExposureGuard.publicHost(config));
     }
 
-    @Test
-    void publicHostIgnoresTheLoopbackPinTlsModeAppliesToQuarkus() {
+    @ParameterizedTest
+    @ValueSource(ints = {255, 400})
+    void publicHostIgnoresTheLoopbackPinTlsModeAppliesToQuarkus(int ordinal) {
         System.setProperty("floci.tls.enabled", "true");
         System.setProperty("floci.tls.self-signed", "true");
         System.setProperty("floci.storage.persistent-path", tempDir.toString());
         SmallRyeConfig config = new SmallRyeConfigBuilder()
                 .withSources(new TlsConfigSource())
-                .withSources(new PropertiesConfigSource(Map.of("quarkus.http.host", "0.0.0.0"), "yml", 255))
+                .withSources(new PropertiesConfigSource(Map.of(
+                        "quarkus.http.host", "0.0.0.0",
+                        "quarkus.http.port", "9000",
+                        "quarkus.http.ssl-port", "9001",
+                        "quarkus.http.proxy.use-proxy-protocol", "false"), "configured", ordinal))
                 .build();
 
         assertEquals("127.0.0.1", config.getValue("quarkus.http.host", String.class),
                 "precondition: TLS mode keeps Quarkus itself on loopback behind the proxy");
         assertEquals("0.0.0.0", NetworkExposureGuard.publicHost(config),
                 "the proxy must listen where the user asked, not on the internal pin");
+        assertEquals(TlsConfigSource.HTTP_INTERNAL_PORT, config.getValue("quarkus.http.port", Integer.class));
+        assertEquals(TlsConfigSource.HTTPS_INTERNAL_PORT, config.getValue("quarkus.http.ssl-port", Integer.class));
+        assertTrue(config.getValue("quarkus.http.proxy.use-proxy-protocol", Boolean.class));
     }
 
     @ParameterizedTest
@@ -275,6 +284,33 @@ class NetworkExposureGuardTest {
         when(emulatorConfig.docker()).thenReturn(docker);
         when(emulatorConfig.services()).thenReturn(services);
         return new NetworkExposureGuard(emulatorConfig, config);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"127.0.0.1", "localhost", "::1", "[::1]"})
+    void aListenerAddressOnLoopbackNeedsNoConsent(String host) {
+        assertDoesNotThrow(() -> NetworkExposureGuard.requireListenerConsent(host, "proxy", "k", "K",
+                security(false)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0.0.0.0", "192.0.2.10", "::"})
+    void aListenerAddressOutsideLoopbackNeedsConsent(String host) {
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> NetworkExposureGuard.requireListenerConsent(host, "test proxy", "floci.k", "FLOCI_K",
+                        security(false)));
+        assertTrue(refused.getMessage().startsWith("Refusing to open the test proxy on " + host), refused.getMessage());
+        assertTrue(refused.getMessage().contains("Unset floci.k (FLOCI_K)"), refused.getMessage());
+        assertDoesNotThrow(() -> NetworkExposureGuard.requireListenerConsent(host, "test proxy", "floci.k", "FLOCI_K",
+                security(true)));
+    }
+
+    @Test
+    void aMalformedOrUnsetListenerAddress() {
+        assertThrows(IllegalStateException.class,
+                () -> NetworkExposureGuard.requireListenerConsent("999.1.1.1", "p", null, null, security(true)));
+        assertDoesNotThrow(() -> NetworkExposureGuard.requireListenerConsent(null, "p", null, null, security(false)));
+        assertDoesNotThrow(() -> NetworkExposureGuard.requireListenerConsent(" ", "p", null, null, security(false)));
     }
 
     @ParameterizedTest

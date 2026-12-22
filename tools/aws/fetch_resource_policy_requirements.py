@@ -119,6 +119,7 @@ PAGES = {
 # Each service whose resources take no resource-based policy, by its namespace, with the page saying so: the sentences
 # of a paragraph of its own guide, or its row of the IAM User Guide's table of the services that work with IAM.
 UNSUPPORTING = {
+    "account": {"page": SERVICES_TABLE, "row": "AWS Account Management"},
     "ram": {"page": SERVICES_TABLE, "row": "AWS Resource Access Manager (AWS RAM)"},
     "redshift": {
         "page": REDSHIFT_IAM,

@@ -48,6 +48,17 @@ public record SentRequest(JsonNode body, Map<String, String> form) {
                 : IamConditionContextResolver.formValues(form, member);
     }
 
+    /**
+     * The value the request gives {@code member}, a member named on its own: a form's parameter, or a body's member
+     * as text. Null when the request does not name it, or names it as null.
+     */
+    public String value(String member) {
+        if (form.containsKey(member)) {
+            return form.get(member);
+        }
+        return body == null ? null : JsonNodes.asText(body.path(member), null);
+    }
+
     /** Whether the request names {@code member}, as the filter asks it: a form's parameter, or a body's member. */
     public boolean names(String member) {
         return form.containsKey(member) || body != null && body.has(member);

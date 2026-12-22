@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.core.common.auth.CredentialScope;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.testing.ParallelLocks;
+import jakarta.ws.rs.container.ContainerRequestContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -14,6 +15,8 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Checks the canonical request against signatures an independent signer produced, so the verifier
@@ -121,5 +124,24 @@ class SigV4HeaderSignatureFilterTest {
                 },
                 body.getBytes(StandardCharsets.UTF_8), secret, AMZ_DATE,
                 new CredentialScope("AKIDEXAMPLE", SCOPE_DATE, REGION, service), signature);
+    }
+
+    @Test
+    void onlyEcrGetAuthorizationTokenIsSelectedForIamUserVerification() {
+        ContainerRequestContext token = mock(
+                ContainerRequestContext.class);
+        when(token.getHeaderString("X-Amz-Target"))
+                .thenReturn("AmazonEC2ContainerRegistry_V20150921.GetAuthorizationToken");
+        ContainerRequestContext other = mock(
+                ContainerRequestContext.class);
+        when(other.getHeaderString("X-Amz-Target"))
+                .thenReturn("AmazonEC2ContainerRegistry_V20150921.DescribeRepositories");
+
+        assertTrue(
+                SigV4HeaderSignatureFilter.ecrAuthorizationTokenRequest(token, AwsJson11Controller.class));
+        assertFalse(
+                SigV4HeaderSignatureFilter.ecrAuthorizationTokenRequest(other, AwsJson11Controller.class));
+        assertFalse(
+                SigV4HeaderSignatureFilter.ecrAuthorizationTokenRequest(token, Object.class));
     }
 }

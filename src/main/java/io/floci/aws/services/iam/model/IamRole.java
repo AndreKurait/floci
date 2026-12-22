@@ -17,14 +17,14 @@ public class IamRole {
     private String roleName;
     private String path;
     private String arn;
-    private String assumeRolePolicyDocument;
+    private volatile String assumeRolePolicyDocument;
     private String description;
     private int maxSessionDuration = 3600;
     private Instant createDate;
     private Map<String, String> tags = new ConcurrentHashMap<>();
-    private List<String> attachedPolicyArns = new CopyOnWriteArrayList<>();
-    private Map<String, String> inlinePolicies = new ConcurrentHashMap<>();
-    private String permissionsBoundaryArn;
+    private volatile List<String> attachedPolicyArns = new CopyOnWriteArrayList<>();
+    private volatile Map<String, String> inlinePolicies = new ConcurrentHashMap<>();
+    private volatile String permissionsBoundaryArn;
     /** Set only by CreateServiceLinkedRole; the path alone cannot classify a role. */
     private boolean serviceLinkedRole;
 
@@ -38,6 +38,24 @@ public class IamRole {
         this.arn = arn;
         this.assumeRolePolicyDocument = assumeRolePolicyDocument;
         this.createDate = Instant.now();
+    }
+
+    /** A role of its own with the fields of {@code source}, none of its collections shared. */
+    public IamRole(IamRole source) {
+        this.roleId = source.roleId;
+        this.roleName = source.roleName;
+        this.path = source.path;
+        this.arn = source.arn;
+        this.assumeRolePolicyDocument = source.assumeRolePolicyDocument;
+        this.description = source.description;
+        this.maxSessionDuration = source.maxSessionDuration;
+        this.createDate = source.createDate;
+        this.tags = source.tags == null ? null : new ConcurrentHashMap<>(source.tags);
+        this.attachedPolicyArns = source.attachedPolicyArns == null ? null
+                : new CopyOnWriteArrayList<>(source.attachedPolicyArns);
+        this.inlinePolicies = source.inlinePolicies == null ? null : new ConcurrentHashMap<>(source.inlinePolicies);
+        this.permissionsBoundaryArn = source.permissionsBoundaryArn;
+        this.serviceLinkedRole = source.serviceLinkedRole;
     }
 
     public String getRoleId() { return roleId; }

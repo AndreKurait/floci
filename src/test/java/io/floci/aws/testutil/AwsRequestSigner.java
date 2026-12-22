@@ -32,6 +32,7 @@ import java.util.stream.Collectors;
 public final class AwsRequestSigner implements Filter {
 
     private static final String ALGORITHM = "AWS4-HMAC-SHA256";
+    private static final String UNSIGNED_PAYLOAD = "UNSIGNED-PAYLOAD";
     private static final DateTimeFormatter AMZ_DATE =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
 
@@ -42,9 +43,10 @@ public final class AwsRequestSigner implements Filter {
     private final String region;
     private final Instant signedAt;
     private final boolean signContentType;
+    private final boolean unsignedPayload;
 
     private AwsRequestSigner(String accessKeyId, String secretKey, String sessionToken, String service,
-                             Instant signedAt, boolean signContentType, String region) {
+                             Instant signedAt, boolean signContentType, String region, boolean unsignedPayload) {
         this.accessKeyId = accessKeyId;
         this.secretKey = secretKey;
         this.sessionToken = sessionToken;
@@ -52,35 +54,42 @@ public final class AwsRequestSigner implements Filter {
         this.region = region;
         this.signedAt = signedAt;
         this.signContentType = signContentType;
+        this.unsignedPayload = unsignedPayload;
     }
 
     public static AwsRequestSigner signedAs(String accessKeyId, String secretKey, String service) {
-        return new AwsRequestSigner(accessKeyId, secretKey, null, service, null, false, "us-east-1");
+        return new AwsRequestSigner(accessKeyId, secretKey, null, service, null, false, "us-east-1", false);
     }
 
     /** Signs as of a fixed instant instead of now; used to trip the clock-skew window. */
     public AwsRequestSigner signedAt(Instant instant) {
-        return new AwsRequestSigner(accessKeyId, secretKey, sessionToken, service, instant, signContentType, region);
+        return new AwsRequestSigner(accessKeyId, secretKey, sessionToken, service, instant, signContentType, region, unsignedPayload);
     }
 
     /** Signs with the same key but a different secret, as a client with a stale secret would. */
     public AwsRequestSigner withSecret(String otherSecret) {
-        return new AwsRequestSigner(accessKeyId, otherSecret, sessionToken, service, signedAt, signContentType, region);
+        return new AwsRequestSigner(accessKeyId, otherSecret, sessionToken, service, signedAt, signContentType, region, unsignedPayload);
     }
 
     /** Also signs {@code content-type}, as the Java SDK and botocore do; for binary bodies only. */
     public AwsRequestSigner signingContentType() {
-        return new AwsRequestSigner(accessKeyId, secretKey, sessionToken, service, signedAt, true, region);
+        return new AwsRequestSigner(accessKeyId, secretKey, sessionToken, service, signedAt, true, region, unsignedPayload);
     }
 
     /** Signs as a session's temporary key does, sending {@code token} as {@code X-Amz-Security-Token}. */
     public AwsRequestSigner withSessionToken(String token) {
-        return new AwsRequestSigner(accessKeyId, secretKey, token, service, signedAt, signContentType, region);
+        return new AwsRequestSigner(accessKeyId, secretKey, token, service, signedAt, signContentType, region, unsignedPayload);
+    }
+
+    /** Signs {@code x-amz-content-sha256: UNSIGNED-PAYLOAD} in place of the body's hash, so the body is not bound. */
+    public AwsRequestSigner withUnsignedPayload() {
+        return new AwsRequestSigner(accessKeyId, secretKey, sessionToken, service, signedAt, signContentType, region,
+                true);
     }
 
     public AwsRequestSigner inRegion(String signingRegion) {
         return new AwsRequestSigner(accessKeyId, secretKey, sessionToken, service, signedAt, signContentType,
-                signingRegion);
+                signingRegion, unsignedPayload);
     }
 
     @Override
@@ -98,6 +107,10 @@ public final class AwsRequestSigner implements Filter {
         Map<String, String> signed = new LinkedHashMap<>();
         if (signContentType) {
             signed.put("content-type", request.getContentType());
+        }
+        if (unsignedPayload) {
+            signed.put("x-amz-content-sha256", UNSIGNED_PAYLOAD);
+            request.header("x-amz-content-sha256", UNSIGNED_PAYLOAD);
         }
         String target = request.getHeaders().getValue("X-Amz-Target");
         if (target != null) {
@@ -137,7 +150,8 @@ public final class AwsRequestSigner implements Filter {
                 + S3RequestSigner.canonicalQueryString(uri.getRawQuery()) + "\n"
                 + canonicalHeaders + "\n"
                 + signedHeaders + "\n"
-                + Digests.sha256Hex(body);
+                + (extra.containsKey("x-amz-content-sha256") ? extra.get("x-amz-content-sha256")
+                        : Digests.sha256Hex(body));
         String credentialScope = scopeDate + "/" + region + "/" + service + "/aws4_request";
         String stringToSign = ALGORITHM + "\n" + amzDate + "\n" + credentialScope + "\n"
                 + Digests.sha256Hex(canonicalRequest.getBytes(StandardCharsets.UTF_8));

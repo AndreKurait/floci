@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 
 import java.util.List;
 import java.util.Map;
@@ -29,15 +30,15 @@ import java.util.Map;
 final class SimulationScenarios {
 
     /** Each published scenario and the EC2 resource types a simulation of it has to name. */
-    private static final Map<String, List<String>> REQUIRED = Map.of(
-            "EC2-VPC-InstanceStore", List.of("instance", "image", "security-group",
-                    "network-interface"),
-            "EC2-VPC-InstanceStore-Subnet", List.of("instance", "image", "security-group",
-                    "network-interface", "subnet"),
-            "EC2-VPC-EBS", List.of("instance", "image", "security-group", "network-interface",
-                    "volume"),
-            "EC2-VPC-EBS-Subnet", List.of("instance", "image", "security-group",
-                    "network-interface", "subnet", "volume"));
+    private static final Map<String, List<Ec2ResourceType>> REQUIRED = Map.of(
+            "EC2-VPC-InstanceStore", List.of(Ec2ResourceType.INSTANCE, Ec2ResourceType.IMAGE, Ec2ResourceType.SECURITY_GROUP,
+                    Ec2ResourceType.NETWORK_INTERFACE),
+            "EC2-VPC-InstanceStore-Subnet", List.of(Ec2ResourceType.INSTANCE, Ec2ResourceType.IMAGE, Ec2ResourceType.SECURITY_GROUP,
+                    Ec2ResourceType.NETWORK_INTERFACE, Ec2ResourceType.SUBNET),
+            "EC2-VPC-EBS", List.of(Ec2ResourceType.INSTANCE, Ec2ResourceType.IMAGE, Ec2ResourceType.SECURITY_GROUP, Ec2ResourceType.NETWORK_INTERFACE,
+                    Ec2ResourceType.VOLUME),
+            "EC2-VPC-EBS-Subnet", List.of(Ec2ResourceType.INSTANCE, Ec2ResourceType.IMAGE, Ec2ResourceType.SECURITY_GROUP,
+                    Ec2ResourceType.NETWORK_INTERFACE, Ec2ResourceType.SUBNET, Ec2ResourceType.VOLUME));
 
     private SimulationScenarios() {
     }
@@ -55,25 +56,25 @@ final class SimulationScenarios {
         if (option == null) {
             return;
         }
-        List<String> required = REQUIRED.get(option);
+        List<Ec2ResourceType> required = REQUIRED.get(option);
         if (required == null) {
             throw new AwsException("InvalidInput", "ResourceHandlingOption " + option
                     + " is not one of the simulation types this operation runs.", 400);
         }
-        for (String type : required) {
+        for (Ec2ResourceType type : required) {
             if (!namesResourceOfType(resourceArns, type)) {
                 throw new AwsException("InvalidInput", "ResourceHandlingOption " + option
-                        + " requires a resource of type " + type + " among the ResourceArns.", 400);
+                        + " requires a resource of type " + type.typeName() + " among the ResourceArns.", 400);
             }
         }
     }
 
     /** Whether any resource ARN names an EC2 resource of {@code type}. */
-    private static boolean namesResourceOfType(List<String> resourceArns, String type) {
+    private static boolean namesResourceOfType(List<String> resourceArns, Ec2ResourceType type) {
         if (resourceArns == null) {
             return false;
         }
-        String prefix = type + "/";
+        String prefix = type.prefix();
         for (String arn : resourceArns) {
             AwsArnUtils.Arn parsed;
             try {

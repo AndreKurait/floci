@@ -1,6 +1,8 @@
 package io.floci.aws.testing;
 
 import io.floci.aws.testutil.AwsRequestSigner;
+import io.restassured.RestAssured;
+import io.restassured.http.ContentType;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 
@@ -35,6 +37,13 @@ public final class SignedRestRequests {
         RequestSpecification request = given().urlEncodingEnabled(false).headers(headers)
                 .headers(signer.headersFor(method, uri, headers, bytes));
         if (body != null) {
+            // The bytes are sent exactly as signed: RestAssured otherwise refuses a byte[] body for a content type it
+            // would encode itself, such as application/x-www-form-urlencoded.
+            String mediaType = contentType == null ? null : contentType.split(";", 2)[0].trim();
+            if (mediaType != null && !mediaType.isEmpty()) {
+                request = request.config(RestAssured.config().encoderConfig(RestAssured.config().getEncoderConfig()
+                        .encodeContentTypeAs(mediaType, ContentType.BINARY)));
+            }
             request = request.contentType(contentType).body(bytes);
         }
         return request.request(method, uri);

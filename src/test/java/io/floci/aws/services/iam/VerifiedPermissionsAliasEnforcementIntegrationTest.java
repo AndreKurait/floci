@@ -1,25 +1,45 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
+import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsStoredResourceArns;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.Session;
+import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.verifiedpermissions.VerifiedPermissionsClient;
+import software.amazon.awssdk.services.verifiedpermissions.model.AccessDeniedException;
+import software.amazon.awssdk.services.verifiedpermissions.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.verifiedpermissions.model.ValidationException;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 
 /**
  * With {@code iam.enforcement-enabled=true}, a Verified Permissions request naming its policy store by an alias is
@@ -44,6 +64,12 @@ class VerifiedPermissionsAliasEnforcementIntegrationTest {
 
     @TestHTTPResource
     URI baseUri;
+
+    @InjectSpy
+    VerifiedPermissionsStoredResourceArns resources;
+
+    @Inject
+    VerifiedPermissionsService service;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -149,6 +175,105 @@ class VerifiedPermissionsAliasEnforcementIntegrationTest {
 
         getPolicyStore(session, blue).then().statusCode(200).body("policyStoreId", equalTo(blue));
         denied(getPolicyStore(session, red));
+    }
+
+    @Test
+    void aliasReboundAfterResourceExtractionCannotReachTheUnauthorizedStore() {
+        String store = createStore("{}");
+        String other = createStore("{}");
+        String alias = createAlias(store);
+        Session session = assumeRoleWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"verifiedpermissions:GetPolicyStore","Resource":"%s"},
+                  {"Effect":"Allow","Action":"verifiedpermissions:GetPolicyStoreAlias","Resource":"%s"}]}"""
+                .formatted(STORE_ARN_PREFIX + store, ALIAS_ARN_PREFIX + alias));
+        AtomicBoolean rebound = rebindAfterLookup(alias, other);
+
+        getPolicyStore(session, alias).then().statusCode(200).body("policyStoreId", equalTo(store));
+        assertTrue(rebound.get(), "The alias must change after extraction and before dispatch");
+        denied(getPolicyStore(session, alias));
+        getPolicyStore(session, store).then().statusCode(200).body("policyStoreId", equalTo(store));
+    }
+
+    @Test
+    void aliasCreatedAfterAnAbsentLookupCannotAppearDuringDispatch() {
+        String store = createStore("{}");
+        String alias = createAlias(store);
+        accountCall("DeletePolicyStoreAlias", "{\"aliasName\":\"" + alias + "\",\"deletionMode\":\"HardDelete\"}")
+                .then().statusCode(200);
+        Session session = assumeRoleWith(allow("verifiedpermissions:*", "*"));
+        AtomicBoolean rebound = rebindAfterLookup(alias, store);
+
+        getPolicyStore(session, alias).then().statusCode(400).body("__type", containsString("ResourceNotFoundException"));
+        assertTrue(rebound.get());
+        getPolicyStore(session, alias).then().statusCode(200).body("policyStoreId", equalTo(store));
+    }
+
+    @Test
+    void sdkReadUsesTheAuthorizedAliasTargetAndReauthorizesTheNextRequest() {
+        String store = createStore("{}");
+        String other = createStore("{}");
+        String alias = createAlias(store);
+        String user = "vp-snapshot-" + UUID.randomUUID().toString().substring(0, 8);
+        String rootAuth = auth(ACCOUNT, "iam");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), rootAuth, user);
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), rootAuth, user, "read", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"verifiedpermissions:GetPolicyStore","Resource":"%s"},
+                  {"Effect":"Allow","Action":"verifiedpermissions:GetPolicyStoreAlias","Resource":"%s"}]}"""
+                .formatted(STORE_ARN_PREFIX + store, ALIAS_ARN_PREFIX + alias));
+        AtomicBoolean rebound = rebindAfterLookup(alias, other);
+
+        try (VerifiedPermissionsClient client = sdkClient(credentials)) {
+            assertEquals(store, client.getPolicyStore(request -> request.policyStoreId(alias)).policyStoreId());
+            assertTrue(rebound.get());
+            assertThrows(AccessDeniedException.class, () -> client.getPolicyStore(request -> request.policyStoreId(alias)));
+            assertEquals(store, client.getPolicyStore(request -> request.policyStoreId(store)).policyStoreId());
+        }
+    }
+
+    @Test
+    void sdkAliasLengthValidationIsPreservedWithAuthorizationSnapshots() {
+        String user = "vp-alias-input-" + UUID.randomUUID().toString().substring(0, 8);
+        String rootAuth = auth(ACCOUNT, "iam");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), rootAuth, user);
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), rootAuth, user, "read",
+                allow("verifiedpermissions:*", "*"));
+        String prefix = "policy-store-alias/";
+
+        try (VerifiedPermissionsClient client = sdkClient(credentials)) {
+            for (int length : new int[]{151, 152, 200}) {
+                String alias = prefix + "x".repeat(length - prefix.length());
+                ValidationException error = assertThrows(ValidationException.class,
+                        () -> client.getPolicyStore(request -> request.policyStoreId(alias)));
+                assertEquals(400, error.statusCode());
+                assertEquals("aliasName does not satisfy the required constraints.", error.awsErrorDetails().errorMessage());
+            }
+            String validMissing = prefix + "x".repeat(150 - prefix.length());
+            assertThrows(ResourceNotFoundException.class,
+                    () -> client.getPolicyStore(request -> request.policyStoreId(validMissing)));
+        }
+    }
+
+    private VerifiedPermissionsClient sdkClient(UserCredentials credentials) {
+        return VerifiedPermissionsClient.builder().endpointOverride(baseUri)
+                .region(Region.US_EAST_1).credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(credentials.accessKeyId(), credentials.secretAccessKey()))).build();
+    }
+
+    private AtomicBoolean rebindAfterLookup(String alias, String targetStore) {
+        AtomicBoolean rebound = new AtomicBoolean();
+        doAnswer(invocation -> {
+            Object authorized = invocation.callRealMethod();
+            if (rebound.compareAndSet(false, true)) {
+                service.deleteAlias(JacksonConfig.jsonMapper().createObjectNode()
+                        .put("aliasName", alias).put("deletionMode", "HardDelete"), "us-east-1");
+                service.createAlias(JacksonConfig.jsonMapper().createObjectNode()
+                        .put("aliasName", alias).put("policyStoreId", targetStore), "us-east-1");
+            }
+            return authorized;
+        }).when(resources).findInAccount(eq("policy-store"), eq(List.of(alias)), eq(ACCOUNT), eq("us-east-1"));
+        return rebound;
     }
 
     private static void denied(Response response) {

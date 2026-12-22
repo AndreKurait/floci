@@ -20,10 +20,10 @@ public class IamUser {
     private Instant createDate;
     private Instant passwordLastUsed;
     private Map<String, String> tags = new ConcurrentHashMap<>();
-    private List<String> groupNames = new CopyOnWriteArrayList<>();
-    private List<String> attachedPolicyArns = new CopyOnWriteArrayList<>();
-    private Map<String, String> inlinePolicies = new ConcurrentHashMap<>();
-    private String permissionsBoundaryArn;
+    private volatile List<String> groupNames = new CopyOnWriteArrayList<>();
+    private volatile List<String> attachedPolicyArns = new CopyOnWriteArrayList<>();
+    private volatile Map<String, String> inlinePolicies = new ConcurrentHashMap<>();
+    private volatile String permissionsBoundaryArn;
 
     public IamUser() {}
 

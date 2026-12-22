@@ -245,6 +245,15 @@ public final class EnforcementFixtures {
         return "arn:aws:iam::" + account + ":role" + path + roleName;
     }
 
+    /**
+     * Creates, in {@code account}, a role Lambda can assume, as a function's execution role has to be under IAM
+     * enforcement, registering its {@link #removeRole} with {@code cleanup}, and returns its ARN.
+     */
+    public static String createLambdaRole(PartitionCleanup cleanup, int port, String account) {
+        return createRole(cleanup, port, account, "/", "lambda-exec-" + UUID.randomUUID().toString().substring(0, 8),
+                IamTestPolicies.LAMBDA_TRUST_POLICY, IamTestPolicies.EMPTY_POLICY_DOCUMENT);
+    }
+
     /** The temporary credentials of a role session, which a request signs with and sends as its token. */
     public record Session(String accessKeyId, String sessionToken) {
     }
@@ -595,6 +604,15 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * A queue policy that lets EventBridge deliver {@code ruleArn}'s events, which a rule's queue target needs when the
+     * target names no execution role, and IAM enforcement checks.
+     */
+    public static String eventBridgeDeliveryPolicy(String ruleArn) {
+        return queueSendPolicy("{\"Service\":\"events.amazonaws.com\"}",
+                condition("ArnEquals", "aws:SourceArn", ruleArn));
+    }
+
+    /**
      * A queue policy allowing {@code principal}, a statement's Principal as JSON, to send to the queue under
      * {@code condition}, a Condition block as JSON, or unconditionally when it is null.
      */
@@ -658,7 +676,7 @@ public final class EnforcementFixtures {
 
     /** A name for one test's resource or user: {@code prefix} and eight characters of a random UUID. */
     public static String uniqueName(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+        return UniqueNames.Hex8.unique(prefix);
     }
 
     /** An IAM policy document of {@code statements}, each as {@link #statement} gives one, joined by commas. */

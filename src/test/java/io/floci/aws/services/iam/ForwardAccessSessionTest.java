@@ -1,0 +1,179 @@
+package io.floci.aws.services.iam;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.testing.ManualClock;
+import io.floci.core.storage.InMemoryStorage;
+import org.junit.jupiter.api.Test;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * A forward access session, which a service completing a caller's request in S3 signs with: each of its requests is
+ * the caller's, decided on the caller's policies as IAM holds them, and it reaches only the S3 actions and paths it
+ * was minted for.
+ */
+class ForwardAccessSessionTest {
+
+    private static final String ACCOUNT = "000000000000";
+    private static final Instant START = Instant.parse("2026-12-19T10:00:00Z");
+    private static final String READS_DATA = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject",
+            "Resource":"arn:aws:s3:::data/*"}]}""";
+
+    private final ManualClock clock = new ManualClock(START);
+    private final IamService iam = new IamService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+            new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+            new InMemoryStorage<>(), new RegionResolver("us-east-1", ACCOUNT), false, clock);
+
+    @Test
+    void eachRequestIsDecidedAsTheCallerWithTheCallersPoliciesAsTheyAreNow() {
+        AccessKey key = user("alice", READS_DATA);
+        IamService.ForwardAccessCredentials session = mint(key.getAccessKeyId());
+
+        CallerContext forwarded = iam.resolveCallerContext(session.accessKeyId());
+        assertEquals(iam.resolveCallerContext(key.getAccessKeyId()).identityPolicies(), forwarded.identityPolicies());
+        assertEquals("arn:aws:iam::000000000000:user/alice",
+                iam.resolveCallerArns(session.accessKeyId()).orElseThrow().callerArn());
+
+        iam.putUserPolicy("alice", "Deny", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"s3:*","Resource":"*"}]}""");
+        assertEquals(2, iam.resolveCallerContext(session.accessKeyId()).identityPolicies().size());
+    }
+
+    @Test
+    void anAccountRootCallerIsTheRootUnderItsAccountsPolicies() {
+        IamService.ForwardAccessCredentials session = mint(ACCOUNT);
+
+        assertEquals(CallerContext.accountRoot().identityPolicies(),
+                iam.resolveCallerContext(session.accessKeyId()).identityPolicies());
+        assertEquals("arn:aws:iam::000000000000:root",
+                iam.resolveCallerArns(session.accessKeyId()).orElseThrow().principalArn());
+    }
+
+    @Test
+    void theLegacyKeyCallerIsLetThroughAsEverywhere() {
+        IamService.ForwardAccessCredentials session = mint("test");
+
+        assertNull(iam.resolveCallerContext(session.accessKeyId()));
+        assertTrue(iam.isKnownAccessKey(session.accessKeyId()));
+    }
+
+    @Test
+    void aCallerIamNoLongerHoldsIsAllowedNothingRatherThanNotChecked() {
+        AccessKey key = user("bob", READS_DATA);
+        IamService.ForwardAccessCredentials session = mint(key.getAccessKeyId());
+
+        iam.deleteAccessKey("bob", key.getAccessKeyId());
+
+        CallerContext forwarded = iam.resolveCallerContext(session.accessKeyId());
+        assertNotNull(forwarded);
+        assertTrue(forwarded.identityPolicies().isEmpty());
+    }
+
+    @Test
+    void aCallerWhoseSessionHasEndedGetsNone() {
+        iam.registerSessionForAccount(ACCOUNT, "ASIAENDEDCALLER00001", "secret", "token",
+                "arn:aws:iam::000000000000:role/R", START.plusSeconds(60), null);
+        clock.advance(Duration.ofMinutes(2));
+
+        AwsException refused = assertThrows(AwsException.class, () -> mint("ASIAENDEDCALLER00001"));
+        assertEquals("ExpiredTokenException", refused.getErrorCode());
+    }
+
+    @Test
+    void theSessionEndsWhenUnregisteredAndAtItsLifetime() {
+        AccessKey key = user("carol", READS_DATA);
+        IamService.ForwardAccessCredentials ended = mint(key.getAccessKeyId());
+        IamService.ForwardAccessCredentials expiring = mint(key.getAccessKeyId());
+        assertTrue(iam.forwardAccess(ended.accessKeyId()).isPresent());
+
+        iam.unregisterSession(ACCOUNT, ended.accessKeyId());
+        assertFalse(iam.forwardAccess(ended.accessKeyId()).isPresent());
+        assertFalse(iam.isKnownAccessKey(ended.accessKeyId()));
+
+        clock.advance(Duration.ofMinutes(31));
+        assertFalse(iam.forwardAccess(expiring.accessKeyId()).isPresent());
+        assertTrue(iam.isExpiredSession(expiring.accessKeyId(), clock.instant()));
+    }
+
+    @Test
+    void theSessionsAccountIsItsCallersAndItsSecretIsItsOwn() {
+        AccessKey key = user("dave", READS_DATA);
+        IamService.ForwardAccessCredentials session = mint(key.getAccessKeyId());
+
+        assertTrue(session.accessKeyId().startsWith("ASIA"));
+        assertEquals(ACCOUNT, iam.resolveAccountId(session.accessKeyId()).orElseThrow());
+        // Its secret verifies at S3's own signature checks alone; every other verifier finds none.
+        assertEquals(session.secretAccessKey(),
+                iam.findSecretKeyForVerification(session.accessKeyId(), session.sessionToken(), "s3").orElseThrow());
+        assertTrue(iam.findSecretKey(session.accessKeyId(), session.sessionToken()).isEmpty());
+        assertTrue(iam.findSecretKey(session.accessKeyId()).isEmpty());
+        assertTrue(iam.findSecretKeyInAnyAccount(session.accessKeyId(), session.sessionToken()).isEmpty());
+        assertFalse(session.secretAccessKey().equals(key.getSecretAccessKey()));
+        assertFalse(session.toString().contains(session.secretAccessKey()));
+    }
+
+    @Test
+    void itReachesS3AloneAndOnlyItsActionsAndPaths() {
+        IamService.ForwardAccess reach = new IamService.ForwardAccess("AKIACALLER", "athena.amazonaws.com",
+                List.of("data/events/"), List.of("results/q/1.csv"));
+
+        assertTrue(reach.permits("s3", "s3:GetObject", List.of("arn:aws:s3:::data/events/p1.csv"), null));
+        assertTrue(reach.permits("s3", "s3:ListBucket", List.of("arn:aws:s3:::data"), "events/"));
+        assertTrue(reach.permits("s3", "s3:GetBucketLocation", List.of("arn:aws:s3:::data"), null));
+        assertTrue(reach.permits("s3", "s3:PutObject", List.of("arn:aws:s3:::results/q/1.csv"), null));
+        assertTrue(reach.permits("s3", "s3:GetObject", List.of("arn:aws:s3:::results/q/1.csv"), null));
+
+        assertFalse(reach.permits("sts", "sts:GetCallerIdentity", List.of("*"), null));
+        assertFalse(reach.permits("iam", "iam:ListUsers", List.of("*"), null));
+        assertFalse(reach.permits("s3", "s3:GetObject", List.of("arn:aws:s3:::data/other/p1.csv"), null));
+        assertFalse(reach.permits("s3", "s3:GetObject", List.of("arn:aws:s3:::other/events/p1.csv"), null));
+        assertFalse(reach.permits("s3", "s3:ListBucket", List.of("arn:aws:s3:::data"), ""));
+        assertFalse(reach.permits("s3", "s3:PutObject", List.of("arn:aws:s3:::data/events/p2.csv"), null));
+        assertFalse(reach.permits("s3", "s3:DeleteObject", List.of("arn:aws:s3:::results/q/1.csv"), null));
+        assertFalse(reach.permits("s3", "s3:PutBucketPolicy", List.of("arn:aws:s3:::data"), null));
+        assertFalse(reach.permits("s3", "s3:GetObject", List.of(), null));
+        assertFalse(reach.permits("s3", null, List.of("arn:aws:s3:::data/events/p1.csv"), null));
+    }
+
+    @Test
+    void aPathAdmitsItsOwnKeyAndWhatIsUnderItButNoSiblingSharingItsCharacters() {
+        IamService.ForwardAccess reach = new IamService.ForwardAccess("AKIACALLER", "athena.amazonaws.com",
+                List.of("data/t1", "data/events/"), List.of("results/q/report.parquet"));
+
+        assertTrue(reach.permits("s3", "s3:GetObject", List.of("arn:aws:s3:::data/t1"), null));
+        assertTrue(reach.permits("s3", "s3:GetObject", List.of("arn:aws:s3:::data/t1/part-0.parquet"), null));
+        assertTrue(reach.permits("s3", "s3:ListBucket", List.of("arn:aws:s3:::data"), "t1/"));
+        assertTrue(reach.permits("s3", "s3:ListBucket", List.of("arn:aws:s3:::data"), "t1"));
+        assertFalse(reach.permits("s3", "s3:GetObject", List.of("arn:aws:s3:::data/t1-other/part-0.parquet"), null));
+        assertFalse(reach.permits("s3", "s3:ListBucket", List.of("arn:aws:s3:::data"), "t1-other/"));
+        assertFalse(reach.permits("s3", "s3:ListBucket", List.of("arn:aws:s3:::data"), "events-old/"));
+        assertTrue(reach.permits("s3", "s3:GetObject", List.of("arn:aws:s3:::data/events/p1.csv"), null));
+        assertFalse(reach.permits("s3", "s3:GetObject", List.of("arn:aws:s3:::data/events-old/p1.csv"), null));
+        assertTrue(reach.permits("s3", "s3:PutObject", List.of("arn:aws:s3:::results/q/report.parquet"), null));
+        assertFalse(reach.permits("s3", "s3:PutObject", List.of("arn:aws:s3:::results/q/report.parquet.x"), null));
+    }
+
+    private AccessKey user(String name, String policy) {
+        iam.createUser(name, "/");
+        iam.putUserPolicy(name, "Reads", policy);
+        return iam.createAccessKey(name);
+    }
+
+    private IamService.ForwardAccessCredentials mint(String callerAccessKeyId) {
+        return iam.registerForwardAccessSession(ACCOUNT, callerAccessKeyId, "athena.amazonaws.com",
+                List.of("data/events/"), List.of("results/q/1.csv"), Duration.ofMinutes(30));
+    }
+}

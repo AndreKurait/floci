@@ -70,6 +70,18 @@ class Ec2InterfaceTagContextIntegrationTest {
                 assertEquals("UnauthorizedOperation", assertThrows(Ec2Exception.class, () -> client.deleteTags(r -> r
                         .resources(eni, foreign).tags(t -> t.key("Runtime")))).awsErrorDetails().errorCode());
                 assertEquals("cni", runtimeTag(admin, eni));
+                // The Service Reference lists no ec2:Vpc on DeleteTags' network-interface, only its tag keys, so
+                // the grant scoped to the VPC matches no interface's untagging, the one in that VPC included.
+                assertEquals("UnauthorizedOperation", assertThrows(Ec2Exception.class, () -> client.deleteTags(r -> r
+                        .resources(eni).tags(t -> t.key("Runtime")))).awsErrorDetails().errorCode());
+                assertEquals("cni", runtimeTag(admin, eni));
+                // A grant on the interface's own tags, which DeleteTags is checked on, lets the tag go.
+                EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth("000000000000", region, "iam"),
+                        user, "untag-owner", """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                        "Action":"ec2:DeleteTags","Resource":"%snetwork-interface/*",
+                        "Condition":{"StringEquals":{"aws:ResourceTag/Owner":"lab"}}}]}
+                        """.formatted(arn));
                 client.deleteTags(r -> r.resources(eni).tags(t -> t.key("Runtime")));
                 assertEquals("", runtimeTag(admin, eni));
                 String narrow = policy.replace("\"ec2:Vpc\":\"" + arn + "vpc/" + vpc + "\"",

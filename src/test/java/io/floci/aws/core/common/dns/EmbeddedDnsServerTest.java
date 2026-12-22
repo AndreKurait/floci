@@ -132,6 +132,51 @@ class EmbeddedDnsServerTest {
         assertTrue(dns.resolveEc2PrivateDnsName("ip-172-16-128-300.ec2.internal").isEmpty());
     }
 
+    // ── EC2 public DNS names ─────────────────────────────────────────────────
+
+    @Test
+    void resolveEc2PublicDnsName_decodesTheNamesEc2Gives() {
+        assertEquals("172.16.5.5", dns.resolveEc2PublicDnsName("ec2-172-16-5-5.compute-1.amazonaws.com").orElseThrow());
+        assertEquals("172.16.5.5", dns.resolveEc2PublicDnsName(
+                "ec2-172-16-5-5.eu-west-1.compute.amazonaws.com").orElseThrow());
+        assertEquals("54.222.0.9", dns.resolveEc2PublicDnsName(
+                "ec2-54-222-0-9.cn-north-1.compute.amazonaws.com.cn").orElseThrow());
+        assertEquals("54.222.0.9", dns.resolveEc2PublicDnsName(
+                "EC2-54-222-0-9.CN-NORTH-1.COMPUTE.AMAZONAWS.COM.CN").orElseThrow());
+        assertEquals("10.42.32.17", dns.resolveEc2PublicDnsName(
+                "EC2-10-42-32-17.COMPUTE-1.AMAZONAWS.COM").orElseThrow());
+    }
+
+    @Test
+    void resolveEc2PublicDnsName_rejectsNamesEc2DoesNotGive() {
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-300.compute-1.amazonaws.com").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-5.eu-west-1.compute.amazonaws.com.cn").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-5.cn-north-1.compute.amazonaws.com").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-5.invalid.compute.amazonaws.com").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-5.my-cd-1.compute.amazonaws.com").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-5.eu-team-2.compute.amazonaws.com").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-5.compute-1.example.com").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-5.compute-1.amazonaws.com.evil.example").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName(null).isEmpty());
+    }
+
+    @Test
+    void resolveARecord_answersEc2PublicDnsNameWithItsAddress() {
+        assertEquals(List.of("172.16.5.5"), dns.resolveARecord("ec2-172-16-5-5.compute-1.amazonaws.com", "172.16.4.0"));
+        assertEquals(List.of("172.16.5.5"), dns.resolveARecord(
+                "ec2-172-16-5-5.us-west-2.compute.amazonaws.com", "172.16.4.0"));
+    }
+
+    @Test
+    void resolveARecord_answersEc2PublicDnsNameAheadOfAwsEndpointSpoofing() {
+        EmbeddedDnsServer spoofing = new EmbeddedDnsServer(List.of(), true);
+        assertEquals(List.of("172.16.5.5"),
+                spoofing.resolveARecord("ec2-172-16-5-5.compute-1.amazonaws.com", "172.19.0.2"));
+        assertEquals(Optional.of("172.16.5.5"),
+                spoofing.emulatorAddress("ec2-172-16-5-5.compute-1.amazonaws.com", null));
+        assertEquals(List.of("172.19.0.2"), spoofing.resolveARecord("ec2.us-east-1.amazonaws.com", "172.19.0.2"));
+    }
+
     @Test
     void resolveARecord_prefersEc2PrivateDnsAddressOverFlociWildcard() {
         assertEquals(
@@ -506,6 +551,10 @@ class EmbeddedDnsServerTest {
                             dns.planQuery(name, CLIENT, MY_IP, 1).answer().orElseThrow().addresses(), what);
                     assertEquals(DnsAnswer.noData(), dns.planQuery(name, CLIENT, MY_IP, 28).answer().orElseThrow(), what);
                     assertEquals(text, dns.planQuery(name, CLIENT, MY_IP, 16).answer().orElseThrow(), what);
+                    assertEquals(List.of(MY_IP),
+                            dns.resolveOwnedName(name, 1, MY_IP, null).orElseThrow().addresses(), what);
+                    assertEquals(DnsAnswer.noData(), dns.resolveOwnedName(name, 28, MY_IP, null).orElseThrow(), what);
+                    assertEquals(text, dns.resolveOwnedName(name, 16, MY_IP, null).orElseThrow(), what);
                     assertEquals(held, dns.planQuery(name, CLIENT, MY_IP, 1, false).answer().orElseThrow(), what);
                 }
                 assertEquals(held, dns.planQuery("plain.example.test", CLIENT, MY_IP, 1).answer().orElseThrow(), zone);
@@ -534,6 +583,7 @@ class EmbeddedDnsServerTest {
                 String what = own + " " + sources.indexOf(rds);
 
                 assertEquals(own, dns.planQuery(endpoint, CLIENT, MY_IP, 1).answer().orElseThrow(), what);
+                assertEquals(own, dns.resolveOwnedName(endpoint, 1, MY_IP, null).orElseThrow(), what);
                 assertEquals(DnsAnswer.noData(), dns.planQuery(endpoint, CLIENT, MY_IP, 28).answer().orElseThrow(), what);
                 assertEquals(zoneText, dns.planQuery(endpoint, CLIENT, MY_IP, 16).answer().orElseThrow(), what);
                 assertEquals(List.of(MY_IP),

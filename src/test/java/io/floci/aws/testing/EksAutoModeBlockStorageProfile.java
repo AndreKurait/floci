@@ -20,6 +20,12 @@ import java.util.Map;
  *
  * <p>{@code quarkus.http.test-port}, {@code quarkus.http.port} and {@code floci.port} are one free port, chosen once
  * when the class loads, with {@code floci.base-url} on it.
+ *
+ * <p>{@code floci.port} is part of the owner Floci labels its Docker networks with, and the ECR registry container
+ * outlives the application by default. {@code floci.docker.resource-namespace} and
+ * {@code floci.services.ecr.keep-running-on-shutdown=false} give this application's registry and its network names of
+ * their own and remove them at shutdown, so the classes after it do not find a network of another owner under the
+ * name theirs takes.
  */
 public class EksAutoModeBlockStorageProfile implements QuarkusTestProfile {
 
@@ -34,7 +40,9 @@ public class EksAutoModeBlockStorageProfile implements QuarkusTestProfile {
                 "quarkus.http.test-port", String.valueOf(TEST_PORT),
                 "quarkus.http.port", String.valueOf(TEST_PORT),
                 "floci.port", String.valueOf(TEST_PORT),
-                "floci.base-url", "http://localhost:" + TEST_PORT);
+                "floci.base-url", "http://localhost:" + TEST_PORT,
+                "floci.docker.resource-namespace", SidecarContainersProfile.namespace(),
+                "floci.services.ecr.keep-running-on-shutdown", "false");
     }
 
     private static int freePort() {

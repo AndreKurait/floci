@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestOperationResolver.ResolvedOperation;
+import io.floci.aws.services.aps.ApsDataPlaneController;
 import io.floci.aws.services.cloudfront.CloudFrontServingController;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.ResourceArnBuilder;
@@ -15,17 +16,24 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
+import org.jboss.resteasy.reactive.server.core.ResteasyReactiveRequestContext;
+import org.jboss.resteasy.reactive.server.mapping.RuntimeResource;
+import org.jboss.resteasy.reactive.server.spi.ResteasyReactiveContainerRequestContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -156,6 +164,68 @@ class RequestOperationResolverTest {
         assertNull(resolver.unmodeledRoute(restRequest("PUT", "/rules/ruleA"), null));
     }
 
+    /**
+     * Each route of the Prometheus-compatible APIs' table, the one their controller serves, is its API's action,
+     * {@code aps:QueryMetrics}, on the routes of the {@code aps-prometheus} model the route table holds them as.
+     */
+    @Test
+    void eachPrometheusRouteTheControllerServesIsItsApisAction() throws IOException {
+        JsonNode table;
+        try (InputStream in = getClass().getClassLoader().getResourceAsStream("aws/aps-prometheus-apis.json")) {
+            table = JacksonConfig.jsonMapper().readTree(in);
+        }
+        int routes = 0;
+        for (JsonNode api : table.path("apis")) {
+            for (JsonNode route : api.path("routes")) {
+                String method = route.path("method").asText();
+                String path = route.path("path").asText().replaceAll("\\{[^}]+}", "x-1");
+                ContainerRequestContext ctx = dispatched(ApsDataPlaneController.class, "/_aps", method, path);
+                assertEquals("aps:" + api.path("name").asText(),
+                        resolver.resolve(SIGNED_FOR.formatted("aps"), "aps", ctx, servedBy(ApsDataPlaneController.class))
+                                .action(), method + " " + path);
+                // No route of the control plane's model ties it: the router's workspaceId is one segment.
+                assertFalse(IamActionRegistry.ambiguousRoute("aps", ctx), method + " " + path);
+                routes++;
+            }
+        }
+        assertEquals(22, routes);
+    }
+
+    /**
+     * A request the Prometheus-compatible APIs' controller serves is matched on their routes alone ({@link
+     * IamRouteModel}): the method picks the API where two share a path, a longer path is not taken by a shorter one, and
+     * a path beneath a workspace that no API is served on, or one sent with a method its API does not take, is matched
+     * to no operation. It is never the control plane's DescribeWorkspace or DeleteWorkspace, whose
+     * {@code /workspaces/{workspaceId}} takes every such path once a label may span the slashes of a moved request.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "GET, /alertmanager/api/v2/alerts, aps:ListAlertManagerAlerts",
+            "POST, /alertmanager/api/v2/alerts, aps:CreateAlertManagerAlerts",
+            "GET, /alertmanager/api/v2/alerts/groups, aps:ListAlertManagerAlertGroups",
+            "GET, /alertmanager/api/v2/silence/abc, aps:GetAlertManagerSilence",
+            "DELETE, /alertmanager/api/v2/silence/abc, aps:DeleteAlertManagerSilence",
+            "GET, /api/v1/label/job/values, aps:GetLabels",
+            "GET, /api/v1/no_such_api, ",
+            "DELETE, /api/v1/no_such_api, ",
+            "POST, /api/v1/no_such_api, ",
+            "GET, /api/v1/label/job, ",
+            "DELETE, /alertmanager/api/v2/alerts/groups, ",
+            "PUT, /api/v1/query, ",
+            "POST, /alertmanager/api/v2/silence/abc, ",
+            "POST, /alias, ",
+            "GET, /rulegroupsnamespaces/ns, "})
+    void aPrometheusRequestIsMatchedOnItsApisRoutesAlone(String method, String api, String action) {
+        String path = "/workspaces/ws-00000000-0000-4000-8000-000000000000" + api;
+        ContainerRequestContext ctx = dispatched(ApsDataPlaneController.class, "/_aps", method, path);
+
+        ResolvedOperation resolved = resolver.resolve(SIGNED_FOR.formatted("aps"), "aps", ctx,
+                servedBy(ApsDataPlaneController.class));
+
+        assertEquals(action, resolved.action());
+        assertEquals("aps", resolved.credentialScope());
+    }
+
     @ParameterizedTest
     @CsvSource({
             "GET, /admin, , guardduty, guardduty:ListOrganizationAdminAccounts",
@@ -170,6 +240,29 @@ class RequestOperationResolverTest {
 
         assertEquals(scope, resolved.credentialScope());
         assertEquals(action, resolved.action());
+    }
+
+    /**
+     * A REST request for {@code path} that a route filter moved under {@code prefix} and the router dispatched to
+     * {@code controller}, with the values the router gives its {@code /workspaces/{workspaceId}/{route}} parameters.
+     */
+    private static ContainerRequestContext dispatched(Class<?> controller, String prefix, String method, String path) {
+        ResteasyReactiveContainerRequestContext ctx = mock(ResteasyReactiveContainerRequestContext.class);
+        stubbed(ctx, method, prefix + path, new MultivaluedHashMap<>(), Map.of(), ProtocolClaim.rest());
+        String[] segments = path.split("/", 4);
+        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
+        parameters.add("workspaceId", segments[2]);
+        parameters.add("route", segments[3]);
+        UriInfo uri = ctx.getUriInfo();
+        when(uri.getPathParameters()).thenReturn(parameters);
+        when(ctx.getProperty(SignedServiceRoute.INTERNAL_PREFIX_PROPERTY)).thenReturn(prefix);
+        RuntimeResource target = mock(RuntimeResource.class);
+        doReturn(controller).when(target).getResourceClass();
+        ResteasyReactiveRequestContext routed = mock(ResteasyReactiveRequestContext.class);
+        when(routed.getTarget()).thenReturn(target);
+        when(routed.getPathWithoutPrefix()).thenReturn(prefix + path);
+        when(ctx.getServerRequestContext()).thenReturn(routed);
+        return ctx;
     }
 
     private static ContainerRequestContext restRequest(String method, String path) {
@@ -189,7 +282,12 @@ class RequestOperationResolverTest {
 
     private static ContainerRequestContext request(String method, String path, MultivaluedMap<String, String> query,
                                                    Map<String, String> headers, ProtocolClaim claim) {
-        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        return stubbed(mock(ContainerRequestContext.class), method, path, query, headers, claim);
+    }
+
+    private static ContainerRequestContext stubbed(ContainerRequestContext ctx, String method, String path,
+                                                   MultivaluedMap<String, String> query, Map<String, String> headers,
+                                                   ProtocolClaim claim) {
         when(ctx.getMethod()).thenReturn(method);
         when(ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(claim);
         when(ctx.getHeaderString(anyString())).thenAnswer(invocation -> headers.get(invocation.<String>getArgument(0)));

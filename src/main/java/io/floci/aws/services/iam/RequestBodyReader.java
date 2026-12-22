@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ProtocolErrorResponses;
@@ -76,6 +77,35 @@ public final class RequestBodyReader {
             return eq < 0 ? "" : QueryFormDecoder.decode(pair.substring(eq + 1), charset, ctx);
         }
         return null;
+    }
+
+    /** The buffered JSON or CBOR input object, refusing unreadable input instead of choosing a default owner. */
+    public static JsonNode objectDocument(ContainerRequestContext ctx, ObjectMapper objectMapper) {
+        byte[] body = buffer(ctx);
+        if (body.length == 0) {
+            return objectMapper.createObjectNode();
+        }
+        try {
+            MediaType mediaType = ResteasyRequests.mediaType(ctx);
+            JsonNode document;
+            if (isCbor(mediaType)) {
+                document = readTree(body, mediaType, objectMapper);
+            } else {
+                Charset charset = mediaType == null ? StandardCharsets.UTF_8 : resolveCharset(mediaType);
+                String json = new String(body, charset);
+                if (json.isBlank()) {
+                    return objectMapper.createObjectNode();
+                }
+                document = objectMapper.readTree(json);
+            }
+            if (document == null || !document.isObject()) {
+                throw new AwsException("SerializationException", "Request body must be an object", 400);
+            }
+            return document;
+        } catch (IOException | JacksonException error) {
+            LOG.debugv(error, "Failed to parse request document for authorization");
+            throw new AwsException("SerializationException", "Unable to parse request body", 400);
+        }
     }
 
     static String documentField(ContainerRequestContext ctx, ObjectMapper objectMapper, String key) {

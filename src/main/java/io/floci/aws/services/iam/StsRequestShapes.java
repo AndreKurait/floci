@@ -28,6 +28,7 @@ import java.util.Set;
  * anything, and a value that is no integer at all is {@code InvalidParameterValue} rather than a
  * constraint violation. So the operation asks for the violations where its hand-written check ran
  * and answers them in the namespace it answers everything else in.
+ * The authorization filter also reads these constraints before authenticating supplied MFA.
  *
  * <p>The vendored file carries a wave of operations rather than all 11, and grows a wave at a time,
  * each one chosen where no operation answers a declared constraint in a wording of its own.
@@ -42,7 +43,7 @@ import java.util.Set;
  * {@code tools/aws/fetch_sts_session_limits.py} vendors, and its {@code mfaMembers}, by action, the members a request
  * passes an MFA device and its code in, as the model documents them.
  */
-final class StsRequestShapes {
+public final class StsRequestShapes {
 
     private static final String RESOURCE = "aws/sts-request-shapes.json";
     private static final String DESCRIPTION = "STS request shapes";
@@ -96,7 +97,7 @@ final class StsRequestShapes {
     }
 
     /** Every constraint the model declares for {@code action} that {@code params} breaks. */
-    static List<String> violations(String action, MultivaluedMap<String, String> params) {
+    public static List<String> violations(String action, MultivaluedMap<String, String> params) {
         return CHECK.violations(action, params);
     }
 

@@ -1,0 +1,291 @@
+{
+  "_what": "Real-AWS probes of how CopyPackageVersions is authorized, minimized and redacted from an AWS reference run. Each probe calls CopyPackageVersions as an assumed role whose only permissions are the session policy shown.",
+  "region": "us-east-1",
+  "date": "2026-12-16",
+  "account": "<ACCOUNT>",
+  "domain": "my_domain",
+  "sourceRepository": "src",
+  "destinationRepository": "dst",
+  "format": "npm",
+  "redaction": "account ids replaced by <ACCOUNT>, domain and package names generalized, role and session names, request ids and endpoints removed",
+  "finding": "AWS authorizes codeartifact:ReadFromRepository on the SOURCE repository ARN and codeartifact:CopyPackageVersions on the DESTINATION PACKAGE ARN package/<domain>/<destinationRepository>/<format>/<namespace>/<package> (empty namespace for an unscoped npm package: npm//my_package), before the repositories or the package are looked up. A grant on the destination package alone is refused for ReadFromRepository on the source; CopyPackageVersions granted on the SOURCE package instead of the destination package is refused; a ReadFromRepository grant on the destination repository instead of the source is refused; CopyPackageVersions granted on the destination REPOSITORY ARN (the resource the guide names) with Read on the source is refused, naming the destination package ARN.",
+  "openEvidence": "none: the probe granting CopyPackageVersions on the destination repository ARN alone was measured on 2026-12-16 (us-east-1) and is refused (probe above), so the entry replaces the guide's repository resource rather than adding to it.",
+  "probes": [
+    {
+      "label": "Read@repo/src + Copy@package/dst (expect 200)",
+      "sessionPolicy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:ReadFromRepository",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:repository/my_domain/src"
+          },
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:CopyPackageVersions",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:package/my_domain/dst/npm//my_package"
+          }
+        ]
+      },
+      "request": {
+        "format": "npm",
+        "package": "my_package",
+        "versions": [
+          "1.0.0"
+        ],
+        "sourceRepository": "src",
+        "destinationRepository": "dst"
+      },
+      "httpStatus": 200,
+      "result": "allowed",
+      "failedVersions": {}
+    },
+    {
+      "label": "1.0.0 + 9.9.9 failedVersions under limited principal",
+      "sessionPolicy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:ReadFromRepository",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:repository/my_domain/src"
+          },
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:CopyPackageVersions",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:package/my_domain/dst/npm//my_package"
+          }
+        ]
+      },
+      "request": {
+        "format": "npm",
+        "package": "my_package",
+        "versions": [
+          "1.0.0",
+          "9.9.9"
+        ],
+        "sourceRepository": "src",
+        "destinationRepository": "dst"
+      },
+      "httpStatus": 200,
+      "result": "allowed",
+      "failedVersions": {
+        "1.0.0": {
+          "errorCode": "SKIPPED",
+          "errorMessage": "Version 1.0.0 was skipped"
+        },
+        "9.9.9": {
+          "errorCode": "NOT_FOUND",
+          "errorMessage": "Could not find version 9.9.9"
+        }
+      }
+    },
+    {
+      "label": "missing package left-pad (Copy not granted on it)",
+      "sessionPolicy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:ReadFromRepository",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:repository/my_domain/src"
+          },
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:CopyPackageVersions",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:package/my_domain/dst/npm//my_package"
+          }
+        ]
+      },
+      "request": {
+        "format": "npm",
+        "package": "left-pad",
+        "versions": [
+          "1.0.0"
+        ],
+        "sourceRepository": "src",
+        "destinationRepository": "dst"
+      },
+      "httpStatus": 403,
+      "errorCode": "AccessDeniedException",
+      "errorMessage": "User: arn:aws:sts::<ACCOUNT>:assumed-role/<ROLE>/<SESSION> is not authorized to perform: codeartifact:CopyPackageVersions on resource: arn:aws:codeartifact:us-east-1:<ACCOUNT>:package/my_domain/dst/npm//left-pad because no session policy allows the codeartifact:CopyPackageVersions action"
+    },
+    {
+      "label": "Copy@package/dst only",
+      "sessionPolicy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:CopyPackageVersions",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:package/my_domain/dst/npm//my_package"
+          }
+        ]
+      },
+      "request": {
+        "format": "npm",
+        "package": "my_package",
+        "versions": [
+          "1.0.0"
+        ],
+        "sourceRepository": "src",
+        "destinationRepository": "dst"
+      },
+      "httpStatus": 403,
+      "errorCode": "AccessDeniedException",
+      "errorMessage": "User: arn:aws:sts::<ACCOUNT>:assumed-role/<ROLE>/<SESSION> is not authorized to perform: codeartifact:ReadFromRepository on resource: arn:aws:codeartifact:us-east-1:<ACCOUNT>:repository/my_domain/src because no session policy allows the codeartifact:ReadFromRepository action"
+    },
+    {
+      "label": "Read@repo/src + Copy@package/src (wrong side)",
+      "sessionPolicy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:ReadFromRepository",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:repository/my_domain/src"
+          },
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:CopyPackageVersions",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:package/my_domain/src/npm//my_package"
+          }
+        ]
+      },
+      "request": {
+        "format": "npm",
+        "package": "my_package",
+        "versions": [
+          "1.0.0"
+        ],
+        "sourceRepository": "src",
+        "destinationRepository": "dst"
+      },
+      "httpStatus": 403,
+      "errorCode": "AccessDeniedException",
+      "errorMessage": "User: arn:aws:sts::<ACCOUNT>:assumed-role/<ROLE>/<SESSION> is not authorized to perform: codeartifact:CopyPackageVersions on resource: arn:aws:codeartifact:us-east-1:<ACCOUNT>:package/my_domain/dst/npm//my_package because no session policy allows the codeartifact:CopyPackageVersions action"
+    },
+    {
+      "label": "Read@repo/src + Copy@package/dst/* (expect 200)",
+      "sessionPolicy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:ReadFromRepository",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:repository/my_domain/src"
+          },
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:CopyPackageVersions",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:package/my_domain/dst/*"
+          }
+        ]
+      },
+      "request": {
+        "format": "npm",
+        "package": "my_package",
+        "versions": [
+          "1.0.0"
+        ],
+        "sourceRepository": "src",
+        "destinationRepository": "dst"
+      },
+      "httpStatus": 200,
+      "result": "allowed",
+      "failedVersions": {}
+    },
+    {
+      "label": "Read@repo/dst + Copy@package/dst",
+      "sessionPolicy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:ReadFromRepository",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:repository/my_domain/dst"
+          },
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:CopyPackageVersions",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:package/my_domain/dst/npm//my_package"
+          }
+        ]
+      },
+      "request": {
+        "format": "npm",
+        "package": "my_package",
+        "versions": [
+          "1.0.0"
+        ],
+        "sourceRepository": "src",
+        "destinationRepository": "dst"
+      },
+      "httpStatus": 403,
+      "errorCode": "AccessDeniedException",
+      "errorMessage": "User: arn:aws:sts::<ACCOUNT>:assumed-role/<ROLE>/<SESSION> is not authorized to perform: codeartifact:ReadFromRepository on resource: arn:aws:codeartifact:us-east-1:<ACCOUNT>:repository/my_domain/src because no session policy allows the codeartifact:ReadFromRepository action"
+    },
+    {
+      "label": "source repo nope, no Read grant on it",
+      "sessionPolicy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:ReadFromRepository",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:repository/my_domain/src"
+          },
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:CopyPackageVersions",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:package/my_domain/dst/npm//my_package"
+          }
+        ]
+      },
+      "request": {
+        "format": "npm",
+        "package": "my_package",
+        "versions": [
+          "1.0.0"
+        ],
+        "sourceRepository": "nope",
+        "destinationRepository": "dst"
+      },
+      "httpStatus": 403,
+      "errorCode": "AccessDeniedException",
+      "errorMessage": "User: arn:aws:sts::<ACCOUNT>:assumed-role/<ROLE>/<SESSION> is not authorized to perform: codeartifact:ReadFromRepository on resource: arn:aws:codeartifact:us-east-1:<ACCOUNT>:repository/my_domain/nope because no session policy allows the codeartifact:ReadFromRepository action"
+    },
+    {
+      "label": "Read@repo/src + Copy@repo/dst (the guide's grant on the destination REPOSITORY)",
+      "sessionPolicy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:ReadFromRepository",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:repository/my_domain/src"
+          },
+          {
+            "Effect": "Allow",
+            "Action": "codeartifact:CopyPackageVersions",
+            "Resource": "arn:aws:codeartifact:us-east-1:<ACCOUNT>:repository/my_domain/dst"
+          }
+        ]
+      },
+      "request": {
+        "format": "npm",
+        "package": "my_package",
+        "versions": [
+          "1.0.0",
+          "9.9.9"
+        ],
+        "sourceRepository": "src",
+        "destinationRepository": "dst"
+      },
+      "httpStatus": 403,
+      "errorCode": "AccessDeniedException",
+      "errorMessage": "User: arn:aws:sts::<ACCOUNT>:assumed-role/<ROLE>/<SESSION> is not authorized to perform: codeartifact:CopyPackageVersions on resource: arn:aws:codeartifact:us-east-1:<ACCOUNT>:package/my_domain/dst/npm//my_package because no session policy allows the codeartifact:CopyPackageVersions action"
+    }
+  ]
+}
