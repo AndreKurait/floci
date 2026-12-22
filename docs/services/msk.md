@@ -201,6 +201,8 @@ true" (MSK API reference), so a cluster that does not ask for unauthenticated ac
 - **How to connect.** Mechanism `SCRAM-SHA-512`, the only one MSK has, with the user name and password of
   an [associated secret](#scram-secrets-association). Set the client's security protocol to
   `SASL_PLAINTEXT`: AWS turns on TLS for these clients, on port 9096, and Floci has no TLS listener.
+  `GetBootstrapBrokers` returns the brokers as `bootstrapBrokerStringSaslScram`, and no
+  `bootstrapBrokerString`.
 - **Pipes and streaming views.** EventBridge Pipes and Amazon Redshift read such a cluster through
   Floci's Kafka REST bridge, on a listener only the containers on MSK's backend network reach. With
   `FLOCI_SERVICES_MSK_DOCKER_NETWORK` or `FLOCI_DOCKER_BACKENDS_ON_DOCKER_NETWORK` workloads reach that
@@ -215,7 +217,8 @@ true" (MSK API reference), so a cluster that does not ask for unauthenticated ac
 !!! note "Changed: SCRAM clusters ask for credentials"
     Clusters with SCRAM on and unauthenticated access off used to take clients without credentials.
     With persistent storage this applies to existing clusters too, once Floci starts their brokers
-    again. To keep taking clients without credentials, create the cluster with
+    again. `GetBootstrapBrokers` returns their brokers as `bootstrapBrokerStringSaslScram`. To keep
+    taking clients without credentials, create the cluster with
     `clientAuthentication.unauthenticated.enabled` set to `true`.
 
 ### SCRAM Secrets Association
