@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -38,7 +39,6 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -182,7 +182,7 @@ class CloudFrontDistributionServingTest {
         given().header("Host", acmeDomain).when().get("/")
                 .then().statusCode(200).body(equalTo("ACME-BASIC-" + suffix));
         // The serving controller takes the distribution the routing filter resolved, the tenant's copy included.
-        verify(cloudFrontService, times(1)).findByHost(anyString());
+        verify(cloudFrontService, times(1)).matchViewerHost(acmeDomain);
         given().header("Host", globexDomain).when().get("/index.html")
                 .then().statusCode(200).body(equalTo("GLOBEX-DARK-" + suffix));
         given().header("Host", pausedDomain).when().get("/")
@@ -1849,10 +1849,6 @@ class CloudFrontDistributionServingTest {
                 "Header", name,
                 "Value", value,
                 "Override", Boolean.toString(override)));
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 
     private record SignerResources(
