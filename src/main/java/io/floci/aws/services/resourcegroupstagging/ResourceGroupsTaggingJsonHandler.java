@@ -21,19 +21,28 @@ import java.util.Map;
 public class ResourceGroupsTaggingJsonHandler {
 
     private final ResourceGroupsTaggingService service;
+    private final ResourceGroupsTaggingAuthorizer authorizer;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public ResourceGroupsTaggingJsonHandler(ResourceGroupsTaggingService service, ObjectMapper objectMapper) {
+    public ResourceGroupsTaggingJsonHandler(ResourceGroupsTaggingService service,
+                                            ResourceGroupsTaggingAuthorizer authorizer, ObjectMapper objectMapper) {
         this.service = service;
+        this.authorizer = authorizer;
         this.objectMapper = objectMapper;
     }
 
-    public Response handle(String action, JsonNode request, String region) {
+    /**
+     * @param authorization the caller's credential as {@code IamEnforcementFilter.requestAuthorization} reads it,
+     *                      which the writes use to find the caller the filter verified and check the tagging
+     *                      permission of the service owning each resource they name
+     *                      ({@link ResourceGroupsTaggingAuthorizer})
+     */
+    public Response handle(String action, JsonNode request, String region, String authorization) {
         return switch (action) {
             case "GetResources"   -> handleGetResources(request, region);
-            case "TagResources"   -> handleTagResources(request, region);
-            case "UntagResources" -> handleUntagResources(request, region);
+            case "TagResources"   -> handleTagResources(request, region, authorization);
+            case "UntagResources" -> handleUntagResources(request, region, authorization);
             case "GetTagKeys"     -> handleGetTagKeys(request, region);
             case "GetTagValues"   -> handleGetTagValues(request, region);
             default -> Response.status(400)
@@ -74,11 +83,12 @@ public class ResourceGroupsTaggingJsonHandler {
 
     // ─── TagResources ──────────────────────────────────────────────────────────
 
-    private Response handleTagResources(JsonNode request, String region) {
+    private Response handleTagResources(JsonNode request, String region, String authorization) {
         List<String> arns = toStringListOrNull(request.path("ResourceARNList"));
         Map<String, String> tags = toTagsOrNull(request.path("Tags"));
 
-        Map<String, AwsException> failures = service.applyTags(arns, tags, region);
+        Map<String, AwsException> failures = service.applyTags(arns, tags, region,
+                authorizer.forTagging(authorization, tags));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("FailedResourcesMap", failedResourcesMap(failures));
@@ -87,11 +97,12 @@ public class ResourceGroupsTaggingJsonHandler {
 
     // ─── UntagResources ────────────────────────────────────────────────────────
 
-    private Response handleUntagResources(JsonNode request, String region) {
+    private Response handleUntagResources(JsonNode request, String region, String authorization) {
         List<String> arns = toStringListOrNull(request.path("ResourceARNList"));
         List<String> tagKeys = toStringListOrNull(request.path("TagKeys"));
 
-        Map<String, AwsException> failures = service.removeTags(arns, tagKeys, region);
+        Map<String, AwsException> failures = service.removeTags(arns, tagKeys, region,
+                authorizer.forUntagging(authorization, tagKeys));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("FailedResourcesMap", failedResourcesMap(failures));
