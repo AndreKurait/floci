@@ -735,12 +735,6 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             return Optional.empty();
         }
 
-        if (!isPresentRawDeviceGuest(instance)) {
-            LOG.debugv("Instance {0} is not privileged; raw volume {1} attached as metadata only",
-                    instance.getInstanceId(), volume.getVolumeId());
-            return Optional.empty();
-        }
-
         String helperId = ensureHelperContainer();
         if (helperId == null) {
             throw attachmentFailure(volume, instance, null, null, null, "Volume helper container unavailable");
