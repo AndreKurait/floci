@@ -929,7 +929,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     }
 
     /** The KMS key the log group encrypts what it stores with; null for CloudWatch Logs' own encryption. */
-    String logGroupKey(String name, String region) {
+    public String logGroupKey(String name, String region) {
         return requireNamedLogGroup(region, name).getKmsKeyId();
     }
 

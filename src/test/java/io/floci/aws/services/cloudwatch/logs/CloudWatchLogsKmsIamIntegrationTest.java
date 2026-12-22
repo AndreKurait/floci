@@ -4,6 +4,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
@@ -14,6 +15,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.CloudWatchLogsException;
 import software.amazon.awssdk.services.cloudwatchlogs.model.InputLogEvent;
@@ -302,6 +304,64 @@ class CloudWatchLogsKmsIamIntegrationTest {
         assertDenied("kms:Decrypt", () -> query(user, group));
     }
 
+    /**
+     * "To associate an AWS KMS key with the log group, specify the ARN of that KMS key here", which "requires no
+     * interruption" to change. A stack's log group has its key like any other, so CloudWatch Logs has to be allowed it.
+     */
+    @Test
+    void aStacksLogGroupHasTheKeyItsTemplateDeclares() throws Exception {
+        String key = key();
+        String next = key();
+        String[] shut = new String[1];
+        String disabled = key();
+        kms(kms -> {
+            shut[0] = kms.createKey(r -> r.policy(keyPolicy(ACCOUNT, null, null))).keyMetadata().arn();
+            kms.disableKey(r -> r.keyId(disabled));
+        });
+        try (CloudFormationClient stacks = AwsTestClients.create(CloudFormationClient.builder(), "test",
+                Region.US_EAST_1, endpoint)) {
+            for (String refused : List.of(shut[0], disabled, "alias/" + UUID.randomUUID())) {
+                String group = name();
+                String stack = "logs-kms-" + UUID.randomUUID();
+                cleanup.register(() -> stacks(admin -> admin.deleteStack(r -> r.stackName(stack))));
+                stacks.createStack(r -> r.stackName(stack).templateBody(template(group, refused)));
+                CfnStackWaits.awaitStatus(stacks, stack, "ROLLBACK_COMPLETE");
+                asAdmin(admin -> assertTrue(admin.describeLogGroups(r -> r.logGroupNamePrefix(group)).logGroups()
+                        .isEmpty()));
+            }
+
+            String group = name();
+            String stack = "logs-kms-" + UUID.randomUUID();
+            cleanup.register(() -> stacks(admin -> admin.deleteStack(r -> r.stackName(stack))));
+            stacks.createStack(r -> r.stackName(stack).templateBody(template(group, key)));
+            CfnStackWaits.awaitStatus(stacks, stack, "CREATE_COMPLETE");
+            asAdmin(admin -> {
+                assertEquals(key, keyOf(admin, group));
+                admin.createLogStream(r -> r.logGroupName(group).logStreamName("s"));
+            });
+            store(group, "secret");
+            asUser(denied("kms:Decrypt", key), user -> assertUnreadable(user, group));
+
+            stacks.updateStack(r -> r.stackName(stack).templateBody(template(group, next)));
+            CfnStackWaits.awaitStatus(stacks, stack, "UPDATE_COMPLETE");
+            asAdmin(admin -> assertEquals(next, keyOf(admin, group)));
+
+            stacks.updateStack(r -> r.stackName(stack).templateBody(template(group, null)));
+            CfnStackWaits.awaitStatus(stacks, stack, "UPDATE_COMPLETE");
+            asAdmin(admin -> {
+                assertEquals(null, keyOf(admin, group));
+                assertReadable(admin, group);
+            });
+        }
+    }
+
+    private void stacks(Consumer<CloudFormationClient> body) {
+        try (CloudFormationClient admin = AwsTestClients.create(CloudFormationClient.builder(), "test",
+                Region.US_EAST_1, endpoint)) {
+            body.accept(admin);
+        }
+    }
+
     private static void assertDenied(String said, Runnable call) {
         CloudWatchLogsException refused = assertThrows(CloudWatchLogsException.class, call::run);
         assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
@@ -316,6 +376,12 @@ class CloudWatchLogsKmsIamIntegrationTest {
     private static List<String> messages(CloudWatchLogsClient user, String group) {
         return user.getLogEvents(r -> r.logGroupName(group).logStreamName("s").startFromHead(true)).events().stream()
                 .map(event -> event.message()).toList();
+    }
+
+    /** The template of a stack holding {@code group}, encrypted with {@code key}, or as Logs does for null. */
+    private static String template(String group, String key) {
+        return "{\"Resources\":{\"Group\":{\"Type\":\"AWS::Logs::LogGroup\",\"Properties\":{\"LogGroupName\":\"" + group
+                + "\"" + (key == null ? "" : ",\"KmsKeyId\":\"" + key + "\"") + "}}}}";
     }
 
     private static String query(CloudWatchLogsClient user, String group) {

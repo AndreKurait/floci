@@ -273,6 +273,11 @@ fails resource creation. The class cannot be updated: an update that keeps the g
 for another class fails before the retention or tags change, and the stack rolls back. A rename
 creates the new group with the class the template declares.
 
+`KmsKeyId` associates the KMS key it names, a key ARN, key ID or alias, and an update can give the group
+another key or none; what was stored under the earlier key [stays encrypted with it](cloudwatch.md#kms-keys).
+A key that does not exist or is disabled fails the resource, as does one whose policy does not let CloudWatch
+Logs use it where IAM enforcement is on. The caller of the stack operation is not checked for the key.
+
 ## CloudWatch Logs log streams
 
 `AWS::Logs::LogStream` creates a stream in the required `LogGroupName`. `LogStreamName` is optional;

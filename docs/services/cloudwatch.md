@@ -214,8 +214,8 @@ no error for a key policy that does not allow CloudWatch Logs, or for a read who
 first as `AccessDeniedException`.
 
 Not checked: `GetQueryResults`, which returns what `StartQuery` was checked for; the role of a service writing to the log
-group for a function, a container or a rule; and `AWS::Logs::LogGroup`'s `KmsKeyId`, which CloudFormation stacks do not
-apply. `AssociateKmsKey` for query results is not supported.
+group for a function, a container or a rule; and the caller of a CloudFormation stack for the `KmsKeyId` of its
+[log groups](cloudformation.md#cloudwatch-logs-log-groups). `AssociateKmsKey` for query results is not supported.
 
 ### Saved query definitions
 

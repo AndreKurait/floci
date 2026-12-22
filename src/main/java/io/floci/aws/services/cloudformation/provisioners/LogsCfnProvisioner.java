@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.cloudwatch.logs.LogGroupKeyAuthorizer;
 import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
@@ -23,9 +24,11 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
     private static final String DEFAULT_LOG_GROUP_CLASS = "STANDARD";
 
     private final CloudWatchLogsService logsService;
+    private final LogGroupKeyAuthorizer keys;
 
-    public LogsCfnProvisioner(CloudWatchLogsService logsService) {
+    public LogsCfnProvisioner(CloudWatchLogsService logsService, LogGroupKeyAuthorizer keys) {
         this.logsService = logsService;
+        this.keys = keys;
     }
 
     @Override
@@ -115,12 +118,21 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         // An omitted or AWS::NoValue class is null, the STANDARD default; a blank written in the template is no class.
         String logGroupClass = ctx.resolveOptionalWritten(props, "LogGroupClass");
         CloudWatchLogsService.validateLogGroupClass(logGroupClass);
+        String kmsKeyId = ctx.resolveOptional(props, "KmsKeyId");
+        boolean hasKey = kmsKeyId != null && !kmsKeyId.isBlank();
         if (priorPhysicalId != null && priorPhysicalId.equals(name)
                 && logsService.logGroupExists(name, ctx.region())) {
             requireUnchangedClass(name, logGroupClass, ctx.region());
+            if (hasKey) {
+                reconcileKey(name, kmsKeyId, ctx.region());
+            } else if (ctx.changes("AWS::Logs::LogGroup", props).dropped().contains("KmsKeyId")) {
+                logsService.disassociateKmsKey(name, ctx.region());
+            }
             reconcileLogGroup(name, retentionInDays, tags, ctx.region());
         } else {
-            logsService.createLogGroup(name, retentionInDays, tags, false, null, logGroupClass, ctx.region());
+            logsService.createLogGroup(name, retentionInDays, tags, false,
+                    hasKey ? keys.requireDeclared(kmsKeyId, null, logsService.buildArn(name, ctx.region())) : null,
+                    logGroupClass, ctx.region());
         }
 
         // Ref returns the log group name; GetAtt Arn is arn:aws:logs:<region>:<account>:log-group:<name>:*
@@ -147,6 +159,18 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         if (!requested.equals(current)) {
             throw new AwsException("ValidationError", "AWS::Logs::LogGroup cannot change the LogGroupClass of log group "
                     + name + " from " + current + " to " + requested, 400);
+        }
+    }
+
+    /**
+     * Associates the key {@code kmsKeyId} names with the log group, unless it has it: the resource reference gives an
+     * update of {@code KmsKeyId} no interruption. What was stored under an earlier key stays encrypted with that.
+     */
+    private void reconcileKey(String name, String kmsKeyId, String region) {
+        String current = logsService.logGroupKey(name, region);
+        String key = keys.requireDeclared(kmsKeyId, current, logsService.buildArn(name, region));
+        if (!key.equals(current)) {
+            logsService.associateKmsKey(name, key, region);
         }
     }
 

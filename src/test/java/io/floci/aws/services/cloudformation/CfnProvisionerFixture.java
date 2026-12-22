@@ -170,6 +170,7 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsMetricFilterService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionAdmissionService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionFilterService;
+import io.floci.aws.services.cloudwatch.logs.LogGroupKeyAuthorizer;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.OTelEnrichmentService;
 import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
@@ -531,7 +532,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new FirehoseCfnProvisioner(firehoseService));
             }
             if (logsService != null) {
-                discovered.add(new LogsCfnProvisioner(logsService));
+                discovered.add(new LogsCfnProvisioner(logsService, mock(LogGroupKeyAuthorizer.class)));
                 discovered.add(new LogsLogStreamCfnProvisioner(logsService));
                 discovered.add(new LogsSubscriptionFilterCfnProvisioner(
                         new CloudWatchLogsSubscriptionFilterService(logsService,
