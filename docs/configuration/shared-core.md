@@ -15,6 +15,7 @@ Use these names for new configuration. Defaults below include bundled `applicati
 | `floci.storage.hybrid.flush-interval` | `FLOCI_STORAGE_HYBRID_FLUSH_INTERVAL` | `PT5S` | Core fallback interval. AWS stores use per-service intervals instead; see below. |
 | `floci.docker.host-override` | `FLOCI_DOCKER_HOST_OVERRIDE` | `(unset)` | Address sidecar containers use to reach the emulator. |
 | `floci.docker.network` | `FLOCI_DOCKER_NETWORK` | `(unset)` | Docker network used by sidecar containers. |
+| `floci.docker.backends-on-docker-network` | `FLOCI_DOCKER_BACKENDS_ON_DOCKER_NETWORK` | `false` | Put the backing containers of services with no `docker-network` of their own on `floci.docker.network`, with no per-service backend network. With this set, the backing containers of ECR, DSQL, ElastiCache, MemoryDB, Neptune, AppSync, AMP and CodeArtifact sit on that shared network, where any container on it can connect to them directly. Those backends accept a connection without Floci's checks, so a direct connection bypasses IAM, ElastiCache and MemoryDB authentication, ACL users and restricted commands, Neptune's IAM database authentication and AMP's tenant isolation. Use it only on a network where every container is trusted. |
 | `floci.docker.api-timeout` | `FLOCI_DOCKER_API_TIMEOUT` | `300s` | Docker API timeout, as a duration. |
 | `floci.tls.enabled` | `FLOCI_TLS_ENABLED` | `false` | Enable TLS. |
 | `floci.tls.https-port` | `FLOCI_TLS_HTTPS_PORT` | `443` | Additional HTTPS port; 0 disables it. |

@@ -157,8 +157,11 @@ REGISTRY_IMAGE="$(test_image REGISTRY)"
 starts EcsImagePullDockerIntegrationTest && [ -n "$REGISTRY_IMAGE" ] && pull "$REGISTRY_IMAGE"
 PYTHON_ALPINE_IMAGE="$(test_image PYTHON_ALPINE)"
 starts ContainerCaBundleDockerIntegrationTest EcsCredentialsProxyDockerNightlyIntegrationTest SageMakerDockerNightlyIntegrationTest \
+       SecurityGroupFirewallDockerNightlyIntegrationTest \
     EmulatorSuffixPublicZoneDockerNightlyIntegrationTest \
     && [ -n "$PYTHON_ALPINE_IMAGE" ] && pull "$PYTHON_ALPINE_IMAGE"
+# Firewall fixtures also start lightweight network clients in this pinned Alpine image.
+starts SecurityGroupFirewallDockerNightlyIntegrationTest && pull alpine:3.21
 # DNS lifecycle guests use Python, including inherited protected/shared checks, and so does the unprivileged EC2
 # instance check. Their network helpers build from alpine:3.21 locally, so prefetch the base rather than pulling the
 # locally built helper image.
@@ -286,8 +289,10 @@ grep -q 'AppSyncJsResolverDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$
 # application.yml. The other services/rds classes mock the container layer.
 SQLSERVER_IMAGE="$(grep -oE 'default-sql-server-image: *"[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
 grep -q 'RdsAwsDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$SQLSERVER_IMAGE" ] && pull "$SQLSERVER_IMAGE"
-# The S3 Select checks run their queries on the floci-duck sidecar, whose pin lives in application.yml's duck section.
-if starts S3SelectDuckDockerNightlyIntegrationTest S3SelectDuckAuthEnforcedDockerNightlyIntegrationTest; then
+# The S3 Select checks run their queries on the floci-duck sidecar, and the token-refusal check starts it, whose pin
+# lives in application.yml's duck section.
+if starts S3SelectDuckDockerNightlyIntegrationTest S3SelectDuckAuthEnforcedDockerNightlyIntegrationTest \
+    FlociDuckTokenRefusalDockerNightlyIntegrationTest; then
     DUCK_IMAGE="$(sed -n '/^    duck:$/,/^    [a-z]/p' src/main/resources/application.yml 2>/dev/null \
         | grep -oE 'default-image: *"[^"]+"' | grep -oE '"[^"]+"' | tr -d '"')"
     [ -n "$DUCK_IMAGE" ] && pull "$DUCK_IMAGE"
@@ -316,6 +321,9 @@ starts RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest \
 # These DSQL fixtures start the configured PostgreSQL sidecar; unit-only shards do not.
 DSQL_IMAGE="$(awk '/^    dsql:/ { in_dsql=1; next } in_dsql && /^    [a-z]/ { exit } in_dsql && /^      image:/ { gsub(/"/, "", $2); print $2; exit }' src/main/resources/application.yml)"
 starts DsqlDataPlaneIntegrationTest DsqlClusterPolicyIntegrationTest DsqlTransactionAgeIntegrationTest \
+    DsqlBackendNetworkDockerNightlyIntegrationTest DsqlBackendNetworkFlociContainerNightlyIntegrationTest \
+    AppSyncBackendNetworkDockerNightlyIntegrationTest NeptuneBackendNetworkDockerNightlyIntegrationTest \
+    VerifiedPermissionsBackendNetworkDockerNightlyIntegrationTest ApsRcfBackendNetworkDockerNightlyIntegrationTest \
     EmulatorSuffixPublicZoneDockerNightlyIntegrationTest \
     && [ -n "$DSQL_IMAGE" ] && pull "$DSQL_IMAGE"
 # AMP's Prometheus-compatible APIs run on the configured Cortex image, a scraper's collector on the configured
@@ -324,7 +332,8 @@ starts DsqlDataPlaneIntegrationTest DsqlClusterPolicyIntegrationTest DsqlTransac
 # Redpanda broker, and an anomaly detector's forest on the configured Random Cut Forest sidecar image.
 starts ApsCortexDockerNightlyIntegrationTest ApsScraperDockerNightlyIntegrationTest \
     ApsAnomalyDetectorDockerNightlyIntegrationTest && configured_image aps cortex-image
-starts ApsAnomalyDetectorDockerNightlyIntegrationTest && configured_image aps rcf-image
+starts ApsAnomalyDetectorDockerNightlyIntegrationTest ApsRcfBackendNetworkDockerNightlyIntegrationTest \
+    && configured_image aps rcf-image
 starts ApsScraperDockerNightlyIntegrationTest && configured_image aps scraper-image
 starts ApsScraperDockerNightlyIntegrationTest && configured_image aps cloudwatch-collector-image
 starts ApsScraperDockerNightlyIntegrationTest && configured_image aps kafka-exporter-image
@@ -337,7 +346,8 @@ starts CodeArtifactNpmDockerNightlyIntegrationTest CodeArtifactNpmExternalConnec
     && configured_image codeartifact npm-image
 starts CodeArtifactNuGetDockerNightlyIntegrationTest CodeArtifactNuGetExternalConnectionDockerIntegrationTest \
     && configured_image codeartifact nuget-image
-starts CodeArtifactPypiDockerNightlyIntegrationTest && configured_image codeartifact pypi-image
+starts CodeArtifactPypiDockerNightlyIntegrationTest CodeArtifactBackendNetworkDockerNightlyIntegrationTest \
+    && configured_image codeartifact pypi-image
 starts CodeArtifactCargoDockerNightlyIntegrationTest CodeArtifactCargoExternalConnectionDockerNightlyIntegrationTest \
     CodeArtifactCargoUpstreamRepositoryDockerNightlyIntegrationTest && configured_image codeartifact cargo-image
 # The MySQL and MariaDB images RDS starts when no engine version is asked for.
