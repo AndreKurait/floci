@@ -2613,7 +2613,8 @@ public class S3Service implements Resettable, ResourceProvider {
             throw accessDeniedException(bucketName, key);
         }
         // The owner's root calls the operations botocore names past the bucket policy, which only a VPC endpoint's
-        // policy, checked above, and Organizations policies, which IamEnforcementFilter checks, can refuse it.
+        // policy, checked above, and Organizations policies, which IamEnforcementFilter checks when IAM enforcement is
+        // on, can refuse it.
         if (sameAccountAsOwner && caller != null && IamAuthorizedActions.rootPastPolicy(caller.callerArn(), action)) {
             return;
         }
