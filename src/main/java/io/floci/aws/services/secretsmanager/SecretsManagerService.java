@@ -60,6 +60,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
@@ -2288,13 +2289,21 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     }
 
     public Secret putResourcePolicy(String secretId, String resourcePolicy, String region) {
+        return updateResourcePolicy(secretId, ignored -> resourcePolicy, region);
+    }
+
+    /**
+     * {@link #putResourcePolicy} with what {@code update} makes of the secret's policy, null when it has none, so that
+     * a policy put meanwhile is not lost.
+     */
+    public Secret updateResourcePolicy(String secretId, UnaryOperator<String> update, String region) {
         Secret resolved = resolveSecret(secretId, region);
         synchronized (lockFor(resolved.getArn())) {
             Secret secret = resolveSecret(resolved.getArn(), region);
             throwIfPendingDeletion(secret);
             throwIfReplica(secret);
             String previous = secret.getResourcePolicy();
-            secret.setResourcePolicy(resourcePolicy);
+            secret.setResourcePolicy(update.apply(previous));
             persistOrUndo(secret, region, () -> secret.setResourcePolicy(previous));
             LOG.infov("Put resource policy on secret: {0}", secret.getName());
             return secret;

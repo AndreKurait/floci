@@ -60,6 +60,7 @@ public class MskScramSecretsService {
     private final RedpandaManager redpandaManager;
     private final SecretsManagerService secretsManagerService;
     private final KmsService kmsService;
+    private final ScramSecretAccess secretAccess;
     private final ObjectMapper objectMapper;
 
     private final ScheduledExecutorService reconciler;
@@ -76,14 +77,14 @@ public class MskScramSecretsService {
     @Inject
     public MskScramSecretsService(StorageFactory storageFactory, EmulatorConfig config, MskService mskService,
                                   RedpandaManager redpandaManager, SecretsManagerService secretsManagerService,
-                                  KmsService kmsService, ObjectMapper objectMapper) {
-        this(storageFactory, config, mskService, redpandaManager, secretsManagerService, kmsService, objectMapper,
-            Executors.newSingleThreadScheduledExecutor(), newReconciliationWorkers());
+                                  KmsService kmsService, ScramSecretAccess secretAccess, ObjectMapper objectMapper) {
+        this(storageFactory, config, mskService, redpandaManager, secretsManagerService, kmsService, secretAccess,
+            objectMapper, Executors.newSingleThreadScheduledExecutor(), newReconciliationWorkers());
     }
 
     MskScramSecretsService(StorageFactory storageFactory, EmulatorConfig config, MskService mskService,
                            RedpandaManager redpandaManager, SecretsManagerService secretsManagerService,
-                           KmsService kmsService, ObjectMapper objectMapper,
+                           KmsService kmsService, ScramSecretAccess secretAccess, ObjectMapper objectMapper,
                            ScheduledExecutorService reconciler, ExecutorService reconciliationWorkers) {
         this.storage = storageFactory.create("msk", "msk-scram-associations.json",
                 new TypeReference<Map<String, MskScramAssociations>>() {});
@@ -92,6 +93,7 @@ public class MskScramSecretsService {
         this.redpandaManager = redpandaManager;
         this.secretsManagerService = secretsManagerService;
         this.kmsService = kmsService;
+        this.secretAccess = secretAccess;
         this.objectMapper = objectMapper;
         this.reconciler = reconciler;
         this.reconciliationWorkers = reconciliationWorkers;
@@ -223,7 +225,13 @@ public class MskScramSecretsService {
             return;
         }
         
-        SecretVersion secretVersion = getCurrentSecretVersion(secret.get());
+        if (secretAccess.enforced() && !association.isSecretPolicyAttached()) {
+            // Associated while IAM enforcement was off
+            secretAccess.attachPolicy(cluster.getClusterArn(), secretArn);
+            association.setSecretPolicyAttached(true);
+            putAssociations(cluster.getClusterArn(), clusterAssociations);
+        }
+        SecretVersion secretVersion = getCurrentSecretVersion(cluster, secret.get());
         boolean versionIdChanged = !Objects.equals(secretVersion.getVersionId(), association.getAppliedVersionId());
         boolean containerIdChanged = !Objects.equals(cluster.getContainerId(), association.getAppliedContainerId());
         // Reapply if the secret or cluster container has changed
@@ -261,10 +269,14 @@ public class MskScramSecretsService {
                         throw new AwsException("InvalidSecretArn", "The provided secret ARN is invalid.", 400);
                     }
                     validateSecretEncryption(secret);
+                    if (secretAccess.enforced() && secret.getDeletedDate() == null) {
+                        secretAccess.attachPolicy(clusterArn, secretArn);
+                    }
                     // Amazon MSK reads only the AWSCURRENT version of an associated secret
-                    SecretVersion secretVersion = getCurrentSecretVersion(secret);
+                    SecretVersion secretVersion = getCurrentSecretVersion(cluster, secret);
                     ScramSecretAssociation association = state.getAssociations()
                             .computeIfAbsent(secretArn, ignored -> new ScramSecretAssociation());
+                    association.setSecretPolicyAttached(secretAccess.enforced());
                     applyScramCredentials(cluster, state, association, secretVersion);
                 } catch (AwsException e) {
                     if (newAssociation && state.getAssociations().remove(secretArn) != null) {
@@ -461,11 +473,12 @@ public class MskScramSecretsService {
         }
     }
 
-    private SecretVersion getCurrentSecretVersion(Secret secret) {
+    private SecretVersion getCurrentSecretVersion(MskCluster cluster, Secret secret) {
         if (secret.getDeletedDate() != null) {
             throw new AwsException("InternalServerError",
                 SecretsManagerService.SCHEDULED_DELETION_ERROR_MESSAGE, 500);
         }
+        secretAccess.requireReadable(cluster.getClusterArn(), secret.getArn());
         if (secret.getVersions() != null) {
             for (SecretVersion version : secret.getVersions().values()) {
                 if (version.getVersionStages() != null && version.getVersionStages().contains("AWSCURRENT")) {
