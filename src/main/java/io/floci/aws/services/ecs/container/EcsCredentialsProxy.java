@@ -30,7 +30,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * needs its own address in 169.254.0.0/16 to reach this proxy at all, which
  * {@code EcsTaskLinkLocalAddresses} hands out: without a connected route for that range, the
  * kernel routes toward the default gateway instead of resolving the peer directly, and the
- * connection is refused before it reaches this proxy's socket.
+ * connection is refused before it reaches this proxy's socket. The proxy listens on every address
+ * it holds, so a task's namespace can also reach it at its in-subnet address, which is what keeps
+ * the credentials endpoint working on an {@code --internal} network (see
+ * {@link EcsCredentialsEndpointRouting}).
  *
  * <p>Docker accepts a link-local address request even on a runtime that then does not honour it
  * (see the review discussion on #4063), so a bind is never trusted from the API call alone: after
@@ -158,7 +161,7 @@ public class EcsCredentialsProxy implements ContainerTeardown {
                 .withLinkLocalIp(CREDENTIALS_ADDRESS)
                 .withHostDockerInternalOnLinux()
                 .withEntrypoint(List.of("socat"))
-                .withCmd(List.of(SocatTcpRelay.listen(80, CREDENTIALS_ADDRESS), SocatTcpRelay.connect(flociHost, port)))
+                .withCmd(List.of(SocatTcpRelay.listen(80), SocatTcpRelay.connect(flociHost, port)))
                 .withLabels(Map.of(OWNS_NETWORK_LABEL, "true", ContainerStorageHelper.OWNER_LABEL, owner()))
                 .build();
 
@@ -180,6 +183,19 @@ public class EcsCredentialsProxy implements ContainerTeardown {
                     "Cannot bind the ECS container-credentials address on network " + network
                             + "; refusing to issue task-role credentials tasks there could not reach", e);
         }
+    }
+
+    /**
+     * The proxy's own address on {@code network}, the one a task in that network's subnet can dial
+     * without leaving the subnet. Empty when no proxy runs there or Docker gives it no address.
+     */
+    public Optional<String> addressOn(String network) {
+        String proxyId = proxyIdByNetwork.get(network);
+        if (proxyId == null) {
+            return Optional.empty();
+        }
+        String address = lifecycleManager.resolveContainerNetworkIp(proxyId, network);
+        return address == null || address.isBlank() ? Optional.empty() : Optional.of(address);
     }
 
     /**

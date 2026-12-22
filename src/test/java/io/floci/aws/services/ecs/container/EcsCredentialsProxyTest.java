@@ -74,7 +74,7 @@ class EcsCredentialsProxyTest {
         when(dockerHostResolver.resolveOn("floci-net")).thenReturn("172.30.0.7");
         ContainerBuilder.Builder builder = stubSuccessfulLaunch("proxy-1");
         proxy.ensureProxyOn("floci-net");
-        verify(builder).withCmd(List.of("TCP-LISTEN:80,bind=169.254.170.2,fork,reuseaddr,nodelay,backlog=4096",
+        verify(builder).withCmd(List.of("TCP-LISTEN:80,fork,reuseaddr,nodelay,backlog=4096",
                 "TCP:172.30.0.7:9150,nodelay"));
     }
 
@@ -289,7 +289,7 @@ class EcsCredentialsProxyTest {
 
         proxy.ensureProxyOn("floci-net");
 
-        verify(builder).withCmd(List.of("TCP-LISTEN:80,bind=169.254.170.2,fork,reuseaddr,nodelay,backlog=4096",
+        verify(builder).withCmd(List.of("TCP-LISTEN:80,fork,reuseaddr,nodelay,backlog=4096",
                 "TCP:host.docker.internal:9150,nodelay"));
     }
 

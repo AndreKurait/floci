@@ -11,6 +11,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.RepeatedWarnings;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.WebSocketUpgrades;
@@ -337,7 +338,11 @@ public class ElbV2DataPlane implements Resettable {
     private final Map<String, AtomicInteger> rrCounters = new ConcurrentHashMap<>();
     private final Map<String, String> listenerRegions = new ConcurrentHashMap<>();
     private final ElbV2StickyCookie stickyCookie = new ElbV2StickyCookie();
-    private final TargetConnectFailureLog targetConnectFailures = new TargetConnectFailureLog();
+    private final RepeatedWarnings<TargetConnectFailure> targetConnectFailures = new RepeatedWarnings<>();
+
+    /** What one warning in each window of a failed target connection is for. */
+    private record TargetConnectFailure(String listenerArn, String host, int port, String path) {
+    }
 
     private final ProxyPeerAddresses peerAddresses;
 
@@ -1671,18 +1676,14 @@ public class ElbV2DataPlane implements Resettable {
                         // A silent close leaves the client with only an end of stream, so the cause is named here,
                         // at warning once per listener, target and path in each window and at debug in between.
                         String path = nativeNode ? "namespace proxy" : "direct";
-                        TargetConnectFailureLog.Decision decision =
-                                targetConnectFailures.record(listener.arn(), host, port, path);
+                        RepeatedWarnings.Decision decision = targetConnectFailures.record(
+                                new TargetConnectFailure(listener.arn(), host, port, path));
                         if (!decision.warn()) {
                             LOG.debugv("ELBv2 listener {0} could not connect to its target {1}:{2} ({3} path): {4}",
                                     listener.arn(), host, String.valueOf(port), path, err.toString());
-                        } else if (decision.suppressed() == 0) {
-                            LOG.warnv("ELBv2 listener {0} could not connect to its target {1}:{2} ({3} path): {4}",
-                                    listener.arn(), host, String.valueOf(port), path, err.toString());
                         } else {
-                            LOG.warnv("ELBv2 listener {0} could not connect to its target {1}:{2} ({3} path): {4}"
-                                    + " (and {5} more since the previous warning)", listener.arn(), host,
-                                    String.valueOf(port), path, err.toString(), String.valueOf(decision.suppressed()));
+                            LOG.warnv("ELBv2 listener {0} could not connect to its target {1}:{2} ({3} path): {4}{5}",
+                                    listener.arn(), host, String.valueOf(port), path, err.toString(), decision.more());
                         }
                     }
                     socket.close();

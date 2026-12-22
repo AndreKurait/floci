@@ -13,6 +13,7 @@ import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.Ports;
 import com.github.dockerjava.api.model.StatisticNetworksConfig;
 import com.github.dockerjava.api.model.Statistics;
+import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -713,7 +714,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 // withEmbeddedDns() only adds when no server is set yet.
                 dockerFlags.applyTo(specBuilder, "ECS");
                 specBuilder.withEmbeddedDns()
-                        .withJavaTrustStore();
+                        .withJavaTrustStore()
+                        .withLabels(Map.of(ContainerCaBundle.SYSTEM_TRUST_LABEL, "true"));
                 // The definition's own dockerLabels, as ECS applies them; then the labels the ECS
                 // agent sets, which override a duplicate there as on ECS; then Floci's ownership
                 // labels, which win on a key conflict: reconciliation and teardown find their
@@ -1761,6 +1763,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             namespace = firewallManager.createNamespace("ecs", taskId, regionResolver.getAccountId(),
                     region, config.services().ecs().dockerNetwork(), bindings, Map.of(RUN_LABEL, runId),
                     hostPortBindAddress(), namespaceHosts(flociAccess), TASK_NAMESPACE_IPV6, linkLocalIps, serviceConnectHostEntries(task));
+            routeCredentialsEndpoint(namespace.helperId(), taskRoleEndpoint);
             boolean attached = vpcNetworks != null && vpcNetworks.attach(regionResolver.getAccountId(), region, eni.getVpcId(),
                     eni.getSubnetId(), namespace.helperId(), eni.getPrivateIpAddress(), !eni.getIpv6Addresses().isEmpty()).isPresent();
             if (vpcNetworks != null && vpcNetworks.enabled() && !attached) {
@@ -1928,9 +1931,33 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 ? List.of(linkLocalAddresses.allocate(taskRoleEndpoint.network(), task.getTaskArn()))
                 : List.of();
         NetworkInterface eni = existingTaskEni(task, region);
-        return firewallManager.createSharedNamespace("ecs", taskId, regionResolver.getAccountId(), region,
+        SecurityGroupFirewallManager.Namespace namespace = firewallManager.createSharedNamespace("ecs", taskId,
+                regionResolver.getAccountId(), region,
                 config.services().ecs().dockerNetwork(), bindings, Map.of(RUN_LABEL, runId), hostPortBindAddress(),
                 namespaceHosts(flociAccess), TASK_NAMESPACE_IPV6, linkLocalIps, serviceConnectHostEntries(task));
+        try {
+            routeCredentialsEndpoint(namespace.helperId(), taskRoleEndpoint);
+        } catch (RuntimeException e) {
+            lifecycleManager.removeIfExists(namespace.helperId());
+            throw e;
+        }
+        return namespace;
+    }
+
+    /**
+     * Makes the credentials endpoint reachable from the helper's namespace on a Docker network whose
+     * bridge drops traffic leaving its subnet (an {@code --internal} network): the endpoint stays
+     * 169.254.170.2 to the task, and the namespace forwards it to the proxy's in-subnet address.
+     */
+    private void routeCredentialsEndpoint(String helperId, TaskRoleCredentialEndpoint taskRoleEndpoint) {
+        if (!taskRoleEndpoint.vending()) {
+            return;
+        }
+        String proxyAddress = credentialsProxy.addressOn(taskRoleEndpoint.network()).orElseThrow(() ->
+                new IllegalStateException("The ECS credentials proxy has no address on network "
+                        + taskRoleEndpoint.network()));
+        firewallManager.runNamespaceSetup(helperId, EcsCredentialsEndpointRouting.commands(proxyAddress),
+                "route the ECS credentials endpoint");
     }
 
     /** Removes a bridge task's Service Connect helper, which holds no ENI, ports or link-local address. */

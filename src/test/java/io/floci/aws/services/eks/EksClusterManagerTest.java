@@ -70,6 +70,7 @@ import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
 import io.floci.aws.services.eks.model.ClusterOidcKey;
+import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.ComputeConfig;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
@@ -1514,6 +1515,162 @@ class EksClusterManagerTest {
             manager.stopCluster(stopped);
             manager.onNodeContainerExit(stopped, "cid-2", 137);
             verify(lifecycleManager, never()).lastLogLines(eq("cid-2"), anyInt(), any());
+        }
+
+        /**
+         * A never-ready cluster's node that exits is made again on fresh data: its container goes, then the data volume
+         * this Floci made for this cluster, and a node starts on a new volume with the same identity.
+         */
+        @Test
+        void aNeverReadyClustersExitedNodeIsMadeAgainOnFreshData() {
+            Cluster cluster = neverReadyNode("cid-1");
+            Map<String, String> identity = manager.dataVolumeIdentity(cluster);
+            when(lifecycleManager.tryVolumeLabels("floci-eks-demo")).thenReturn(Optional.of(identity));
+            stubFreshStart("cid-new", 6440);
+
+            EksClusterManager.NodeExitOutcome outcome =
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, "cid-1", 1), cluster);
+
+            assertEquals(EksClusterManager.NodeExitOutcome.RECREATED, outcome);
+            InOrder order = inOrder(lifecycleManager);
+            order.verify(lifecycleManager).removeIfExistsStrict("cid-1");
+            order.verify(lifecycleManager).removeOwnedVolumeStrict("floci-eks-demo");
+            ArgumentCaptor<Map<String, String>> created = ArgumentCaptor.captor();
+            order.verify(lifecycleManager).ensureVolume(eq("floci-eks-demo"), created.capture());
+            assertTrue(created.getValue().entrySet().containsAll(manager.dataVolumeIdentity(cluster).entrySet()),
+                    "the check matches the labels the volume is made with: " + created.getValue());
+            verify(lifecycleManager, times(1)).adopt("cid-1", List.of(6443), Optional.empty());
+            assertEquals("cid-new", cluster.getContainerId());
+        }
+
+        /** A volume under the cluster's name that isn't this Floci's one for this cluster is kept, and so is the node. */
+        @ParameterizedTest
+        @ValueSource(strings = {"io.floci.resource-id", "io.floci.owner"})
+        void aDataVolumeThatIsNotThisClustersOwnIsKeptAndTheNodeLeftStopped(String label) {
+            Cluster cluster = neverReadyNode("cid-1");
+            Map<String, String> other = new LinkedHashMap<>(manager.dataVolumeIdentity(cluster));
+            assertTrue(other.containsKey(label), other::toString);
+            other.put(label, "someone-else");
+            when(lifecycleManager.tryVolumeLabels("floci-eks-demo")).thenReturn(Optional.of(other));
+            stubFreshStart("cid-new", 6440);
+
+            EksClusterManager.NodeExitOutcome outcome =
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, "cid-1", 1), cluster);
+
+            assertEquals(EksClusterManager.NodeExitOutcome.LEFT_STOPPED, outcome);
+            verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+            verify(lifecycleManager, never()).create(any());
+        }
+
+        /** A CREATING cluster finalized before, as a restored one is, starts again on its data. */
+        @Test
+        void aClusterFinalizedBeforeStartsAgainOnItsData() {
+            Cluster cluster = neverReadyNode("cid-1");
+            cluster.setCertificateAuthority(new CertificateAuthority("ca-data"));
+
+            EksClusterManager.NodeExitOutcome outcome =
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, "cid-1", 1), cluster);
+
+            assertEquals(EksClusterManager.NodeExitOutcome.RESTARTED, outcome);
+            verify(lifecycleManager, times(2)).adopt("cid-1", List.of(6443), Optional.empty());
+            verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+        }
+
+        /** Fresh starts take the same budget as restarts: the exit after them leaves the node stopped. */
+        @Test
+        void aNeverReadyNodeThatKeepsExitingIsLeftStopped() {
+            Cluster cluster = neverReadyNode("cid-1");
+            Map<String, String> identity = manager.dataVolumeIdentity(cluster);
+            when(lifecycleManager.tryVolumeLabels("floci-eks-demo")).thenReturn(Optional.of(identity));
+            when(lifecycleManager.probeContainer("cid-new")).thenReturn(ContainerLiveness.NOT_RUNNING);
+            stubFreshStart("cid-new", 6440);
+            String exited = "cid-1";
+            for (int i = 0; i < EksClusterManager.MAX_NODE_RESTARTS; i++) {
+                assertEquals(EksClusterManager.NodeExitOutcome.RECREATED,
+                        manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, exited, 1), cluster));
+                exited = cluster.getContainerId();
+            }
+
+            assertEquals(EksClusterManager.NodeExitOutcome.LEFT_STOPPED,
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, exited, 1), cluster));
+            verify(lifecycleManager, times(EksClusterManager.MAX_NODE_RESTARTS)).create(any());
+        }
+
+        /**
+         * A late exit of a cluster deleted and created again under its name is the old one's: the new cluster's node and
+         * data volume are left alone, and no node is created a second time.
+         */
+        @Test
+        void aLateExitOfAClusterDeletedAndCreatedAgainLeavesTheNewOneAlone() {
+            Cluster deleted = neverReadyNode("cid-1");
+            Map<String, String> identity = manager.dataVolumeIdentity(deleted);
+            when(lifecycleManager.tryVolumeLabels("floci-eks-demo")).thenReturn(Optional.of(identity));
+            manager.stopCluster(deleted);
+            Cluster createdAgain = cluster();
+            createdAgain.setStatus(ClusterStatus.CREATING);
+            stubFreshStart("cid-2", 6440);
+            manager.startCluster(createdAgain);
+
+            EksClusterManager.NodeExitOutcome outcome =
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(deleted, "cid-1", 1), createdAgain);
+
+            assertEquals(EksClusterManager.NodeExitOutcome.IGNORED, outcome);
+            assertEquals("cid-2", createdAgain.getContainerId());
+            verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+            verify(lifecycleManager, never()).removeIfExistsStrict("cid-2");
+            verify(lifecycleManager, times(1)).create(any());
+        }
+
+        /**
+         * The cluster's record, read again under its capacity lock, decides: an exit of a container it doesn't name as
+         * the node removes and starts nothing, even when the cluster the exit captured still looks never ready.
+         */
+        @Test
+        void anExitOfAContainerTheRecordDoesNotNameTouchesNothing() {
+            Cluster cluster = neverReadyNode("cid-1");
+            Map<String, String> identity = manager.dataVolumeIdentity(cluster);
+            when(lifecycleManager.tryVolumeLabels("floci-eks-demo")).thenReturn(Optional.of(identity));
+            stubFreshStart("cid-new", 6440);
+            Cluster record = cluster();
+            record.setStatus(ClusterStatus.CREATING);
+            record.setContainerId("cid-2");
+
+            List<String> logged = LogCapture.capture(EksClusterManager.class, () -> assertEquals(
+                    EksClusterManager.NodeExitOutcome.IGNORED,
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, "cid-1", 1), record)))
+                    .stream().map(LogCapture::formatted).toList();
+
+            assertTrue(logged.stream().anyMatch(line -> line.contains("names node container cid-2")),
+                    logged::toString);
+            verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+            verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+            verify(lifecycleManager, never()).create(any());
+            verify(lifecycleManager, times(1)).adopt("cid-1", List.of(6443), Optional.empty());
+        }
+
+        /** A record finalized since the exit was seen starts the node again on its data, whatever the exit captured. */
+        @Test
+        void aNodeWhoseRecordWasFinalizedStartsAgainOnItsData() {
+            Cluster cluster = neverReadyNode("cid-1");
+            Cluster record = cluster();
+            record.setStatus(ClusterStatus.CREATING);
+            record.setContainerId("cid-1");
+            record.setCertificateAuthority(new CertificateAuthority("ca-data"));
+
+            EksClusterManager.NodeExitOutcome outcome =
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, "cid-1", 1), record);
+
+            assertEquals(EksClusterManager.NodeExitOutcome.RESTARTED, outcome);
+            verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+            verify(lifecycleManager, never()).create(any());
+        }
+
+        private Cluster neverReadyNode(String containerId) {
+            Cluster cluster = adoptedNode(containerId);
+            cluster.setStatus(ClusterStatus.CREATING);
+            cluster.setCertificateAuthority(null);
+            when(lifecycleManager.probeContainer(containerId)).thenReturn(ContainerLiveness.NOT_RUNNING);
+            return cluster;
         }
 
         /** A node Floci let go of, as at a shutdown that leaves it running, isn't started again when it exits. */

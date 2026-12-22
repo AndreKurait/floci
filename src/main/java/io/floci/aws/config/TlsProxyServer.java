@@ -1,6 +1,8 @@
 package io.floci.aws.config;
 
 import io.floci.aws.core.common.DomainNames;
+import io.floci.aws.core.common.RepeatedWarnings;
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.dns.DnsSuffixSource;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.tls.TlsHostnameContributor;
@@ -98,6 +100,8 @@ public class TlsProxyServer {
     private static final int HTTPS_BACKEND_PORT = TlsConfigSource.HTTPS_INTERNAL_PORT;
     private static final long CLIENT_HELLO_TIMEOUT_MILLIS = 5_000;
     private static final String LOOPBACK = "127.0.0.1";
+    /** The most of a failure's message a warning repeats. */
+    private static final int MAX_LOGGED_FAILURE = 200;
 
     private final Vertx vertx;
     private final EmulatorConfig config;
@@ -130,6 +134,12 @@ public class TlsProxyServer {
      */
     private final List<IntConsumer> portReleasedHandlers = new CopyOnWriteArrayList<>();
     private final Map<Integer, SharedTlsRoute> sharedTlsRoutes = new ConcurrentHashMap<>();
+
+    private final RepeatedWarnings<Refusal> refusals = new RepeatedWarnings<>();
+
+    /** What one warning in each window of a connection closed unserved is for. */
+    private record Refusal(int port, String reason) {
+    }
 
     private record SharedTlsRoute(Object owner, ToIntFunction<String> backend, ToIntFunction<String> publicAlb) {}
 
@@ -632,8 +642,8 @@ public class TlsProxyServer {
             LoadBalancerProxySources.Ticket listener = port == config.tls().httpsPort()
                     ? loadBalancerSources.ticket(frontSocket.remoteAddress().hostAddress()) : null;
             if (ticket != null && listener != null) {
-                LOG.warnv("TLS proxy: closing a connection from {0}: that source address is admitted both as the "
-                        + "public AWS API bridge and as a load balancer proxy", frontSocket.remoteAddress());
+                warnRefused(frontSocket, port, "that source address is admitted both as the public AWS API bridge and "
+                        + "as a load balancer proxy", null);
                 frontSocket.close();
                 return;
             } else if (listener != null) {
@@ -648,6 +658,28 @@ public class TlsProxyServer {
             }
             frontSocket.resume();
         };
+    }
+
+    /**
+     * Logs why a connection is closed unserved: at warning once per port and reason in each window, and at debug in
+     * between, since any client can make as many of these connections as it likes. A failure's message can hold what
+     * the client sent, so it is logged on one line and cut to {@link #MAX_LOGGED_FAILURE} characters.
+     */
+    private void warnRefused(NetSocket socket, int port, String reason, RuntimeException failure) {
+        String cause = "";
+        if (failure != null) {
+            String message = SigV4RequestValidator.sanitizeForLog(String.valueOf(failure.getMessage()));
+            cause = ": " + (message.length() > MAX_LOGGED_FAILURE
+                    ? message.substring(0, MAX_LOGGED_FAILURE) + "..." : message);
+        }
+        RepeatedWarnings.Decision decision = refusals.record(new Refusal(port, reason));
+        if (decision.warn()) {
+            LOG.warnv("TLS proxy: closing a connection from {0} to port {1}: {2}{3}{4}", socket.remoteAddress(),
+                    String.valueOf(port), reason, cause, decision.more());
+        } else {
+            LOG.debugv("TLS proxy: closing a connection from {0} to port {1}: {2}{3}", socket.remoteAddress(),
+                    String.valueOf(port), reason, cause);
+        }
     }
 
     private void readFirst(NetSocket socket, PublicApiProxySources.Addresses addresses) {
@@ -704,8 +736,7 @@ public class TlsProxyServer {
                     }
                 }
             } catch (IllegalArgumentException failure) {
-                LOG.warnv("TLS proxy: closing a connection from {0}: rejected managed proxy preface: {1}",
-                        socket.remoteAddress(), failure.getMessage());
+                warnRefused(socket, socket.localAddress().port(), "rejected managed proxy preface", failure);
                 socket.close();
             }
         });
@@ -795,8 +826,7 @@ public class TlsProxyServer {
                 hello.close();
                 connectTlsBackend(socket, pending, port, selected, addresses);
             } catch (RuntimeException failure) {
-                LOG.warnv("TLS proxy: closing a connection from {0}: invalid or unavailable shared TLS route: {1}",
-                        socket.remoteAddress(), failure.getMessage());
+                warnRefused(socket, port, "invalid or unavailable shared TLS route", failure);
                 socket.close();
             }
         };

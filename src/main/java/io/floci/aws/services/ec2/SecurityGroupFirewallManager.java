@@ -818,6 +818,19 @@ public class SecurityGroupFirewallManager implements DnsClientVpcSource, Resetta
     }
 
     /**
+     * Runs a setup script in a namespace's helper before any workload joins it, failing the launch if it
+     * does not finish with exit code 0. Like the commands {@link #createNamespace} runs, it is not safe to
+     * run again.
+     */
+    public void runNamespaceSetup(String helperId, String script, String purpose) {
+        ContainerExec.Result result = ContainerExec.run(dockerClient, helperId, new String[]{"sh", "-c", script},
+                namespaceSetupTimeoutSeconds()).throwIfTimedOut(helperId);
+        if (result.exitCode() != 0) {
+            throw new IllegalStateException("Cannot " + purpose + " in the task namespace: " + result.summary());
+        }
+    }
+
+    /**
      * How long a namespace setup command may take. The commands themselves finish in milliseconds,
      * so only a stalled daemon slows them, and it gets the API timeout every other Docker call gets.
      * A shorter budget fails the namespace while the command still runs, and these commands are not

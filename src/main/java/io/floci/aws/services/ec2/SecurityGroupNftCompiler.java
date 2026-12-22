@@ -23,6 +23,8 @@ public final class SecurityGroupNftCompiler {
 
     /** The ECS task metadata and credentials endpoint, exempt only on its own listener. */
     static final String ECS_TASK_METADATA_ADDRESS = "169.254.170.2";
+    private static final String ECS_TASK_REWRITE = "meta l4proto tcp ct direction original ct status dnat"
+            + " ct original ip daddr " + ECS_TASK_METADATA_ADDRESS + " ct original proto-dst 80";
     static final String EKS_POD_IDENTITY_ADDRESS = "169.254.170.23";
     /**
      * A connection to the EKS Pod Identity address that a NAT rule rewrote, as an EKS node's forward sends it to Floci's
@@ -527,6 +529,10 @@ public final class SecurityGroupNftCompiler {
 
         rules.append("add rule inet floci_sg egress ip daddr ").append(ECS_TASK_METADATA_ADDRESS)
                 .append(" tcp dport 80 accept\n");
+        // The same endpoint once the namespace has rewritten it to the credentials proxy's address on the Docker
+        // network (an internal network drops link-local traffic on its bridge). Only the connection originally
+        // sent to the endpoint's port 80 and rewritten by the namespace's own output hook passes.
+        rules.append("add rule inet floci_sg egress ").append(ECS_TASK_REWRITE).append(" accept\n");
         // The EKS Pod Identity agent's address, which an EKS node forwards to Floci's credentials endpoint with
         // NAT: only a connection the node's forward rewrote. One an instance with no forward sends there is left
         // to its groups' egress rules.

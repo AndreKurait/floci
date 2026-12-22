@@ -44,10 +44,14 @@ import io.floci.core.docker.FlociLabels;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.jboss.logging.Logger;
 
+import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -658,6 +662,10 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                         caBundle.get(), javaTrustStore)
                 : copyCaBundle(containerId, caBundle.get(), javaTrustStore);
         if (copied) {
+            if (!spec.readonlyRootfs() && spec.labels() != null
+                    && "true".equals(spec.labels().get(ContainerCaBundle.SYSTEM_TRUST_LABEL))) {
+                installSystemTrust(containerId);
+            }
             return containerId;
         }
         // SSL_CERT_FILE and friends replace the image's trust store, and so does JAVA_TOOL_OPTIONS
@@ -1049,6 +1057,72 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                     + " Floci HTTPS: {1}",
                     containerId, e.getMessage());
             return false;
+        }
+    }
+
+    /** The system CA files common images read, as a directory and the file name in it. */
+    private static final List<List<String>> SYSTEM_TRUST_FILES = List.of(
+            List.of("/etc/pki/ca-trust/extracted/pem", "tls-ca-bundle.pem"),
+            List.of("/etc/ssl/certs", "ca-certificates.crt"));
+
+    /**
+     * Replaces the system CA files {@code containerId}'s image has with Floci's CA bundle, which holds the public
+     * roots as well, for a client that reads them and neither {@code SSL_CERT_FILE} nor {@code AWS_CA_BUNDLE},
+     * such as Fluent Bit. A file whose directory the image lacks, or that a read-only root cannot take, is left
+     * alone. Returns how many files were replaced; none when TLS is off.
+     */
+    public int installSystemTrust(String containerId) {
+        Optional<Path> bundle = ContainerCaBundle.hostPath(config);
+        if (bundle.isEmpty()) {
+            return 0;
+        }
+        byte[] content;
+        try {
+            content = Files.readAllBytes(bundle.get());
+        } catch (IOException e) {
+            LOG.warnv("Cannot read the CA bundle to install it as the system trust of container {0}: {1}",
+                    containerId, e.getMessage());
+            return 0;
+        }
+        int installed = 0;
+        for (List<String> file : SYSTEM_TRUST_FILES) {
+            try {
+                byte[] original = readFromContainer(containerId, file.get(0) + "/" + file.get(1));
+                if (original == null) {
+                    continue;
+                }
+                byte[] combined = appendBundle(original, content);
+                RetryingTarCopier.copyBytes(dockerClient, containerId, file.get(0), file.get(1), combined, 0644, 1, 0);
+                installed++;
+            } catch (RuntimeException e) {
+                LOG.debugv("Container {0} has no {1}/{2} to extend: {3}", containerId, file.get(0), file.get(1),
+                        e.getMessage());
+            }
+        }
+        return installed;
+    }
+
+    /** The image's own file followed by Floci's bundle, so what the image trusted it still trusts. */
+    static byte[] appendBundle(byte[] original, byte[] bundle) {
+        ByteArrayOutputStream combined = new ByteArrayOutputStream(original.length + bundle.length + 1);
+        combined.writeBytes(original);
+        if (original.length > 0 && original[original.length - 1] != '\n') {
+            combined.write('\n');
+        }
+        combined.writeBytes(bundle);
+        return combined.toByteArray();
+    }
+
+    /** The content of a regular file of the container, or null when it has none there. */
+    private byte[] readFromContainer(String containerId, String path) {
+        try (InputStream stream = dockerClient.copyArchiveFromContainerCmd(containerId, path).exec();
+             TarArchiveInputStream tar = new TarArchiveInputStream(stream)) {
+            TarArchiveEntry entry = tar.getNextEntry();
+            return entry == null || !entry.isFile() ? null : tar.readAllBytes();
+        } catch (NotFoundException e) {
+            return null;
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
         }
     }
 
