@@ -2030,23 +2030,25 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * resource's keys are read as a request naming it directly reads them
      * ({@link IamConditionContextResolver#withResourceContext}): its stored tags as {@code aws:ResourceTag/<key>}, for
      * the action. The caller is the one this filter authorized the request for, looked up by the credential
-     * {@code authorizationHeader} names and never verified a second time. Empty when the policies allow the action or
-     * nothing is checked ({@link #checksCaller}). A key that can no longer be used is thrown.
+     * {@code authorizationHeader} names and never verified a second time. An account's root key is decided as its
+     * account's root: its identity allows every action, and the resource's own policy and the service control
+     * policies still refuse it by an explicit Deny. Empty when the policies allow the action or nothing is checked
+     * ({@link #checksCaller}). A key that can no longer be used is thrown.
      */
     public Optional<CallerRefusal> entryRefusal(String authorizationHeader, String action, String resource,
                                                 Map<String, List<String>> requestConditions) {
         Map<String, List<String>> conditions = conditionContextResolver.withResourceContext(
                 requestConditions == null ? Map.of() : requestConditions, action, resource);
-        return additionalResourceRefusal(authorizationHeader, action, resource, null, null, null, conditions, false,
+        return additionalResourceRefusal(authorizationHeader, action, resource, null, null, null, conditions, true,
                 requestConnection());
     }
 
     /**
      * Whether IAM evaluates the caller of a request this filter has authorized when a handler checks one of its
-     * entries ({@link #entryRefusal}): false with enforcement off, for a request naming no credential, for the legacy
-     * key, and for a caller this filter lets act unchecked, an account's root key that no service control policy
-     * limits. A handler that cannot tell what an entry needs refuses it for a caller IAM evaluates rather than allow it
-     * on the request's own action alone.
+     * entries ({@link #entryRefusal}): false with enforcement off, for a request naming no credential, and for the
+     * legacy key. An account's root key is evaluated too, even where no service control policy limits it, as a
+     * resource's own policy can still refuse it by an explicit Deny. A handler that cannot tell what an entry needs
+     * refuses it for a caller IAM evaluates rather than allow it on the request's own action alone.
      */
     public boolean checksCaller(String authorizationHeader) {
         if (!enforces() || authorizationHeader == null) {
@@ -2068,7 +2070,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         String previousAccountId = requestContext.getAccountId();
         requestContext.setAccountId(accountId);
         try {
-            return callerOf(akid, accountId, now, false) != null;
+            return callerOf(akid, accountId, now, true) != null;
         } finally {
             requestContext.setAccountId(previousAccountId);
         }

@@ -263,6 +263,51 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         untag(ACCOUNT, List.of(arn), List.of("team"));
     }
 
+    /**
+     * An account's root is checked on each resource too: its identity allows every action, but the bucket's own policy
+     * still refuses it by an explicit Deny. Any one candidate will do, so a Deny of both refuses the tag.
+     */
+    @Test
+    void theRootIsRefusedATagTheBucketsPolicyDeniesEveryCandidateOf() {
+        String arn = "arn:aws:s3:::" + bucket();
+        denyInBucketPolicy(arn, "s3:PutBucketTagging", "s3:TagResource");
+
+        assertAccessDenied(tag(ACCOUNT, List.of(arn), Map.of("team", "a")), arn, "s3:PutBucketTagging");
+        assertEquals(Map.of(), listedTags(arn));
+    }
+
+    /** What a bucket also needs is needed whatever the caller, so the bucket's Deny of reading its tags refuses root. */
+    @Test
+    void theRootIsRefusedATagWhenTheBucketsPolicyDeniesReadingItsTags() {
+        String arn = "arn:aws:s3:::" + bucket();
+        denyInBucketPolicy(arn, "s3:GetBucketTagging");
+
+        assertAccessDenied(tag(ACCOUNT, List.of(arn), Map.of("team", "a")), arn, "s3:GetBucketTagging");
+        assertEquals(Map.of(), listedTags(arn));
+    }
+
+    /** An untag is checked for root the same way, on the untag candidates, and the tag stays. */
+    @Test
+    void theRootIsRefusedAnUntagTheBucketsPolicyDeniesEveryCandidateOf() {
+        String arn = "arn:aws:s3:::" + bucket();
+        assertTrue(tag(ACCOUNT, List.of(arn), Map.of("team", "a")).isEmpty());
+        denyInBucketPolicy(arn, "s3:PutBucketTagging", "s3:UntagResource");
+
+        assertAccessDenied(untag(ACCOUNT, List.of(arn), List.of("team")), arn, "s3:PutBucketTagging");
+        assertEquals(Map.of("team", "a"), listedTags(arn));
+    }
+
+    /** With no Deny in the bucket's policy, root tags and untags the bucket. */
+    @Test
+    void theRootTagsAndUntagsABucketWhosePolicyDeniesNothing() {
+        String arn = "arn:aws:s3:::" + bucket();
+
+        assertTrue(tag(ACCOUNT, List.of(arn), Map.of("team", "a")).isEmpty());
+        assertEquals(Map.of("team", "a"), listedTags(arn));
+        assertTrue(untag(ACCOUNT, List.of(arn), List.of("team")).isEmpty());
+        assertEquals(Map.of(), listedTags(arn));
+    }
+
     /** "to tag an Amazon S3 bucket, you must also have the s3:GetBucketTagging permission" */
     @Test
     void aBucketIsRefusedToACallerWhoMayNotReadItsTags() {
@@ -487,6 +532,16 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
             }
         }
         return tags;
+    }
+
+    /** Puts a policy on the bucket {@code arn} names that denies {@code actions} on it to every principal. */
+    private void denyInBucketPolicy(String arn, String... actions) {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":%s,"Resource":"%s"}]}"""
+                .formatted(JSON.valueToTree(List.of(actions)).toString(), arn);
+        try (S3Client s3 = s3()) {
+            s3.putBucketPolicy(r -> r.bucket(arn.substring("arn:aws:s3:::".length())).policy(policy));
+        }
     }
 
     private S3Client s3() {
