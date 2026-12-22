@@ -1,5 +1,6 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.TagHandler;
@@ -98,20 +99,29 @@ public class BedrockAgentCoreTagHandler implements TagHandler {
                     "Tagging is not supported for this AgentCore resource: " + arn, 400);
         }
         BedrockAgentCoreArns.requireLocal(regionResolver, region, arn);
-        if (resource.startsWith("gateway/")) {
+        if (resource.startsWith(BedrockAgentCoreResourceType.GATEWAY.prefix())) {
             return ResourceKind.GATEWAY;
         }
-        if (resource.startsWith("runtime/")) {
-            return resource.contains("/runtime-endpoint/") ? ResourceKind.ENDPOINT : ResourceKind.RUNTIME;
+        if (resource.startsWith(BedrockAgentCoreResourceType.RUNTIME.prefix())) {
+            return resource.contains(BedrockAgentCoreResourceType.RUNTIME_ENDPOINT.prefix())
+                    ? ResourceKind.ENDPOINT : ResourceKind.RUNTIME;
         }
-        if (resource.startsWith("memory/")) {
+        if (resource.startsWith(BedrockAgentCoreResourceType.MEMORY.prefix())) {
             return ResourceKind.MEMORY;
         }
-        if (resource.startsWith("harness/")) {
+        if (resource.startsWith(BedrockAgentCoreResourceType.HARNESS.prefix())) {
             return ResourceKind.HARNESS;
         }
         // Not a runtime, gateway, memory or harness → not a taggable AgentCore resource.
         throw new AwsException("ValidationException",
                 "Tagging is not supported for this AgentCore resource: " + arn, 400);
+    }
+
+    private void requireLocalIdentity(String region, String arn, AwsArnUtils.Arn parsed) {
+        if (!regionResolver.partitionForRegion(region).equals(parsed.partition())
+                || !region.equals(parsed.region()) || !regionResolver.getAccountId().equals(parsed.accountId())) {
+            throw new AwsException("ResourceNotFoundException",
+                    "AgentCore resource not found: " + arn, 404);
+        }
     }
 }

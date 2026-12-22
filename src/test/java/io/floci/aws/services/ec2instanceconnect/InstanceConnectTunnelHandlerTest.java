@@ -23,6 +23,7 @@ import java.util.Optional;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -109,6 +110,23 @@ class InstanceConnectTunnelHandlerTest {
 
         assertEquals(0, resolve(CLI_QUERY.replace("remotePort=22", "remotePort=3389")).fallbackPort(),
                 "only SSH is published");
+    }
+
+    /**
+     * An instance on its own VPC network with no SSH host port (an internal network, or Docker Desktop without its
+     * opt-in) is reached at its private address there, which Floci joins: the tunnel needs no published port.
+     */
+    @Test
+    void anInstanceOnItsOwnVpcNetworkIsReachedThereWithoutAHostPort() {
+        instance.setContainerBridgeIp("10.0.1.10");
+        instance.setSshHostPort(0);
+
+        InstanceConnectTunnelHandler.Target target = resolve(CLI_QUERY);
+
+        assertEquals("10.0.1.10", target.host());
+        assertEquals(22, target.port());
+        assertEquals(0, target.fallbackPort(), "nothing published, nothing to fall back to");
+        assertNull(target.fallbackHost());
     }
 
     @Test

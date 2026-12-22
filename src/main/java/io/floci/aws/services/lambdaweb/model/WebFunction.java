@@ -14,7 +14,7 @@ public final class WebFunction {
     public String functionArn;
     public Instant createdAt;
     public Instant updatedAt;
-    public Map<String, String> tags = new LinkedHashMap<>();
+    public volatile Map<String, String> tags = new LinkedHashMap<>();
     public String policy;
     public String policyRevisionId;
     public Map<String, WebFunctionRevision> revisions = new LinkedHashMap<>();

@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.aps.model.LoggingConfiguration;
 import io.floci.aws.services.aps.model.QueryLoggingConfiguration;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -18,6 +19,8 @@ import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -225,6 +228,40 @@ class CortexLogShipperTest {
 
         verify(sink, times(4)).putEvents(anyString(), anyString(), anyString(), anyList(),
                 anyString());
+    }
+
+    /**
+     * Cortex runs the definition that holds a workspace's publish key, so a line it logs could carry the key's secret:
+     * the event shipped for the workspace has it masked, as Alertmanager masks a secret.
+     */
+    @Test
+    void aPublishKeysSecretInALineIsMaskedInTheShippedEvent() {
+        logTo("ACTIVE");
+        ApsHeldPublishKeys keys = new ApsHeldPublishKeys(ApsPublishKeys.ACCOUNT);
+        ApsPublishKeys.Key key = new ApsPublishKeys.Key("AKIAPUBLISHKEY000001", "minted+secret/0123456789");
+        keys.hold("000000000000_ws-1", key);
+        CortexLogShipper masking = new CortexLogShipper(streamer, sink, store, keys::redact);
+
+        masking.ship(NOTIFY_FAILED.replace("connection refused", "signed with secret_key: " + key.secretAccessKey()));
+
+        String event = sent("ws-1").message();
+        assertFalse(event.contains(key.secretAccessKey()), event);
+        assertTrue(event.contains("signed with secret_key: <secret>"), event);
+    }
+
+    /** The shipper the application builds masks each event with the workspace's key as the service holds it. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void theShipperTheApplicationBuildsMasksWithTheServicesKeys() {
+        logTo("ACTIVE");
+        ApsService service = mock(ApsService.class);
+        when(service.redactPublishKey(eq("000000000000_ws-1"), anyString())).thenReturn("masked by the service");
+        Instance<ApsService> aps = mock(Instance.class);
+        when(aps.get()).thenReturn(service);
+
+        new CortexLogShipper(streamer, sink, store, aps).ship(NOTIFY_FAILED);
+
+        assertEquals("masked by the service", sent("ws-1").message());
     }
 
     private void logTo(String status) {

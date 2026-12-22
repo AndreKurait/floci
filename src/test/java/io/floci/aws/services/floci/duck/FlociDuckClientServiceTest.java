@@ -5,8 +5,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.testing.ParallelLocks;
-import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -45,7 +46,7 @@ class FlociDuckClientServiceTest {
     void executeOmitsNullOutputPath() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
-        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/execute", exchange -> {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             requestBody.set(mapper.readTree(body));
@@ -126,6 +127,33 @@ class FlociDuckClientServiceTest {
         assertEquals("null", authorization.get());
     }
 
+    /**
+     * floci-duck's error can quote the setup SQL, whose temporary secrets name the request's credentials: the error
+     * Floci raises names neither the secret key nor the session token.
+     */
+    @Test
+    void anErrorFlociDuckAnswersNamesNoneOfTheRequestsSecrets() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/query", exchange -> {
+            byte[] response = ("{\"status\":\"error\",\"message\":\"Parser Error near CREATE SECRET (KEY_ID 'ASIAX', "
+                    + "SECRET 'o''secret-value', SESSION_TOKEN 'session-token-value')\"}").getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(500, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+
+        FlociDuckClient client = clientOfServer(mapper, "duck-token");
+        RuntimeException error = assertThrows(RuntimeException.class, () -> client.query("SELECT 1", null, "ASIAX",
+                "o'secret-value", "session-token-value"));
+
+        assertFalse(error.getMessage().contains("secret-value"), error.getMessage());
+        assertFalse(error.getMessage().contains("session-token-value"), error.getMessage());
+        assertFalse(error.getMessage().contains("duck-token"), error.getMessage());
+        assertTrue(error.getMessage().contains("[redacted]"), error.getMessage());
+    }
+
     /** A client of the floci-duck {@link #server} stands in for, sending {@code token} when it is not null. */
     private FlociDuckClient clientOfServer(ObjectMapper mapper, String token) {
         FlociDuckManager duckManager = mock(FlociDuckManager.class);
@@ -149,7 +177,7 @@ class FlociDuckClientServiceTest {
         // host, so the sidecar must call Floci on the port it listens on.
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
-        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/execute", exchange -> {
             requestBody.set(mapper.readTree(exchange.getRequestBody().readAllBytes()));
             exchange.sendResponseHeaders(200, -1);
@@ -178,7 +206,7 @@ class FlociDuckClientServiceTest {
     void executeInjectsSessionTokenDdlAndPassesCredentials() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
-        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/execute", exchange -> {
             requestBody.set(mapper.readTree(exchange.getRequestBody().readAllBytes()));
             exchange.sendResponseHeaders(200, -1);
@@ -215,7 +243,7 @@ class FlociDuckClientServiceTest {
     void queryInjectsSessionTokenDdlAndPassesCredentials() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<JsonNode> requestBody = new AtomicReference<>();
-        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/query", exchange -> {
             requestBody.set(mapper.readTree(exchange.getRequestBody().readAllBytes()));
             String response = "{\"status\": \"success\", \"rows\": [{\"col\": 1}]}";
@@ -247,6 +275,49 @@ class FlociDuckClientServiceTest {
         assertEquals("SET s3_session_token = 'tokenXYZ';\n", setupSql);
     }
 
+    /**
+     * floci-duck signs with an S3 credential of its own when a request names none, so a request naming no key names
+     * empty ones: its S3 calls are then unsigned. An account's 12-digit id named without a secret signs with
+     * {@code test}, as any client of the account does when IAM is off.
+     */
+    @Test
+    void aRequestNamingNoKeyNamesEmptyOnesSoItsS3CallsAreUnsigned() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        AtomicReference<JsonNode> requestBody = new AtomicReference<>();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/execute", exchange -> {
+            requestBody.set(mapper.readTree(exchange.getRequestBody().readAllBytes()));
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+
+        FlociDuckManager duckManager = mock(FlociDuckManager.class);
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        DockerHostResolver dockerHostResolver = mock(DockerHostResolver.class);
+        EmbeddedDnsServer embeddedDnsServer = mock(EmbeddedDnsServer.class);
+        when(duckManager.ensureReady()).thenReturn("http://localhost:" + server.getAddress().getPort());
+        when(config.baseUrl()).thenReturn("http://localhost:4566");
+        when(config.defaultRegion()).thenReturn("us-east-1");
+        when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
+        when(dockerHostResolver.resolve()).thenReturn("127.0.0.1");
+        FlociDuckClient client = new FlociDuckClient(duckManager, config,
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566), mapper);
+
+        for (String noKey : new String[] {null, ""}) {
+            client.execute("SELECT 1", "", null, noKey, null, null);
+            JsonNode body = requestBody.get();
+            assertTrue(body.has("s3_access_key") && body.has("s3_secret_key"), body.toString());
+            assertEquals("", body.path("s3_access_key").asString());
+            assertEquals("", body.path("s3_secret_key").asString());
+        }
+
+        client.execute("SELECT 1", "", null, "111111111111");
+        assertEquals("111111111111", requestBody.get().path("s3_access_key").asString());
+        assertEquals("test", requestBody.get().path("s3_secret_key").asString());
+    }
+
     @Test
     void sessionTokenQuotesAreEscaped() {
         assertEquals("SET s3_session_token = 'a''b';\nINSTALL x;",
@@ -275,5 +346,10 @@ class FlociDuckClientServiceTest {
                 + "USE_SSL false, SCOPE 's3://eu-data');\nSET threads = 1;", setup);
         assertEquals("SET threads = 1;", client.withBucketRegions("SET threads = 1;", null, null, null,
                 "SELECT * FROM read_csv('s3://us-data/b.csv') JOIN read_csv('s3://unknown/c.csv') USING (id)"));
+        // With no key, the region's secret names empty ones too, so its calls are unsigned as well.
+        assertEquals("CREATE OR REPLACE TEMPORARY SECRET floci_bucket_0 (TYPE s3, KEY_ID '', SECRET '', "
+                + "REGION 'eu-west-1', ENDPOINT 'floci.internal:4566', URL_STYLE 'path', "
+                + "USE_SSL false, SCOPE 's3://eu-data');\n", client.withBucketRegions(null, null, null, null,
+                "SELECT * FROM read_csv('s3://eu-data/a.csv')"));
     }
 }

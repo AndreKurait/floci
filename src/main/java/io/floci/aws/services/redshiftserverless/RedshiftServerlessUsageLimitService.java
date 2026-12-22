@@ -67,7 +67,7 @@ public class RedshiftServerlessUsageLimitService implements Resettable {
         UsageLimit limit = new UsageLimit();
         limit.setUsageLimitId(UUID.randomUUID().toString());
         limit.setUsageLimitArn(regionResolver.buildArn("redshift-serverless", region,
-                "usagelimit/" + limit.getUsageLimitId()));
+                RedshiftServerlessResourceType.USAGE_LIMIT.prefix() + limit.getUsageLimitId()));
         limit.setResourceArn(resourceArn);
         limit.setUsageType(usageType);
         limit.setAmount(amount);

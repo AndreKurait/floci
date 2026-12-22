@@ -13,6 +13,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.kinesisanalytics.container.FlinkContainerManager;
 import io.floci.aws.services.kinesisanalytics.model.ApplicationStatus;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
@@ -39,6 +40,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -64,7 +67,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
     private static final int MAX_USER_TAGS = 50;
 
     /** What an application's ARN resource starts with, its name following. */
-    private static final String APPLICATION_RESOURCE = "application/";
+    private static final String APPLICATION_RESOURCE = KinesisAnalyticsResourceType.APPLICATION.prefix();
 
     // CreateApplicationPresignedUrl's SessionExpirationDurationInSeconds valid range (30 min - 12 hr).
     private static final long MIN_SESSION_EXPIRATION_SECONDS = 1800;
@@ -74,7 +77,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final FlinkContainerManager containerManager;
-    private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledExecutorService poller;
     /**
      * The applications a restore is bringing back, by {@code account:key}, which the readiness poller leaves alone:
      * their records still name the old cluster until the restore keeps it or starts a new one. In memory only, so
@@ -87,17 +90,26 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
      * application's cluster. If one is, the stop leaves the application {@code STOPPING} for the restore to finish,
      * so the restore never undoes a stop, and no other start or stop runs on the cluster it is starting.
      */
-    private final StripedLocks storedApplicationLocks = new StripedLocks(256);
+    private final StripedLocks.Typed<ReentrantLock> storedApplicationLocks = new StripedLocks.Typed<>(256, ReentrantLock::new);
 
     @Inject
     public KinesisAnalyticsV2Service(StorageFactory storageFactory, EmulatorConfig config,
                                      RegionResolver regionResolver,
                                      FlinkContainerManager containerManager) {
+        this(storageFactory, config, regionResolver, containerManager,
+                Executors.newSingleThreadScheduledExecutor());
+    }
+
+    /** Package-private so tests can run the readiness poller on a scheduler they control. */
+    KinesisAnalyticsV2Service(StorageFactory storageFactory, EmulatorConfig config,
+                              RegionResolver regionResolver,
+                              FlinkContainerManager containerManager, ScheduledExecutorService poller) {
         this.storage = storageFactory.create("kinesisanalytics", "kinesisanalytics-applications.json",
                 new TypeReference<Map<String, FlinkApplication>>() {});
         this.config = config;
         this.regionResolver = regionResolver;
         this.containerManager = containerManager;
+        this.poller = poller;
     }
 
     @PostConstruct
@@ -178,6 +190,20 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
                                               Map<String, String> tags,
                                               Map<String, Map<String, String>> environmentProperties,
                                               Boolean snapshotsEnabled, String region) {
+        try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
+            return createApplicationLocked(applicationName, runtimeEnvironment, serviceExecutionRole,
+                    applicationDescription, applicationMode, codeS3Bucket, codeS3Key, codeS3ObjectVersion,
+                    parallelism, tags, environmentProperties, snapshotsEnabled, region);
+        }
+    }
+
+    private FlinkApplication createApplicationLocked(String applicationName, String runtimeEnvironment,
+                                                     String serviceExecutionRole, String applicationDescription,
+                                                     String applicationMode, String codeS3Bucket, String codeS3Key,
+                                                     String codeS3ObjectVersion, int parallelism,
+                                                     Map<String, String> tags,
+                                                     Map<String, Map<String, String>> environmentProperties,
+                                                     Boolean snapshotsEnabled, String region) {
         if (applicationName == null || applicationName.isBlank()) {
             throw new AwsException("InvalidArgumentException", "ApplicationName is required", 400);
         }
@@ -283,6 +309,12 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
     }
 
     public FlinkApplication startApplication(String applicationName, String region) {
+        try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
+            return startApplicationLocked(applicationName, region);
+        }
+    }
+
+    private FlinkApplication startApplicationLocked(String applicationName, String region) {
         FlinkApplication app = describeApplication(applicationName, region);
         // Defends state persisted by a floci build older than the ApplicationName check in
         // createApplication: applicationARN is baked as literal text into the CloudWatch-log-format
@@ -342,6 +374,12 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
     }
 
     public FlinkApplication stopApplication(String applicationName, String region) {
+        try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
+            return stopApplicationLocked(applicationName, region);
+        }
+    }
+
+    private FlinkApplication stopApplicationLocked(String applicationName, String region) {
         FlinkApplication app = describeApplication(applicationName, region);
         if (app.getApplicationStatus() != ApplicationStatus.RUNNING
                 && app.getApplicationStatus() != ApplicationStatus.STARTING) {
@@ -350,7 +388,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
                             + app.getApplicationStatus() + "; it must be RUNNING or STARTING", 400);
         }
         boolean restoring;
-        synchronized (storedApplicationLock(regionResolver.getAccountId(), applicationKey(region, applicationName))) {
+        try (Hold ignored = hold(storedApplicationLock(regionResolver.getAccountId(), applicationKey(region, applicationName)))) {
             restoring = restoringApplications.contains(restoringKey(app));
             if (restoring) {
                 // The startup restore is starting its cluster, which it removes once that start is through, and the
@@ -401,6 +439,16 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
                                               String serviceExecutionRole, String codeS3Bucket,
                                               String codeS3Key, String codeS3ObjectVersion,
                                               Integer parallelism, Boolean snapshotsEnabled, String region) {
+        try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
+            return updateApplicationLocked(applicationName, currentApplicationVersionId, serviceExecutionRole,
+                    codeS3Bucket, codeS3Key, codeS3ObjectVersion, parallelism, snapshotsEnabled, region);
+        }
+    }
+
+    private FlinkApplication updateApplicationLocked(String applicationName, Long currentApplicationVersionId,
+                                                     String serviceExecutionRole, String codeS3Bucket,
+                                                     String codeS3Key, String codeS3ObjectVersion,
+                                                     Integer parallelism, Boolean snapshotsEnabled, String region) {
         FlinkApplication app = describeApplication(applicationName, region);
         // AWS requires CurrentApplicationVersionId and rejects a stale value with
         // ConcurrentModificationException (optimistic concurrency on the application version).
@@ -468,6 +516,12 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
     }
 
     public void deleteApplication(String applicationName, Instant createTimestamp, String region) {
+        try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
+            deleteApplicationLocked(applicationName, createTimestamp, region);
+        }
+    }
+
+    private void deleteApplicationLocked(String applicationName, Instant createTimestamp, String region) {
         FlinkApplication app = describeApplication(applicationName, region);
         // AWS requires CreateTimestamp and rejects a value that does not match the stored one. The
         // wire value is epoch seconds, so compare at second granularity.
@@ -511,8 +565,11 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
      * Gives the application a new map holding its tags and {@code tags}. Tag calls run one at a time, so two of them
      * never lose one's tags, and a lookup reads one whole set.
      */
-    public synchronized Map<String, String> tagResource(String resourceArn, Map<String, String> tags) {
-        FlinkApplication app = findByArn(resourceArn);
+    public Map<String, String> tagResource(String resourceArn, Map<String, String> tags) {
+        return underApplicationLock(findByArn(resourceArn), app -> tagLocked(app, tags));
+    }
+
+    private Map<String, String> tagLocked(FlinkApplication app, Map<String, String> tags) {
         Map<String, String> merged = new LinkedHashMap<>(app.getTags());
         if (tags != null) {
             merged.putAll(tags);
@@ -521,20 +578,25 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
             throw new AwsException("TooManyTagsException",
                     "The maximum number of user-defined application tags is " + MAX_USER_TAGS, 400);
         }
+        Map<String, String> previous = app.getTags();
         app.setTags(merged);
-        putApplication(app);
+        TagCommits.commit(() -> putApplication(app), previous, app::setTags);
         return app.getTags();
     }
 
     /** Gives the application a new map without {@code tagKeys}, one tag call at a time, as {@link #tagResource}. */
-    public synchronized Map<String, String> untagResource(String resourceArn, List<String> tagKeys) {
-        FlinkApplication app = findByArn(resourceArn);
+    public Map<String, String> untagResource(String resourceArn, List<String> tagKeys) {
+        return underApplicationLock(findByArn(resourceArn), app -> untagLocked(app, tagKeys));
+    }
+
+    private Map<String, String> untagLocked(FlinkApplication app, List<String> tagKeys) {
         Map<String, String> remaining = new LinkedHashMap<>(app.getTags());
         if (tagKeys != null) {
             tagKeys.forEach(remaining::remove);
         }
+        Map<String, String> previous = app.getTags();
         app.setTags(remaining);
-        putApplication(app);
+        TagCommits.commit(() -> putApplication(app), previous, app::setTags);
         return app.getTags();
     }
 
@@ -588,6 +650,12 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
     }
 
     public Snapshot createApplicationSnapshot(String applicationName, String snapshotName, String region) {
+        try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
+            return createApplicationSnapshotLocked(applicationName, snapshotName, region);
+        }
+    }
+
+    private Snapshot createApplicationSnapshotLocked(String applicationName, String snapshotName, String region) {
         FlinkApplication app = describeApplication(applicationName, region);
         if (snapshotName == null || snapshotName.isBlank()) {
             throw new AwsException("InvalidArgumentException", "SnapshotName is required", 400);
@@ -666,6 +734,13 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
 
     public void deleteApplicationSnapshot(String applicationName, String snapshotName,
                                           Instant snapshotCreationTimestamp, String region) {
+        try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
+            deleteApplicationSnapshotLocked(applicationName, snapshotName, snapshotCreationTimestamp, region);
+        }
+    }
+
+    private void deleteApplicationSnapshotLocked(String applicationName, String snapshotName,
+                                                 Instant snapshotCreationTimestamp, String region) {
         FlinkApplication app = describeApplication(applicationName, region);
         Snapshot snapshot = app.getSnapshots().get(snapshotName);
         if (snapshot == null) {
@@ -821,7 +896,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
 
     /** Marks an application the restore brings back, under its lock; null for one it leaves as it is. */
     private RestoringApplication prepareRestore(String accountId, String key) {
-        synchronized (storedApplicationLock(accountId, key)) {
+        try (Hold ignored = hold(storedApplicationLock(accountId, key))) {
             FlinkApplication app = storedApplication(accountId, key).orElse(null);
             if (app == null || app.getApplicationStatus() == ApplicationStatus.READY) {
                 return null;
@@ -842,9 +917,9 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
 
     private void restoreApplication(RestoringApplication restoring) {
         FlinkApplication app = restoring.app();
-        Object lock = storedApplicationLock(restoring.accountId(), restoring.key());
+        ReentrantLock lock = storedApplicationLock(restoring.accountId(), restoring.key());
         ApplicationStatus status;
-        synchronized (lock) {
+        try (Hold ignored = hold(lock)) {
             status = storedStatus(restoring);
         }
         if (status != ApplicationStatus.STARTING) {
@@ -882,7 +957,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
                 e.addSuppressed(cleanup);
                 settled = ApplicationStatus.STOPPING;
             }
-            synchronized (lock) {
+            try (Hold ignored = hold(lock)) {
                 if (storedStatus(restoring) != null) {
                     restoringApplications.remove(restoringKey(app));
                     app.setApplicationStatus(settled);
@@ -892,7 +967,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
             }
             throw e;
         }
-        synchronized (lock) {
+        try (Hold ignored = hold(lock)) {
             if (storedStatus(restoring) == ApplicationStatus.STARTING) {
                 // Its restore ends here: from now on a stop stops the cluster itself.
                 restoringApplications.remove(restoringKey(app));
@@ -914,7 +989,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
     /** Ends the restore of an application stopped during it, now its cluster is gone: it turns {@code READY}. */
     private void finishStop(RestoringApplication restoring) {
         FlinkApplication app = restoring.app();
-        synchronized (storedApplicationLock(restoring.accountId(), restoring.key())) {
+        try (Hold ignored = hold(storedApplicationLock(restoring.accountId(), restoring.key()))) {
             restoringApplications.remove(restoringKey(app));
             if (storedStatus(restoring) == ApplicationStatus.STOPPING) {
                 app.setApplicationStatus(ApplicationStatus.READY);
@@ -930,7 +1005,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
      * overtook its restore, stays so, for the next start to remove what is left.
      */
     private void endRestore(RestoringApplication restoring) {
-        synchronized (storedApplicationLock(restoring.accountId(), restoring.key())) {
+        try (Hold ignored = hold(storedApplicationLock(restoring.accountId(), restoring.key()))) {
             restoringApplications.remove(restoringKey(restoring.app()));
         }
     }
@@ -977,8 +1052,43 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
         return storage.get(key);
     }
 
-    private Object storedApplicationLock(String accountId, String key) {
+    /** A held application lock, released by {@code close}, so a lock section reads as a try-with-resources block. */
+    private record Hold(ReentrantLock lock) implements AutoCloseable {
+        @Override
+        public void close() {
+            lock.unlock();
+        }
+    }
+
+    private static Hold hold(ReentrantLock lock) {
+        lock.lock();
+        return new Hold(lock);
+    }
+
+    private ReentrantLock storedApplicationLock(String accountId, String key) {
         return storedApplicationLocks.lockFor(accountId + ":" + key);
+    }
+
+    /**
+     * The lock every writer of the application called {@code applicationName} in {@code region}, in the caller's
+     * account, takes: create, start, stop, update, delete, the snapshot writers, the tag writers, the readiness poll
+     * and the restore. One lock, so no writer runs beside another and none stores a stale copy over another's write.
+     */
+    private ReentrantLock applicationLock(String region, String applicationName) {
+        return storedApplicationLock(regionResolver.getAccountId(), applicationKey(region, applicationName));
+    }
+
+    /**
+     * Runs {@code change} on the application as it is stored now, under its lock: a write that found the application
+     * before it was deleted finds none and writes nothing.
+     *
+     * @throws AwsException {@code ResourceNotFoundException} when the application is no longer stored
+     */
+    private <T> T underApplicationLock(FlinkApplication found, Function<FlinkApplication, T> change) {
+        String region = regionResolver.regionOf(found.getApplicationArn());
+        try (Hold ignored = hold(applicationLock(region, found.getApplicationName()))) {
+            return change.apply(describeApplication(found.getApplicationName(), region));
+        }
     }
 
     /** An application the restore brings back, with the account and key it is stored under. */
@@ -999,39 +1109,58 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns {
             if (config.services().kinesisAnalytics().mock()) {
                 return;
             }
-            for (FlinkApplication app : allApplications()) {
-                boolean changed = false;
-                if (app.getApplicationStatus() == ApplicationStatus.STARTING
-                        && !restoringApplications.contains(restoringKey(app))) {
-                    String previousJobId = app.getFlinkJobId();
-                    if (containerManager.advanceToRunning(app)) {
-                        LOG.infov("Kinesis Analytics V2 application {0} is now RUNNING",
-                                app.getApplicationName());
-                        app.setApplicationStatus(ApplicationStatus.RUNNING);
-                        app.setLastUpdateTimestamp(Instant.now());
-                        changed = true;
-                    } else if (!Objects.equals(previousJobId, app.getFlinkJobId())) {
-                        // The Flink job was just submitted (flinkJobId newly assigned) but hasn't
-                        // reached RUNNING yet. Persist now rather than waiting for that: pendingJars
-                        // (an in-process-only cache) is already cleared at this point, so if the
-                        // emulator restarts before the next RUNNING-triggered persist, an unpersisted
-                        // flinkJobId would leave the application stuck — it could never re-fetch the
-                        // JAR to resubmit, nor know a job was already running to poll instead.
-                        changed = true;
-                    }
+            for (FlinkApplication listed : allApplications()) {
+                String accountId = listed.getAccountId() != null ? listed.getAccountId() : regionResolver.getAccountId();
+                String key = applicationKey(regionResolver.regionOf(listed.getApplicationArn()),
+                        listed.getApplicationName());
+                // An application whose lock a writer holds, across a Docker call or a slow poll, is skipped: its turn
+                // comes again on the next poll, and no other application waits for it.
+                ReentrantLock lock = storedApplicationLock(accountId, key);
+                if (!lock.tryLock()) {
+                    continue;
                 }
-                for (Snapshot snapshot : app.getSnapshots().values()) {
-                    if (snapshot.getSnapshotStatus() == SnapshotStatus.CREATING
-                            && containerManager.advanceSnapshot(app, snapshot)) {
-                        changed = true;
+                try (Hold ignored = new Hold(lock)) {
+                    FlinkApplication app = storedApplication(accountId, key).orElse(null);
+                    if (app != null && Objects.equals(app.getCreateTimestamp(), listed.getCreateTimestamp())) {
+                        pollApplication(app);
                     }
-                }
-                if (changed) {
-                    putApplication(app);
                 }
             }
         } catch (Exception e) {
             LOG.error("Error in Kinesis Analytics V2 readiness poller", e);
+        }
+    }
+
+    /** One application's turn of the poll, under its lock: drives it toward RUNNING, and its snapshots. */
+    private void pollApplication(FlinkApplication app) {
+        boolean changed = false;
+        if (app.getApplicationStatus() == ApplicationStatus.STARTING
+                && !restoringApplications.contains(restoringKey(app))) {
+            String previousJobId = app.getFlinkJobId();
+            if (containerManager.advanceToRunning(app)) {
+                LOG.infov("Kinesis Analytics V2 application {0} is now RUNNING",
+                        app.getApplicationName());
+                app.setApplicationStatus(ApplicationStatus.RUNNING);
+                app.setLastUpdateTimestamp(Instant.now());
+                changed = true;
+            } else if (!Objects.equals(previousJobId, app.getFlinkJobId())) {
+                // The Flink job was just submitted (flinkJobId newly assigned) but hasn't
+                // reached RUNNING yet. Persist now rather than waiting for that: pendingJars
+                // (an in-process-only cache) is already cleared at this point, so if the
+                // emulator restarts before the next RUNNING-triggered persist, an unpersisted
+                // flinkJobId would leave the application stuck: it could never re-fetch the
+                // JAR to resubmit, nor know a job was already running to poll instead.
+                changed = true;
+            }
+        }
+        for (Snapshot snapshot : app.getSnapshots().values()) {
+            if (snapshot.getSnapshotStatus() == SnapshotStatus.CREATING
+                    && containerManager.advanceSnapshot(app, snapshot)) {
+                changed = true;
+            }
+        }
+        if (changed) {
+            putApplication(app);
         }
     }
 

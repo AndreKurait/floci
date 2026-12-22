@@ -366,15 +366,16 @@ public class SageMakerDomainService {
         return parsed.partition().equals(AwsRegions.partitionFor(parsed.region()));
     }
 
+    /**
+     * The ARN a user profile is stored under, which a request may name in any case, in the account and Region the ARN
+     * names. Those are read from the ARN and not from the request this thread serves: a call one service makes for
+     * another, such as an integration's, is checked before it runs in its target's account and Region.
+     */
     public synchronized Optional<String> resolveStoredArn(String arn) {
         if (!supportsArn(arn) || !AwsArnUtils.isArnFor(arn, "sagemaker", "user-profile")) {
             return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId())
-                || !parsed.region().equals(regionResolver.getRegion())) {
-            return Optional.empty();
-        }
         String path = parsed.resourceAfterType();
         int separator = path.indexOf('/');
         if (separator < 1 || separator == path.length() - 1 || separator != path.lastIndexOf('/')) {
@@ -384,15 +385,12 @@ public class SageMakerDomainService {
                 path.substring(separator + 1)).map(profile -> profile.userProfileArn);
     }
 
+    /** The tags of the domain or user profile stored under the ARN, in the account and Region the ARN names. */
     public synchronized Map<String, String> storedTags(String arn) {
         if (!supportsArn(arn)) {
             return Map.of();
         }
-        TagTarget target = tagTarget(arn);
-        if (!regionResolver.getAccountId().equals(target.account())) {
-            return Map.of();
-        }
-        return target.tags().<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+        return tagTarget(arn).tags().<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
 
     public synchronized ObjectNode addTags(JsonNode request, String region) {

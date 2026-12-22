@@ -69,7 +69,7 @@ public class Environment {
     private Map<String, String> airflowConfigurationOptions;
 
     @JsonProperty("Tags")
-    private Map<String, String> tags;
+    private volatile Map<String, String> tags;
 
     // Echo-only fields for SDK compatibility; meaningless under LocalExecutor (single worker,
     // no autoscaling), but round-tripped so SDKs/CLIs that read them back don't choke.

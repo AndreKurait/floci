@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.datasync.model.DataSyncAgent;
 import io.floci.aws.services.datasync.model.DataSyncLocation;
 import io.floci.aws.services.datasync.model.DataSyncLocationType;
@@ -98,7 +99,7 @@ public class DataSyncService implements StoredResourceArns {
     public DataSyncAgent createAgent(JsonNode request, String region) {
         String activationKey = requiredText(request, "ActivationKey", "CreateAgent");
         DataSyncAgent agent = new DataSyncAgent();
-        agent.setAgentArn(regionResolver.buildArn("datasync", region, "agent/agent-" + randomResourceId()));
+        agent.setAgentArn(regionResolver.buildArn("datasync", region, DataSyncResourceType.AGENT.resource("agent-" + randomResourceId())));
         agent.setName(JsonNodes.asText(request.path("AgentName"), ""));
         agent.setStatus(AGENT_STATUS_ONLINE);
         agent.setActivationKey(activationKey);
@@ -164,7 +165,7 @@ public class DataSyncService implements StoredResourceArns {
         applyLocationDefaults(type, configuration, region);
 
         DataSyncLocation location = new DataSyncLocation();
-        location.setLocationArn(regionResolver.buildArn("datasync", region, "location/loc-" + randomResourceId()));
+        location.setLocationArn(regionResolver.buildArn("datasync", region, DataSyncResourceType.LOCATION.resource("loc-" + randomResourceId())));
         location.setLocationType(type);
         location.setRegion(region);
         location.setConfiguration(configuration);
@@ -240,7 +241,7 @@ public class DataSyncService implements StoredResourceArns {
         getLocation(destinationArn);
 
         DataSyncTask task = new DataSyncTask();
-        task.setTaskArn(regionResolver.buildArn("datasync", region, "task/task-" + randomResourceId()));
+        task.setTaskArn(regionResolver.buildArn("datasync", region, DataSyncResourceType.TASK.resource("task-" + randomResourceId())));
         task.setName(JsonNodes.asText(request.path("Name"), ""));
         task.setStatus(TASK_STATUS_AVAILABLE);
         String taskMode = requestedTaskMode(request);
@@ -334,8 +335,9 @@ public class DataSyncService implements StoredResourceArns {
         DataSyncTaggable resource = findTaggable(resourceArn);
         Map<String, String> merged = new LinkedHashMap<>(resource.getTags());
         merged.putAll(tags);
+        Map<String, String> previous = resource.getTags();
         resource.setTags(merged);
-        persist(resourceArn, resource);
+        TagCommits.commit(() -> persist(resourceArn, resource), previous, resource::setTags);
     }
 
     /** Gives the resource a new map without {@code tagKeys}, one tag call at a time, as {@link #tagResource}. */
@@ -343,8 +345,9 @@ public class DataSyncService implements StoredResourceArns {
         DataSyncTaggable resource = findTaggable(resourceArn);
         Map<String, String> remaining = new LinkedHashMap<>(resource.getTags());
         tagKeys.forEach(remaining::remove);
+        Map<String, String> previous = resource.getTags();
         resource.setTags(remaining);
-        persist(resourceArn, resource);
+        TagCommits.commit(() -> persist(resourceArn, resource), previous, resource::setTags);
     }
 
     @Override
@@ -415,7 +418,8 @@ public class DataSyncService implements StoredResourceArns {
                 String fileSystemId = fsxFileSystemId(svmArn);
                 if (!fileSystemId.isEmpty()) {
                     configuration.put("FsxFilesystemArn", AwsArnUtils.Arn.of("fsx", AwsArnUtils.regionOrDefault(svmArn, region),
-                            AwsArnUtils.accountOrDefault(svmArn, regionResolver.getAccountId()), "file-system/" + fileSystemId).toString());
+                            AwsArnUtils.accountOrDefault(svmArn, regionResolver.getAccountId()),
+                            FsxResourceType.FILE_SYSTEM.prefix() + fileSystemId).toString());
                 }
             }
             case HDFS -> {

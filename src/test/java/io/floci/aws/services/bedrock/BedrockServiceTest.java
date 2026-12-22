@@ -1,11 +1,13 @@
 package io.floci.aws.services.bedrock;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.bedrock.model.EnforcedGuardrailConfiguration;
 import io.floci.aws.services.bedrock.model.Guardrail;
+import io.floci.aws.services.bedrockruntime.ApplyGuardrailService;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.core.storage.InMemoryStorage;
@@ -21,19 +23,26 @@ import java.util.Map;
 
 import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.withMinimalPolicy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 class BedrockServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
+    private static final String OTHER_ACCOUNT = "111111111111";
     private static final String KEY_ID = "8f2b1c4e-0a7d-4e5f-9b31-6c8d2e4f7a90";
     private static final String KEY_ARN = "arn:aws:kms:" + REGION + ":" + ACCOUNT + ":key/" + KEY_ID;
 
@@ -564,6 +573,48 @@ class BedrockServiceTest {
         assertThrows(AwsException.class,
                 () -> service.getGuardrail(created.getGuardrailId(), null, "eu-west-1"));
         assertTrue(service.listGuardrails(null, null, null, "eu-west-1").items().isEmpty());
+    }
+
+    @Test
+    void aGuardrailArnNamesTheCallersGuardrailOnlyInItsAccountRegionAndPartition() {
+        String arn = create("own").getGuardrailArn();
+
+        assertTrue(service.namesCallersGuardrail(AwsArnUtils.parse(arn), REGION));
+        assertFalse(service.namesCallersGuardrail(AwsArnUtils.parse(arn.replace(ACCOUNT, OTHER_ACCOUNT)), REGION));
+        assertFalse(service.namesCallersGuardrail(AwsArnUtils.parse(arn.replace(REGION, "eu-west-1")), REGION));
+        assertFalse(service.namesCallersGuardrail(AwsArnUtils.parse(arn.replace("arn:aws:", "arn:aws-cn:")), REGION));
+        assertFalse(service.namesCallersGuardrail(AwsArnUtils.parse(arn.replace(":guardrail/", ":prompt/")), REGION));
+    }
+
+    /**
+     * A request applying a guardrail of another account or Region by its ARN is refused as Bedrock refuses a guardrail
+     * it cannot find, before any guardrail is read, so the caller's own guardrail of the same ID is not applied in its
+     * place: the ARN the request names is the one its bedrock:ApplyGuardrail is checked on.
+     */
+    @Test
+    void aGuardrailOfAnotherAccountOrRegionIsRefusedBeforeAnyGuardrailIsRead() {
+        BedrockService spied = spy(service);
+        String own = spied.createGuardrail(createRequest("same-id"), REGION).getGuardrailArn();
+        ApplyGuardrailService runtime = new ApplyGuardrailService(spied);
+        ObjectNode request = mapper.createObjectNode().put("source", "INPUT");
+        request.putArray("content").addObject().putObject("text").put("text", "hi");
+
+        // Another Region's is refused by its shape, as AWS answers it; another account's as a guardrail not found.
+        Map<String, String> refusals = Map.of(
+                own.replace(ACCOUNT, OTHER_ACCOUNT), "The guardrail identifier or version provided in the request "
+                        + "does not exist.",
+                own.replace(REGION, "us-west-2"), "Guardrail was enabled but input is in incorrect format.");
+        refusals.forEach((foreign, message) -> {
+            clearInvocations(spied);
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> runtime.requireGuardrail(REGION, foreign, "DRAFT", false));
+            assertEquals("ValidationException", refused.getErrorCode());
+            assertEquals(message, refused.getMessage(), foreign);
+            assertEquals(message, assertThrows(AwsException.class,
+                    () -> runtime.apply(REGION, foreign, "DRAFT", request)).getMessage(), foreign);
+            verify(spied, never()).getGuardrail(any(), any(), any());
+        });
+        assertEquals("NONE", runtime.apply(REGION, own, "DRAFT", request).path("action").stringValue());
     }
 
     private static final String PROFILE_ARN_US_EAST_2 =

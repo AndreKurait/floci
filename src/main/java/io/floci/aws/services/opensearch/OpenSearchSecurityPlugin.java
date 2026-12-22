@@ -3,6 +3,7 @@ package io.floci.aws.services.opensearch;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.CompactJws;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
@@ -190,7 +191,7 @@ final class OpenSearchSecurityPlugin {
     private static boolean isRoleArn(String arn) {
         try {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-            return "iam".equals(parsed.service()) && parsed.resource().startsWith("role/");
+            return "iam".equals(parsed.service()) && parsed.resource().startsWith(IamResourceType.ROLE.prefix());
         } catch (IllegalArgumentException e) {
             return false;
         }

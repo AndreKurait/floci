@@ -19,7 +19,7 @@ public class ConnectInstance {
     private boolean inboundCallsEnabled;
     private boolean outboundCallsEnabled;
     private String instanceAccessUrl;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private Map<String, String> attributes = new LinkedHashMap<>();
     private String accountId;
 

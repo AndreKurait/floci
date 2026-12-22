@@ -7,11 +7,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -218,6 +225,156 @@ class LaunchedContainerAwsEnvTest {
                 "us-east-1", Optional.of("/opt/aws-config"), Optional.empty(), "041922743467");
 
         assertTrue(env.stream().noneMatch(e -> e.startsWith("AWS_ACCESS_KEY_ID=")));
+    }
+
+    @Test
+    void underIamEnforcementAWorkloadWithNoCredentialsOfItsOwnGetsNone() {
+        LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566",
+                Map.of("AWS_ACCESS_KEY_ID", "AKIAFLOCISOWN", "AWS_SECRET_ACCESS_KEY", "own-secret"), true);
+
+        List<String> withOwner = awsEnv.sdkBaselineEnv(
+                "us-east-1", Optional.empty(), Optional.empty(), "041922743467");
+        List<String> withoutOwner = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty());
+
+        assertEquals(List.of("AWS_DEFAULT_REGION=us-east-1", "AWS_REGION=us-east-1", "FLOCI_HOSTNAME=localhost",
+                "FLOCI_ENDPOINT=http://localhost:4566", "AWS_ENDPOINT_URL=http://localhost:4566"), withOwner);
+        assertEquals(withOwner, withoutOwner);
+    }
+
+    @Test
+    void underIamEnforcementARoleSessionAndAMountedConfigAreKept() {
+        LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", Map.of(), true);
+        SessionCreds credentials = new SessionCreds("ASIAEXECUTIONROLE", "role-secret", "role-token");
+
+        List<String> session = awsEnv.sdkBaselineEnv(
+                "us-east-1", Optional.empty(), Optional.of(credentials), "041922743467");
+        List<String> mounted = awsEnv.sdkBaselineEnv(
+                "us-east-1", Optional.of("/opt/aws-config"), Optional.empty(), "041922743467");
+
+        assertTrue(session.containsAll(List.of("AWS_ACCESS_KEY_ID=ASIAEXECUTIONROLE",
+                "AWS_SECRET_ACCESS_KEY=role-secret", "AWS_SESSION_TOKEN=role-token")), session.toString());
+        assertTrue(mounted.containsAll(List.of("AWS_SHARED_CREDENTIALS_FILE=/opt/aws-config/credentials",
+                "AWS_CONFIG_FILE=/opt/aws-config/config")), mounted.toString());
+    }
+
+    @Test
+    void withIamEnforcementOffTheFallbackIsUnchanged() {
+        LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", Map.of(), false);
+
+        List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "041922743467");
+
+        assertEquals(List.of("AWS_DEFAULT_REGION=us-east-1", "AWS_REGION=us-east-1",
+                "AWS_ACCESS_KEY_ID=041922743467", "AWS_SECRET_ACCESS_KEY=test", "AWS_SESSION_TOKEN=test",
+                "FLOCI_HOSTNAME=localhost", "FLOCI_ENDPOINT=http://localhost:4566",
+                "AWS_ENDPOINT_URL=http://localhost:4566"), env);
+    }
+
+    @Test
+    void thePlaceholderKeysALauncherWritesAreNoneUnderIamEnforcement() {
+        assertEquals(List.of(), LaunchedContainerAwsEnv.placeholderCredentials(true, "test"));
+        assertEquals(List.of("AWS_ACCESS_KEY_ID=test", "AWS_SECRET_ACCESS_KEY=test", "AWS_SESSION_TOKEN=token"),
+                LaunchedContainerAwsEnv.placeholderCredentials(false, "token"));
+    }
+
+    @Test
+    void theWarningForAWorkloadLeftWithoutCredentialsNamesTheLauncherAndNoKey() {
+        LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566",
+                Map.of("AWS_ACCESS_KEY_ID", "AKIAFLOCISOWNKEY", "AWS_SECRET_ACCESS_KEY", "flocis-own-secret",
+                        "AWS_SESSION_TOKEN", "flocis-own-token"), true);
+        List<String> logged = new CopyOnWriteArrayList<>();
+        Logger logger = Logger.getLogger(LaunchedContainerAwsEnv.class.getName());
+        Level level = logger.getLevel();
+        Handler capture = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                logged.add(record.getLevel() + " " + record.getMessage() + " "
+                        + Arrays.toString(record.getParameters()));
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        capture.setLevel(Level.ALL);
+        logger.setLevel(Level.ALL);
+        logger.addHandler(capture);
+        try {
+            awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "041922743467");
+            awsEnv.sdkBaselineEnv("us-east-1", Optional.empty());
+            LaunchedContainerAwsEnv.warnRoleNotVended(true, "MWAA", "environment env-1",
+                    "arn:aws:iam::041922743467:role/mwaa-execution");
+        } finally {
+            logger.removeHandler(capture);
+            logger.setLevel(level);
+        }
+
+        assertTrue(logged.stream().anyMatch(line -> line.contains(LaunchedContainerAwsEnvTest.class.getSimpleName())),
+                logged.toString());
+        assertTrue(logged.stream().anyMatch(line -> line.contains("mwaa-execution")), logged.toString());
+        for (String secret : List.of("AKIAFLOCISOWNKEY", "flocis-own-secret", "flocis-own-token", "AWS_ACCESS_KEY_ID",
+                "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "=test")) {
+            assertTrue(logged.stream().noneMatch(line -> line.contains(secret)), secret + " in " + logged);
+        }
+    }
+
+    @Test
+    void anyOneOfFlocisOwnKeysOrAMountedConfigIsForwardedHostCredentials() {
+        for (String key : List.of("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")) {
+            LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", Map.of(key, "host-value"), false);
+
+            assertTrue(awsEnv.forwardsHostCredentials(Optional.empty(), Optional.empty(), null), key);
+            assertTrue(awsEnv.forwardsHostCredentials(Optional.empty(), Optional.empty(), "not-an-account-id"), key);
+        }
+        LaunchedContainerAwsEnv withoutHostKeys = awsEnv("http://localhost:4566", Map.of(), true);
+        assertTrue(withoutHostKeys.forwardsHostCredentials(Optional.of("/opt/aws-config"),
+                Optional.of(new SessionCreds("ASIAEXECUTIONROLE", "role-secret", "role-token")), "041922743467"));
+    }
+
+    @Test
+    void aSessionAnOwningAccountOrIamEnforcementForwardsNoneOfFlocisOwnKeys() {
+        Map<String, String> host = Map.of("AWS_ACCESS_KEY_ID", "AKIAHOSTKEY", "AWS_SECRET_ACCESS_KEY", "host-secret",
+                "AWS_SESSION_TOKEN", "host-token");
+        LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", host, false);
+
+        assertFalse(awsEnv.forwardsHostCredentials(Optional.empty(),
+                Optional.of(new SessionCreds("ASIAEXECUTIONROLE", "role-secret", "role-token")), null));
+        assertFalse(awsEnv.forwardsHostCredentials(Optional.empty(), Optional.empty(), "041922743467"));
+        assertFalse(awsEnv.forwardsHostCredentials(Optional.of(" "), Optional.empty(), "041922743467"));
+        assertFalse(awsEnv("http://localhost:4566", host, true)
+                .forwardsHostCredentials(Optional.empty(), Optional.empty(), null));
+        assertFalse(awsEnv("http://localhost:4566", Map.of(), false)
+                .forwardsHostCredentials(Optional.empty(), Optional.empty(), null));
+    }
+
+    @Test
+    void whetherHostCredentialsAreForwardedIsWhatTheBaselineHoldsInEveryCase() {
+        Map<String, String> host = Map.of("AWS_ACCESS_KEY_ID", "AKIAHOSTKEY", "AWS_SECRET_ACCESS_KEY", "host-secret",
+                "AWS_SESSION_TOKEN", "host-token");
+        for (int bits = 0; bits < 32; bits++) {
+            Optional<String> mount = (bits & 1) != 0 ? Optional.of("/opt/aws-config") : Optional.empty();
+            Optional<SessionCreds> session = (bits & 2) != 0
+                    ? Optional.of(new SessionCreds("ASIAEXECUTIONROLE", "role-secret", "role-token")) : Optional.empty();
+            String owner = (bits & 4) != 0 ? "041922743467" : null;
+            LaunchedContainerAwsEnv awsEnv = awsEnv("http://localhost:4566", (bits & 8) != 0 ? host : Map.of(),
+                    (bits & 16) != 0);
+
+            List<String> env = awsEnv.sdkBaselineEnv("us-east-1", mount, "http://localhost:4566", session, owner);
+
+            boolean holdsHostCredentials = env.contains("AWS_CONFIG_FILE=/opt/aws-config/config")
+                    || host.entrySet().stream().anyMatch(e -> env.contains(e.getKey() + "=" + e.getValue()));
+            assertEquals(holdsHostCredentials, awsEnv.forwardsHostCredentials(mount, session, owner),
+                    "case " + bits + ": " + env);
+        }
+    }
+
+    private LaunchedContainerAwsEnv awsEnv(String baseUrl, Map<String, String> hostEnv, boolean iamEnforced) {
+        ContainerReachableEndpoint endpoint = mock(ContainerReachableEndpoint.class);
+        when(endpoint.baseUrl()).thenReturn(baseUrl);
+        return new LaunchedContainerAwsEnv(endpoint, hostEnv::get, () -> iamEnforced);
     }
 
     private LaunchedContainerAwsEnv awsEnvWithHostEnv(String baseUrl, Map<String, String> hostEnv) {

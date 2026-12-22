@@ -57,6 +57,8 @@ final class OpenSearchDeploymentTypes {
                     || changes(clusterConfig.isDedicatedMasterEnabled(), cluster.isDedicatedMasterEnabled())
                     || changes(clusterConfig.isZoneAwarenessEnabled(), cluster.isZoneAwarenessEnabled())
                     || changes(clusterConfig.getAvailabilityZoneCount(), cluster.getAvailabilityZoneCount())
+                    || (changes(clusterConfig.getDedicatedMasterType(), cluster.getDedicatedMasterType())
+                            && changes(clusterConfig.getDedicatedMasterCount(), cluster.getDedicatedMasterCount()))
                     || addsMasterToTwoInMultiAz(cluster, clusterConfig)) {
                 return true;
             }

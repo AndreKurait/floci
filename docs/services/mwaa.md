@@ -224,12 +224,13 @@ mwaa.deleteEnvironment(r -> r.name("my-environment"));
 
 The following are current, known gaps:
 
+- The environment's `ExecutionRoleArn` is not vended: with IAM enforcement on, its container gets no AWS credentials from Floci (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).
 - `PluginsS3Path` is accepted and stored on the environment but not fetched or applied: real MWAA's `plugins.zip` mechanism for shipping custom binaries has no equivalent here yet.
 - `UpdateEnvironment` supports metadata-only fields (tags, description, logging-config toggles). Changing `AirflowVersion`, `AirflowConfigurationOptions`, `RequirementsS3Path`, or `StartupScriptS3Path` requires deleting and recreating the environment. These would require recreating the running container, which is out of scope for an in-place update today.
 - No per-component `MWAA_AIRFLOW_COMPONENT` environment variable. Real MWAA runs the startup script separately on webserver, scheduler, and worker; Floci runs the webserver, scheduler and triggerer (and the DAG processor on Airflow 3) together in one container, so there's no per-component distinction to expose.
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers` and `Schedulers` are stored and returned but change nothing: one container with LocalExecutor runs every task, with no Celery workers and no autoscaling.
 - `MinWebservers`, `MaxWebservers`, `WeeklyMaintenanceWindowStart`, `KmsKey`, `EndpointManagement`, `IdentityCenterConfiguration`, `Teams` and the `*S3ObjectVersion` members are accepted but neither stored nor returned; files are always read at their latest S3 version.
 - `LoggingConfiguration` is stored and returned, but no CloudWatch Logs groups are created and no logs are delivered.
-- DAG code runs with Floci's baseline credentials, not the environment's `ExecutionRoleArn`.
+- With IAM enforcement off, DAG code runs with Floci's baseline credentials, not the environment's `ExecutionRoleArn`.
 - The web login always signs in as an Airflow Admin.
 - No CloudWatch metrics and no EventBridge status change events, and `AWS::MWAA::Environment` in CloudFormation does not create an environment.

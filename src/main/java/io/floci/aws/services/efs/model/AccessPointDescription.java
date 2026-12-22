@@ -19,7 +19,7 @@ public class AccessPointDescription {
     private String ownerId;
     private PosixUser posixUser;
     private RootDirectory rootDirectory;
-    private List<Tag> tags;
+    private volatile List<Tag> tags;
 
     public String getAccessPointArn() {
         return accessPointArn;

@@ -29,13 +29,12 @@ import java.util.Set;
  * refused with Cortex's reason.
  *
  * <p>As AMP sets {@code api_url}, Floci sets it to its own endpoint, so notifications are published to Floci's SNS,
- * signed with the access key Floci reads as the workspace's account, whatever topic a receiver names: a topic in
- * another account is published to as that account's SNS lets the workspace's account. AMP publishes as its service
- * principal, which the topic's policy allows; Floci has no such caller yet.
+ * signed with the key the workspace's notifications are published with, whatever topic a receiver names: under IAM
+ * enforcement a service-call key for {@code aps.amazonaws.com} and the workspace, so each publish is decided by the
+ * topic's access policy as AMP's is; otherwise the workspace's account.
  */
 final class ApsAlertManagerDefinitionFile {
 
-    private static final String SECRET_KEY = "test";
     /** The receiver members AMP accepts: a name and SNS topics. */
     private static final Set<String> RECEIVER_MEMBERS = Set.of("name", "sns_configs");
     /** The SigV4 members that would have Alertmanager find credentials of its own. */
@@ -49,10 +48,11 @@ final class ApsAlertManagerDefinitionFile {
      *
      * @param file          the definition as the client sent it
      * @param snsEndpoint   Floci's endpoint as Cortex reaches it
-     * @param accountId     the workspace's account, which every receiver publishes as
+     * @param accessKeyId   the access key every receiver signs its publishes with
+     * @param secretKey     its secret
      * @throws AwsException {@code ValidationException} for a receiver AMP does not accept
      */
-    static String forCortex(byte[] file, String snsEndpoint, String accountId) {
+    static String forCortex(byte[] file, String snsEndpoint, String accessKeyId, String secretKey) {
         Node root;
         try {
             root = CortexYaml.compose(file);
@@ -79,7 +79,7 @@ final class ApsAlertManagerDefinitionFile {
             Set<Node> rewritten = Collections.newSetFromMap(new IdentityHashMap<>());
             for (Node receiver : receivers.getValue()) {
                 if (receiver instanceof MappingNode members) {
-                    publishToFloci(members, snsEndpoint, accountId, rewritten);
+                    publishToFloci(members, snsEndpoint, accessKeyId, secretKey, rewritten);
                 }
             }
             replace(definition, config, new ScalarNode(Tag.STR, CortexYaml.serialize(alertmanager), null, null,
@@ -92,8 +92,8 @@ final class ApsAlertManagerDefinitionFile {
      * Points the receiver's SNS configurations at Floci. A YAML alias is the very node its anchor names, so a
      * configuration receivers share is checked and rewritten once, in {@code rewritten}.
      */
-    private static void publishToFloci(MappingNode receiver, String snsEndpoint, String accountId,
-                                       Set<Node> rewritten) {
+    private static void publishToFloci(MappingNode receiver, String snsEndpoint, String accessKeyId,
+                                       String secretKey, Set<Node> rewritten) {
         String name = CortexYaml.member(receiver, "name") instanceof ScalarNode scalar ? scalar.getValue() : "";
         for (NodeTuple entry : receiver.getValue()) {
             String key = entry.getKeyNode() instanceof ScalarNode scalar ? scalar.getValue() : "";
@@ -123,8 +123,8 @@ final class ApsAlertManagerDefinitionFile {
             }
             sigv4.getValue().removeIf(entry -> entry.getKeyNode() instanceof ScalarNode key
                     && CREDENTIAL_SOURCES.contains(key.getValue()));
-            sigv4.getValue().add(entry("access_key", accountId));
-            sigv4.getValue().add(entry("secret_key", SECRET_KEY));
+            sigv4.getValue().add(entry("access_key", accessKeyId));
+            sigv4.getValue().add(entry("secret_key", secretKey));
             sns.getValue().add(entry("api_url", snsEndpoint));
         }
     }

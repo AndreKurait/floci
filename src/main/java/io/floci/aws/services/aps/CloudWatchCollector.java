@@ -3,6 +3,7 @@ package io.floci.aws.services.aps;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.aps.model.Scraper;
+import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
 import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
 import org.yaml.snakeyaml.nodes.NodeTuple;
@@ -33,7 +34,8 @@ import java.util.function.Consumer;
  * SigV4 for {@code monitoring} in the dataset's Region, inside the per-request limits the guide's collector example
  * names, "1 MB uncompressed and 1,000 datapoints": batches of its 200 data points, which {@code send_batch_max_size}
  * keeps to 200 when one scrape brings more, and an exporter batch sized in bytes, which splits 200 points that carry
- * more than 1 MB.
+ * more than 1 MB. Its own telemetry is its log alone: its internal metrics are at level {@code none}, so it opens no
+ * metrics listener of its own.
  */
 final class CloudWatchCollector {
 
@@ -47,7 +49,7 @@ final class CloudWatchCollector {
     /** What the collector's last line before it exits carries after such an error. */
     static final String FINISHED = "application run finished with error: ";
     /** CloudWatch's one dataset: "Only the default dataset is supported" (CloudWatch API Reference, GetDataset). */
-    static final String DEFAULT_DATASET = "dataset/default";
+    static final String DEFAULT_DATASET = CloudWatchResourceType.DATASET.resource("default");
 
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     /** The members of a scrape configuration the collector does not use: it delivers to CloudWatch itself. */
@@ -145,6 +147,8 @@ final class CloudWatchCollector {
                     logs:
                       encoding: json
                       level: debug
+                    metrics:
+                      level: none
                   pipelines:
                     metrics:
                       receivers: [prometheus]

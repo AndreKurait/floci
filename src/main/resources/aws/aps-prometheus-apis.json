@@ -2,9 +2,11 @@
   "_source": {
     "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html",
     "generator": "tools/aws/regen_aps_prometheus_apis.py",
-    "retrieved": "2026-12-19",
-    "note": "Each Prometheus-compatible API the index page lists, in its order, with the page it is documented on and its routes: each URI the page gives, its placeholders as {name}, with each method the page serves it on, copied as the pages give them."
+    "retrieved": "2026-12-20",
+    "note": "Each Prometheus-compatible API the index page lists, in its order, with the page it is documented on and its routes: each URI the page gives, its placeholders as {name}, with each method the page serves it on, copied as the pages give them; and the service the page on querying them signs its examples for.",
+    "signingPage": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-compatible-APIs.html"
   },
+  "signingName": "aps",
   "apis": [
     {"name": "CreateAlertManagerAlerts", "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-CreateAlertManagerAlerts.html", "routes": [{"method": "POST", "path": "/workspaces/{workspaceId}/alertmanager/api/v2/alerts"}]},
     {"name": "DeleteAlertManagerSilence", "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-DeleteSilence.html", "routes": [{"method": "DELETE", "path": "/workspaces/{workspaceId}/alertmanager/api/v2/silence/{silenceID}"}]},

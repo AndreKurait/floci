@@ -1,18 +1,25 @@
 package io.floci.aws.lifecycle;
 
 import io.floci.aws.config.FlociVersion;
+import io.floci.aws.services.ec2.Ec2NativePeerDependencies;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
 /**
@@ -21,6 +28,9 @@ import static org.hamcrest.Matchers.startsWith;
  */
 @QuarkusTest
 class ControlPlaneContractIntegrationTest {
+
+    @Inject
+    Ec2NativePeerDependencies nativePeerDependencies;
 
     private static final String NOT_FOUND_BODY = "\"error\":\"NotFound\"";
 
@@ -37,12 +47,17 @@ class ControlPlaneContractIntegrationTest {
             .then()
                 .statusCode(200)
                 .contentType("application/json")
+                .body("features.ec2_native_peer_dependencies", equalTo(1))
                 .body("status", equalTo("UP"))
                 .body("cloud", equalTo("aws"))
                 .body("version", equalTo(FlociVersion.current()))
                 .body("services.s3", equalTo("running"))
                 .body("edition", equalTo("community"))
-                .body("original_edition", equalTo("floci-always-free"));
+                .body("original_edition", equalTo("floci-always-free"))
+                .body("fidelity.profile", equalTo("default"))
+                .body("fidelity.overrides", instanceOf(List.class))
+                .body("fidelity.overrides", not(hasItem("floci.services.s3.global-bucket-namespace")))
+                .body("fidelity.settings", nullValue());
     }
 
     @ParameterizedTest
@@ -53,6 +68,7 @@ class ControlPlaneContractIntegrationTest {
             .then()
                 .statusCode(200)
                 .body("cloud", equalTo("aws"))
+                .body("ec2_native_peer_dependencies", equalTo(nativePeerDependencies.attestation()))
                 .body("version", equalTo(FlociVersion.current()));
     }
 

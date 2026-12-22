@@ -112,11 +112,24 @@ A training job fails with an explanatory `FailureReason`, rather than running on
 
 Only the accelerator is substituted. An instance type also implies vCPU and memory, which Floci does not emulate for any service: EC2 instance types are metadata for `DescribeInstanceTypes` and do not size containers, and RDS records `DBInstanceClass` without acting on it. Resource limits are applied only where an API supplies an explicit number, as Lambda's `MemorySize` does.
 
+## Image pulls under IAM enforcement
+
+With IAM enforcement on, a training job or endpoint whose image is in a private ECR repository pulls it with its
+execution role: the training job's `RoleArn` (stored, and returned by `DescribeTrainingJob`) or the model's
+`ExecutionRoleArn` for an endpoint. The role must trust `sagemaker.amazonaws.com`, and the role's ECR permissions
+(`ecr:GetAuthorizationToken`, `ecr:BatchCheckLayerAvailability`, `ecr:GetDownloadUrlForLayer`, `ecr:BatchGetImage`)
+and the repository policy are evaluated for the pull. A job or endpoint without a usable role fails with
+`AccessDeniedException` naming what is missing, and its image is not taken from the local image cache. Images outside
+ECR are unaffected.
+
 ## Endpoint hosting
 
 `CreateEndpoint` starts the model image as a long-lived Docker container with command `serve`, port `8080`, `/ping` health checks, and `/invocations` runtime proxying. `ModelDataUrl` artifacts are downloaded from S3 and placed in `/opt/ml/model`.
 
 Endpoint containers are CPU-only for now; the `gpu` settings above apply to training jobs.
+
+The model's and the training job's execution roles are not vended: with IAM enforcement on, endpoint and training
+containers get no AWS credentials from Floci (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).
 
 Floci stops endpoint containers when it shuts down. With persistent storage, each endpoint that was `InService` or still `Creating` goes back to `Creating` when Floci starts again. Its container is started afresh from its endpoint config and model, `ModelDataUrl` included, and the endpoint reports `InService` once `/ping` answers. If the container can't be started, the endpoint reports `Failed` with the reason, for instance when its model was deleted. A container a crash left running is replaced, a `Failed` endpoint stays as it is, and one a crash left `Deleting` is deleted with its container. Endpoint containers are named after the endpoint's account, Region and name, so endpoints of the same name in two accounts or Regions don't share one.
 

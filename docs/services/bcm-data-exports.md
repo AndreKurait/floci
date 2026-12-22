@@ -78,6 +78,11 @@ staged as NDJSON in `floci-cur-staging`, and written as Parquet by the
 execution produces an artifact at
 `s3://<S3Bucket>/<S3Prefix>/<Name>/<runId>.parquet`.
 
+With IAM enforcement on, the artifact is written only when the destination bucket's policy grants
+`bcm-data-exports.amazonaws.com` `s3:PutObject` on its key, with `aws:SourceArn` the export's ARN and
+`aws:SourceAccount` its account; otherwise the execution fails with `AccessDenied`. The limits listed for
+[CUR's emission](cur.md#emission) apply here too.
+
 ### `FLOCI_SERVICES_BCM_DATA_EXPORTS_EMIT_MODE`
 
 | Value | Behavior |

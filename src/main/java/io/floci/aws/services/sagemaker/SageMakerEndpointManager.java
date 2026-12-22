@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
@@ -61,14 +62,24 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
     private final ConcurrentHashMap<String, String> containers = new ConcurrentHashMap<>();
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
+    /** Authorizes private ECR image pulls; null only where a test builds the manager without enforcement. */
+    private final SageMakerImagePullService imagePulls;
+
+    SageMakerEndpointManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                             EmulatorConfig config, ContainerDetector containerDetector, S3Service s3Service) {
+        this(containerBuilder, lifecycleManager, config, containerDetector, s3Service, null);
+    }
+
     @Inject
     public SageMakerEndpointManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                                    EmulatorConfig config, ContainerDetector containerDetector, S3Service s3Service) {
+                                    EmulatorConfig config, ContainerDetector containerDetector, S3Service s3Service,
+                                    SageMakerImagePullService imagePulls) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
         this.containerDetector = containerDetector;
         this.s3Service = s3Service;
+        this.imagePulls = imagePulls;
     }
 
     public void startEndpointAsync(EndpointResource endpoint, SageMakerService service) {
@@ -89,6 +100,8 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
                 throw new IllegalArgumentException("PrimaryContainer.Image is required");
             }
             String name = containerName(config, endpoint.accountId, endpoint.region, endpoint.endpointName);
+            LaunchedContainerAwsEnv.warnRoleNotVended(LaunchedContainerAwsEnv.iamEnforced(config), "SageMaker",
+                    "endpoint " + endpoint.endpointName, model.executionRoleArn);
             lifecycleManager.removeIfExists(name);
             ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                     .withName(name)
@@ -102,7 +115,7 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
                             "sagemaker", endpoint.endpointName, endpoint.accountId, endpoint.region));
             applyEntrypoint(builder, c, "serve");
             ContainerSpec spec = builder.build();
-            containerId = lifecycleManager.create(spec);
+            containerId = createContainer(endpoint, model, spec);
             String modelDataUrl = string(c.get("ModelDataUrl"));
             if (modelDataUrl != null && !modelDataUrl.isBlank()) {
                 copyModelData(containerId, modelDataUrl, backoffMillis);
@@ -126,6 +139,19 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
             endpoint.failureReason = e.getMessage();
             finishStart(endpoint, service);
         }
+    }
+
+    /**
+     * Creates the container, pulling a private ECR image with the credentials of the model's execution role when IAM
+     * enforcement is on; any other image is created as before.
+     */
+    private String createContainer(EndpointResource endpoint, ModelResource model, ContainerSpec spec) {
+        if (imagePulls == null) {
+            return lifecycleManager.create(spec);
+        }
+        return imagePulls.pull(endpoint.accountId, model.executionRoleArn, endpoint.endpointArn, spec.image(),
+                credentials -> credentials == null ? lifecycleManager.create(spec)
+                        : lifecycleManager.createWithCredentials(spec, null, credentials));
     }
 
     /**
@@ -210,9 +236,7 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
         env.add("SAGEMAKER_REGION=" + region);
         env.add("AWS_REGION=" + region);
         env.add("AWS_DEFAULT_REGION=" + region);
-        env.add("AWS_ACCESS_KEY_ID=test");
-        env.add("AWS_SECRET_ACCESS_KEY=test");
-        env.add("AWS_SESSION_TOKEN=test");
+        env.addAll(LaunchedContainerAwsEnv.placeholderCredentials(LaunchedContainerAwsEnv.iamEnforced(config), "test"));
         String endpoint = "http://" + resolveEndpointHostname() + ":" + config.port();
         env.add("AWS_ENDPOINT_URL=" + endpoint);
         env.add("FLOCI_ENDPOINT=" + endpoint);

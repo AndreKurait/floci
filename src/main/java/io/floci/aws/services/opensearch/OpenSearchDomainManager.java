@@ -202,7 +202,7 @@ public class OpenSearchDomainManager {
                 applyConfiguredDataVolume(specBuilder, domain, configuredDataVolume.get(), image);
             } else if (ContainerStorageHelper.isNamedVolumeMode(config)) {
                 domain.setVolumeOwnership(VolumeOwnership.FLOCI_MANAGED);
-                ContainerStorageHelper.applyNamedVolume(specBuilder, lifecycleManager,
+                ContainerStorageHelper.applyOwnedNamedVolume(specBuilder, lifecycleManager,
                         resolveVolumeName(domain), CONTAINER_DATA_PATH);
             } else {
                 // Legacy host-path mode: host-persistent-path is an absolute path
@@ -500,7 +500,7 @@ public class OpenSearchDomainManager {
                     + "Remove manually: docker volume rm {0}", volumeName);
             return;
         }
-        ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, volumeName);
+        ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, volumeName);
     }
 
     /**

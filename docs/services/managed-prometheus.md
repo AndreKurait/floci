@@ -17,7 +17,8 @@ A workspace's **Prometheus-compatible APIs** (remote write, queries, series, lab
 rules, alerts and the Alertmanager v2 API) are served by a real
 [Cortex](https://cortexmetrics.io/) container, the open-source project AWS describes AMP as
 powered by, and Cortex also runs what the workspace holds: its rules are evaluated, its alerts are
-published to Floci's SNS, and its configuration and AMP's quotas are its limits. See
+addressed to Floci's SNS (not delivered yet, see the emulation notes), and its configuration and
+AMP's quotas are its limits. See
 [Prometheus-compatible APIs](#prometheus-compatible-apis) and
 [Workspace contents on Cortex](#workspace-contents-on-cortex).
 
@@ -109,7 +110,9 @@ page and the page of each API it lists (`make aps-prometheus-apis-sync`).
 - The workspace must exist in the caller's account and region; otherwise the answer is
   `ResourceNotFoundException` (404), as for the control plane. A method the API does not list for
   the path is answered with `405 Method Not Allowed` and an `Allow` header. Only the paths above
-  reach Cortex.
+  reach Cortex: the Cortex container Floci starts is on AMP's own
+  [backend network](../configuration/docker.md#backend-networks), which only it and Floci are on, so
+  no workload reaches it past them.
 - Each workspace is its own Cortex tenant, `<accountId>_<workspaceId>`, so workspaces never see
   each other's series. Floci sets the tenant on every request and drops any `X-Scope-OrgID` the
   client sent, along with its credentials.
@@ -125,15 +128,21 @@ page and the page of each API it lists (`make aps-prometheus-apis-sync`).
 The first request to a workspace's Prometheus-compatible APIs, or the first rule groups namespace
 or alert manager definition written, starts one shared
 `quay.io/cortexproject/cortex` container in single-process mode, which every workspace uses.
-Cortex trusts the tenant header it is sent, so its port is published on the host's loopback
-interface only, and clients reach it through Floci. Containers on Floci's Docker network can still
-reach it directly, as they can Floci's other backends. Floci running natively with its Docker
+Cortex trusts the tenant header it is sent, so it joins AMP's own
+[backend network](../configuration/docker.md#backend-networks), which only it and Floci are on, and
+publishes its port on the host's loopback interface only when Floci runs natively; clients reach it
+through Floci. Floci running natively with its Docker
 daemon reached over SSH cannot reach that remote loopback, so it starts no container there and
 answers `InternalServerException`: set `FLOCI_SERVICES_APS_CORTEX_URL` to a Cortex it can reach.
 In the `persistent`, `hybrid` and `wal` storage modes, AMP's own (`FLOCI_STORAGE_SERVICES_APS_MODE`)
 or the global one, Cortex keeps everything it holds, samples, rule groups and Alertmanager
 configurations and state, on the `floci-aws-aps-cortex-data` volume, or under `aps/cortex` in the
 host persistent path when that is an absolute path, so it survives a restart as the workspaces do.
+The stored Alertmanager configurations keep each workspace's SNS publish key, the one Floci minted
+when it last handed Cortex the definition, across a restart. Floci keeps its keys in memory only,
+so after a restart that key verifies nowhere; it stays on disk until Cortex is handed the
+definition again with a new one. A host directory gives whoever can read it every tenant's series,
+rule groups and Alertmanager configurations, and with them those keys.
 A reset removes the volume with every workspace; a host directory is left in place. What is
 deleted while Cortex is not running, a workspace deleted after a restart above all, is deleted from
 Cortex, samples included, the next time it is used, as AMP deletes a workspace's data in the
@@ -166,14 +175,39 @@ Cortex for the workspace's tenant, so they run as they do on AMP.
 - **Alerts are published to Floci's SNS.** AMP's rules for an alert manager definition are
   checked first: SNS (`sns_configs`) is the only receiver, a receiver may not set `api_url` or
   `http_config`, and `sigv4` must give a `region`; anything else is `ValidationException`. As AMP
-  sets `api_url` itself, Floci sets it to Floci's own endpoint, and signs the publish as the
-  workspace's account, whatever topic a receiver names, dropping any `role_arn` or `profile`: a
-  topic in another account is published to as that account's SNS lets the workspace's account.
-  AMP publishes as its service principal, which the topic's access policy allows; Floci has no
-  such caller yet, so with `FLOCI_AUTH_VALIDATE_SIGNATURES=true` the publish is refused as signed
-  by an unknown key. Cortex then checks the definition as Alertmanager does and refuses it with its
-  reason as `ValidationException`. `DescribeAlertManagerDefinition` returns the definition as it
-  was sent.
+  sets `api_url` itself, Floci sets it to Floci's own endpoint, and signs the publish with a key
+  of the workspace's own. With IAM enforcement on, that key publishes as AMP does, as its service
+  principal (see [IAM](#iam)). With enforcement off, it is the workspace's account, whatever topic a
+  receiver names: a topic in another account is published to as that account's SNS lets the
+  workspace's account, and with `FLOCI_AUTH_VALIDATE_SIGNATURES=true` the publish is refused as
+  signed by an unknown key. Cortex then checks the definition as Alertmanager does and refuses it
+  with its reason as `ValidationException`. `DescribeAlertManagerDefinition` returns the
+  definition as it was sent, never the key.
+  **A definition is refused unless Cortex reads it exactly as Floci does and its receivers can only
+  publish to Amazon SNS**, with enforcement on or off (`ValidationException`):
+  the file and its `alertmanager_config` must each be one YAML mapping Floci can read, and a file it
+  cannot read is refused, not passed to Cortex; no tags (such as `!!binary`), merge keys (`<<`),
+  keys that are not text, or a member given twice; the definition has `alertmanager_config` and
+  `template_files` only, the templates named as files are, without a path; `alertmanager_config`
+  has `global`, `route`, `receivers`, `inhibit_rules`, `mute_time_intervals`, `time_intervals` and
+  `templates` only; `templates` names members of `template_files` only; `global` sets only
+  `resolve_timeout`; a receiver has its `name` and `sns_configs` only, and no member anywhere
+  names another integration's configurations (a member ending in `_configs`); an SNS
+  configuration sets only `topic_arn`, `target_arn` or `phone_number`, `sigv4` with its `region`,
+  `subject`, `message`, `attributes` and `send_resolved`; and no transport setting stands at any
+  depth: `http_config`, `proxy_url`, `proxy_from_environment`, `proxy_connect_header`, `no_proxy`,
+  `tls_config`, `oauth2`.
+  The managed Cortex container is on AMP's own
+  [backend network](../configuration/docker.md#backend-networks). Natively, it gets Floci's DNS
+  server and, on Linux, the `host.docker.internal` mapping to the Docker host, and publishes to
+  Floci as every container Floci launches reaches it, through `host.docker.internal` when Floci's
+  DNS server has no listener for containers. With Floci in a
+  container, it gets no resolver of Floci's and publishes to Floci at Floci's own address on that
+  network, which Floci's API answers on only when it listens on every address, as Floci's images
+  do; on host networking, where Floci does not join the network, it publishes as natively. When
+  Floci joins the network but listens on one address only, Cortex's start fails with an error
+  naming `FLOCI_SERVICES_APS_CORTEX_URL`. The definition is written for Cortex once Cortex is
+  ready, so it names the address of the Cortex it is handed to.
   Cortex's ruler sends a firing alert to its Alertmanager when it starts firing and again at most
   once a minute, its default, so an alert that fired before Cortex loaded the definition arrives
   up to a minute later.
@@ -271,15 +305,28 @@ than a threshold, and its resource policy is kept for the accounts and services 
   AWS does not document the log streams AMP writes to, so the streams are Floci's own: the
   workspace ID for logging events, and `<workspaceId>/queries` for queries. A Cortex given by
   `FLOCI_SERVICES_APS_CORTEX_URL` is not Floci's to read, so it sends no events.
-- **The resource policy is stored, not enforced yet.** `PutResourcePolicy` stores the document as
+- **With IAM enforcement on, changing a configuration needs the CloudWatch Logs delivery action too.** AWS
+  sends a workspace's logs as a CloudWatch Logs delivery, and its guide lists the delivery permissions to hold
+  "before calling `create-logging-configuration`". So `CreateLoggingConfiguration` and
+  `CreateQueryLoggingConfiguration` also need `logs:CreateLogDelivery`, the two updates
+  `logs:UpdateLogDelivery` and the two deletes `logs:DeleteLogDelivery`, each on `*`, the resource the Service
+  Authorization Reference gives them. A caller without it is refused with `AccessDeniedException` (403) before
+  anything is stored. Not checked: `logs:PutResourcePolicy`, `logs:DescribeResourcePolicies` and
+  `logs:DescribeLogGroups`, which AWS needs to write the log group's delivery policy, a policy Floci does not
+  model, so a log group takes a workspace's events whatever its resource policy says; and `logs:GetLogDelivery`
+  and `logs:ListLogDeliveries`. A describe needs no delivery action.
+- **A line of Cortex's log is sent only as the one workspace it names.** A line that names no tenant, names two,
+  repeats a key or is longer than 64 KiB is dropped unread, and an event carries the fields above and no other
+  field of the line.
+- **The resource policy is stored as given.** `PutResourcePolicy` stores the document as
   given under a new `revisionId` and reports it `ACTIVE`. A document that is not a JSON object is
   `ValidationException`: the model has no failed policy status to settle it to. A `revisionId`
   other than the current one, or `NO_POLICY` when the workspace already has a policy, is
   `ConflictException` (409), as is `DeleteResourcePolicy` with a stale one; without a `revisionId`
   the policy is replaced whatever its revision. A retry of a put, with its `clientToken`, answers
   the revision that put made, even after a later put, and the token reused with another document
-  is `ConflictException`; a retried delete answers `202` again and deletes nothing put since. IAM
-  does not read the policy yet, so it grants no other account access.
+  is `ConflictException`; a retried delete answers `202` again and deletes nothing put since. With
+  IAM enforcement on, it shares the workspace's Prometheus-compatible APIs (see [IAM](#iam)).
 
 ## Anomaly detectors
 
@@ -359,8 +406,8 @@ each scraper's collector as a Prometheus agent container (`FLOCI_SERVICES_APS_SC
 like any other samples. A scraper writing to CloudWatch runs an OpenTelemetry collector instead,
 AWS's ADOT build (`FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE`,
 `public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0` by default); see
-[CloudWatch destination](#cloudwatch-destination). A managed Kafka or OpenSearch exporter runs
-beside the collector; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter)
+[CloudWatch destination](#cloudwatch-destination). A scraper with a managed Kafka or OpenSearch
+exporter is refused for now; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter)
 and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
 
 - **Statuses settle in the background.** `CreateScraper`, `UpdateScraper` and `DeleteScraper`
@@ -378,13 +425,47 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   which the user guide lists as a prerequisite, is scraped by nothing; the scraper is still
   `ACTIVE`. A cluster in EKS's metadata-only mode runs no API server: its scrapers are `ACTIVE`
   with no collector. A cluster whose node has no address in its VPC (Docker-backed VPC networks
-  are off, or its subnets are not EC2's) fails the scraper with that reason.
+  are off, or its subnets are not EC2's) fails the scraper with that reason. Either collector runs
+  on the VPC's network alone, never on the network Floci shares with the containers it runs
+  workloads in, and publishes no port; a Prometheus agent's own web API listens on its loopback. It
+  writes, or a CloudWatch collector exports, to Floci's address on the VPC network, which Floci
+  running in a container joins, or, with Floci running natively or on host networking, to the
+  Docker host through that network's gateway. When Floci
+  has no address on the VPC network, as with isolated VPC address spaces, the scraper fails with
+  that reason rather than run anywhere else.
 - **Discovery is in-cluster.** `kubernetes.default.svc` names the cluster's API server, and the
   service account folder holds the cluster's CA and an EKS token of the scraper's source role, so
   the default configuration's `kubernetes_sd_configs` and its Bearer `credentials_file`
   (`/var/run/secrets/kubernetes.io/serviceaccount/token`) work as written. The token is renewed
   every five minutes. Pods are scraped at their own addresses, which the collector reaches only on
   the [VPC pod network](eks.md#vpc-pod-network) (`FLOCI_SERVICES_EKS_VPC_POD_NETWORK=true`).
+- **The configuration stays in the cluster.** A scraper "discovers and pulls metrics in your Amazon
+  EKS cluster", and the user guide's limitations keep its configuration there, so a configuration
+  that reaches past them fails the scraper with a reason naming the job: a service discovery other
+  than `kubernetes_sd_configs` ("the only service discovery config supported"), a
+  `kubernetes_sd_configs` entry with an `api_server` other than `kubernetes.default.svc` or a
+  `kubeconfig_file`, a `static_configs` target that is not an IP address or
+  `kubernetes.default.svc` ("Targets in the static_config must be specified as IP addresses"), a
+  file other than the service account's `token` and `ca.crt` (a `*_file` setting, or a
+  `http_headers` `files` list; the guide's authorization "must point to the file
+  /var/run/secrets/kubernetes.io/serviceaccount/token"), or `scrape_config_files`. A static IP
+  target must also be in the VPC's IPv4 range as EC2 holds it (the range its Docker network uses,
+  which a substituted CIDR moves off the declared one), and be neither that network's gateway nor
+  Floci's own address on it: both sit inside the range but lead to the host Floci runs on. The range
+  is checked before any session is minted, and the network's own addresses once the collector has
+  joined it, before any file is copied in or it starts, on every start (after `CreateScraper`,
+  after `UpdateScraper`, and when a stopped collector is started again). An IPv6 target is refused,
+  as Floci's VPC networks have no IPv6 range; on one that had, it would have to be in that range and
+  be neither its gateway nor Floci's address. No job, its service discovery included, may set
+  `proxy_url`, `proxy_from_environment`, `proxy_connect_header`, `no_proxy` or an `oauth2` block,
+  at any depth: each would send the collector's requests somewhere other than their target. An EKS
+  source's relabeling may still set a target's address or scheme, as the sample configuration does
+  for in-cluster discovery; the collector reaches only what its VPC network does, its gateway
+  included, until a follow-up confines its egress. A VPC source's may not (see
+  [VPC source](#vpc-source-and-the-managed-kafka-exporter)). The configuration is first read as an alert manager definition is, so
+  that these checks see what Prometheus will: one YAML document Floci reads in full, with no tag
+  (such as `!!binary`), no key that is not text, no merge key and no member given twice. One that
+  is not fails the scraper with a reason saying which.
 - **Writes go to the workspace as the scraper's role.** Floci puts its own `remote_write` in the
   configuration, in place of any the configuration has: the workspace's remote write endpoint on
   Floci, signed SigV4 for `aps` in the workspace's Region. The collector writes with a session of
@@ -432,14 +513,38 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   (`make aps-default-scraper-configuration-sync`).
 - **Not yet.** Security groups must exist but do not filter the collector's traffic, EC2 does not show the network interfaces AWS creates, the scraper's EKS
   access entry is not created (a session of the cluster's account has `system:masters`), and the
-  user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
-  IP targets, Bearer authorization) are not enforced.
+  user guide's other scraper limitations (10 scrapers per Region, a 30-second minimum scrape
+  interval) are not enforced.
 
 ### VPC source and the managed Kafka exporter
 
 A `vpcConfiguration` source places the collector in the VPC of its subnets, as AWS does for "VPC-based
 sources that support DNS-based service discovery", at an address leased from the first subnet that
 has one. There is no in-cluster discovery: the collector scrapes the targets its configuration names.
+It runs on the VPC's network alone, as every collector does. For now its configuration is held to
+the same limits as an EKS cluster scraper's (see [Scrapers](#scrapers)), and a refusal names the
+scraper's VPC, the VPC of its subnets. Its static targets are IP addresses in that VPC, not
+`kubernetes.default.svc`, with the same exclusions. Its collector scrapes the targets its
+configuration names: `CreateScraper` and `UpdateScraper` answer `ValidationException` (reason
+`OTHER`), and the collector's start refuses it again, for a `relabel_configs` rule writing
+`__address__` or `__scheme__` whatever its action (`replace`, the default, `hashmod`, `lowercase`,
+`uppercase`, `keepequal`, `dropequal`), any `labelmap` rule, and a static target labelled
+`__address__` or `__scheme__`. `metric_relabel_configs`, `__metrics_path__` and `__param_*` are
+left as they are. This leaves a gap against AWS: a service
+discovery other than `kubernetes_sd_configs`, `dns_sd_configs` included, fails the scraper with a
+reason naming the job, though AWS describes VPC sources as "VPC-based sources that support
+DNS-based service discovery".
+
+**A managed Kafka exporter is refused for now.** The exporter would share its collector's network
+namespace and reach the MSK cluster's broker only over the network Floci shares with the containers
+it runs workloads in, and the collector runs on its VPC's network alone. So `CreateScraper` and
+`UpdateScraper` answer `ValidationException` (reason `OTHER`) with "Floci runs a scraper with a
+managed Kafka exporter only once Amazon MSK brokers are on their cluster's VPC network; collectors
+run on their VPC network alone." The checks below run first, so a request AWS refuses too is told
+AWS's reason. A scraper an earlier Floci stored with an exporter fails its next start with the same
+reason, before anything is minted or started, and an update with `exporters` `[]` removes the
+exporter. The rest of this section describes the exporter as Floci runs it once the brokers are on
+their cluster's VPC network.
 
 The collector resolves names through Floci's DNS server, so the guide's Open Monitoring scrape works
 for the node exporter: an MSK cluster whose open monitoring enables it serves each broker at an
@@ -483,6 +588,15 @@ rest) reach the destination under the same names and labels.
   sent to the scraper's log group.
 
 ### The managed OpenSearch exporter
+
+**A managed OpenSearch exporter is refused for now**, as the managed Kafka exporter is and for the
+same reason: it would reach the domain's node only over the network Floci shares with the containers
+it runs workloads in. `CreateScraper` and `UpdateScraper` answer `ValidationException` (reason
+`OTHER`) with "Floci runs a scraper with a managed OpenSearch exporter only once Amazon OpenSearch
+Service domains are on their VPC's network; collectors run on their VPC network alone.", after the
+job check below. A scraper stored with one fails its next start with the same reason, and an update
+with `exporters` `[]` removes it. The rest of this section describes the exporter as Floci runs it
+once domains are on their VPC's network.
 
 An `openSearchConfiguration` exporter is the user guide's managed collector for Amazon OpenSearch
 Service. Floci runs it as elasticsearch_exporter (`FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE`,
@@ -538,25 +652,120 @@ than 1 MB.
   `@resource.service.instance.id`. Each metric carries `cloud.provider`, `cloud.account.id` and
   `cloud.region` resource attributes with the scraper's account and Region.
 - **The configuration** is the scrape configuration as given, without the `remote_write` and
-  `remote_read` that "do not apply" (CloudWatch user guide, Scraper configuration). A
-  configuration Prometheus refuses fails the scraper with Prometheus's own error, and one the
-  collector refuses otherwise (such as `rule_files` or `alerting`, which its Prometheus receiver
-  does not support) with the collector's error, as does any other reason it cannot start.
-- **Credentials.** The collector's image has no shell for a `credential_process`, so it reads the
-  writer's session from the container credentials endpoint, as a CodeBuild build does
-  (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`), on a user-defined Docker network. On Docker's
-  default bridge no container can reach that endpoint, so the session is handed as keys, and the
-  collector restarts with the next session once the current one is rotated.
+  `remote_read` that "do not apply" (CloudWatch user guide, Scraper configuration). It is read
+  and kept in the cluster as an agent's is (see [Scrapers](#scrapers)), before any session is
+  minted or container started, so one outside those limits fails the scraper with the same
+  reason. A configuration Prometheus refuses fails the scraper with Prometheus's own error, and
+  one the collector refuses otherwise (such as `rule_files` or `alerting`, which its Prometheus
+  receiver does not support) with the collector's error, as does any other reason it cannot start.
+- **Credentials.** The collector's image has no shell for a `credential_process`, so it is handed
+  the writer's session as keys (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
+  `AWS_SESSION_TOKEN`), and restarts with the next session once the current one is rotated, in its
+  last five minutes (a tenth of it for a session shorter than 50 minutes): with the default 6-hour
+  session (`FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_TTL_SECONDS`, 21600), about every 5 hours 55
+  minutes. It does not read the container credentials endpoint a CodeBuild build reads
+  (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`): a container reaches that endpoint from a link-local
+  address on the network it is created on, and the collector runs on its VPC's network alone. The
+  session may only `cloudwatch:PutMetricData`, and only in the dataset's Region
+  (`aws:RequestedRegion`), whatever else the writer's role may do.
+- **Its own telemetry** is its log alone: the collector's internal metrics are off
+  (`service.telemetry.metrics.level: none`), so it opens no metrics listener of its own.
 - **Not yet.** AWS documents that the collector also adds the EKS cluster's name and ARN, its
   instrumentation scope and a unit it infers from each metric's name, but not under which keys or
   by which rules, so Floci adds none of them. CloudWatch's `GetDataset` is not implemented.
 
 ### IAM
 
-With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the Prometheus-compatible APIs are **not
-checked yet**: their IAM actions (`aps:RemoteWrite`, `aps:QueryMetrics` and the rest) are not in
-the API model Floci generates its route table from, so a request to them is allowed whatever the
-caller's policies say. The workspace check above still applies.
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, each Prometheus-compatible API is authorized
+as its own action, the API's name in the `aps` namespace (`aps:RemoteWrite`, `aps:QueryMetrics`,
+`aps:GetLabels` and the rest), on the ARN of the workspace its path names,
+`arn:aws:aps:<region>:<account>:workspace/<workspaceId>`, as the Service Authorization Reference
+gives them. Floci authorizes each API on the routes of the same table it serves them from, so a
+request is authorized as the API it reaches.
+
+- A permission on the workspace's control plane, `aps:DescribeWorkspace` for example, grants none
+  of the APIs, and an explicit `Deny` of one refuses it whatever else allows it. An
+  `aws:ResourceTag/<key>` condition reads the workspace's tags.
+- A path beneath a workspace that no API is served on is not routed to the APIs, with enforcement
+  on or off: it reaches whatever else takes the path, S3 for example. One sent to the APIs with a
+  method its API does not take, or straight to their internal prefix, is refused, never authorized
+  as `DescribeWorkspace` or `DeleteWorkspace`: with `AccessDeniedException` (403), or with
+  `MethodNotAllowedException` (405) for a method the control plane gives no operation beneath a
+  workspace's path, `POST` among them.
+- The account-root credentials are authorized as for any other action: no identity policy limits
+  them, and the service control policies of their account's organization do.
+- A workspace's resource policy (`PutResourcePolicy`) shares its Prometheus-compatible APIs, those
+  above, and those alone, as AMP's does: "Only Prometheus-compatible APIs can be used for workspace
+  sharing. You can add non-Prometheus-compatible APIs to the policy, but they will be ignored." A
+  caller of another account reaches one of the APIs of a workspace when its own policies allow the
+  API and the workspace's policy grants it to the caller, and then reaches that workspace's tenant
+  alone; an explicit `Deny` in either refuses it, one conditioned on `aws:ResourceTag/<key>`
+  reading the workspace's own tags. The workspace is named by its id alone, as on
+  AMP: a request for one of the APIs naming a workspace its own account does not hold is decided
+  on the ARN of the one account of the request's Region that does, in which the policy is read.
+  The control plane is never shared: `DescribeWorkspace` and every other control-plane call naming
+  another account's workspace is decided and answered in the caller's own account, which holds
+  no such workspace (`ResourceNotFoundException`, 404). Within the workspace's own account the
+  policy is read as any resource policy is: its `Deny` refuses a caller its identity policies
+  allow, and its `Allow` of a principal of that account lets that principal in.
+- A request for another account's workspace that the policies do not allow is refused with
+  `AccessDeniedException` (403) naming the workspace's ARN, as AMP refuses it, while an id no
+  account holds is `ResourceNotFoundException` (404), so the answer tells a caller that a workspace
+  of that id exists elsewhere. Workspace ids are random, so they are not guessed. With IAM
+  enforcement off nothing is shared: a request naming another account's workspace is answered
+  `ResourceNotFoundException` (404).
+- The tenant a request reaches is the workspace's its path names, the one it was authorized on.
+- The data plane starts the Cortex container on the first request IAM allows.
+- Enforcement covers requests made through Floci only. Cortex trusts the tenant header it is sent, so a process on
+  the Docker host itself can still reach Cortex directly, at its loopback publish when Floci runs natively or at its
+  address on AMP's backend network, and name any tenant. No workload container and no remote client reaches it.
+  Such a process can also read a workspace's alert publishing key from Cortex's configuration store; with it, it can
+  publish only to topics whose access policy allows `aps.amazonaws.com` for that workspace.
+
+A request reaches the APIs only when it is signed for `aps`, with enforcement on or off; one naming
+no credential is not routed to the data plane.
+
+The control plane's operations are checked as any other service's. `CreateRuleGroupsNamespace`,
+`PutRuleGroupsNamespace`, `CreateAlertManagerDefinition` and `PutAlertManagerDefinition` start the
+Cortex container when none is running, with enforcement on or off. It is on AMP's backend network,
+which only it and Floci are on, so the data plane's checks are not reached around it.
+
+With enforcement on, a workspace's **alerts are published as AMP's service principal**,
+`aps.amazonaws.com`, as AMP publishes them. The topic's access policy has to allow it `sns:Publish`
+for the workspace, as the policy in the AMP user guide's "Give Amazon Managed Service for
+Prometheus permission to send alert messages to your Amazon SNS topic" does, with `aws:SourceArn`
+the workspace's ARN and `aws:SourceAccount` its account:
+
+```json
+{
+  "Effect": "Allow",
+  "Principal": {"Service": "aps.amazonaws.com"},
+  "Action": ["sns:Publish", "sns:GetTopicAttributes"],
+  "Resource": "arn:aws:sns:<region>:<account>:<topic>",
+  "Condition": {
+    "ArnEquals": {"aws:SourceArn": "arn:aws:aps:<region>:<account>:workspace/<workspaceId>"},
+    "StringEquals": {"AWS:SourceAccount": "<account>"}
+  }
+}
+```
+
+- That policy alone decides each publish, a topic in another account by its own. No identity
+  policy or service control policy applies, as none does to a service principal. A publish the
+  policy does not allow is refused, and Alertmanager reports the notification failed.
+- Cortex's Alertmanager signs the publishes with a key Floci mints for the workspace alone. The key
+  can publish to a topic and do nothing else: a publish to a phone number or a platform endpoint,
+  which no access policy decides, is refused. It is no IAM identity: no other API takes it, and IAM
+  lists it nowhere.
+- A new key is minted each time the definition is handed to Cortex, and the one it replaces is
+  retired once Cortex holds the new one. A definition's key is retired when the definition or its
+  workspace is deleted, and every key when the Cortex container that held them is gone or replaced.
+  Keys are kept in memory only, and Cortex is handed every definition again, with new keys, the next
+  time it is used after a restart.
+- Neither `DescribeAlertManagerDefinition` nor the data plane's `GetAlertManagerStatus` returns the
+  key's secret, and Cortex's reason for refusing a definition is answered with it masked, as is any
+  event Floci ships from Cortex's log to the workspace's log group.
+- Not changed yet: an SSE-KMS topic's key policy is not checked for `aps.amazonaws.com`, as Floci's
+  SNS does not encrypt messages.
 
 ## Supported Operations
 

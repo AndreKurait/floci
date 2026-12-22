@@ -1,0 +1,16 @@
+# Lines the ARN-prefix ownership check must not count. Every entry needs a reason a reviewer can
+# check; the audit prints each excuse. A regex is matched against the source line with its
+# comments removed. Prefer "// arn-prefix: <reason>" on the line when only one line is meant.
+#
+# These strings start with an owned ARN prefix but are not ARN resource kinds.
+patterns:
+  - regex: service/\{serviceId\}/operation/\{operation\}
+    reason: a REST route template ("service/<id>/operation/<op>"), not an ARN.
+  - regex: '"stateMachine:createdBy"'
+    reason: the SAM tag key AWS uses on a generated state machine.
+  - regex: '"registry/2\.0"'
+    reason: the ECR registry's Docker credential helper path/version token, not an ARN.
+  - regex: (agent/etc/containerd/certs\.d|server/manifests/)
+    reason: file entries inside the k3s data tar (EKS), not ARN kinds.
+  - regex: '"aws-sdk:eventbridge:"'
+    reason: error text naming the unsupported aws-sdk target API; the owner enum constant is AWS_SDK_TARGET.

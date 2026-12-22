@@ -1,5 +1,6 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -31,7 +32,9 @@ import java.util.Set;
 public class BedrockAgentCoreStoredResourceArns implements StoredResourceArns {
 
     /** The resource words of the tools whose tags AgentCore keeps with the tool, which the tag routes do not serve. */
-    private static final Set<String> TOOLS = Set.of("browser-custom", "code-interpreter-custom", "browser-profile");
+    private static final Set<String> TOOLS = Set.of(BedrockAgentCoreResourceType.BROWSER_CUSTOM.stem(),
+            BedrockAgentCoreResourceType.CODE_INTERPRETER_CUSTOM.stem(),
+            BedrockAgentCoreResourceType.BROWSER_PROFILE.stem());
 
     private final BedrockAgentCoreTagHandler tags;
     private final BedrockAgentCoreToolsService tools;
@@ -77,10 +80,10 @@ public class BedrockAgentCoreStoredResourceArns implements StoredResourceArns {
         }
         BedrockAgentCoreArns.requireLocal(regionResolver, region, arn);
         String id = resource.substring(slash + 1);
-        ObjectNode tool = switch (family) {
-            case "browser-custom" -> tools.getBrowser(id, region);
-            case "code-interpreter-custom" -> tools.getCodeInterpreter(id, region);
-            default -> tools.getBrowserProfile(id, region);
+        ObjectNode tool = switch (ArnResourcePrefix.forStem(BedrockAgentCoreResourceType.values(), family)) {
+            case BROWSER_CUSTOM -> tools.getBrowser(id, region);
+            case CODE_INTERPRETER_CUSTOM -> tools.getCodeInterpreter(id, region);
+            case null, default -> tools.getBrowserProfile(id, region);
         };
         Map<String, String> held = new LinkedHashMap<>();
         JsonNode stored = tool.get("tags");

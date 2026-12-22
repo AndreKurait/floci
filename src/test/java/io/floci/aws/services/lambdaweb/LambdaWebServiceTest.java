@@ -54,11 +54,14 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(ParallelLocks.PORTS)
@@ -276,6 +279,32 @@ class LambdaWebServiceTest {
         assertEquals(Map.of(), service.storedTags(ARN.replace(ACCOUNT_ID, "111111111111")));
         assertEquals(Map.of(), service.storedTags(ARN.replace(REGION, "us-west-2")));
         assertEquals(Map.of(), service.storedTags(ARN + "-missing"));
+    }
+
+    /** Tags are an authorization input: a store that refuses the write leaves the tags the next reader sees. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfAWebFunction() {
+        MemoryStorageFactory storage = new MemoryStorageFactory();
+        AccountAwareStorageBackend<WebFunction> functions =
+                spy(AccountAwareStorageBackend.<WebFunction>inMemory(ACCOUNT_ID));
+        storage.stores.put("lambda-web-functions.json", functions);
+        LambdaWebService service = service(storage);
+        ObjectNode request = createRequest("app");
+        request.putObject("tags").put("owner", "platform").put("env", "prod");
+        service.createFunction(REGION, request);
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        assertEquals(tags, service.storedTags(ARN));
+        doThrow(new IllegalStateException("the store refused the write")).when(functions).put(anyString(), any());
+
+        ObjectNode add = mapper.createObjectNode();
+        add.putObject("Tags").put("env", "dev").put("extra", "x");
+        assertThrows(IllegalStateException.class, () -> service.tagResource(REGION, ARN, add));
+        assertEquals(tags, service.storedTags(ARN));
+        assertThrows(IllegalStateException.class, () -> service.untagResource(REGION, ARN, List.of("owner", "env")));
+        assertEquals(tags, service.storedTags(ARN));
+        assertThrows(IllegalStateException.class, () -> service.replaceTags(REGION, "app", Map.of("other", "x")));
+        assertEquals(tags, service.storedTags(ARN));
+        assertEquals(tags, service.listTags(REGION, ARN));
     }
 
     @Test

@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudfront.model.OriginAccessControl;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.lambdaweb.LambdaWebEnvironmentManager.Environment;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -167,7 +168,7 @@ class LambdaWebDataPlaneDockerNightlyIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(), "Docker must be available for the Lambda Web data plane");
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient), "Docker must be available for the Lambda Web data plane");
     }
 
     @AfterEach
@@ -942,14 +943,5 @@ class LambdaWebDataPlaneDockerNightlyIntegrationTest {
         String prefix = name + ":";
         return List.of(head.split("\r\n")).stream()
                 .filter(line -> line.regionMatches(true, 0, prefix, 0, prefix.length())).toList();
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
     }
 }

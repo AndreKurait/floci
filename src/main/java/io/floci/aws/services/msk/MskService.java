@@ -14,6 +14,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.msk.model.BrokerNodeGroupInfo;
 import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.ConfigurationInfo;
@@ -38,7 +39,6 @@ import tools.jackson.core.type.TypeReference;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +52,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 
 @ApplicationScoped
 public class MskService implements ResourceProvider, Resettable {
@@ -88,6 +89,13 @@ public class MskService implements ResourceProvider, Resettable {
     private final MskBrokerAddresses brokerAddresses;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
     private final Object configurationUpdateLock = new Object();
+    /**
+     * The lock of every write of a stored cluster: its tag writes, its delete and each store of its state
+     * ({@link #putCluster}). A leaf, only the cluster store is touched while it is held, so it takes no part in a
+     * deadlock: a holder of one of {@link #clusterLocks} takes it, never the other way around. The configuration lock
+     * is taken after it in a tag write and never together with it.
+     */
+    private final Object clusterWrites = new Object();
     /** Clusters whose broker the startup restore has not started yet, by ARN: the readiness poller leaves them alone. */
     private final Set<String> restoringClusters = ConcurrentHashMap.newKeySet();
     /** Orders the restore's start of a cluster's broker with DeleteCluster, a reset and shutdown. */
@@ -257,7 +265,7 @@ public class MskService implements ResourceProvider, Resettable {
 
         String accountId = regionResolver.getAccountId();
         String clusterArn = AwsArnUtils.Arn.of("kafka", regionResolver.getRegion(), accountId,
-                "cluster/" + clusterName + "/" + UUID.randomUUID()).toString();
+                MskResourceType.CLUSTER.prefix() + clusterName + "/" + UUID.randomUUID()).toString();
 
         String kafkaVersion = request.getKafkaVersion();
         String resolvedKafkaVersion = (kafkaVersion == null || kafkaVersion.isBlank()) ? DEFAULT_KAFKA_VERSION : kafkaVersion;
@@ -534,7 +542,7 @@ public class MskService implements ResourceProvider, Resettable {
 
         String accountId = regionResolver.getAccountId();
         String clusterArn = AwsArnUtils.Arn.of("kafka", regionResolver.getRegion(), accountId,
-                "cluster/" + clusterName + "/" + UUID.randomUUID()).toString();
+                MskResourceType.CLUSTER.prefix() + clusterName + "/" + UUID.randomUUID()).toString();
 
         MskCluster cluster = new MskCluster(clusterArn, clusterName, DEFAULT_KAFKA_VERSION);
         cluster.setClusterType(SERVERLESS_CLUSTER_TYPE);
@@ -600,7 +608,9 @@ public class MskService implements ResourceProvider, Resettable {
                 redpandaManager.stopContainer(cluster);
                 redpandaManager.removeClusterStorage(cluster);
             }
-            storage.delete(clusterArn);
+            synchronized (clusterWrites) {
+                storage.delete(clusterArn);
+            }
         }
     }
 
@@ -659,7 +669,7 @@ public class MskService implements ResourceProvider, Resettable {
 
         String accountId = regionResolver.getAccountId();
         String arn = AwsArnUtils.Arn.of("kafka", regionResolver.getRegion(), accountId,
-                "configuration/" + name + "/" + UUID.randomUUID()).toString();
+                MskResourceType.CONFIGURATION.prefix() + name + "/" + UUID.randomUUID()).toString();
 
         MskConfiguration configuration = new MskConfiguration(arn, name, description, kafkaVersions, serverProperties);
         configuration.setAccountId(accountId);
@@ -801,56 +811,39 @@ public class MskService implements ResourceProvider, Resettable {
     }
 
     public void tagResource(String arn, Map<String, String> tags) {
-        requireTaggable(arn);
-        MskCluster cluster = storage.get(arn).filter(this::isCurrentRegion).orElse(null);
-        if (cluster != null) {
-            cluster.setTags(merged(cluster.getTags(), tags));
-            storage.put(arn, cluster);
-            return;
-        }
-        MskConfiguration configuration = configurationStorage.get(arn).filter(this::isCurrentRegion).orElse(null);
-        if (configuration != null) {
-            configuration.setTags(merged(configuration.getTags(), tags));
-            configurationStorage.put(arn, configuration);
-            return;
-        }
-        throw taggedResourceNotFound(arn);
+        retag(arn, current -> TagCommits.with(current, tags));
     }
 
     public void untagResource(String arn, List<String> tagKeys) {
+        retag(arn, current -> TagCommits.without(current, tagKeys));
+    }
+
+    /**
+     * Gives the cluster or configuration the ARN names the tags {@code change} makes of its own, under the lock its
+     * other writers take (the cluster lock, or the configuration lock the revision writes hold), the resource read again
+     * under it. If the store refuses the write the resource is given its old tags back.
+     */
+    private void retag(String arn, UnaryOperator<Map<String, String>> change) {
         requireTaggable(arn);
-        MskCluster cluster = storage.get(arn).filter(this::isCurrentRegion).orElse(null);
-        if (cluster != null) {
-            cluster.setTags(without(cluster.getTags(), tagKeys));
-            storage.put(arn, cluster);
-            return;
+        synchronized (clusterWrites) {
+            MskCluster cluster = storage.get(arn).filter(this::isCurrentRegion).orElse(null);
+            if (cluster != null) {
+                Map<String, String> previous = cluster.getTags();
+                cluster.setTags(change.apply(previous));
+                TagCommits.put(storage, arn, cluster, previous, cluster::setTags);
+                return;
+            }
         }
-        MskConfiguration configuration = configurationStorage.get(arn).filter(this::isCurrentRegion).orElse(null);
-        if (configuration != null) {
-            configuration.setTags(without(configuration.getTags(), tagKeys));
-            configurationStorage.put(arn, configuration);
-            return;
+        synchronized (configurationUpdateLock) {
+            MskConfiguration configuration = configurationStorage.get(arn).filter(this::isCurrentRegion).orElse(null);
+            if (configuration != null) {
+                Map<String, String> previous = configuration.getTags();
+                configuration.setTags(change.apply(previous));
+                TagCommits.put(configurationStorage, arn, configuration, previous, configuration::setTags);
+                return;
+            }
         }
         throw taggedResourceNotFound(arn);
-    }
-
-    // Copies rather than mutating in place: a tag map that arrived through CreateCluster can be
-    // an immutable Map (Map.of, or whatever Jackson handed us), which putAll/remove would
-    // reject at runtime.
-    private Map<String, String> merged(Map<String, String> existing, Map<String, String> added) {
-        Map<String, String> result = new HashMap<>(existing != null ? existing : Map.of());
-        if (added != null) {
-            result.putAll(added);
-        }
-        return result;
-    }
-
-    private Map<String, String> without(Map<String, String> existing, List<String> tagKeys) {
-        Map<String, String> result = new HashMap<>(existing != null ? existing : Map.of());
-        if (tagKeys != null) {
-            tagKeys.forEach(result::remove);
-        }
-        return result;
     }
 
     /**
@@ -859,7 +852,7 @@ public class MskService implements ResourceProvider, Resettable {
      */
     private void requireTaggable(String arn) {
         if (!config.services().msk().configurationTags() && AwsArnUtils.isArnFor(arn, "kafka")
-                && AwsArnUtils.parse(arn).resource().startsWith("configuration/")) {
+                && AwsArnUtils.parse(arn).resource().startsWith(MskResourceType.CONFIGURATION.prefix())) {
             throw new AwsException("BadRequestException", "Invalid input resource arn", 400);
         }
     }
@@ -941,10 +934,12 @@ public class MskService implements ResourceProvider, Resettable {
     }
 
     private void putCluster(MskCluster cluster) {
-        if (cluster.getAccountId() != null && storage instanceof AccountAwareStorageBackend<MskCluster> aware) {
-            aware.putForAccount(cluster.getAccountId(), cluster.getClusterArn(), cluster);
-        } else {
-            storage.put(cluster.getClusterArn(), cluster);
+        synchronized (clusterWrites) {
+            if (cluster.getAccountId() != null && storage instanceof AccountAwareStorageBackend<MskCluster> aware) {
+                aware.putForAccount(cluster.getAccountId(), cluster.getClusterArn(), cluster);
+            } else {
+                storage.put(cluster.getClusterArn(), cluster);
+            }
         }
     }
 

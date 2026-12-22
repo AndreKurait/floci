@@ -185,18 +185,21 @@ def names_from_docs(docs: dict) -> tuple[dict[str, str], list[str]]:
 
 
 def policies_from_docs(docs: dict) -> dict[str, tuple[str, ...]]:
-    """Role name to the AWS managed policy its role starts with, from the vendored documentation:
-    the one policy of the service-role path the sections of the role's statements name, where a
-    statement names that role alone. A role whose sections name two policies has neither, since
-    a section can name another role's policy."""
-    named: dict[str, set[str]] = {}
-    for statements in docs.get("pages", {}).values():
+    """Role name to the AWS managed policies its role starts with, from the vendored documentation:
+    each policy of the service-role path the sections of the role's statements name, where a
+    statement names that role alone, in the order the pages (by URL) name them. A role can start
+    with several (AWSServiceRoleForWellArchitected has its organization sharing and its resource
+    discovery policies); a sentence giving a policy to a separate role is not read into the section
+    (fetch_slr_docs.OTHER_ROLE_RE), so a section naming another role's policy does not give it."""
+    named: dict[str, dict[str, None]] = {}
+    for _, statements in sorted(docs.get("pages", {}).items()):
         for statement in statements:
             if len(statement["roles"]) == 1:
-                named.setdefault(statement["roles"][0], set()).update(
-                    policy["policy"] for policy in statement["policies"])
-    return {role: (SERVICE_ROLE_PATH + next(iter(policies)),)
-            for role, policies in named.items() if len(policies) == 1}
+                order = named.setdefault(statement["roles"][0], {})
+                for policy in statement["policies"]:
+                    order.setdefault(policy["policy"], None)
+    return {role: tuple(SERVICE_ROLE_PATH + policy for policy in policies)
+            for role, policies in named.items() if policies}
 
 
 def rows_from_snapshot(path: Path) -> dict[str, tuple[str | None, str]]:

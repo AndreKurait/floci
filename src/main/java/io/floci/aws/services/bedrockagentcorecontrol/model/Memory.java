@@ -25,7 +25,7 @@ public class Memory {
     private Instant updatedAt;
     private String accountId;
     private String clientToken;
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
 
     public String getMemoryId() {
         return memoryId;

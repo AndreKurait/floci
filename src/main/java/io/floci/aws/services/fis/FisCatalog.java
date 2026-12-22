@@ -94,7 +94,7 @@ public class FisCatalog {
     private ObjectNode actionSummary(String region, String actionId, ActionDefinition definition) {
         ObjectNode action = mapper.createObjectNode();
         action.put("id", actionId);
-        action.put("arn", regionResolver.buildArn("fis", region, "action/" + actionId));
+        action.put("arn", regionResolver.buildArn("fis", region, FisResourceType.ACTION.prefix() + actionId));
         action.put("description", definition.description());
         ObjectNode targets = action.putObject("targets");
         definition.targets().forEach((name, resourceType) ->

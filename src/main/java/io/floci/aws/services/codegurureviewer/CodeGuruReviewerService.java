@@ -8,6 +8,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.codegurureviewer.model.RepositoryAssociation;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -18,7 +19,6 @@ import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,7 +44,7 @@ public class CodeGuruReviewerService implements TagHandler {
     private static final Set<String> ENCRYPTION_OPTIONS = Set.of("AWS_OWNED_CMK", "CUSTOMER_MANAGED_CMK");
     private static final String ASSOCIATED = "Associated";
     private static final String DISASSOCIATED = "Disassociated";
-    private static final String ARN_RESOURCE_PREFIX = "association:";
+    private static final String ARN_RESOURCE_PREFIX = CodeGuruReviewerResourceType.ASSOCIATION.prefix();
 
     private final StorageBackend<String, RepositoryAssociation> associations;
     private final RegionResolver regionResolver;
@@ -138,7 +138,7 @@ public class CodeGuruReviewerService implements TagHandler {
                 .orElseThrow(() -> associationNotFound(associationArn));
     }
 
-    public RepositoryAssociation disassociateRepository(String associationArn, String region) {
+    public synchronized RepositoryAssociation disassociateRepository(String associationArn, String region) {
         RepositoryAssociation association = describeRepositoryAssociation(associationArn, region);
         associations.delete(storageKey(region, association.getAssociationId()));
         association.setState(DISASSOCIATED);
@@ -182,22 +182,21 @@ public class CodeGuruReviewerService implements TagHandler {
     }
 
     @Override
-    public void tagResource(String region, String arn, Map<String, String> tags) {
+    public synchronized void tagResource(String region, String arn, Map<String, String> tags) {
         RepositoryAssociation association = forTagging(arn, region);
-        if (association.getTags() == null) {
-            association.setTags(new HashMap<>());
-        }
-        association.getTags().putAll(tags);
-        associations.put(storageKey(region, association.getAssociationId()), association);
+        Map<String, String> previous = association.getTags();
+        association.setTags(TagCommits.with(previous, tags));
+        TagCommits.put(associations, storageKey(region, association.getAssociationId()), association, previous,
+                association::setTags);
     }
 
     @Override
-    public void untagResource(String region, String arn, List<String> tagKeys) {
+    public synchronized void untagResource(String region, String arn, List<String> tagKeys) {
         RepositoryAssociation association = forTagging(arn, region);
-        if (association.getTags() != null && tagKeys != null) {
-            tagKeys.forEach(association.getTags()::remove);
-        }
-        associations.put(storageKey(region, association.getAssociationId()), association);
+        Map<String, String> previous = association.getTags();
+        association.setTags(TagCommits.without(previous, tagKeys));
+        TagCommits.put(associations, storageKey(region, association.getAssociationId()), association, previous,
+                association::setTags);
     }
 
     /**

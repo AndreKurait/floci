@@ -9,6 +9,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntimeEndpoint;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntimeVersion;
@@ -27,8 +28,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 /**
@@ -161,7 +162,7 @@ public class BedrockAgentCoreControlService {
                     identityService.createForRuntime(workloadName, region).getWorkloadIdentityArn());
         } else {
             runtime.setWorkloadIdentityArn(regionResolver.buildArn(ARN_SERVICE, region,
-                    "workload-identity-directory/default/workload-identity/" + workloadName));
+                    BedrockAgentCoreResourceType.WORKLOAD_IDENTITY.resource(workloadName)));
         }
         runtime.getVersions().add(snapshot(runtime, "1", now));
         runtime.getEndpoints().add(newEndpoint(DEFAULT_ENDPOINT, "1", null, now));
@@ -280,7 +281,7 @@ public class BedrockAgentCoreControlService {
     }
 
     private static String tokenKey(String region, String clientToken) {
-        return region + " " + clientToken;
+        return region + "\0" + clientToken;
     }
 
     public PaginatedResult<AgentRuntime> listAgentRuntimes(Integer maxResults, String nextToken, String region) {
@@ -304,21 +305,21 @@ public class BedrockAgentCoreControlService {
     }
 
     public String arn(AgentRuntime runtime, String region) {
-        return regionResolver.buildArn(ARN_SERVICE, region, "runtime/" + runtime.getAgentRuntimeId());
+        return regionResolver.buildArn(ARN_SERVICE, region, BedrockAgentCoreResourceType.RUNTIME.prefix() + runtime.getAgentRuntimeId());
     }
 
     /**
      * Whether a runtime referenced by an invoke ARN exists. Returns {@code true} for
      * inputs that aren't a full runtime ARN (e.g. a bare agent id), since those can't be
-     * validated here — the data plane treats them permissively. An {@code agent/<uuid>} ARN,
-     * the form Floci minted before it wrote AgentCore's own {@code runtime/<id>}, names no runtime.
+     * validated here. Public runtime ARNs use {@code runtime/<id>}; persisted endpoint UUIDs
+     * retain their separate CloudFormation lookup path.
      */
     public boolean runtimeArnExists(String region, String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource != null && resource.startsWith("agent/")) {
+        if (resource != null && resource.startsWith(BedrockAgentCoreResourceType.AGENT.prefix())) {
             return false;
         }
-        if (resource == null || !resource.startsWith("runtime/")) {
+        if (resource == null || !resource.startsWith(BedrockAgentCoreResourceType.RUNTIME.prefix())) {
             return true;
         }
         return findRuntimeByResource(region, resource).isPresent()
@@ -334,7 +335,7 @@ public class BedrockAgentCoreControlService {
      * the newest.
      */
     public boolean takesJwtBearerToken(String runtimeArn, String qualifier) {
-        return BedrockAgentCoreArns.named(runtimeArn, "runtime")
+        return BedrockAgentCoreArns.named(runtimeArn, BedrockAgentCoreResourceType.RUNTIME)
                 .flatMap(named -> AccountAwareStorageBackend.readInAccount(storage, named.accountId(),
                         key(named.region(), named.id())))
                 .map(runtime -> servedAuthorizer(runtime, qualifier))
@@ -358,7 +359,8 @@ public class BedrockAgentCoreControlService {
     }
 
     private Optional<AgentRuntime> findRuntimeByResource(String region, String resource) {
-        String id = resource.substring("runtime/".length());
+        boolean legacy = resource.startsWith(BedrockAgentCoreResourceType.AGENT.prefix());
+        String id = resource.substring(legacy ? BedrockAgentCoreResourceType.AGENT.prefix().length() : BedrockAgentCoreResourceType.RUNTIME.prefix().length());
         return storage.scan(k -> k.startsWith(keyPrefix(region))).stream()
                 .filter(runtime -> id.equals(runtime.getAgentRuntimeId()))
                 .findFirst();
@@ -366,34 +368,33 @@ public class BedrockAgentCoreControlService {
 
     public String endpointArn(String runtimeId, AgentRuntimeEndpoint endpoint, String region) {
         return regionResolver.buildArn(ARN_SERVICE, region,
-                "runtime/" + runtimeId + "/runtime-endpoint/" + endpoint.getName());
+                BedrockAgentCoreResourceType.RUNTIME.prefix() + runtimeId + BedrockAgentCoreResourceType.RUNTIME_ENDPOINT.prefix() + endpoint.getName());
     }
 
     // ──────────────────────────── Tagging (Phase 4) ────────────────────────────
 
     public Map<String, String> getTagsByArn(String region, String arn) {
-        Map<String, String> snapshot = new HashMap<>();
-        updateRuntimeTags(region, arn, snapshot::putAll, false);
-        return snapshot;
+        String runtimeId = getAgentRuntimeByArn(region, arn).getAgentRuntimeId();
+        synchronized (runtimeLock(region, runtimeId)) {
+            return new HashMap<>(getAgentRuntime(runtimeId, region).getTags());
+        }
     }
 
     public void tagByArn(String region, String arn, Map<String, String> tags) {
-        updateRuntimeTags(region, arn, runtimeTags -> runtimeTags.putAll(tags), true);
+        updateRuntimeTags(region, arn, current -> TagCommits.with(current, tags));
     }
 
     public void untagByArn(String region, String arn, List<String> keys) {
-        updateRuntimeTags(region, arn, runtimeTags -> keys.forEach(runtimeTags::remove), true);
+        updateRuntimeTags(region, arn, current -> TagCommits.without(current, keys));
     }
 
-    private void updateRuntimeTags(String region, String arn, Consumer<Map<String, String>> change,
-                                   boolean persist) {
+    private void updateRuntimeTags(String region, String arn, UnaryOperator<Map<String, String>> change) {
         String runtimeId = getAgentRuntimeByArn(region, arn).getAgentRuntimeId();
         synchronized (runtimeLock(region, runtimeId)) {
             AgentRuntime runtime = getAgentRuntime(runtimeId, region);
-            change.accept(runtime.getTags());
-            if (persist) {
-                storage.put(key(region, runtimeId), runtime);
-            }
+            Map<String, String> previous = runtime.getTags();
+            runtime.setTags(change.apply(previous));
+            TagCommits.put(storage, key(region, runtimeId), runtime, previous, runtime::setTags);
         }
     }
 
@@ -405,35 +406,43 @@ public class BedrockAgentCoreControlService {
     }
 
     public Map<String, String> getEndpointTagsByArn(String region, String arn) {
-        Map<String, String> snapshot = new HashMap<>();
-        updateEndpointTags(region, arn, snapshot::putAll, false);
-        return snapshot;
+        EndpointLocation located = requireEndpointByArn(region, arn);
+        String runtimeId = located.runtime().getAgentRuntimeId();
+        synchronized (runtimeLock(region, runtimeId)) {
+            return new HashMap<>(storedEndpoint(region, runtimeId, located, arn).getTags());
+        }
     }
 
     public void tagEndpointByArn(String region, String arn, Map<String, String> tags) {
-        updateEndpointTags(region, arn, endpointTags -> endpointTags.putAll(tags), true);
+        updateEndpointTags(region, arn, current -> TagCommits.with(current, tags));
     }
 
     public void untagEndpointByArn(String region, String arn, List<String> keys) {
-        updateEndpointTags(region, arn, endpointTags -> keys.forEach(endpointTags::remove), true);
+        updateEndpointTags(region, arn, current -> TagCommits.without(current, keys));
     }
 
-    private void updateEndpointTags(String region, String arn, Consumer<Map<String, String>> change,
-                                    boolean persist) {
+    private void updateEndpointTags(String region, String arn, UnaryOperator<Map<String, String>> change) {
         EndpointLocation located = requireEndpointByArn(region, arn);
         String runtimeId = located.runtime().getAgentRuntimeId();
         synchronized (runtimeLock(region, runtimeId)) {
             AgentRuntime runtime = getAgentRuntime(runtimeId, region);
-            AgentRuntimeEndpoint endpoint = runtime.getEndpoints().stream()
-                    .filter(e -> e.getUuid().equals(located.endpoint().getUuid()))
-                    .findFirst()
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "AgentCore resource not found: " + arn, 404));
-            change.accept(endpoint.getTags());
-            if (persist) {
-                storage.put(key(region, runtimeId), runtime);
-            }
+            AgentRuntimeEndpoint endpoint = endpointOf(runtime, located, arn);
+            Map<String, String> previous = endpoint.getTags();
+            endpoint.setTags(change.apply(previous));
+            TagCommits.put(storage, key(region, runtimeId), runtime, previous, endpoint::setTags);
         }
+    }
+
+    private AgentRuntimeEndpoint storedEndpoint(String region, String runtimeId, EndpointLocation located, String arn) {
+        return endpointOf(getAgentRuntime(runtimeId, region), located, arn);
+    }
+
+    private static AgentRuntimeEndpoint endpointOf(AgentRuntime runtime, EndpointLocation located, String arn) {
+        return runtime.getEndpoints().stream()
+                .filter(e -> e.getUuid().equals(located.endpoint().getUuid()))
+                .findFirst()
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        "AgentCore resource not found: " + arn, 404));
     }
 
     private EndpointLocation requireEndpointByArn(String region, String arn) {
@@ -444,7 +453,7 @@ public class BedrockAgentCoreControlService {
 
     private static String runtimeResourceFromArn(String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
-        if (resource == null || !resource.startsWith("runtime/")) {
+        if (resource == null || !resource.startsWith(BedrockAgentCoreResourceType.RUNTIME.prefix())) {
             throw new AwsException("ValidationException", "Unsupported resource ARN: " + arn, 400);
         }
         return resource;
@@ -595,8 +604,8 @@ public class BedrockAgentCoreControlService {
         if (resource == null) {
             return Optional.empty();
         }
-        if (resource.startsWith("agentEndpoint/")) {
-            String uuid = resource.substring("agentEndpoint/".length());
+        if (resource.startsWith(BedrockAgentCoreResourceType.AGENT_ENDPOINT.prefix())) {
+            String uuid = resource.substring(BedrockAgentCoreResourceType.AGENT_ENDPOINT.prefix().length());
             for (AgentRuntime candidate : storage.scan(k -> k.startsWith(keyPrefix(region)))) {
                 Optional<EndpointLocation> found = findEndpoint(region, candidate.getAgentRuntimeId(),
                         endpoint -> uuid.equals(endpoint.getUuid()));
@@ -607,7 +616,7 @@ public class BedrockAgentCoreControlService {
             return Optional.empty();
         }
         String[] parts = resource.split("/", -1);
-        if (parts.length != 4 || !"runtime".equals(parts[0]) || !"runtime-endpoint".equals(parts[2])) {
+        if (parts.length != 4 || !BedrockAgentCoreResourceType.RUNTIME.kind().equals(parts[0]) || !BedrockAgentCoreResourceType.RUNTIME_ENDPOINT.kind().equals(parts[2])) {
             return Optional.empty();
         }
         return findEndpoint(region, parts[1], endpoint -> parts[3].equals(endpoint.getName()));
@@ -670,7 +679,7 @@ public class BedrockAgentCoreControlService {
     }
 
     private static String keyPrefix(String region) {
-        return "runtime:" + region + ":";
+        return BedrockAgentCoreResourceType.RUNTIME.kind() + ":" + region + ":";
     }
 
     private static String randomId() {

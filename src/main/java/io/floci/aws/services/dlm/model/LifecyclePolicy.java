@@ -15,7 +15,7 @@ public class LifecyclePolicy {
     private String dateCreated;
     private String dateModified;
     private JsonNode policyDetails;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private String policyArn;
     private String defaultPolicyType;
     private Integer createInterval;

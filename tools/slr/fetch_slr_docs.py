@@ -158,6 +158,9 @@ def text(fragment: str) -> str:
 # Marks the start of a heading in a page's body while it is turned into text, its level after it.
 HEADING_MARK = "\x01"
 HEADING_MARK_RE = re.compile(HEADING_MARK + "([1-6])")
+# A sentence giving a policy to a role other than the section's own ("Network Firewall uses a separate service-linked
+# role with the managed policy AWSNetworkFirewallIGWServiceRolePolicy"): the policy is not the section's role's.
+OTHER_ROLE_RE = re.compile(r"(?i)\b(?:a|an)\s+(?:separate|another|different|other)\s+service[- ]linked\s+role\b")
 
 
 def prose_lines(page: str) -> list[tuple[str, int]]:
@@ -230,7 +233,8 @@ def roles_of(match: re.Match) -> list[str]:
 
 def statements(page: str, policies: re.Pattern) -> list[dict]:
     """Each trust statement of a page: the sentence as it stands, the roles and principals it names, and each
-    sentence of its section naming a service-role policy. A statement's section is the part of the page under its
+    sentence of its section naming a service-role policy, unless the sentence gives it to a separate role. A
+    statement's section is the part of the page under its
     heading, down to the next heading of its level or above, or, where several statements share it, the part from
     the statement to the next, the first's from the heading."""
     body = prose(page)
@@ -254,6 +258,8 @@ def statements(page: str, policies: re.Pattern) -> list[dict]:
         for policy in policies.finditer(body, section_start, section_end):
             entry = {"policy": policy.group("policy"),
                      "sentence": sentence(body, policy.start(), policy.end())}
+            if OTHER_ROLE_RE.search(entry["sentence"]):
+                continue
             if entry not in named:
                 named.append(entry)
         statement = {
