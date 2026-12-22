@@ -233,7 +233,9 @@ true" (MSK API reference), so a cluster that does not ask for unauthenticated ac
     Floci cannot check IAM signatures or client certificates on a Kafka connection. A cluster that turns on
     IAM or mutual TLS without SCRAM, and a serverless cluster, which on AWS always
     [requires IAM access control](https://docs.aws.amazon.com/msk/latest/developerguide/serverless.html),
-    accept every client that reaches a listener, without credentials. AWS refuses those clients. In Floci
+    accept every client that reaches a listener, without credentials. AWS refuses those clients.
+    `GetBootstrapBrokers` returns their brokers as `bootstrapBrokerString`, where AWS returns
+    `bootstrapBrokerStringSaslIam` or `bootstrapBrokerStringTls`. In Floci
     only the network keeps them out: the broker's address is in the cluster's VPC, and a
     [host listener](#how-it-works), where the broker has one, answers whoever reaches its port. Do not take
     a client that works here as proof that its IAM policy or certificate is right.
