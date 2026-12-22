@@ -7,13 +7,17 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.kms.KmsGrantConditions;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.s3.model.S3KmsEnvelope;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.InputStream;
 import java.security.SecureRandom;
@@ -27,12 +31,16 @@ import java.util.function.Supplier;
 @ApplicationScoped
 public class S3KmsEncryption {
 
+    /** The operation whose requests to KMS the generated table gives, for a write a role makes. */
+    private static final String PUT_OBJECT = "s3:PutObject";
+
     private final KmsService kms;
     private final IamService iam;
     private final IamEnforcementFilter authorization;
     private final RequestContext request;
     private final RegionResolver regions;
     private final S3SelectReadGrants selectReadGrants;
+    private final RoleResourceAccessAuthorizer roleAccess;
     private final SecureRandom random = new SecureRandom();
 
     public S3KmsEncryption(KmsService kms, IamEnforcementFilter authorization,
@@ -41,16 +49,27 @@ public class S3KmsEncryption {
     }
 
     /** As above, with the grants S3 Select reads objects with ({@code selectReadGrants}, null for none). */
-    @Inject
     public S3KmsEncryption(KmsService kms, IamEnforcementFilter authorization,
                            RequestContext request, RegionResolver regions, IamService iam,
                            S3SelectReadGrants selectReadGrants) {
+        this(kms, authorization, request, regions, iam, selectReadGrants, null);
+    }
+
+    /**
+     * As above, with the authorizer that decides the KMS requests of a write a role makes ({@code roleAccess}); null
+     * where there is none, which leaves such a write refused under IAM enforcement.
+     */
+    @Inject
+    public S3KmsEncryption(KmsService kms, IamEnforcementFilter authorization,
+                           RequestContext request, RegionResolver regions, IamService iam,
+                           S3SelectReadGrants selectReadGrants, RoleResourceAccessAuthorizer roleAccess) {
         this.kms = kms;
         this.iam = iam;
         this.authorization = authorization;
         this.request = request;
         this.regions = regions;
         this.selectReadGrants = selectReadGrants;
+        this.roleAccess = roleAccess;
     }
 
     public record Material(S3KmsEnvelope envelope, byte[] plaintextKey) implements AutoCloseable {
@@ -66,8 +85,17 @@ public class S3KmsEncryption {
 
     Material generate(String bucket, String object, String keyId, String region, boolean bucketKey,
                       Map<String, String> providedContext) {
+        return generate(bucket, object, keyId, region, bucketKey, providedContext, null);
+    }
+
+    /**
+     * As above, for a put made as {@code callerRole}, the ARN of a role no request is signed for (a Step Functions
+     * task's), whose policies decide the {@code kms:GenerateDataKey} S3 asks for; null for the request's own caller.
+     */
+    Material generate(String bucket, String object, String keyId, String region, boolean bucketKey,
+                      Map<String, String> providedContext, String callerRole) {
         String selected = keyId == null || keyId.isBlank() ? KmsResourceType.ALIAS.resource("aws/s3") : keyId;
-        String owner = keyOwner(selected, region);
+        String owner = keyOwner(selected, region, callerRole);
         String arn = withOwner(owner, () -> kms.describeKey(selected, region).getArn());
         Map<String, String> context = new HashMap<>();
         if (providedContext != null) {
@@ -79,7 +107,11 @@ public class S3KmsEncryption {
         }
         context.put("aws:s3:arn", AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "s3", "",
                 bucketKey ? bucket : bucket + "/" + object).toString());
-        authorize(arn, "kms:GenerateDataKey", context, region);
+        if (callerRole == null || roleAccess == null) {
+            authorize(arn, "kms:GenerateDataKey", context, region);
+        } else {
+            authorizeRole(callerRole, arn, context, region);
+        }
         Map<String, Object> result = withOwner(owner,
                 () -> kms.generateDataKey(arn, "AES_256", null, context, region));
         return new Material(envelope(arn, (byte[]) result.get("CiphertextBlob"), context),
@@ -144,7 +176,7 @@ public class S3KmsEncryption {
                 .filter(keyArn::equals).isPresent();
     }
 
-    private String keyOwner(String selected, String region) {
+    private String keyOwner(String selected, String region, String callerRole) {
         if (AwsArnUtils.looksLikeArn(selected)) {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(selected);
             if (!"kms".equals(arn.service()) || !region.equals(arn.region())
@@ -153,7 +185,7 @@ public class S3KmsEncryption {
             }
             return arn.accountId();
         }
-        return callerAccount();
+        return callerRole == null ? callerAccount() : AwsArnUtils.parse(callerRole).accountId();
     }
 
     private <T> T withOwner(String account, Supplier<T> operation) {
@@ -175,6 +207,39 @@ public class S3KmsEncryption {
         }
         return accessKey == null ? regions.getAccountId()
                 : iam.resolveAccountId(accessKey).orElse(regions.getAccountId());
+    }
+
+    /**
+     * Checks the requests S3 makes to KMS for a PutObject made as the role {@code roleArn}, which the generated table
+     * gives from the S3 user guide ({@link IamAuthorizedActions#forwarded}): {@code kms:GenerateDataKey} on the key
+     * {@code keyArn}, with {@code encryptionContext}, the pairs S3 sends. The role's policies and the key's decide it as
+     * they decide the KMS requests any service makes for a role ({@link RoleResourceAccessAuthorizer#forwardedRefusal}),
+     * refusing it as S3 refuses a caller KMS refuses.
+     */
+    private void authorizeRole(String roleArn, String keyArn, Map<String, String> encryptionContext, String region) {
+        if (!authorization.enforces()) {
+            return;
+        }
+        for (IamAuthorizedActions.Forwarded use : IamAuthorizedActions.forwarded(PUT_OBJECT)) {
+            if (!use.source()) {
+                roleAccess.forwardedRefusal(roleArn, use, keyArn, region,
+                        forwardedRequest(use.context(), encryptionContext)).ifPresent(refusal -> {
+                            throw new AwsException("AccessDenied", refusal, 403);
+                        });
+            }
+        }
+    }
+
+    /** The body of the request S3 sends KMS: the table's member holding the pairs of {@code encryptionContext}. */
+    private static ObjectNode forwardedRequest(IamAuthorizedActions.ForwardedContext table,
+                                               Map<String, String> encryptionContext) {
+        if (table == null) {
+            return null;
+        }
+        ObjectNode request = JsonNodeFactory.instance.objectNode();
+        ObjectNode pairs = request.putObject(table.member());
+        encryptionContext.forEach(pairs::put);
+        return request;
     }
 
     private void authorize(String keyArn, String action, Map<String, String> encryptionContext, String region) {

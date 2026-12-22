@@ -4,12 +4,17 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.s3.model.S3KmsEnvelope;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,6 +24,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -29,6 +35,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class S3KmsEncryptionCallerTest {
+    private static final String ROLE = "arn:aws:iam::111111111111:role/task";
+    private static final String ROLE_KEY = "arn:aws:kms:us-east-1:111111111111:key/test";
 
     @ParameterizedTest
     @CsvSource({"form-key, alias/upload, 222222222222", "222222222222, alias/upload, 222222222222",
@@ -220,5 +228,128 @@ class S3KmsEncryptionCallerTest {
             assertEquals(32, material.plaintextKey().length);
         }
         verify(authorization).authorizeDelegatedResource(eq("kms:Decrypt"), eq(arn), any());
+    }
+
+    private static S3KmsEncryption encryptionOf(KmsService kms, IamEnforcementFilter authorization,
+                                                RequestContext request, RoleResourceAccessAuthorizer roleAccess) {
+        KmsKey key = new KmsKey();
+        key.setArn(ROLE_KEY);
+        when(kms.describeKey(any(), eq("us-east-1"))).thenAnswer(call -> key);
+        when(kms.generateDataKey(eq(ROLE_KEY), eq("AES_256"), any(), any(), eq("us-east-1")))
+            .thenReturn(Map.of("CiphertextBlob", new byte[] {1}, "Plaintext", new byte[32]));
+        return new S3KmsEncryption(kms, authorization, request, new RegionResolver("us-east-1", "111111111111"),
+            mock(IamService.class), null, roleAccess);
+    }
+
+    private static RequestContext taskRequest() {
+        RequestContext request = new RequestContext();
+        request.setAccountId("111111111111");
+        return request;
+    }
+
+    /**
+     * A put a role makes asks the role's policies and the key's for {@code kms:GenerateDataKey} with the pairs S3 sends
+     * KMS, the object's ARN as {@code aws:s3:arn} or the bucket's with a bucket key, and not the caller's: no request is
+     * signed for it.
+     */
+    @ParameterizedTest
+    @CsvSource({"false, arn:aws:s3:::bucket/object", "true, arn:aws:s3:::bucket"})
+    void aPutAsARoleAsksTheRoleForTheKeyWithTheContextS3SendsKms(boolean bucketKey, String s3Arn) {
+        KmsService kms = mock(KmsService.class);
+        IamEnforcementFilter authorization = mock(IamEnforcementFilter.class);
+        when(authorization.enforces()).thenReturn(true);
+        RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
+        when(roleAccess.forwardedRefusal(eq(ROLE), any(), eq(ROLE_KEY), eq("us-east-1"), any(JsonNode.class)))
+            .thenReturn(Optional.empty());
+        S3KmsEncryption encryption = encryptionOf(kms, authorization, taskRequest(), roleAccess);
+
+        try (S3KmsEncryption.Material material = encryption.generate("bucket", "object", ROLE_KEY, "us-east-1",
+                bucketKey, Map.of("purpose", "orders"), ROLE)) {
+            assertEquals(ROLE_KEY, material.envelope().keyArn());
+        }
+
+        ArgumentCaptor<IamAuthorizedActions.Forwarded> use = ArgumentCaptor.forClass(IamAuthorizedActions.Forwarded.class);
+        ArgumentCaptor<JsonNode> body = ArgumentCaptor.forClass(JsonNode.class);
+        verify(roleAccess).forwardedRefusal(eq(ROLE), use.capture(), eq(ROLE_KEY), eq("us-east-1"), body.capture());
+        assertEquals("kms:GenerateDataKey", use.getValue().action());
+        assertEquals(s3Arn, body.getValue().path("EncryptionContext").path("aws:s3:arn").asString());
+        assertEquals("orders", body.getValue().path("EncryptionContext").path("purpose").asString());
+        verify(authorization, never()).authorizeDelegatedResource(any(), any(), any());
+    }
+
+    @Test
+    void aPutAsARoleTheRoleAuthorizerRefusesNeverReachesKms() {
+        KmsService kms = mock(KmsService.class);
+        IamEnforcementFilter authorization = mock(IamEnforcementFilter.class);
+        when(authorization.enforces()).thenReturn(true);
+        RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
+        when(roleAccess.forwardedRefusal(eq(ROLE), any(), eq(ROLE_KEY), eq("us-east-1"), any(JsonNode.class)))
+            .thenReturn(Optional.of("User: " + ROLE + " is not authorized to perform: kms:GenerateDataKey"));
+        S3KmsEncryption encryption = encryptionOf(kms, authorization, taskRequest(), roleAccess);
+
+        AwsException refused = assertThrows(AwsException.class,
+            () -> encryption.generate("bucket", "object", ROLE_KEY, "us-east-1", false, null, ROLE));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertEquals(403, refused.getHttpStatus());
+        assertTrue(refused.getMessage().contains("kms:GenerateDataKey"), refused.getMessage());
+        verify(kms, never()).generateDataKey(any(), any(), any(), any(), any());
+        verify(authorization, never()).authorizeDelegatedResource(any(), any(), any());
+    }
+
+    @Test
+    void aPutAsARoleIsNotCheckedWhereIamIsNotEnforced() {
+        KmsService kms = mock(KmsService.class);
+        IamEnforcementFilter authorization = mock(IamEnforcementFilter.class);
+        RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
+        S3KmsEncryption encryption = encryptionOf(kms, authorization, taskRequest(), roleAccess);
+
+        try (S3KmsEncryption.Material material = encryption.generate("bucket", "object", ROLE_KEY, "us-east-1",
+                false, null, ROLE)) {
+            assertEquals(ROLE_KEY, material.envelope().keyArn());
+        }
+
+        verify(roleAccess, never()).forwardedRefusal(any(), any(), any(), any(), any(JsonNode.class));
+    }
+
+    /**
+     * Without an authorizer for the role's request nothing decides it, so it is refused as a request nobody signed
+     * is, not allowed.
+     */
+    @Test
+    void aPutAsARoleWithNoRoleAuthorizerIsRefusedAsARequestNobodySignedIs() {
+        KmsService kms = mock(KmsService.class);
+        IamEnforcementFilter authorization = mock(IamEnforcementFilter.class);
+        doThrow(new AwsException("AccessDenied", "A delegated operation requires an authenticated caller.", 403))
+            .when(authorization).authorizeDelegatedResource(eq("kms:GenerateDataKey"), eq(ROLE_KEY), any());
+        S3KmsEncryption encryption = encryptionOf(kms, authorization, taskRequest(), null);
+
+        assertThrows(AwsException.class,
+            () -> encryption.generate("bucket", "object", ROLE_KEY, "us-east-1", false, null, ROLE));
+
+        verify(kms, never()).generateDataKey(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aKeyNamedByAliasForARoleIsResolvedInTheRolesAccount() {
+        RequestContext request = new RequestContext();
+        request.setAccountId("999999999999");
+        KmsService kms = mock(KmsService.class);
+        IamEnforcementFilter authorization = mock(IamEnforcementFilter.class);
+        RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
+        S3KmsEncryption encryption = encryptionOf(kms, authorization, request, roleAccess);
+        KmsKey key = new KmsKey();
+        key.setArn(ROLE_KEY);
+        when(kms.describeKey(eq("alias/upload"), eq("us-east-1"))).thenAnswer(call -> {
+            assertEquals("111111111111", request.getAccountId());
+            return key;
+        });
+
+        try (S3KmsEncryption.Material material = encryption.generate("bucket", "object", "alias/upload", "us-east-1",
+                false, null, ROLE)) {
+            assertEquals(ROLE_KEY, material.envelope().keyArn());
+        }
+
+        assertEquals("999999999999", request.getAccountId());
     }
 }

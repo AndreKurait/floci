@@ -112,7 +112,7 @@ class JsonPutObjectTest {
     }
 
     private S3Object put(String bucket, ObjectNode members) {
-        return JsonPutObject.put(s3Service, SentRequest.json(members), bucket, KEY, BODY);
+        return JsonPutObject.put(s3Service, SentRequest.json(members), bucket, KEY, BODY, null);
     }
 
     private S3Object put(ObjectNode members) {

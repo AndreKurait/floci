@@ -79,7 +79,7 @@ class JsonPutObjectEquivalenceIntegrationTest {
     }
 
     private S3Object taskPut(String key, ObjectNode members) {
-        return JsonPutObject.put(s3Service, SentRequest.json(members), bucket, key, BODY);
+        return JsonPutObject.put(s3Service, SentRequest.json(members), bucket, key, BODY, null);
     }
 
     private static ObjectNode members() {
@@ -184,7 +184,7 @@ class JsonPutObjectEquivalenceIntegrationTest {
         ObjectNode task = members();
         task.put("ACL", "public-read");
         AwsException refusedByTask = assertThrows(AwsException.class,
-                () -> JsonPutObject.put(s3Service, SentRequest.json(task), blocking, "by-task", BODY));
+                () -> JsonPutObject.put(s3Service, SentRequest.json(task), blocking, "by-task", BODY, null));
 
         assertEquals(refusedByHeader.xmlPath().getString("Error.Code"), refusedByTask.getErrorCode());
         assertEquals(403, refusedByTask.getHttpStatus());

@@ -70,9 +70,12 @@ public final class JsonPutObject {
      * Stores {@code data} at {@code bucket}/{@code key} as the members of {@code request} ask, or fails as S3 fails
      * the same request. Nothing is stored when any member is refused.
      *
+     * @param callerRole the ARN of the role the put is made as, whose policies the KMS request of an SSE-KMS put is
+     *                   checked against; null for a put made as the request's own caller
      * @throws AwsException a member is one S3 refuses, or one Floci cannot store
      */
-    public static S3Object put(S3Service s3Service, SentRequest request, String bucket, String key, byte[] data) {
+    public static S3Object put(S3Service s3Service, SentRequest request, String bucket, String key, byte[] data,
+                               String callerRole) {
         rejectUnstorable(request);
         String ifMatch = text(request, "IfMatch");
         String ifNoneMatch = text(request, "IfNoneMatch");
@@ -109,7 +112,8 @@ public final class JsonPutObject {
                 .withClientChecksum(clientChecksum(request))
                 .withIfMatch(ifMatch)
                 .withIfNoneMatch(ifNoneMatch)
-                .withTagging(tags);
+                .withTagging(tags)
+                .withCallerRole(callerRole);
         String contentType = text(request, "ContentType");
         return s3Service.putObject(bucket, key, new ByteArrayInputStream(data), uploadChecksums(request),
                 contentType == null ? DEFAULT_CONTENT_TYPE : contentType, userMetadata(request), options,

@@ -2082,7 +2082,7 @@ public class AslExecutor {
 
         // S3 PutObject — optimized and aws-sdk integrations
         if (integration.is("s3", "putObject") || integration.isSdk("s3", "putObject")) {
-            return invokeS3PutObject(input);
+            return invokeS3PutObject(input, credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
         }
 
         if (SdkManagementTaskInvoker.supports(integration)) {
@@ -2240,7 +2240,8 @@ public class AslExecutor {
         return result;
     }
 
-    private JsonNode invokeS3PutObject(JsonNode input) {
+    /** The put is made as {@code roleArn}, the role the task is checked as: the KMS request of an SSE-KMS put is its. */
+    private JsonNode invokeS3PutObject(JsonNode input, String roleArn) {
         String bucket = JsonNodes.asText(input.path("Bucket"), null);
         String key = JsonNodes.asText(input.path("Key"), null);
         if (bucket == null || key == null) {
@@ -2256,7 +2257,7 @@ public class AslExecutor {
             data = body.toString().getBytes(StandardCharsets.UTF_8);
         }
         try {
-            S3Object stored = JsonPutObject.put(s3Service, SentRequest.json(input), bucket, key, data);
+            S3Object stored = JsonPutObject.put(s3Service, SentRequest.json(input), bucket, key, data, roleArn);
             ObjectNode result = objectMapper.createObjectNode();
             if (stored != null && stored.getETag() != null) {
                 result.put("ETag", stored.getETag());

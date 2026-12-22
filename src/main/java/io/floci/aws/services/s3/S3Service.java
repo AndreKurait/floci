@@ -1717,7 +1717,8 @@ public class S3Service implements Resettable, ResourceProvider {
                 try (S3KmsEncryption.Material material = body instanceof BytesBody bytes && bytes.reuseKey() != null
                         ? kms().nextBody(bytes.reuseKey())
                         : kms().generate(bucketName, key, encryption.kmsKeyId(), bucket.getRegion(),
-                                object.isBucketKeyEnabled(), object.getSseKmsEncryptionContext())) {
+                                object.isBucketKeyEnabled(), object.getSseKmsEncryptionContext(),
+                                effectiveOptions.getCallerRole())) {
                     envelope = material.envelope();
                     if (body instanceof AssembledBody assembled) {
                         encryptFile(assembled.file(), material);
@@ -1894,7 +1895,7 @@ public class S3Service implements Resettable, ResourceProvider {
         }
         try (S3KmsEncryption.Material material = kms().generate(bucketName, key, encryption.kmsKeyId(), bucket.getRegion(),
                 usesBucketKey(bucket, encryption, options.getBucketKeyEnabled()),
-                keptEncryptionContext(encryption, options.getSseKmsEncryptionContext()));
+                keptEncryptionContext(encryption, options.getSseKmsEncryptionContext()), options.getCallerRole());
                 InputStream encrypted = kms().encrypt(plaintext, material)) {
             Path file = stageBody(encrypted);
             return new AssembledBody(file, plaintext.size(), material.envelope(),
