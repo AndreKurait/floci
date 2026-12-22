@@ -7,6 +7,7 @@ import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.config.TlsProxyServer.PinnedRoute;
 import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
+import io.floci.aws.core.common.ApplicationLoaderThreads;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CertificateReferenceResolver;
@@ -1461,10 +1462,14 @@ public class ElbV2DataPlane implements Resettable {
         });
     }
 
-    /** Resource owners supply their account and region; an expiring HTTP scope must not follow this work. */
+    /**
+     * Resource owners supply their account and region; an expiring HTTP scope must not follow this work. A thread that
+     * inherits nothing has the JVM's class loader, which cannot create a bean this work is the first to use.
+     */
     static CompletableFuture<Void> frontendTask(Runnable operation) {
-        return CompletableFuture.runAsync(operation, command -> Thread.ofVirtual()
-                .name("floci-alb-frontend").inheritInheritableThreadLocals(false).start(command));
+        return CompletableFuture.runAsync(() -> ApplicationLoaderThreads.runWith(ElbV2DataPlane.class, operation),
+                command -> Thread.ofVirtual().name("floci-alb-frontend").inheritInheritableThreadLocals(false)
+                        .start(command));
     }
 
     private void handleOwnedRequest(HttpServerRequest request, String arn, OwnedListener selected) {
