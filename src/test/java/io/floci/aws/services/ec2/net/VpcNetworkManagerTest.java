@@ -26,13 +26,18 @@ import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.DockerNetworkSubnets;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.services.ec2.ContainerNetworkReachability;
 import io.floci.aws.services.ec2.Ec2ContainerManager;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
@@ -48,11 +53,13 @@ import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -274,6 +281,178 @@ class VpcNetworkManagerTest {
         manager.resetNetworks();
 
         verifyNoInteractions(docker);
+    }
+
+    // Catches: a VPC's network whose range is not its VPC's from the moment it exists, or stays it after the network
+    // is removed, when Docker may hand the range to another VPC's network.
+    @Test
+    void aVpcsNetworkRangeIsItsVpcsWhileTheNetworkExists() {
+        manager.declareVpc(ACCOUNT, REGION, "vpc-owned-range", "10.213.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-owned-range", "subnet-owned-range", "10.213.1.0/24");
+        String address = manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-owned-range").orElseThrow();
+
+        manager.attach(ACCOUNT, REGION, "vpc-owned-range", "subnet-owned-range", "container-1", address);
+
+        assertEquals(Optional.of(new VpcNetworkOwner(ACCOUNT, REGION, "vpc-owned-range")),
+                DockerNetworkSubnets.PROCESS.ownerOf(address));
+
+        manager.deleteVpcNetwork(ACCOUNT, REGION, "vpc-owned-range");
+
+        assertEquals(List.of(manager.networkName(ACCOUNT, REGION, "vpc-owned-range")), removedNetworks);
+        assertEquals(Optional.empty(), DockerNetworkSubnets.PROCESS.ownerOf(address));
+    }
+
+    // Catches: a VPC's planned range recorded as its network's where VPCs plan the same one in address spaces of their
+    // own; and what Docker routes for a VPC staying its own after its network went, which is removed by its id.
+    @Test
+    void inAnAddressSpaceOfItsOwnOnlyWhatDockerRoutesIsItsVpcsUntilTheNetworkGoes() {
+        enableAddressSpaceIsolation();
+        String account = "111111111111";
+        manager.declareVpc(account, REGION, "vpc-native-owned", "10.217.0.0/16");
+        String name = manager.networkNameFor(account, REGION, "vpc-native-owned").orElseThrow();
+        createdNativeNetwork(name, "native-owned-id", "172.29.0.0/16");
+
+        manager.attachContainerHoldingAddress(account, REGION, "vpc-native-owned", "helper-1");
+
+        assertEquals(Optional.of(new VpcNetworkOwner(account, REGION, "vpc-native-owned")),
+                DockerNetworkSubnets.PROCESS.ownerOf("172.29.0.5"));
+        assertEquals(Optional.empty(), DockerNetworkSubnets.PROCESS.ownerOf("10.217.0.5"));
+
+        manager.deleteVpcNetwork(account, REGION, "vpc-native-owned");
+
+        assertEquals(List.of("native-owned-id"), removedNetworks);
+        assertEquals(Optional.empty(), DockerNetworkSubnets.PROCESS.ownerOf("172.29.0.5"));
+    }
+
+    @Test
+    void aNativeNetworkOfAPreviousRunIsItsVpcsUntilItGoes() {
+        enableAddressSpaceIsolation();
+        String account = "111111111111";
+        Map<String, String> labels = bothLabels("vpc-native-kept", "4650");
+        labels.put(VpcNetworkManager.ADDRESS_SPACE_LABEL, "native-ipv4");
+        labels.put("io.floci.account", account);
+        existingNetwork("native-kept", "172.30.0.0/16", labels);
+        when(existingNetworks.getLast().getId()).thenReturn("native-kept-id");
+
+        manager.reconcileOrphans((region, vpcId) -> Set.of(account));
+        manager.declareVpc(account, REGION, "vpc-native-kept", "10.0.0.0/16");
+
+        assertEquals(Optional.of(new VpcNetworkOwner(account, REGION, "vpc-native-kept")),
+                DockerNetworkSubnets.PROCESS.ownerOf("172.30.0.5"));
+
+        manager.deleteVpcNetwork(account, REGION, "vpc-native-kept");
+
+        assertEquals(List.of("native-kept-id"), removedNetworks);
+        assertEquals(Optional.empty(), DockerNetworkSubnets.PROCESS.ownerOf("172.30.0.5"));
+    }
+
+    // Catches: a VPC whose own workloads its listeners refuse because another VPC declares the same range, as many do.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void twoVpcsOfOneRangeEachAdmitTheirOwnWorkloadsAndRefuseTheOthers(boolean isolated) throws Exception {
+        // Other tests' networks, which no longer exist.
+        DockerNetworkSubnets.PROCESS.registerOwners(List.of(), System.nanoTime());
+        String account = "111111111111";
+        if (isolated) {
+            enableAddressSpaceIsolation();
+        }
+        Map<String, InetAddress> workloads = new LinkedHashMap<>();
+        for (String vpcId : List.of("vpc-same-a", "vpc-same-b")) {
+            manager.declareVpc(account, REGION, vpcId, "10.0.0.0/16");
+            manager.declareSubnet(account, REGION, vpcId, "subnet-" + vpcId, "10.0.1.0/24");
+            String address = manager.allocatePrivateIp(account, REGION, "subnet-" + vpcId).orElseThrow();
+            if (isolated) {
+                // Both have the address in their own address space; Docker routes a range of its own for each.
+                assertEquals("10.0.1.10", address);
+                String routed = "vpc-same-a".equals(vpcId) ? "172.27." : "172.28.";
+                createdNativeNetwork(manager.networkNameFor(account, REGION, vpcId).orElseThrow(), vpcId + "-id",
+                        routed + "0.0/16");
+                manager.attachContainerHoldingAddress(account, REGION, vpcId, "helper-" + vpcId);
+                address = routed + "0.5";
+            } else {
+                manager.attach(account, REGION, vpcId, "subnet-" + vpcId, "container-" + vpcId, address);
+            }
+            workloads.put(vpcId, InetAddress.ofLiteral(address));
+        }
+        assertEquals(isolated, !manager.isSubstituted(account, REGION, "vpc-same-b"));
+        HostListenerAddresses listeners = new HostListenerAddresses(config, () -> "127.0.0.1",
+                mock(ContainerDetector.class), mock(DockerBridgeAddress.class), address -> false, Map::of, List::of,
+                DockerNetworkSubnets.PROCESS);
+
+        for (String resourceVpc : workloads.keySet()) {
+            ConnectionAdmission listener = listeners.forVpc(() -> new VpcNetworkOwner(account, REGION, resourceVpc));
+            workloads.forEach((vpcId, workload) -> assertEquals(vpcId.equals(resourceVpc),
+                    listener.admits(InetAddress.ofLiteral("192.0.2.1"), workload), vpcId + " to " + resourceVpc));
+        }
+    }
+
+    /** Stubs the creation of the network {@code name} in an address space of its own, routed by Docker as subnet. */
+    private void createdNativeNetwork(String name, String id, String subnet) {
+        CreateNetworkCmd create = docker.createNetworkCmd();
+        Map<String, String> labels = new LinkedHashMap<>();
+        // Not when(...), which would run the answers given for the network created before.
+        doAnswer(call -> {
+            labels.putAll(call.getArgument(0));
+            return create;
+        }).when(create).withLabels(any());
+        CreateNetworkResponse response = mock(CreateNetworkResponse.class);
+        when(response.getId()).thenReturn(id);
+        doAnswer(call -> {
+            existingNetwork(name, subnet, labels);
+            Network made = existingNetworks.getLast();
+            when(made.getId()).thenReturn(id);
+            when(made.getDriver()).thenReturn("bridge");
+            when(made.getOptions()).thenReturn(Map.of(
+                    "com.docker.network.bridge.enable_icc", "true",
+                    "com.docker.network.bridge.enable_ip_masquerade", "false"));
+            return response;
+        }).when(create).exec();
+    }
+
+    @Test
+    void aListedNetworkCarriesTheVpcItsLabelsNameUnderTheirNewOrOlderKeys() {
+        existingNetwork("both", "10.214.0.0/16", bothLabels("vpc-ours", "4650"));
+        existingNetwork("new-keys", "10.215.0.0/16", newLabels("vpc-ours", "4650"));
+        existingNetwork("older-keys", "10.216.0.0/16", ourLabels("vpc-ours", "4650"));
+        existingNetwork("user-network", "10.218.0.0/16", Map.of());
+        existingNetwork("floci-network-of-no-vpc", "10.219.0.0/16", Map.of("io.floci.service", "ec2",
+                "io.floci.component", "ec2-control", "io.floci.owner", "4650"));
+
+        for (int i = 0; i < 3; i++) {
+            assertEquals(Optional.of(new VpcNetworkOwner(ACCOUNT, REGION, "vpc-ours")),
+                    manager.ownerOfListedNetwork(existingNetworks.get(i)), existingNetworks.get(i).getName());
+        }
+        assertEquals(Optional.empty(), manager.ownerOfListedNetwork(existingNetworks.get(3)));
+        assertEquals(Optional.empty(), manager.ownerOfListedNetwork(existingNetworks.get(4)));
+    }
+
+    // Catches: a VPC's network whose VPC cannot be told taken for one of no VPC, which every VPC's listeners admit.
+    @ParameterizedTest
+    @CsvSource({
+            "io.floci.owner, 4620", "floci_vpc_owner_port, 4620",
+            "io.floci.resource-id, vpc-other", "floci_vpc_id, vpc-other", "io.floci.resource-id, ''",
+            "io.floci.region, eu-west-1", "floci_vpc_region, eu-west-1", "io.floci.region, ' '",
+            "io.floci.service, ecs", "io.floci.component, another", "floci_component, another"})
+    void aVpcNetworkWhoseLabelsDoNotTellOneVpcOfThisFlociCarriesOneThatCannotBeTold(String label, String value) {
+        Map<String, String> labels = bothLabels("vpc-ours", "4650");
+        labels.put(label, value);
+        existingNetwork("untold", "10.215.0.0/16", labels);
+
+        assertEquals(Optional.of(VpcNetworkOwner.UNKNOWN), manager.ownerOfListedNetwork(existingNetworks.getFirst()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"4620", "missing-id", "missing-region"})
+    void aVpcNetworkOfAnotherFlociOrWithoutItsVpcCarriesOneThatCannotBeTold(String what) {
+        Map<String, String> labels = ourLabels("vpc-theirs", "4620".equals(what) ? "4620" : "4650");
+        if ("missing-id".equals(what)) {
+            labels.remove("floci_vpc_id");
+        } else if ("missing-region".equals(what)) {
+            labels.remove("floci_vpc_region");
+        }
+        existingNetwork("untold", "10.215.0.0/16", labels);
+
+        assertEquals(Optional.of(VpcNetworkOwner.UNKNOWN), manager.ownerOfListedNetwork(existingNetworks.getFirst()));
     }
 
     @Test

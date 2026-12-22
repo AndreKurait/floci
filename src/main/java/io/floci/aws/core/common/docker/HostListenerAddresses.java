@@ -1,5 +1,6 @@
 package io.floci.aws.core.common.docker;
 
+import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.core.docker.ContainerDetector;
@@ -110,8 +111,13 @@ public class HostListenerAddresses implements ConnectionAdmission {
                                  TrustedNetworkDrivers trustedDrivers) {
         this(config, () -> NetworkExposureGuard.publicHost(mpConfig), containerDetector, dockerBridge,
                 NetworkExposureGuard::isAddressOfThisHost, currentContainer::resolveListenerAddresses,
-                () -> BridgeGatewayRelay.subnetsOf(lifecycleManager.get().getDockerClient().listNetworksCmd().exec(),
-                        trustedDrivers.drivers()),
+                () -> {
+                    long started = System.nanoTime();
+                    List<Network> networks = lifecycleManager.get().getDockerClient().listNetworksCmd().exec();
+                    // The same read tells the VPC networks' owners, for the listeners of resources in a VPC.
+                    DockerNetworkSubnets.PROCESS.registerOwners(networks, started);
+                    return BridgeGatewayRelay.subnetsOf(networks, trustedDrivers.drivers());
+                },
                 DockerNetworkSubnets.PROCESS);
     }
 
@@ -550,6 +556,67 @@ public class HostListenerAddresses implements ConnectionAdmission {
             }
         }
         return held;
+    }
+
+    /**
+     * This admission, for a listener only the workloads of the VPC {@code owner} gives reach on AWS, such as an internal
+     * load balancer's or a database's in its VPC: a peer on another VPC's network is refused as well, whatever address
+     * of Floci it dialled, a wildcard's included ({@link VpcListenerAudience}). {@code owner} is asked on each
+     * connection, and gives null while the resource is in no VPC or reachable from the internet, and
+     * {@link VpcNetworkOwner#UNKNOWN} while it is in one that cannot be told, which no peer on a VPC's network reaches.
+     */
+    public ConnectionAdmission forVpc(Supplier<VpcNetworkOwner> owner) {
+        return forVpc(owner, RoutedVpcs.NONE);
+    }
+
+    /** {@link #forVpc(Supplier)}, also admitting a peer on a VPC network {@code routed} says reaches the owner's. */
+    public ConnectionAdmission forVpc(Supplier<VpcNetworkOwner> owner, RoutedVpcs routed) {
+        return ConnectionAdmission.both(this, new VpcListenerAudience(this, owner, routed));
+    }
+
+    /** The subnets known, with their VPCs. */
+    DockerNetworkSubnets subnets() {
+        return dockerSubnets;
+    }
+
+    /** The clock the caches expire by. */
+    long now() {
+        return nanoTime.getAsLong();
+    }
+
+    /** Whether {@code literal} was found to be an address of this host in the last minute; never blocks. */
+    boolean knownHost(String literal) {
+        return unexpired(hostPeers.get(literal), nanoTime.getAsLong());
+    }
+
+    /** Whether {@code literal} is an address of this host, remembered for a minute when it is; may block. */
+    boolean admittedAsHost(String literal) {
+        if (knownHost(literal)) {
+            return true;
+        }
+        if (hostAddress.test(literal)) {
+            hostPeers.put(literal, nanoTime.getAsLong() + HOST_PEER_NANOS);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Waits for a read of Docker's networks that starts after this call, sharing it with every other caller as
+     * {@link #admits} does, and within the same cap on waiting callers: whether it succeeded and told the networks'
+     * VPCs. What tells them must be set before the read, since one that starts without it registers no owner.
+     */
+    boolean readNetworkOwners() {
+        boolean tellsOwners = dockerSubnets.tellsOwners();
+        if (waitingForRead.incrementAndGet() > MAX_WAITING_FOR_READ) {
+            waitingForRead.decrementAndGet();
+            return false;
+        }
+        try {
+            return readDockerSubnetsSince(nanoTime.getAsLong()) && tellsOwners;
+        } finally {
+            waitingForRead.decrementAndGet();
+        }
     }
 
     /** {@link #resolve} for a listener without an address key of its own. */
