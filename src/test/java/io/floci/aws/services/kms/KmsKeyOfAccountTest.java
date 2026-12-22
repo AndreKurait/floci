@@ -230,7 +230,7 @@ class KmsKeyOfAccountTest {
         assertTrue(AccountAwareStorageBackend.getInAccount(keys, CALLER,
                 REGION + "::" + others.substring(others.indexOf(":key/") + ":key/".length())).isPresent());
         JsonNode othersThrough = JacksonConfig.jsonMapper().readTree(fresh.findKeyPolicy(others).orElseThrow())
-                .path("Statement").get(1);
+                .path("Statement").get(0);
         assertEquals(CALLER, othersThrough.path("Condition").path("StringEquals").path("kms:CallerAccount").asString());
         assertEquals(Optional.of(others), fresh.findKeyArnOfAccount("alias/aws/redshift", CALLER, REGION));
     }
