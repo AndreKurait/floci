@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.core.JacksonException;
@@ -110,7 +111,7 @@ public final class StoredPolicyForm {
 
     public static String accountAsRoot(String partition, String principal) {
         return ACCOUNT_ID.matcher(principal).matches()
-                ? AwsArnUtils.Arn.global(partition, "iam", principal, "root").toString() : principal;
+                ? AwsArnUtils.Arn.global(partition, "iam", principal, IamResourceType.ROOT.prefix()).toString() : principal;
     }
 
     public static JsonNode oneOrMany(ObjectMapper mapper, List<String> values) {

@@ -53,7 +53,9 @@ public class BridgeGatewayRelay {
     private static final Logger LOG = Logger.getLogger(BridgeGatewayRelay.class);
 
     static final String DEFAULT_BRIDGE = "bridge";
-    private static final String BRIDGE_DRIVER = "bridge";
+    /** Docker's bridge driver, whose networks' ranges live behind this host. */
+    static final String BRIDGE_DRIVER = "bridge";
+    /** Tells Floci's own networks from others, by their owner label or the one an older Floci gave them. */
     private static final AwsNetworkOwnership OWNERSHIP = new AwsNetworkOwnership();
     private static final long SUBNET_REFRESH_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(5);
 
@@ -62,21 +64,24 @@ public class BridgeGatewayRelay {
     private final Config mpConfig;
     private final ContainerDetector containerDetector;
     private final ContainerLifecycleManager lifecycleManager;
+    private final TrustedNetworkDrivers trustedDrivers;
 
     private final List<NetServer> servers = new CopyOnWriteArrayList<>();
     private volatile NetClient client;
     private volatile boolean stopped;
     private final Set<String> dockerSubnets = ConcurrentHashMap.newKeySet();
-    private volatile long subnetsRefreshedAt;
+    private volatile long admissionRefreshedAt;
 
     @Inject
     public BridgeGatewayRelay(Vertx vertx, EmulatorConfig config, Config mpConfig,
-                              ContainerDetector containerDetector, ContainerLifecycleManager lifecycleManager) {
+                              ContainerDetector containerDetector, ContainerLifecycleManager lifecycleManager,
+                              TrustedNetworkDrivers trustedDrivers) {
         this.vertx = vertx;
         this.config = config;
         this.mpConfig = mpConfig;
         this.containerDetector = containerDetector;
         this.lifecycleManager = lifecycleManager;
+        this.trustedDrivers = trustedDrivers;
     }
 
     void onStart(@Observes StartupEvent ignored) {
@@ -175,7 +180,10 @@ public class BridgeGatewayRelay {
         }
         front.pause();
         vertx.<Boolean>executeBlocking(() -> {
-            if (System.nanoTime() - subnetsRefreshedAt > SUBNET_REFRESH_INTERVAL_NANOS) {
+            // Startup population must not delay admitting a network created by a task's launch.
+            if (admissionRefreshedAt == 0
+                    || System.nanoTime() - admissionRefreshedAt > SUBNET_REFRESH_INTERVAL_NANOS) {
+                admissionRefreshedAt = System.nanoTime();
                 refreshSubnets();
             }
             return inAnySubnet(source, dockerSubnets);
@@ -190,42 +198,59 @@ public class BridgeGatewayRelay {
     }
 
     private void refreshSubnets() {
-        subnetsRefreshedAt = System.nanoTime();
         try {
-            dockerSubnets.addAll(subnetsOf(lifecycleManager.getDockerClient().listNetworksCmd().exec()));
+            dockerSubnets.addAll(subnetsOf(lifecycleManager.getDockerClient().listNetworksCmd().exec(),
+                    trustedDrivers.drivers()));
         } catch (RuntimeException e) {
             LOG.debugv("Bridge gateway relay: could not list Docker networks ({0})", e.getMessage());
         }
     }
 
-    /**
-     * Every IPv4 and IPv6 subnet, in CIDR form, of the given networks that only this host's containers are on: each
-     * {@code bridge} network, and any network Floci made itself, whatever its driver.
-     */
+    /** Every IPv4 and IPv6 subnet of the given networks that are bridge networks, in CIDR form. */
     public static List<String> subnetsOf(List<Network> networks) {
+        return subnetsOf(networks, Set.of());
+    }
+
+    /**
+     * Every IPv4 and IPv6 subnet, in CIDR form, of the given networks that are Docker bridge networks, or Floci's own
+     * networks ({@link AwsNetworkOwnership}: the owner label, or the label an older Floci gave its VPC networks) made
+     * with one of the {@code alsoTrusted} drivers, such as the driver Floci's VPC networks are made with, or naming no
+     * driver. A bridge network's range lives behind this host. A macvlan or ipvlan network shares a LAN's range, an
+     * overlay one spans hosts, and host and null have none of their own: admitting those ranges would admit the LAN,
+     * so a user's own network of the VPC driver, a macvlan LAN say, is not trusted for sharing Floci's driver.
+     */
+    public static List<String> subnetsOf(List<Network> networks, Collection<String> alsoTrusted) {
         List<String> subnets = new ArrayList<>();
         for (Network network : networks) {
-            if (network == null || !holdsOnlyContainers(network) || network.getIpam() == null
-                    || network.getIpam().getConfig() == null) {
-                continue;
-            }
-            for (Network.Ipam.Config ipam : network.getIpam().getConfig()) {
-                String subnet = ipam.getSubnet();
-                if (subnet != null && subnet.contains("/")) {
-                    subnets.add(subnet);
-                }
+            if (network != null && isTrusted(network, alsoTrusted)) {
+                subnets.addAll(subnetsOfCreated(network));
             }
         }
         return subnets;
     }
 
-    /**
-     * Whether a network's subnets hold only containers. A {@code bridge} network's do. One with another driver, such
-     * as {@code macvlan} or {@code ipvlan}, usually shares the subnet of the LAN it is attached to, so it counts only
-     * when Floci made it, as a VPC network configured with that driver.
-     */
-    private static boolean holdsOnlyContainers(Network network) {
-        return BRIDGE_DRIVER.equalsIgnoreCase(network.getDriver()) || OWNERSHIP.madeByEmulator(network.getLabels());
+    /** Every IPv4 and IPv6 subnet of {@code network}, whatever its driver: for a network Floci itself created. */
+    public static List<String> subnetsOfCreated(Network network) {
+        List<String> subnets = new ArrayList<>();
+        if (network == null || network.getIpam() == null || network.getIpam().getConfig() == null) {
+            return subnets;
+        }
+        for (Network.Ipam.Config ipam : network.getIpam().getConfig()) {
+            String subnet = ipam.getSubnet();
+            if (subnet != null && subnet.contains("/")) {
+                subnets.add(subnet);
+            }
+        }
+        return subnets;
+    }
+
+    private static boolean isTrusted(Network network, Collection<String> alsoTrusted) {
+        String driver = network.getDriver();
+        if (driver != null && BRIDGE_DRIVER.equalsIgnoreCase(driver)) {
+            return true;
+        }
+        boolean named = driver != null && !driver.isBlank();
+        return (!named || alsoTrusted.contains(driver)) && OWNERSHIP.madeByEmulator(network.getLabels());
     }
 
     /** Whether {@code address}, an IP literal, lies in one of {@code subnets}, as this relay admits a source. */
@@ -293,7 +318,7 @@ public class BridgeGatewayRelay {
     }
 
     /** The default bridge's IPv4 gateway, or {@code null} when it has none. */
-    static String gatewayOf(Network bridge) {
+    public static String gatewayOf(Network bridge) {
         if (bridge == null || bridge.getIpam() == null || bridge.getIpam().getConfig() == null) {
             return null;
         }

@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 import java.util.UUID;
 
-import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
+import static io.floci.aws.testing.IamTestPolicies.LAMBDA_TRUST_POLICY;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -41,7 +41,7 @@ class LambdaExecutionRoleIamEnforcementIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String roleName = "LambdaRuntimeRole" + suffix;
         String roleArn = "arn:aws:iam::" + ACCOUNT_ID + ":role/" + roleName;
-        iamService.createRole(roleName, "/", EMPTY_POLICY_DOCUMENT, null, 0, null);
+        iamService.createRole(roleName, "/", LAMBDA_TRUST_POLICY, null, 0, null);
         iamService.putRolePolicy(roleName, "RuntimePolicy", """
                 {
                   "Version": "2012-10-17",
@@ -55,6 +55,8 @@ class LambdaExecutionRoleIamEnforcementIntegrationTest {
         LambdaFunction function = new LambdaFunction();
         function.setFunctionName("runtime-identity-" + suffix);
         function.setAccountId(ACCOUNT_ID);
+        function.setFunctionArn(
+                "arn:aws:lambda:" + REGION + ":" + ACCOUNT_ID + ":function:" + function.getFunctionName());
         function.setRole(roleArn);
         SessionCreds credentials = executionRoleCredentials.forFunction(function).orElseThrow();
 
@@ -93,7 +95,7 @@ class LambdaExecutionRoleIamEnforcementIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String roleName = "LambdaVersionRole" + suffix;
         String functionName = "version-account-" + suffix;
-        iamService.createRole(roleName, "/", EMPTY_POLICY_DOCUMENT, null, 0, null);
+        iamService.createRole(roleName, "/", LAMBDA_TRUST_POLICY, null, 0, null);
         iamService.putRolePolicy(roleName, "RuntimePolicy",
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
                         + "\"Action\":\"s3:*\",\"Resource\":\"*\"}]}");

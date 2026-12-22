@@ -130,6 +130,39 @@ class ApiGatewayAuthorizationControlsIntegrationTest {
         send(user, "DELETE", bareUntag, "").statusCode(not(403));
     }
 
+    /**
+     * The {@code apigateway:PATCH} a tag operation needs is checked on the tagged API with that API's own tags as
+     * {@code aws:ResourceTag}, as a PATCH of the API itself is: a Deny on the API's tag refuses both, and a Deny on
+     * another value of that tag refuses neither.
+     */
+    @Test
+    void thePatchATagOperationNeedsReadsTheTaggedApisOwnTags() {
+        String apiId = created(given()
+                .header("Authorization", auth(ADMIN, "apigateway"))
+                .contentType("application/json")
+                .body("{\"name\":\"apigw-controls-" + suffix() + "\",\"tags\":{\"team\":\"blue\"}}")
+                .when().post("/restapis")
+                .then(), "/restapis/");
+        String arn = "arn:aws:apigateway:us-east-1::/restapis/" + apiId;
+        String tags = "/tags/" + URLEncoder.encode(arn, StandardCharsets.UTF_8);
+        String user = user("apigw-tags-resource-tag");
+        String allowed = allow("apigateway:PUT", "*") + "," + allow("apigateway:PATCH", "*");
+
+        policy(user, allowed + "," + denyPatchOnTeam("blue"));
+        refused("apigateway:PATCH", send(user, "PUT", tags, "{\"tags\":{\"stage\":\"one\"}}"));
+        refused("apigateway:PATCH", send(user, "PATCH", "/restapis/" + apiId,
+                patch("replace", "/description", "d")));
+
+        policy(user, allowed + "," + denyPatchOnTeam("green"));
+        send(user, "PUT", tags, "{\"tags\":{\"stage\":\"one\"}}").statusCode(not(403));
+        send(user, "PATCH", "/restapis/" + apiId, patch("replace", "/description", "d")).statusCode(200);
+    }
+
+    private static String denyPatchOnTeam(String team) {
+        return "{\"Effect\":\"Deny\",\"Action\":\"apigateway:PATCH\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"" + team + "\"}}}";
+    }
+
     @Test
     void aV1CreateCarryingTagsNeedsPutOnTheTagsOfWhatItMakes() {
         String user = user("apigw-tags-create");
@@ -155,6 +188,21 @@ class ApiGatewayAuthorizationControlsIntegrationTest {
         send(user, "POST", "/domainnames", body).statusCode(201);
         cleanup.register(() -> given().header("Authorization", auth(ADMIN, "apigateway"))
                 .delete("/domainnames/" + domain));
+    }
+
+    /**
+     * The API Gateway developer guide's "Deny tagging operations" example, a Deny of {@code apigateway:*} on
+     * {@code arn:aws:apigateway:*::/tags*} beside an allow of everything, refuses a v1 create that carries tags,
+     * whose tags are checked on the tags of what it makes, and allows the same create without them.
+     */
+    @Test
+    void theGuidesDenyTaggingOperationsExampleRefusesATaggedV1CreateAndAllowsAnUntaggedOne() {
+        String user = user("apigw-deny-tagging");
+        policy(user, allow("apigateway:*", "*") + "," + deny("apigateway:*", "arn:aws:apigateway:*::/tags*"));
+
+        refused("apigateway:PUT", send(user, "POST", "/restapis",
+                "{\"name\":\"apigw-controls-" + suffix() + "\",\"tags\":{\"team\":\"blue\"}}"));
+        created(send(user, "POST", "/restapis", "{\"name\":\"apigw-controls-" + suffix() + "\"}"), "/restapis/");
     }
 
     @Test
