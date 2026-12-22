@@ -4681,19 +4681,29 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     /**
      * Applies a new KMS key to a cluster's existing managed master user secret. AWS re-encrypts the
      * secret in place on {@code ModifyDBCluster}; silently keeping the old key would make the call
-     * report a success it did not perform.
+     * report a success it did not perform. The cluster is saved with the key at once, as what the call
+     * does next may fail; when it cannot be saved, cluster and secret keep the old key.
      */
-    private void rekeyManagedMasterUserSecret(DbCluster cluster, String kmsKeyId, String region, Caller caller) {
+    private void rekeyManagedMasterUserSecret(String id, DbCluster cluster, String kmsKeyId, String region,
+                                              Caller caller) {
         if (secretsManagerService == null) {
             return;
         }
+        String previousKmsKeyId = cluster.getMasterUserSecretKmsKeyId();
+        Runnable storeOwner = () -> {
+            cluster.setMasterUserSecretKmsKeyId(kmsKeyId);
+            try {
+                putClusterForScope(currentAccountId(), region, id, cluster);
+            } catch (RuntimeException | Error failure) {
+                cluster.setMasterUserSecretKmsKeyId(previousKmsKeyId);
+                throw failure;
+            }
+        };
         if (caller != null) {
-            secretAccess.changeKey(caller, cluster.getMasterUserSecretArn(), kmsKeyId, region,
-                    () -> cluster.setMasterUserSecretKmsKeyId(kmsKeyId));
+            secretAccess.changeKey(caller, cluster.getMasterUserSecretArn(), kmsKeyId, region, storeOwner);
             return;
         }
-        secretsManagerService.updateSecret(cluster.getMasterUserSecretArn(), null, kmsKeyId, region);
-        cluster.setMasterUserSecretKmsKeyId(kmsKeyId);
+        secretsManagerService.updateManagedSecretKey(cluster.getMasterUserSecretArn(), kmsKeyId, region, storeOwner);
     }
 
     private String managedMasterSecretString(DbCluster cluster) {
@@ -7603,7 +7613,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 && masterUserSecretKmsKeyId != null
                 && !masterUserSecretKmsKeyId.equals(cluster.getMasterUserSecretKmsKeyId())) {
             // Before anything else changes, so that a refused key leaves the cluster as it was.
-            rekeyManagedMasterUserSecret(cluster, masterUserSecretKmsKeyId, effectiveRegion, caller);
+            rekeyManagedMasterUserSecret(id, cluster, masterUserSecretKmsKeyId, effectiveRegion, caller);
         }
         boolean credentialsChanged = true;
         if (rotateMasterUserPassword) {

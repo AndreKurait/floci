@@ -6157,26 +6157,77 @@ class RdsServiceTest {
 
     @Test
     void modifyDbClusterRekeysExistingManagedSecret() {
-        when(config.services().rds().mock()).thenReturn(true);
         SecretsManagerService secretsManager = mock(SecretsManagerService.class);
-        Secret secret = new Secret();
-        String secretArn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:rds!cluster-RK";
-        secret.setArn(secretArn);
-        when(secretsManager.createSecret(any(), any(), eq(null), any(), eq("kms-key-1"), any(), eq("rds"), eq("us-east-1")))
-                .thenReturn(secret);
-        RdsService service = newService(containerManager, proxyManager,
-                new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(),
-                secretsManager);
-        service.createDbCluster("cluster1", "aurora-postgresql", "16.3",
-                "admin", null, "omni", false, null, null, null, false, "us-east-1",
-                null, null, null, true, "kms-key-1");
+        RdsService service = serviceWithClusterSecretUnderKmsKey1(secretsManager, new InMemoryStorage<>());
 
         DbCluster cluster = service.modifyDbCluster("cluster1", null, null,
                 null, null, null, true, "kms-key-2", "us-east-1");
 
         assertEquals("kms-key-2", cluster.getMasterUserSecretKmsKeyId());
-        verify(secretsManager).updateSecret(eq(secretArn), any(), eq("kms-key-2"), eq("us-east-1"));
+        verify(secretsManager).updateManagedSecretKey(eq(REKEYED_SECRET), eq("kms-key-2"), eq("us-east-1"), any());
+    }
+
+    // Catches: a key change only the cluster in memory shows, which a restart forgets, once the database has refused
+    // the new password of the same request.
+    @Test
+    void aManagedSecretsNewKeyIsSavedWithTheClusterThoughTheRotationAfterItFails() {
+        SecretsManagerService secretsManager = mock(SecretsManagerService.class);
+        InMemoryStorage<String, DbCluster> clusters = spy(new InMemoryStorage<>());
+        RdsService service = serviceWithClusterSecretUnderKmsKey1(secretsManager, clusters);
+        List<String> saved = new ArrayList<>();
+        doAnswer(put -> {
+            saved.add(put.<DbCluster>getArgument(1).getMasterUserSecretKmsKeyId());
+            return put.callRealMethod();
+        }).when(clusters).put(any(), any());
+        IllegalStateException refused = new IllegalStateException("the database refused the password");
+        doThrow(refused).when(secretsManager).rotateManagedSecretAfter(any(), any(), any(), any(), any());
+
+        assertSame(refused, assertThrows(IllegalStateException.class, () -> service.modifyDbCluster("cluster1", null,
+                null, null, null, null, null, "kms-key-2", null, true, true, "us-east-1")));
+
+        assertEquals(List.of("kms-key-2"), saved);
+        assertEquals("kms-key-2", service.getDbCluster("cluster1", "us-east-1").getMasterUserSecretKmsKeyId());
+    }
+
+    @Test
+    void aClusterThatCannotBeSavedWithItsManagedSecretsNewKeyKeepsTheOldOne() {
+        SecretsManagerService secretsManager = mock(SecretsManagerService.class);
+        InMemoryStorage<String, DbCluster> clusters = spy(new InMemoryStorage<>());
+        RdsService service = serviceWithClusterSecretUnderKmsKey1(secretsManager, clusters);
+        IllegalStateException unsaved = new IllegalStateException("the cluster was not saved");
+        doThrow(unsaved).doCallRealMethod().when(clusters).put(any(), any());
+
+        assertSame(unsaved, assertThrows(IllegalStateException.class, () -> service.modifyDbCluster("cluster1", null,
+                null, null, null, null, true, "kms-key-2", "us-east-1")));
+
+        assertEquals("kms-key-1", service.getDbCluster("cluster1", "us-east-1").getMasterUserSecretKmsKeyId());
+        // The same request again is a change still, not one already made.
+        assertEquals("kms-key-2", service.modifyDbCluster("cluster1", null, null, null, null, null, true, "kms-key-2",
+                "us-east-1").getMasterUserSecretKmsKeyId());
+        verify(secretsManager, times(2)).updateManagedSecretKey(eq(REKEYED_SECRET), eq("kms-key-2"), eq("us-east-1"),
+                any());
+    }
+
+    private static final String REKEYED_SECRET =
+            "arn:aws:secretsmanager:us-east-1:123456789012:secret:rds!cluster-RK";
+
+    /** A service with the cluster cluster1, its managed secret under kms-key-1, a new key recorded as it is set. */
+    private RdsService serviceWithClusterSecretUnderKmsKey1(SecretsManagerService secretsManager,
+                                                            StorageBackend<String, DbCluster> clusters) {
+        when(config.services().rds().mock()).thenReturn(true);
+        Secret secret = new Secret();
+        secret.setArn(REKEYED_SECRET);
+        when(secretsManager.createSecret(any(), any(), eq(null), any(), eq("kms-key-1"), any(), eq("rds"),
+                eq("us-east-1"))).thenReturn(secret);
+        doAnswer(update -> {
+            update.<Runnable>getArgument(3).run();
+            return null;
+        }).when(secretsManager).updateManagedSecretKey(any(), any(), any(), any());
+        RdsService service = newService(containerManager, proxyManager, new InMemoryStorage<>(), clusters,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), secretsManager);
+        service.createDbCluster("cluster1", "aurora-postgresql", "16.3", "admin", null, "omni", false, null, null,
+                null, false, "us-east-1", null, null, null, true, "kms-key-1");
+        return service;
     }
 
     @Test

@@ -102,14 +102,13 @@ public class RdsManagedSecretAccess {
 
     /**
      * Moves the secret {@code secretArn} to the key {@code kmsKeyId} for {@code caller}, which needs the permissions
-     * naming that key at first takes. {@code storeOwner} records the key.
+     * naming that key at first takes. {@code storeOwner} records the key; the secret keeps its old one when it fails.
      *
      * @throws AwsException {@code KMSKeyNotAccessibleFault} when the caller may not use the key; nothing changes then
      */
     void changeKey(Caller caller, String secretArn, String kmsKeyId, String region, Runnable storeOwner) {
         if (!enforcement.enforces()) {
-            secrets.updateSecret(secretArn, null, kmsKeyId, region);
-            storeOwner.run();
+            secrets.updateManagedSecretKey(secretArn, kmsKeyId, region, storeOwner);
             return;
         }
         requireCallerMayGiveKey(kmsKeyId, region);
