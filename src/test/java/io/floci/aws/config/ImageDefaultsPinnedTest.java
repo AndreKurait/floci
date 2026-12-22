@@ -1,6 +1,7 @@
 package io.floci.aws.config;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.TestImages;
 import io.smallrye.config.WithDefault;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -15,6 +16,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -33,6 +35,8 @@ class ImageDefaultsPinnedTest {
 
     private static final Pattern IMAGE_REFERENCE = Pattern.compile("[a-z0-9][a-z0-9._/:@%-]*");
     private static final Pattern MOVING_TAG = Pattern.compile("(^|[-_.])latest($|[-_.])");
+    private static final Pattern TAG_AND_DIGEST = Pattern.compile(
+            "[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9_][A-Za-z0-9._-]*@sha256:[0-9a-f]{64}");
 
     @Test
     void applicationYmlImageDefaultsNameAnExactVersion() throws IOException {
@@ -77,6 +81,41 @@ class ImageDefaultsPinnedTest {
         for (String image : List.of("registry.example.com:5000/tools:1.0", "alpine/socat" + digest,
                 "registry.example.com:5000/tools:1.0" + digest)) {
             assertFalse(isUnpinned(image), image);
+        }
+    }
+
+    /**
+     * The ECR backing registry keeps its {@code registry:2} tag and adds the digest of the tag's
+     * multi-architecture index. A bare {@code registry:2} passes {@link #isUnpinned}, yet a machine
+     * with an old cached copy keeps running it: an old registry build reads query strings differently,
+     * which changes how ECR access checks behave. {@code ImageCacheService} only reuses a local image
+     * whose digests include the one in the reference, so the pin also keeps the CI prefetch and Floci
+     * on one image.
+     */
+    @Test
+    void ecrRegistryDefaultKeepsItsTagAndPinsAnImageDigest() throws Exception {
+        JsonNode config = JacksonConfig.yamlMapper().readTree(CONFIGS.get(0).toFile());
+        String effective = config.path("floci").path("services").path("ecr").path("registry-image").asString();
+        String fallback = EmulatorConfig.EcrServiceConfig.class.getMethod("registryImage")
+                .getAnnotation(WithDefault.class).value();
+
+        assertTrue(TAG_AND_DIGEST.matcher(effective).matches(),
+                "floci.services.ecr.registry-image in application.yml must be <name>:<tag>@sha256:<64 hex>: " + effective);
+        assertTrue(TAG_AND_DIGEST.matcher(fallback).matches(),
+                "EcrServiceConfig#registryImage @WithDefault must be <name>:<tag>@sha256:<64 hex>: " + fallback);
+        assertEquals(effective, fallback, "application.yml and the @WithDefault must name the same image");
+        assertTrue(effective.startsWith("registry:2@sha256:"), "The registry:2 tag stays in the reference: " + effective);
+        assertEquals(effective, TestImages.REGISTRY,
+                "TestImages.REGISTRY must be the image the default starts, so the Docker tests and the prefetch use it");
+    }
+
+    @Test
+    void tagAndDigestPatternRejectsATagOnlyOrDigestOnlyReference() {
+        String digest = "@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373";
+        assertTrue(TAG_AND_DIGEST.matcher("registry:2" + digest).matches());
+        for (String image : List.of("registry:2", "registry" + digest, "registry:2@sha256:abc",
+                "registry:2@sha256:" + "A".repeat(64), "registry:2@sha512:" + "a".repeat(64))) {
+            assertFalse(TAG_AND_DIGEST.matcher(image).matches(), image);
         }
     }
 
