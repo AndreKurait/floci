@@ -320,8 +320,7 @@ Differences from AWS:
 - The bucket's Region is not checked.
 - At most 100,000 entries of one load balancer wait for the next delivery: later ones are dropped,
   with a warning in Floci's log, until it runs.
-- Network Load Balancers write access logs only for TLS listeners, which Floci does not terminate,
-  so they deliver none. Their attributes are checked and get the test file as an Application Load
+- Floci does not deliver Network Load Balancer TLS access logs. Their attributes are checked and get the test file as an Application Load
   Balancer's do. Connection logs (`connection_logs.s3.*`) are stored but not delivered.
 
 ## ARN Format
@@ -482,8 +481,9 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   only when Floci isn't on that network. The socket serves the
   listener alone, so two load balancers can both listen on 443, or any other port, a TCP listener
   needs no port of its own, and a listener on a port Floci holds itself (its own port, or 443 with
-  TLS on) is served too. An HTTPS listener terminates TLS there with its own certificates, and a
-  request needs no SNI server name or Host header to reach its load balancer.
+  TLS on) is served too. HTTPS and TLS listeners terminate TLS there using their configured certificates. An NLB TLS
+  listener forwards the decrypted byte stream to its TCP target group. Load balancers on the
+  same port can use the same certificate because each node routes to its own listener.
 - Floci's DNS server answers the load balancer's DNS name with the addresses of its nodes, and a
   node's own name, `<zone>.<name>` (the user guides' `az.name-id.elb.region.amazonaws.com`), with
   that node's address. A public hosted zone's Route 53 alias record that points at the load
@@ -499,7 +499,7 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   removes its relays; one Docker does not confirm removed stays, holding its address, until Floci
   stops or restarts. A state reset removes the relays and closes the listeners' own sockets. A node whose subnet has no address to give is logged and left unserved until
   the next change to the load balancer, or a restart, serves it.
-- Adding, deleting or moving a listener, or changing it between TCP, HTTP and HTTPS, replaces the
+- Adding, deleting or moving a listener, or changing it between TCP, TLS, HTTP and HTTPS, replaces the
   load balancer's relays at the same addresses, which ends the connections open through them on its
   other listeners.
 - A relay is on the VPC's network and on Floci's Docker network (`FLOCI_DOCKER_NETWORK`,
