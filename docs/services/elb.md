@@ -694,11 +694,12 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   node's own name, `<zone>.<name>` (the user guides' `az.name-id.elb.region.amazonaws.com`), with
   that node's address. A public hosted zone's Route 53 alias record that points at the load
   balancer resolves to them too, a Network Load Balancer's included, when the alias's name is
-  outside Floci's own suffixes; under them, the alias gets Floci's answer, as
-  [Route 53](route53.md#public-authoritative-dns) describes, and the nodes are reached through the
-  load balancer's own DNS name. The answers live 60 seconds, as "The DNS entry also specifies the
-  time-to-live (TTL) of 60 seconds" (Elastic Load Balancing User Guide). The addresses are private
-  IPv4 addresses whatever the `Scheme` and `IpAddressType`. A load balancer without listeners has
+  outside Floci's own suffixes, or under an AWS suffix at a name no AWS endpoint has; any other
+  alias under them gets Floci's answer, as [Route 53](route53.md#public-authoritative-dns)
+  describes, and the nodes are reached through the load balancer's own DNS name. The answers live
+  60 seconds, as "The DNS entry also specifies the time-to-live (TTL) of 60 seconds" (Elastic Load
+  Balancing User Guide). The addresses are private IPv4 addresses whatever the `Scheme` and
+  `IpAddressType`. A load balancer without listeners has
   its addresses all the same, and refuses connections at them.
 - A restart of Floci serves each node again at the address it had. While a relay holds an address,
   `DeleteSubnet` and `DeleteVpc` refuse to remove its subnet and VPC. Deleting the load balancer

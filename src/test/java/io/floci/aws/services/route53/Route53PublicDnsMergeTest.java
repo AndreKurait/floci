@@ -4,6 +4,7 @@ import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import org.junit.jupiter.api.Test;
@@ -13,7 +14,9 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -38,8 +41,33 @@ class Route53PublicDnsMergeTest {
         assertEquals(List.of("192.0.2.17"), answer.addresses());
         assertEquals(17, answer.ttlSeconds());
         assertNotNull(answer.authority());
+        assertTrue(answer.aliased());
         verify(server).resolveOwnedName("target.example.test", 1, (ClientVpc) null);
         verifyNoInteractions(lookup);
+    }
+
+    @Test
+    void anAliasAnswerSaysItsTargetServesTheNameAndAPlainRecordsDoesNot() {
+        String name = "api.example.test.";
+        ResourceRecordSet alias = record(name, "A", "unused", 60);
+        alias.setTtl(null);
+        alias.setRecords(null);
+        AliasTarget target = new AliasTarget();
+        target.setHostedZoneId("Z1");
+        target.setDnsName("lb.example.net.");
+        alias.setAliasTarget(target);
+        publish(name, List.of(alias));
+        when(server.resolvePublicAliasTarget(name, "lb.example.net.", "Z1", 1, null, (ClientVpc) null))
+                .thenReturn(Optional.of(DnsAnswer.records(List.of("198.51.100.1"), 60)));
+
+        DnsAnswer answer = source.resolveAuthoritative(name, 1, null, null).orElseThrow();
+        assertEquals(List.of("198.51.100.1"), answer.addresses());
+        assertTrue(answer.aliased());
+
+        publish(name, List.of(record(name, "A", "192.0.2.10", 60)));
+        answer = source.resolveAuthoritative(name, 1, null, null).orElseThrow();
+        assertEquals(List.of("192.0.2.10"), answer.addresses());
+        assertFalse(answer.aliased());
     }
 
     @Test

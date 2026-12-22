@@ -1,5 +1,6 @@
 package io.floci.aws.core.common.dns;
 
+import io.floci.aws.config.AwsEndpointSpoofing;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LocalStackParity;
 import io.floci.aws.config.TlsConfigSource;
@@ -1024,7 +1025,7 @@ public class EmbeddedDnsServer {
         boolean emulatorAddress = matchesSuffix(name) && (type == 1 || type == 28) && !externalPeer && !authoritative;
         Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, listenerAddress, origin,
                 emulatorAddress, clientAddress);
-        if (emulatorAddress && stored.filter(DnsAnswer::isPublicAuthorityAnswer).isPresent()) {
+        if (emulatorAddress && stored.filter(answer -> yieldsToEmulator(name, answer)).isPresent()) {
             String address = routed && isAwsEndpointName(name)
                     ? routedApiAddress(name, origin, clientAddress) : listenerAddress;
             return resolveEmulatorName(name, address, type);
@@ -1115,7 +1116,8 @@ public class EmbeddedDnsServer {
      * suffix, what one of Floci's own sources answers, such as an RDS endpoint served in its VPC,
      * comes before a public zone's answer, whichever order CDI lists the sources in, and a name only
      * a public zone answers is answered as the emulator's own name, whatever the zone holds there,
-     * as AWS answers its own endpoint names whatever public zone an account names like them. The
+     * as AWS answers its own endpoint names whatever public zone an account names like them, except
+     * an alias or CNAME at a name under an AWS suffix that is no AWS endpoint's. The
      * zone keeps the answer to other query types, and to a packet with a shape it refuses on its
      * own: more than one question, a class other than IN, or a non-standard opcode or flag.
      */
@@ -1167,7 +1169,7 @@ public class EmbeddedDnsServer {
         if (rule.isPresent() && rule.orElseThrow().forwards()) {
             return QueryPlan.forwardingTo(rule.orElseThrow().targets());
         }
-        if (emulatorAddress && stored.filter(DnsAnswer::isPublicAuthorityAnswer).isPresent()) {
+        if (emulatorAddress && stored.filter(answer -> yieldsToEmulator(name, answer)).isPresent()) {
             return QueryPlan.answering(emulatorName.orElseThrow());
         }
         Optional<DnsAnswer> resource = stored.or(() -> resolveFromRecordSources(name, type, false,
@@ -1186,6 +1188,17 @@ public class EmbeddedDnsServer {
                         : Optional.empty())
                 .map(answer -> answer.upstream() ? upstream : QueryPlan.answering(answer))
                 .orElse(upstream);
+    }
+
+    /**
+     * Whether Floci's own address answers for {@code name}, which lies under one of its suffixes, instead of what a
+     * public zone holds there. AWS answers its own endpoint names whatever public zone an account names like them. The
+     * names AWS services give their customers' resources in zones of their own lie under an AWS suffix too without
+     * being an endpoint's: the target of such a name's alias or CNAME serves it.
+     */
+    private static boolean yieldsToEmulator(String name, DnsAnswer stored) {
+        return stored.isPublicAuthorityAnswer()
+                && !(stored.aliased() && AwsEndpointSpoofing.isHostedZoneName(name.toLowerCase(Locale.ROOT)));
     }
 
     private boolean hasAuthoritativeSuffix(String name) {
