@@ -276,6 +276,18 @@ class LambdaUdfInvokerTest {
     }
 
     @Test
+    void aDenyOnTheFunctionsTagsIsRefusedBeforeAnyCall() {
+        when(roleAccess.failClosedResourceRefusal(anyString(), anyString(), anyString(), any(), any()))
+                .thenReturn(Optional.of("Denied by a condition on the function's tags."));
+
+        SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
+                () -> invoker.invoke(twoInts(), SESSION, REGION, "u", 1, rows(new String[] {"1", "2"})));
+
+        assertThat(refused.sqlState(), equalTo("42501"));
+        verify(lambda, never()).invokeArn(anyString(), any(), any());
+    }
+
+    @Test
     void successFalseSurfacesTheErrorMessage() {
         when(lambda.invokeArn(eq(FUNCTION_ARN), any(), any())).thenReturn(
                 ok("{\"success\":false,\"error_msg\":\"my function is not working\"}"));
