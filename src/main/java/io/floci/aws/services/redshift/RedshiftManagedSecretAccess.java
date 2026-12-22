@@ -61,7 +61,7 @@ public class RedshiftManagedSecretAccess {
     public void requireCallerMayCreate(Caller caller, String service, String name, String kmsKeyId, String region) {
         if (checks(caller)) {
             refusedAsRedshift(() -> {
-                callerAccess.requireMayCreate(service, SECRET_ACTIONS, name, List.of(), region);
+                callerAccess.requireMayCreate(service, SECRET_ACTIONS, name, List.of(), kmsKeyId, region);
                 requireMayGiveKey(service, kmsKeyId, region);
                 return null;
             });
@@ -76,7 +76,7 @@ public class RedshiftManagedSecretAccess {
                                        String region) {
         if (checks(caller)) {
             refusedAsRedshift(() -> {
-                callerAccess.requireMay(service, UPDATE_SECRET, secretArn);
+                callerAccess.requireMay(service, UPDATE_SECRET, secretArn, kmsKeyId);
                 requireMayGiveKey(service, kmsKeyId, region);
                 return null;
             });
@@ -116,10 +116,11 @@ public class RedshiftManagedSecretAccess {
      */
     public void changeKey(Caller caller, String service, String secretArn, String kmsKeyId, String region,
                           Runnable thenChange) {
+        String named = kmsKeyId == null ? "" : kmsKeyId;
         refusedAsRedshift(() -> {
-            callerAccess.requireMay(service, UPDATE_SECRET, secretArn);
+            callerAccess.requireMay(service, UPDATE_SECRET, secretArn, named);
             requireMayGiveKey(service, kmsKeyId, region);
-            secretKeys.updateManagedSecretKey(caller, secretArn, kmsKeyId == null ? "" : kmsKeyId, region, thenChange);
+            secretKeys.updateManagedSecretKey(caller, secretArn, named, region, thenChange);
             return null;
         });
     }

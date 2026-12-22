@@ -178,6 +178,29 @@ class RedshiftManagedSecretIamIntegrationTest {
     }
 
     @Test
+    void aPolicyOnTheKeyOfTheSecretAppliesToTheKeyTheRequestNames() {
+        String denied = key();
+        String other = key();
+        String use = allowEach(KEY_ACTIONS, "*");
+        allow(STORE, use, denyKey("secretsmanager:CreateSecret", denied), denyKey(UPDATE_SECRET, denied));
+
+        assertRefused("DependentServiceAccessDenied", 403, "secretsmanager:CreateSecret",
+                () -> createCluster(caller, denied));
+        assertRefused("AccessDeniedException", 403, "secretsmanager:CreateSecret",
+                () -> createNamespace(serverlessCaller, denied));
+        assertNothingCreated();
+
+        assertEquals(other, createCluster(caller, other).masterPasswordSecretKmsKeyId());
+        createNamespace(serverlessCaller, null);
+        assertRefused("AccessDeniedException", 403, UPDATE_SECRET, () -> serverlessCaller.updateNamespace(request ->
+                request.namespaceName(id).manageAdminPassword(true).adminPasswordSecretKmsKeyId(denied)));
+        assertNull(namespace().adminPasswordSecretKmsKeyId());
+        serverlessCaller.updateNamespace(request -> request.namespaceName(id).manageAdminPassword(true)
+                .adminPasswordSecretKmsKeyId(other));
+        assertEquals(other, namespace().adminPasswordSecretKmsKeyId());
+    }
+
+    @Test
     void settingAManagedClusterPasswordNeedsThePermissionToUpdateItsSecret() {
         String key = key();
         String secret = createCluster(root, key).masterPasswordSecretArn();
@@ -330,6 +353,14 @@ class RedshiftManagedSecretIamIntegrationTest {
 
     private static String allowEach(List<String> actions, String resource) {
         return actions.stream().map(action -> statement("Allow", action, resource)).collect(Collectors.joining(","));
+    }
+
+    /** Refuses {@code action} in a request that gives the secret the key {@code key}. */
+    private static String denyKey(String action, String key) {
+        return """
+                {"Effect": "Deny", "Action": "%s", "Resource": "*",
+                 "Condition": {"StringEquals": {"secretsmanager:KmsKeyId": "%s"}}}
+                """.formatted(action, key);
     }
 
     /** Allows creating and retiring grants on {@code key} in requests {@code service} makes alone. */

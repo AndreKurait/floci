@@ -43,12 +43,12 @@ public class ManagedSecretCallerAccess {
 
     /**
      * Refuses a caller that may not have {@code service} perform one of {@code actions} on the secret {@code name} it
-     * is about to create with {@code tags}.
+     * is about to create with {@code tags} under the key {@code kmsKeyId}, as the request names it, null for none.
      *
      * @throws AwsException {@code AccessDenied} when the caller lacks a permission
      */
     public void requireMayCreate(String service, List<String> actions, String name, List<Secret.Tag> tags,
-                                 String region) {
+                                 String kmsKeyId, String region) {
         // The secret's random suffix is not assigned yet, and a policy's -?????? matches this one.
         String secretArn = regionResolver.buildArn("secretsmanager", region,
                 SecretsManagerResourceType.SECRET.prefix() + name + "-??????");
@@ -60,6 +60,7 @@ public class ManagedSecretCallerAccess {
             }
             if ("secretsmanager:CreateSecret".equals(action)) {
                 request.put("secretsmanager:Name", List.of(name));
+                putKmsKeyId(request, kmsKeyId);
             }
             requireMay(service, action, GET_RANDOM_PASSWORD.equals(action) ? "*" : secretArn, request);
         }
@@ -71,7 +72,21 @@ public class ManagedSecretCallerAccess {
      * @throws AwsException {@code AccessDenied} when the caller lacks the permission
      */
     public void requireMay(String service, String action, String secretArn) {
-        requireMay(service, action, secretArn, Map.of("secretsmanager:SecretId", List.of(secretArn)));
+        requireMay(service, action, secretArn, (String) null);
+    }
+
+    /** As above, for a request that gives the secret the key {@code kmsKeyId}, as it names it, null for none. */
+    public void requireMay(String service, String action, String secretArn, String kmsKeyId) {
+        Map<String, List<String>> request = new HashMap<>();
+        request.put("secretsmanager:SecretId", List.of(secretArn));
+        putKmsKeyId(request, kmsKeyId);
+        requireMay(service, action, secretArn, request);
+    }
+
+    private static void putKmsKeyId(Map<String, List<String>> request, String kmsKeyId) {
+        if (kmsKeyId != null) {
+            request.put("secretsmanager:KmsKeyId", List.of(kmsKeyId));
+        }
     }
 
     /**

@@ -120,6 +120,22 @@ class RdsManagedSecretIamIntegrationTest {
     }
 
     @Test
+    void aPolicyOnTheKeyOfTheSecretAppliesToTheKeyTheRequestNames() {
+        String denied = key();
+        String other = key();
+        allow(STORE, statement("Allow", "kms:*", "*"), """
+                {"Effect": "Deny", "Action": "%s", "Resource": "*",
+                 "Condition": {"StringEquals": {"secretsmanager:KmsKeyId": "%s"}}}
+                """.formatted(CREATE_SECRET, denied));
+
+        assertDenied(CREATE_SECRET, () -> createCluster(caller, denied));
+        assertDenied(CREATE_SECRET, () -> createInstance(denied));
+        assertNothingCreated();
+
+        assertEquals(other, createCluster(caller, other).masterUserSecret().kmsKeyId());
+    }
+
+    @Test
     void creatingAnInstanceWithACustomerManagedKeyNeedsTheKey() {
         String key = key();
         assertNeedsTheKey(key, () -> createInstance(key));

@@ -52,7 +52,7 @@ public class RdsManagedSecretAccess {
      *         for the key's
      */
     void requireCallerMayCreate(String name, List<Secret.Tag> tags, String kmsKeyId, String region) {
-        callerAccess.requireMayCreate(RDS, CREATE_ACTIONS, name, tags, region);
+        callerAccess.requireMayCreate(RDS, CREATE_ACTIONS, name, tags, kmsKeyId, region);
         requireCallerMayGiveKey(kmsKeyId, region);
     }
 
