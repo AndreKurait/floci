@@ -29,7 +29,8 @@ import static org.mockito.Mockito.spy;
 @ResourceLock(ParallelLocks.PORTS)
 class MwaaWebProxyBindTest {
 
-    private static final MwaaWebProxy.AirflowAccount NO_ACCOUNT = new MwaaWebProxy.AirflowAccount("admin", "unused", "2.10.5");
+    private static final MwaaWebProxy.AirflowAccount NO_ACCOUNT =
+            new MwaaWebProxy.AirflowAccount("admin", "unused", "2.10.5");
 
     private final Vertx vertx = Vertx.vertx();
 
