@@ -20,6 +20,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.ecs.model.Container;
 import software.amazon.awssdk.services.ecs.model.ContainerDefinition;
+import software.amazon.awssdk.services.ecs.model.Resource;
 import software.amazon.awssdk.services.ecs.model.RunTaskResponse;
 import software.amazon.awssdk.services.ecs.model.Task;
 
@@ -42,7 +43,11 @@ class EcsEssentialContainerExitDockerNightlyIntegrationTest {
     @Inject
     DockerClient docker;
 
+    @Inject
+    EcsService ecsService;
+
     private EcsClient client;
+    private String containerInstance;
     private String cluster;
     private String definition;
     private String taskArn;
@@ -53,20 +58,31 @@ class EcsEssentialContainerExitDockerNightlyIntegrationTest {
         client = AwsTestClients.create(EcsClient.builder(), "test", Region.US_EAST_1);
         String name = "essential-exit-" + UUID.randomUUID();
         cluster = client.createCluster(request -> request.clusterName(name)).cluster().clusterArn();
+        containerInstance = client.registerContainerInstance(request -> request.cluster(cluster)
+                .totalResources(Resource.builder()
+                        .name("CPU").type("INTEGER").integerValue(2048).build(),
+                        Resource.builder()
+                                .name("MEMORY").type("INTEGER").integerValue(4096).build()))
+                .containerInstance().containerInstanceArn();
     }
 
     @AfterEach
-    void cleanUp() {
+    void cleanUp() throws Exception {
         if (client == null) {
             return;
         }
         try {
             if (taskArn != null) {
                 client.stopTask(request -> request.cluster(cluster).task(taskArn).reason("test cleanup"));
+                ecsService.awaitPendingStop(taskArn);
             }
             if (definition != null) {
                 client.deregisterTaskDefinition(request -> request.taskDefinition(definition));
                 client.deleteTaskDefinitions(request -> request.taskDefinitions(definition));
+            }
+            if (containerInstance != null) {
+                client.deregisterContainerInstance(request -> request.cluster(cluster)
+                        .containerInstance(containerInstance).force(false));
             }
             if (cluster != null) {
                 client.deleteCluster(request -> request.cluster(cluster));

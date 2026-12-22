@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.core.common.concurrent.DeadlineWaits;
 import io.floci.aws.core.common.concurrent.SocketDeadline;
@@ -40,14 +41,18 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Docker-gated integration test proving containerd registry host configuration via node group launch
@@ -140,6 +145,7 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
         String repo = "reg-hosts-it-" + suffix;
         String host = IMAGE_ACCOUNT + ".dkr.ecr.us-east-1.localhost:" + httpPort;
         String imageRef = host + "/" + repo + ":v1";
+        Set<String> clusterVolumes = new HashSet<>();
 
         // ECR answers a push to a repository nobody created with NAME_UNKNOWN, so the account creates it first.
         RestAssuredJsonUtils.configureAwsContentTypes();
@@ -154,13 +160,23 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
                         + "\"arn:aws:iam::000000000000:role/eks-service-role\"}")
                 .when().post("/clusters")
                 .then().statusCode(200);
-        cleanup.register(() -> eksService.deleteCluster(clusterName));
+        cleanup.register(() -> {
+            if (eksService.listClusters().contains(clusterName)) {
+                eksService.deleteCluster(clusterName);
+            }
+        });
 
+        diagnosticClusterName = clusterName;
         Cluster cluster = eksService.describeCluster(clusterName);
         assertNotNull(cluster.getContainerId(), "Container ID must not be null");
+        clusterVolumes.addAll(containerVolumes(cluster.getContainerId()));
+        assertFalse(clusterVolumes.isEmpty(), "the real k3s container must have storage to retire");
         waitUntilReady(cluster);
         eksClusterManager.finalizeCluster(cluster);
-        awaitNodeInitialized(EksTestNode.of(dockerClient, eksClusterManager, cluster), Instant.EPOCH);
+        EksTestNode originalNode = EksTestNode.of(dockerClient, eksClusterManager, cluster);
+        awaitNodeInitialized(originalNode, Instant.EPOCH);
+        assertEquals(0, originalNode.kubectl("--request-timeout=2s", "create", "configmap",
+                "storage-continuity", "--from-literal=value=" + suffix).exitCode());
 
         // Verify symlink was created before container started
         assertEquals(EksClusterManager.CONTAINERD_CERTS_TARGET, EksTestNode.of(dockerClient, eksClusterManager, cluster)
@@ -211,7 +227,12 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
                         """.formatted(nodegroupName, lt.getLaunchTemplateId()))
                 .when().post("/clusters/" + clusterName + "/node-groups")
                 .then().statusCode(200);
-        cleanup.register(() -> eksService.deleteNodeGroup(clusterName, nodegroupName));
+        cleanup.register(() -> {
+            if (eksService.listClusters().contains(clusterName)
+                    && eksService.listNodeGroups(clusterName).contains(nodegroupName)) {
+                eksService.deleteNodeGroup(clusterName, nodegroupName);
+            }
+        });
 
         // Re-read cluster and container ID: applying the first node group replaces the k3s container
         // to apply node capacity limits, invalidating the previous container ID.
@@ -219,6 +240,7 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
         assertNotNull(cluster.getContainerId(), "Container ID must not be null after node group creation");
         waitUntilReady(cluster);
         EksTestNode node = EksTestNode.of(dockerClient, eksClusterManager, cluster);
+        clusterVolumes.addAll(containerVolumes(node.containerId()));
 
         // Verify user data script wrote hosts.toml into k3s certs.d through the symlink
         String hostsTomlPath = EksClusterManager.CONTAINERD_CERTS_TARGET + "/" + host + "/hosts.toml";
@@ -231,6 +253,9 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
         node.awaitApiServer(Duration.ofSeconds(30));
         awaitNodeInitialized(node, restartCompletedAt);
         assertEquals(hostsToml, node.execOutput("cat", hostsTomlPath), "hosts.toml must survive container restart");
+        assertEquals(suffix, node.kubectl("--request-timeout=2s", "get", "configmap",
+                "storage-continuity", "-o", "jsonpath={.data.value}").stdout().trim(),
+                "the named data volume must survive capacity replacement and container restart");
 
         node.apply("""
                 apiVersion: v1
@@ -245,6 +270,19 @@ class EksRegistryHostsDockerNightlyIntegrationTest {
                 """.formatted(POD, imageRef));
         node.awaitPodRunning(POD, Duration.ofSeconds(45));
         node.kubectl("delete", "pod", POD, "--now");
+        eksService.deleteNodeGroup(clusterName, nodegroupName);
+        eksService.deleteCluster(clusterName);
+        for (String volume : clusterVolumes) {
+            assertThrows(NotFoundException.class, () -> dockerClient.inspectVolumeCmd(volume).exec(),
+                    "Deleted cluster retained mounted volume " + volume);
+        }
+    }
+
+    private List<String> containerVolumes(String containerId) {
+        return dockerClient.inspectContainerCmd(containerId).exec().getMounts().stream()
+                .map(mount -> mount.getName())
+                .filter(name -> name != null && !name.isBlank())
+                .toList();
     }
 
     private static void awaitNodeInitialized(EksTestNode node, Instant renewedAfter) {
