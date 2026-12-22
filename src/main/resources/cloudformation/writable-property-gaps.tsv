@@ -425,9 +425,7 @@ AWS::RDS::DBCluster	EnableVPCNetworking	accepted and ignored
 AWS::RDS::DBCluster	EngineLifecycleSupport	accepted and ignored
 AWS::RDS::DBCluster	GlobalClusterIdentifier	accepted and ignored
 AWS::RDS::DBCluster	Iops	accepted and ignored
-AWS::RDS::DBCluster	ManageMasterUserPassword	accepted and ignored
 AWS::RDS::DBCluster	MasterUserAuthenticationType	accepted and ignored
-AWS::RDS::DBCluster	MasterUserSecret	accepted and ignored
 AWS::RDS::DBCluster	MonitoringInterval	accepted and ignored
 AWS::RDS::DBCluster	MonitoringRoleArn	accepted and ignored
 AWS::RDS::DBCluster	NetworkType	accepted and ignored
@@ -461,7 +459,6 @@ AWS::RDS::DBInstance	DBSystemId	accepted and ignored
 AWS::RDS::DBInstance	DatabaseInsightsMode	accepted and ignored
 AWS::RDS::DBInstance	DedicatedLogVolume	accepted and ignored
 AWS::RDS::DBInstance	DeleteAutomatedBackups	accepted and ignored
-AWS::RDS::DBInstance	DeletionProtection	accepted and ignored
 AWS::RDS::DBInstance	Domain	accepted and ignored
 AWS::RDS::DBInstance	DomainAuthSecretArn	accepted and ignored
 AWS::RDS::DBInstance	DomainDnsIps	accepted and ignored
@@ -472,11 +469,8 @@ AWS::RDS::DBInstance	EnableCloudwatchLogsExports	accepted and ignored
 AWS::RDS::DBInstance	EnablePerformanceInsights	accepted and ignored
 AWS::RDS::DBInstance	EngineLifecycleSupport	accepted and ignored
 AWS::RDS::DBInstance	Iops	accepted and ignored
-AWS::RDS::DBInstance	KmsKeyId	accepted and ignored
 AWS::RDS::DBInstance	LicenseModel	accepted and ignored
-AWS::RDS::DBInstance	ManageMasterUserPassword	accepted and ignored
 AWS::RDS::DBInstance	MasterUserAuthenticationType	accepted and ignored
-AWS::RDS::DBInstance	MasterUserSecret	accepted and ignored
 AWS::RDS::DBInstance	MaxAllocatedStorage	accepted and ignored
 AWS::RDS::DBInstance	MonitoringInterval	accepted and ignored
 AWS::RDS::DBInstance	MonitoringRoleArn	accepted and ignored
@@ -484,14 +478,12 @@ AWS::RDS::DBInstance	MultiAZ	accepted and ignored
 AWS::RDS::DBInstance	NcharCharacterSetName	accepted and ignored
 AWS::RDS::DBInstance	NetworkType	accepted and ignored
 AWS::RDS::DBInstance	OptionGroupName	accepted and ignored
-AWS::RDS::DBInstance	PerformanceInsightsKMSKeyId	accepted and ignored
 AWS::RDS::DBInstance	PerformanceInsightsRetentionPeriod	accepted and ignored
 AWS::RDS::DBInstance	Port	accepted and ignored
 AWS::RDS::DBInstance	PreferredBackupWindow	accepted and ignored
 AWS::RDS::DBInstance	PreferredMaintenanceWindow	accepted and ignored
 AWS::RDS::DBInstance	ProcessorFeatures	accepted and ignored
 AWS::RDS::DBInstance	PromotionTier	accepted and ignored
-AWS::RDS::DBInstance	PubliclyAccessible	accepted and ignored
 AWS::RDS::DBInstance	ReplicaMode	accepted and ignored
 AWS::RDS::DBInstance	RestoreTime	accepted and ignored
 AWS::RDS::DBInstance	SourceDBClusterIdentifier	accepted and ignored

@@ -10,6 +10,7 @@ import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbInstance;
+import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbParameterGroup;
 import io.floci.aws.services.rds.model.DbProxy;
@@ -127,6 +128,16 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     private static final CreateOnlyInputs DB_INSTANCE_STORAGE_ENCRYPTED = new CreateOnlyInputs(
             "__FlociDbInstanceStorageEncrypted", "__FlociDbInstanceStorageEncryptedPrior");
+
+    /**
+     * The {@code KmsKeyId} a DB instance resource was last provisioned with, as the template spelled it, or
+     * empty when the template leaves it out (AWS then uses the default key, when storage is encrypted). The
+     * property is createOnly, so an update that changes it replaces the instance, as
+     * {@link #DB_INSTANCE_STORAGE_ENCRYPTED} does for {@code StorageEncrypted}. A resource with no record
+     * reads the previous template's value instead.
+     */
+    private static final CreateOnlyInputs DB_INSTANCE_KMS_KEY_ID = new CreateOnlyInputs(
+            "__FlociDbInstanceKmsKeyId", "__FlociDbInstanceKmsKeyIdPrior");
 
     private static final String DB_TAGS_PRIOR_ATTR = "__FlociDbTagsPrior";
     /**
@@ -283,6 +294,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         DB_CLUSTER_CREATE_ONLY.restorePrior(resource);
         ASSOCIATED_ROLES.restorePrior(resource);
         DB_INSTANCE_STORAGE_ENCRYPTED.restorePrior(resource);
+        DB_INSTANCE_KMS_KEY_ID.restorePrior(resource);
         DB_TAGS.restorePrior(resource);
     }
 
@@ -290,6 +302,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         DB_CLUSTER_CREATE_ONLY.clearPrior(resource);
         ASSOCIATED_ROLES.clearPrior(resource);
         DB_INSTANCE_STORAGE_ENCRYPTED.clearPrior(resource);
+        DB_INSTANCE_KMS_KEY_ID.clearPrior(resource);
         DB_TAGS.clearPrior(resource);
         resource.getAttributes().remove(DB_TAGS_UNDO_ATTR);
         dropInPlaceRecord(resource);
@@ -644,6 +657,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         Boolean storageEncrypted = parseOptionalStrictBoolProp(props, "StorageEncrypted", engine);
         String encryptionRecord = String.valueOf(Boolean.TRUE.equals(storageEncrypted));
+        String kmsKeyId = resolveOptional(props, "KmsKeyId", engine);
+        String kmsKeyIdRecord = kmsKeyIdRecord(kmsKeyId);
+        String performanceInsightsKmsKeyId = resolveOptional(props, "PerformanceInsightsKMSKeyId", engine);
+        Boolean publiclyAccessible = parseOptionalStrictBoolProp(props, "PubliclyAccessible", engine);
+        Boolean deletionProtection = parseOptionalStrictBoolProp(props, "DeletionProtection", engine);
+        boolean manageMasterUserPassword = Boolean.TRUE.equals(
+                parseOptionalStrictBoolProp(props, "ManageMasterUserPassword", engine));
+        JsonNode secret = props != null && props.has("MasterUserSecret") ? props.get("MasterUserSecret") : null;
+        String masterUserSecretKmsKeyId = resolveOptional(secret, "KmsKeyId", engine);
         Map<String, String> declaredTags = declaredTags(props, engine);
         Map<String, String> tagsBefore = recordedTags(DB_TAGS.read(attributesBefore));
         List<String> vpcSecurityGroups = resolveStringList(props, "VPCSecurityGroups", engine);
@@ -654,8 +676,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             recordedEncryption = String.valueOf(
                     parseBoolProp(ctx.priorProperties(), "StorageEncrypted", ctx.priorEngine()));
         }
-        boolean replacing = instance != null && recordedEncryption != null
-                && !recordedEncryption.equals(encryptionRecord);
+        String recordedKmsKeyId = DB_INSTANCE_KMS_KEY_ID.read(attributesBefore);
+        if (recordedKmsKeyId == null && instance != null && ctx.priorProperties() != null) {
+            recordedKmsKeyId = kmsKeyIdRecord(resolveOptional(ctx.priorProperties(), "KmsKeyId", ctx.priorEngine()));
+        }
+        boolean replacing = instance != null
+                && ((recordedEncryption != null && !recordedEncryption.equals(encryptionRecord))
+                || (recordedKmsKeyId != null && !recordedKmsKeyId.equals(kmsKeyIdRecord)));
         if (replacing) {
             if (customNamed) {
                 throw CfnExceptions.customNamedReplacement(id);
@@ -678,12 +705,20 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             rdsService.requireVpcSecurityGroupsFit(ctx.region(), id, subnetGroupName, desiredGroups);
         }
         if (instance != null) {
+            requireManagedPasswordUnchanged(instance, manageMasterUserPassword, masterUserSecretKmsKeyId, ctx, engine);
             instance = rdsService.modifyDbInstance(
                     id,
                     resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true),
                     parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
                     subnetGroupName, null, null, region, null,
-                    DbInstanceSettings.unchanged().withCaCertificateIdentifier(caCertificate));
+                    DbInstanceSettings.unchanged()
+                            .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
+                            .withCaCertificateIdentifier(caCertificate),
+                    publiclyAccessible != null ? publiclyAccessible
+                            : ctx.previouslyDeclared("PubliclyAccessible") ? Boolean.FALSE : null,
+                    DbInstanceScalingChanges.unchanged(),
+                    // A dropped DeletionProtection is sent as nothing: the stored setting stays, as AWS handles it.
+                    deletionProtection);
         } else {
             instance = rdsService.createDbInstance(
                     id,
@@ -698,9 +733,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     resolveOptional(props, "DBParameterGroupName", engine),
                     subnetGroupName,
                     resolveOptional(props, "DBClusterIdentifier", engine),
-                    null, false, false, null, declaredTags, vpcSecurityGroups, null, region, true,
-                    new DbInstanceSettings(storageEncrypted, null, null, null, null, null)
-                            .withCaCertificateIdentifier(caCertificate));
+                    null, false, manageMasterUserPassword, masterUserSecretKmsKeyId, declaredTags,
+                    vpcSecurityGroups, null, region, true,
+                    new DbInstanceSettings(storageEncrypted, kmsKeyId, null, null, null, null)
+                            .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
+                            .withCaCertificateIdentifier(caCertificate),
+                    publiclyAccessible, null, deletionProtection);
         }
         // The roles go on before a renamed instance's predecessor is deleted, so a refused list
         // deletes only the new instance and the stack still has the old one to roll back to. A
@@ -746,6 +784,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         DB_INSTANCE_STORAGE_ENCRYPTED.record(r, ctx, attributesBefore, encryptionRecord);
+        DB_INSTANCE_KMS_KEY_ID.record(r, ctx, attributesBefore, kmsKeyIdRecord);
         recordDeclaredTags(r, ctx, attributesBefore, declaredTags);
         recordTagUndo(r, tagUndo);
         // A provision that left the resource with a new physical id for its StorageEncrypted replaced
@@ -817,7 +856,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     private record DbInstanceInPlaceState(String masterPassword, boolean iamAuthentication, String subnetGroup,
                                           String vpcId, String caCertificate, Set<String> roles,
-                                          List<String> vpcSecurityGroups) {
+                                          List<String> vpcSecurityGroups, boolean publiclyAccessible,
+                                          boolean deletionProtection, String performanceInsightsKmsKeyId) {
 
         static DbInstanceInPlaceState of(DbInstance instance) {
             Set<String> roles = new HashSet<>();
@@ -827,7 +867,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return new DbInstanceInPlaceState(instance.getMasterPassword(),
                     instance.isIamDatabaseAuthenticationEnabled(), instance.getDbSubnetGroupName(),
                     instance.getVpcId(), instance.getCaCertificateIdentifier(), roles,
-                    List.copyOf(instance.getVpcSecurityGroupIds()));
+                    List.copyOf(instance.getVpcSecurityGroupIds()), instance.isPubliclyAccessible(),
+                    instance.isDeletionProtection(), instance.getPerformanceInsightsKmsKeyId());
         }
 
         /** Whether {@code other} has the same settings and roles, whatever its groups. */
@@ -836,7 +877,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     && iamAuthentication == other.iamAuthentication
                     && Objects.equals(subnetGroup, other.subnetGroup)
                     && Objects.equals(caCertificate, other.caCertificate)
-                    && roles.equals(other.roles);
+                    && roles.equals(other.roles)
+                    && publiclyAccessible == other.publiclyAccessible
+                    && deletionProtection == other.deletionProtection
+                    && Objects.equals(performanceInsightsKmsKeyId, other.performanceInsightsKmsKeyId);
         }
 
         @Override
@@ -858,17 +902,19 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                                          List<String> vpcSecurityGroups, String backupWindow,
                                          String maintenanceWindow, boolean deletionProtection,
                                          boolean httpEndpoint, String liveBackupWindow,
-                                         String liveMaintenanceWindow) {
+                                         String liveMaintenanceWindow, Boolean managed, String secretKmsKeyId) {
 
         private static final List<String> DECLARED_RESTORED = List.of("MasterUserPassword",
-                "EnableIAMDatabaseAuthentication", "DeletionProtection", "PreferredBackupWindow", "PreferredMaintenanceWindow");
+                "EnableIAMDatabaseAuthentication", "DeletionProtection", "PreferredBackupWindow",
+                "PreferredMaintenanceWindow", "ManageMasterUserPassword", "MasterUserSecret");
 
         static DbClusterInPlaceState of(DbCluster c) {
             return new DbClusterInPlaceState(c.getMasterPassword(), c.isIamDatabaseAuthenticationEnabled(),
                     c.getServerlessV2MinCapacity(), c.getServerlessV2MaxCapacity(),
                     c.getServerlessV2SecondsUntilAutoPause(), List.copyOf(c.getVpcSecurityGroupIds()),
                     c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(), c.isDeletionProtection(),
-                    c.isHttpEndpointEnabled(), c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow());
+                    c.isHttpEndpointEnabled(), c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(),
+                    c.getMasterUserSecretArn() != null, c.getMasterUserSecretKmsKeyId());
         }
 
         /**
@@ -878,13 +924,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
          * settle an overlap (see {@link #restore}).
          */
         DbClusterInPlaceState declaring(String password, Boolean iam, String backup, String maintenance,
-                                        Boolean protection, boolean endpoint) {
+                                        Boolean protection, boolean endpoint, Boolean manage, String secretKms) {
             return new DbClusterInPlaceState(password != null ? password : masterPassword,
                     iam != null ? iam : iamAuthentication, minCapacity, maxCapacity, secondsUntilAutoPause,
                     vpcSecurityGroups, backup != null ? backup : backupWindow,
                     maintenance != null ? maintenance : maintenanceWindow,
                     protection != null ? protection : deletionProtection, endpoint,
-                    liveBackupWindow, liveMaintenanceWindow);
+                    liveBackupWindow, liveMaintenanceWindow,
+                    manage != null ? manage : managed, secretKms != null ? secretKms : secretKmsKeyId);
         }
 
         ObjectNode record(String region, ProvisionContext ctx, List<DbRoleAssociation> rolesAdded,
@@ -897,6 +944,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             for (String property : DECLARED_RESTORED) {
                 n.put("declared" + property, ctx.previouslyDeclared(property));
             }
+            n.put("managed", managed).put("secretKmsKeyId", secretKmsKeyId);
             n.put("min", minCapacity).put("max", maxCapacity).put("autoPause", secondsUntilAutoPause)
                     .put("backupWindow", backupWindow).put("maintenanceWindow", maintenanceWindow)
                     .put("liveBackupWindow", liveBackupWindow).put("liveMaintenanceWindow", liveMaintenanceWindow);
@@ -925,9 +973,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             Integer autoPause = p.path("autoPause").isNull() || p.path("autoPause").isMissingNode() ? null : JsonNodes.intValue(p.path("autoPause"));
             // an unset scaling is skipped: modifyDbCluster rejects one on a cluster without Serverless v2
             boolean scaling = min != null && max != null;
+            Boolean managed = p.path("managed").isNull() || p.path("managed").isMissingNode() ? null
+                    : JsonNodes.asBoolean(p.path("managed"), false);
+            Boolean restoredManage = declared(p, "ManageMasterUserPassword") ? managed : null;
+            String restoredSecretKms = declared(p, "MasterUserSecret") && Boolean.TRUE.equals(restoredManage)
+                    ? textOrNull(p.path("secretKmsKeyId")) : null;
             rds.modifyDbCluster(id, declared(p, "MasterUserPassword") ? password : null,
                     declared(p, "EnableIAMDatabaseAuthentication") ? JsonNodes.asBoolean(p.path("iam"), false) : null,
-                    scaling ? min : null, scaling ? max : null, scaling ? autoPause : null, region);
+                    scaling ? min : null, scaling ? max : null, scaling ? autoPause : null,
+                    restoredManage, restoredSecretKms, null, false, false, region, null);
             List<String> groups = new ArrayList<>();
             p.path("vpcSecurityGroups").forEach(g -> groups.add(JsonNodes.asText(g)));
             String backup = declared(p, "PreferredBackupWindow") ? textOrNull(p.path("backupWindow")) : null;
@@ -1052,6 +1106,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // null when the template drops it: an update then keeps the stored value, as AWS's null does
         Boolean requestedDeletionProtection = parseOptionalStrictBoolProp(props, "DeletionProtection", engine);
         boolean deletionProtection = Boolean.TRUE.equals(requestedDeletionProtection);
+        // An update the template leaves ManageMasterUserPassword out of sends the default, when the previous
+        // template declared it; a null leaves the stored setting alone, as a template that never declared it does.
+        Boolean requestedManage = parseOptionalStrictBoolProp(props, "ManageMasterUserPassword", engine);
+        Boolean manageOnUpdate = requestedManage != null ? requestedManage
+                : ctx.previouslyDeclared("ManageMasterUserPassword") ? Boolean.FALSE : null;
+        JsonNode clusterSecret = props != null && props.has("MasterUserSecret") ? props.get("MasterUserSecret") : null;
+        String secretKmsKeyId = resolveOptional(clusterSecret, "KmsKeyId", engine);
         Map<String, String> declaredTags = declaredTags(props, engine);
         Map<String, String> tagsBefore = recordedTags(DB_TAGS.read(attributesBefore));
         boolean created = cluster == null;
@@ -1083,7 +1144,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
                         parseServerlessV2Capacity(props, "MinCapacity", engine),
                         parseServerlessV2Capacity(props, "MaxCapacity", engine),
-                        parseServerlessV2SecondsUntilAutoPause(props, engine), region);
+                        parseServerlessV2SecondsUntilAutoPause(props, engine), manageOnUpdate, secretKmsKeyId,
+                        null, false, false, region, null);
             } else {
                 Double serverlessV2MinCapacity = parseServerlessV2Capacity(props, "MinCapacity", engine);
                 Double serverlessV2MaxCapacity = parseServerlessV2Capacity(props, "MaxCapacity", engine);
@@ -1105,7 +1167,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         masterPassword, databaseName, iamEnabled, parameterGroup, subnetGroup,
                         RdsService.clusterWriterZone(null, false, zones), false, region,
                         serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
-                        false, null, engineMode, storageEncrypted, null, deletionProtection, declaredTags);
+                        Boolean.TRUE.equals(requestedManage), secretKmsKeyId, engineMode, storageEncrypted, null,
+                        deletionProtection, declaredTags);
                 if (!zones.isEmpty()) {
                     cluster = rdsService.setClusterAvailabilityZones(region, cluster.getDbClusterIdentifier(), zones);
                 }
@@ -1198,7 +1261,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         ? parseOptionalStrictBoolProp(prior, "DeletionProtection", priorEngine) : null,
                 // provisioning reads an omitted EnableHttpEndpoint as off, so that is what rolls back
                 ctx.previouslyDeclared("EnableHttpEndpoint")
-                        && parseStrictBoolProp(prior, "EnableHttpEndpoint", priorEngine));
+                        && parseStrictBoolProp(prior, "EnableHttpEndpoint", priorEngine),
+                ctx.previouslyDeclared("ManageMasterUserPassword")
+                        ? parseOptionalStrictBoolProp(prior, "ManageMasterUserPassword", priorEngine) : null,
+                ctx.previouslyDeclared("MasterUserSecret") && prior.has("MasterUserSecret")
+                        ? resolveOptional(prior.get("MasterUserSecret"), "KmsKeyId", priorEngine) : null);
     }
 
     /**
@@ -1513,6 +1580,36 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static boolean containsRole(List<DbRoleAssociation> roles, DbRoleAssociation role) {
         return roles.stream().anyMatch(candidate -> Objects.equals(candidate.getRoleArn(), role.getRoleArn())
                 && Objects.equals(blankToNull(candidate.getFeatureName()), blankToNull(role.getFeatureName())));
+    }
+
+    /** The KmsKeyId a record holds: the key as the template spelled it, or empty when it is left out. */
+    private static String kmsKeyIdRecord(String kmsKeyId) {
+        return kmsKeyId == null || kmsKeyId.isBlank() ? "" : kmsKeyId;
+    }
+
+    /**
+     * ModifyDBInstance does not change whether an instance's master password is managed by Secrets Manager, or
+     * the key its secret is encrypted with, so an update that changes either in the template is refused before
+     * anything changes. The change is read against the previous template, as CloudFormation reads it.
+     */
+    private void requireManagedPasswordUnchanged(DbInstance instance, boolean manage, String secretKmsKeyId,
+                                                 ProvisionContext ctx, CloudFormationTemplateEngine engine) {
+        if (ctx.priorProperties() == null) {
+            return;
+        }
+        boolean priorManage = Boolean.TRUE.equals(
+                parseOptionalStrictBoolProp(ctx.priorProperties(), "ManageMasterUserPassword", ctx.priorEngine()));
+        if (manage != priorManage) {
+            throw new AwsException("ValidationError", "ManageMasterUserPassword cannot change on DB instance "
+                    + instance.getDbInstanceIdentifier() + ": Floci does not change it on an existing instance.", 400);
+        }
+        JsonNode priorSecret = ctx.priorProperties().has("MasterUserSecret")
+                ? ctx.priorProperties().get("MasterUserSecret") : null;
+        String priorKmsKeyId = resolveOptional(priorSecret, "KmsKeyId", ctx.priorEngine());
+        if (!kmsKeyIdRecord(priorKmsKeyId).equals(kmsKeyIdRecord(secretKmsKeyId))) {
+            throw new AwsException("ValidationError", "MasterUserSecret.KmsKeyId cannot change on DB instance "
+                    + instance.getDbInstanceIdentifier() + ": Floci does not change it on an existing instance.", 400);
+        }
     }
 
     private static String blankToNull(String value) {

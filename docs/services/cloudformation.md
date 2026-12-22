@@ -963,6 +963,17 @@ references in `MasterUsername` and `MasterUserPassword` during resource creation
 
 Dynamic-reference expansion is currently scoped to these RDS credential properties.
 
+## RDS Keys, Public Access and Managed Passwords
+
+`AWS::RDS::DBInstance` sends `KmsKeyId` (with `StorageEncrypted`), `PerformanceInsightsKMSKeyId`, `PubliclyAccessible`,
+`DeletionProtection`, `ManageMasterUserPassword` and `MasterUserSecret.KmsKeyId` on create. On update it sends
+`PerformanceInsightsKMSKeyId`, `PubliclyAccessible` and `DeletionProtection`. `KmsKeyId` is create-only, so an update that
+changes it replaces the instance, as it does for `StorageEncrypted`. `ModifyDBInstance` does not change the managed password
+or its secret's key, so an update that changes `ManageMasterUserPassword` or `MasterUserSecret.KmsKeyId` fails before anything
+changes. `AWS::RDS::DBCluster` sends `ManageMasterUserPassword` and `MasterUserSecret.KmsKeyId` on create and update. An
+update that drops `PubliclyAccessible` sends `false` when the previous template declared it. One that drops
+`DeletionProtection` sends nothing, so the stored setting stays, as the cluster's does.
+
 ## RDS Associated Roles
 
 `AWS::RDS::DBCluster` and `AWS::RDS::DBInstance` apply `AssociatedRoles` through the same checks as
