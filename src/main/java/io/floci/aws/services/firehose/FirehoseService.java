@@ -1752,7 +1752,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
             String region = regionResolver.regionOf(stream.getDeliveryStreamARN());
             redshiftDelivery.requireLoadAccess(stream.getAccountId(), stream.getDeliveryStreamARN(), redshift,
                     pending.bucket, pending.key);
-            redshiftDelivery.copy(stream.getAccountId(), region, redshift, pending.bucket, pending.key);
+            redshiftDelivery.copy(stream.getDeliveryStreamARN(), region, redshift, pending.bucket, pending.key);
             return true;
         } catch (RuntimeException e) {
             Instant failedAt = clock.instant();

@@ -1,15 +1,21 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets.Backend;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService.WorkgroupTarget;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
+import io.floci.aws.services.secretsmanager.RoleSecretReader;
+import io.floci.aws.services.secretsmanager.RoleSecretReader.Failure;
+import io.floci.aws.services.secretsmanager.RoleSecretReader.RoleSecret;
+import io.floci.aws.services.secretsmanager.RoleSecretReader.SecretReadException;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,7 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class RedshiftJdbcTargetsTest {
@@ -32,9 +40,14 @@ class RedshiftJdbcTargetsTest {
     private static final String REGION = "us-east-1";
     private static final String SECRET_ARN = "arn:aws:secretsmanager:us-east-1:000000000000:secret:admin-AbCdEf";
 
+    private static final ServiceRole ROLE = new ServiceRole("arn:aws:iam::000000000000:role/firehose", ACCOUNT_ID,
+            "firehose.amazonaws.com", "arn:aws:firehose:us-east-1:000000000000:deliverystream/s1");
+
     private RedshiftService redshift;
     private RedshiftServerlessService serverless;
     private SecretsManagerService secrets;
+    private EmulatorConfig config;
+    private RoleSecretReader roleSecrets;
     private RedshiftJdbcTargets targets;
 
     @BeforeEach
@@ -42,7 +55,10 @@ class RedshiftJdbcTargetsTest {
         redshift = mock(RedshiftService.class);
         serverless = mock(RedshiftServerlessService.class);
         secrets = mock(SecretsManagerService.class);
-        targets = new RedshiftJdbcTargets(redshift, serverless, secrets, JacksonConfig.jsonMapper());
+        config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        roleSecrets = mock(RoleSecretReader.class);
+        targets = new RedshiftJdbcTargets(redshift, serverless, secrets, JacksonConfig.jsonMapper(), config,
+                roleSecrets);
     }
 
     private static RedshiftJdbcUrl clusterUrl() {
@@ -112,9 +128,34 @@ class RedshiftJdbcTargetsTest {
         when(version.getSecretString()).thenReturn("{\"username\":\"admin\",\"password\":\"pw-managed\"}");
         when(secrets.getSecretValue(eq(SECRET_ARN), any(), any(), eq(REGION))).thenReturn(version);
 
-        DatabaseSecretCredentials credentials = targets.credentialsFromSecret(SECRET_ARN, REGION);
+        DatabaseSecretCredentials credentials = targets.credentialsFromSecret(ROLE, SECRET_ARN, REGION);
 
         assertEquals(new DatabaseSecretCredentials("admin", "pw-managed"), credentials);
+    }
+
+    @Test
+    void withIamEnforcementTheSecretIsReadAsTheRole() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(roleSecrets.read(ROLE, SECRET_ARN, REGION)).thenReturn(new RoleSecret(SECRET_ARN,
+                JacksonConfig.jsonMapper().readTree("{\"username\":\"admin\",\"password\":\"pw-managed\"}")));
+
+        assertEquals(new DatabaseSecretCredentials("admin", "pw-managed"),
+                targets.credentialsFromSecret(ROLE, SECRET_ARN, REGION));
+        verifyNoInteractions(secrets);
+    }
+
+    @Test
+    void withIamEnforcementARoleThatMayNotReadTheSecretIsRefused() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(roleSecrets.read(ROLE, SECRET_ARN, REGION))
+                .thenThrow(new SecretReadException(Failure.ACCESS_DENIED, "not authorized"));
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> targets.credentialsFromSecret(ROLE, SECRET_ARN, REGION));
+
+        assertEquals("The credentials in secret " + SECRET_ARN + " cannot be read: not authorized",
+                refused.getMessage());
+        verifyNoInteractions(secrets);
     }
 
     @Test
@@ -124,7 +165,7 @@ class RedshiftJdbcTargetsTest {
         when(secrets.getSecretValue(eq(SECRET_ARN), any(), any(), eq(REGION))).thenReturn(version);
 
         IllegalStateException refused = assertThrows(IllegalStateException.class,
-                () -> targets.credentialsFromSecret(SECRET_ARN, REGION));
+                () -> targets.credentialsFromSecret(ROLE, SECRET_ARN, REGION));
 
         assertEquals("Secret " + SECRET_ARN + " does not contain username and password fields.",
                 refused.getMessage());

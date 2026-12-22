@@ -239,7 +239,12 @@ the same principal and allow `s3:GetObject` on it and `s3:ListBucket` on the int
 role of another account is refused. A refused staging write keeps the records buffered and tries again at the next
 flush, exactly like a failed S3 write. A refused load follows the usual retry path against the object already staged,
 so the batch is not staged twice, and once the `RetryOptions` window is over the batch is given up and its staged object
-is kept, as for any failed load. With enforcement off, no role is checked. The S3 backup write is checked as the
+is kept, as for any failed load. The secret of a `SecretsManagerConfiguration` is read as that configuration's `RoleARN`,
+which [overrides](https://docs.aws.amazon.com/firehose/latest/APIReference/API_SecretsManagerConfiguration.html) the
+destination's, else as the destination's; the role must trust `firehose.amazonaws.com` and be allowed
+`secretsmanager:GetSecretValue`, by its own policies and by the secret's resource policy, which alone can give it a secret
+of another account, and `kms:Decrypt` on the secret's key when it is a customer managed one. A delivery whose secret the role may not read is retried and given up as a failed load is. With
+enforcement off, no role is checked. The S3 backup write is checked as the
 backup's own `RoleARN`, as a write to an S3 destination is (see [Writing as the destination's
 role](#writing-as-the-destinations-role)).
 

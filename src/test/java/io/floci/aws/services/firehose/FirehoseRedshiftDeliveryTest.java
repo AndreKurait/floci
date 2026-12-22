@@ -1,5 +1,6 @@
 package io.floci.aws.services.firehose;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
@@ -13,6 +14,7 @@ import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService.WorkgroupTarget;
+import io.floci.aws.services.secretsmanager.RoleSecretReader;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.testing.ParallelLocks;
@@ -39,6 +41,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -73,7 +76,8 @@ class FirehoseRedshiftDeliveryTest {
         serverless = mock(RedshiftServerlessService.class);
         roleAuthorizer = mock(ServiceRoleAuthorizer.class);
         iamService = mock(IamService.class);
-        jdbcTargets = new RedshiftJdbcTargets(redshift, serverless, secrets, mapper);
+        jdbcTargets = new RedshiftJdbcTargets(redshift, serverless, secrets, mapper,
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(RoleSecretReader.class));
         delivery = new FirehoseRedshiftDelivery(jdbcTargets, roleAuthorizer, iamService,
                 (url, user, password, sql) -> executed.add(new String[] {url, user, password, sql}));
     }
@@ -97,7 +101,7 @@ class FirehoseRedshiftDeliveryTest {
     void serverlessUrlLoadsIntoTheWorkgroupItsDatabaseAndItsAdminUser() throws Exception {
         workgroup("analytics");
 
-        delivery.copy("000000000000", "us-east-1", serverlessDestination(), "stage", "k1");
+        delivery.copy(STREAM_ARN, "us-east-1", serverlessDestination(), "stage", "k1");
 
         assertEquals(1, executed.size());
         assertEquals("jdbc:postgresql://127.0.0.1:41300/analytics?preferQueryMode=simple",
@@ -113,7 +117,7 @@ class FirehoseRedshiftDeliveryTest {
         RedshiftDestination destination = serverlessDestination();
         destination.setUsername("loader");
 
-        delivery.copy("000000000000", "us-east-1", destination, "stage", "k1");
+        delivery.copy(STREAM_ARN, "us-east-1", destination, "stage", "k1");
 
         assertEquals("loader", executed.get(0)[1]);
     }
@@ -123,7 +127,7 @@ class FirehoseRedshiftDeliveryTest {
         workgroup("dev");
 
         IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> delivery.copy("000000000000", "us-east-1", serverlessDestination(), "stage", "k1"));
+                () -> delivery.copy(STREAM_ARN, "us-east-1", serverlessDestination(), "stage", "k1"));
 
         assertTrue(e.getMessage().contains("analytics") && e.getMessage().contains("dev"), e.getMessage());
         assertTrue(executed.isEmpty());
@@ -135,7 +139,7 @@ class FirehoseRedshiftDeliveryTest {
                 .thenThrow(new AwsException("ResourceNotFoundException", "Workgroup wg1 not found", 400));
 
         assertThrows(AwsException.class,
-                () -> delivery.copy("000000000000", "us-east-1", serverlessDestination(), "stage", "k"));
+                () -> delivery.copy(STREAM_ARN, "us-east-1", serverlessDestination(), "stage", "k"));
         assertTrue(executed.isEmpty());
     }
 
@@ -145,7 +149,7 @@ class FirehoseRedshiftDeliveryTest {
                 new AwsException("ValidationException", "Workgroup runtime is not available", 400));
 
         assertThrows(AwsException.class,
-                () -> delivery.copy("000000000000", "us-east-1", serverlessDestination(), "stage", "k"));
+                () -> delivery.copy(STREAM_ARN, "us-east-1", serverlessDestination(), "stage", "k"));
     }
 
     @Test
@@ -160,7 +164,7 @@ class FirehoseRedshiftDeliveryTest {
         when(version.getSecretString()).thenReturn("{\"username\":\"admin\",\"password\":\"pw-managed\"}");
         when(secrets.getSecretValue(eq("arn:aws:secretsmanager:us-east-1:000000000000:secret:admin-AbCdEf"), any(), any(), eq("us-east-1"))).thenReturn(version);
 
-        delivery.copy("000000000000", "us-east-1", destination, "stage", "k1");
+        delivery.copy(STREAM_ARN, "us-east-1", destination, "stage", "k1");
 
         assertEquals("admin", executed.get(0)[1]);
         assertEquals("pw-managed", executed.get(0)[2]);
@@ -173,7 +177,7 @@ class FirehoseRedshiftDeliveryTest {
         destination.setPassword(null);
 
         IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> delivery.copy("000000000000", "us-east-1", destination, "stage", "k1"));
+                () -> delivery.copy(STREAM_ARN, "us-east-1", destination, "stage", "k1"));
 
         assertTrue(e.getMessage().contains("workgroup wg1"), e.getMessage());
     }
@@ -243,7 +247,7 @@ class FirehoseRedshiftDeliveryTest {
 
     @Test
     void runsCopyWithoutAnIamRoleThroughTheProxyPortInSimpleMode() throws Exception {
-        delivery.copy("000000000000", "us-east-1", destination(), "stage", "k1");
+        delivery.copy(STREAM_ARN, "us-east-1", destination(), "stage", "k1");
 
         assertEquals(1, executed.size());
         assertEquals("jdbc:postgresql://127.0.0.1:41234/dev?preferQueryMode=simple", executed.get(0)[0]);
@@ -265,7 +269,7 @@ class FirehoseRedshiftDeliveryTest {
     void loadsWithTemporaryCredentialsOfTheDestinationRole() throws Exception {
         knownLoadRole();
 
-        delivery.copy("000000000000", "us-east-1", destination(), "stage", "k1");
+        delivery.copy(STREAM_ARN, "us-east-1", destination(), "stage", "k1");
 
         String sql = executed.get(0)[3];
         assertTrue(sql.startsWith("COPY events FROM 's3://stage/k1' CREDENTIALS 'aws_access_key_id=ASIA"), sql);
@@ -280,8 +284,8 @@ class FirehoseRedshiftDeliveryTest {
     void everyAttemptMintsFreshCredentialsAndReleasesThem() throws Exception {
         knownLoadRole();
 
-        delivery.copy("000000000000", "us-east-1", destination(), "stage", "k1");
-        delivery.copy("000000000000", "us-east-1", destination(), "stage", "k1");
+        delivery.copy(STREAM_ARN, "us-east-1", destination(), "stage", "k1");
+        delivery.copy(STREAM_ARN, "us-east-1", destination(), "stage", "k1");
 
         assertNotEquals(sessionKey(executed.get(0)[3]), sessionKey(executed.get(1)[3]));
         verify(iamService, times(2)).unregisterSession(eq("000000000000"), anyString());
@@ -298,7 +302,7 @@ class FirehoseRedshiftDeliveryTest {
                 });
 
         IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> failing.copy("000000000000", "us-east-1", destination(), "stage", "k1"));
+                () -> failing.copy(STREAM_ARN, "us-east-1", destination(), "stage", "k1"));
 
         String secret = sent.get(0).substring(sent.get(0).indexOf("aws_secret_access_key=") + 22,
                 sent.get(0).indexOf(";token="));
@@ -310,7 +314,7 @@ class FirehoseRedshiftDeliveryTest {
 
     @Test
     void aRoleIamDoesNotKnowLoadsWithoutCredentials() throws Exception {
-        delivery.copy("000000000000", "us-east-1", destination(), "stage", "k1");
+        delivery.copy(STREAM_ARN, "us-east-1", destination(), "stage", "k1");
 
         assertFalse(executed.get(0)[3].contains("CREDENTIALS"), executed.get(0)[3]);
         verify(iamService, never()).registerSessionForAccount(anyString(), anyString(), anyString(), anyString(),
@@ -328,7 +332,7 @@ class FirehoseRedshiftDeliveryTest {
         when(version.getSecretString()).thenReturn("{\"username\":\"fromsecret\",\"password\":\"pw-secret\"}");
         when(secrets.getSecretValue(eq(cfg.getSecretArn()), any(), any(), eq("us-east-1"))).thenReturn(version);
 
-        delivery.copy("000000000000", "us-east-1", dest, "stage", "k1");
+        delivery.copy(STREAM_ARN, "us-east-1", dest, "stage", "k1");
 
         assertEquals("fromsecret", executed.get(0)[1]);
         assertEquals("pw-secret", executed.get(0)[2]);
@@ -341,7 +345,7 @@ class FirehoseRedshiftDeliveryTest {
         cfg.setEnabled(false);
         dest.setSecretsManagerConfiguration(cfg);
 
-        delivery.copy("000000000000", "us-east-1", dest, "stage", "k1");
+        delivery.copy(STREAM_ARN, "us-east-1", dest, "stage", "k1");
 
         assertEquals("Secret123", executed.get(0)[2]);
     }
@@ -352,7 +356,7 @@ class FirehoseRedshiftDeliveryTest {
                 .thenThrow(new AwsException("ClusterNotFound", "Cluster c1 not found", 404));
 
         assertThrows(AwsException.class,
-                () -> delivery.copy("000000000000", "us-east-1", destination(), "stage", "k"));
+                () -> delivery.copy(STREAM_ARN, "us-east-1", destination(), "stage", "k"));
     }
 
     @Test
@@ -364,7 +368,7 @@ class FirehoseRedshiftDeliveryTest {
                 });
 
         IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> failing.copy("000000000000", "us-east-1", destination(), "stage", "k"));
+                () -> failing.copy(STREAM_ARN, "us-east-1", destination(), "stage", "k"));
 
         assertTrue(e.getMessage().contains("events"), e.getMessage());
         assertTrue(e.getMessage().contains("c1"), e.getMessage());
@@ -413,7 +417,7 @@ class FirehoseRedshiftDeliveryTest {
         dest.setPassword(null);
 
         IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> delivery.copy("000000000000", "us-east-1", dest, "stage", "k"));
+                () -> delivery.copy(STREAM_ARN, "us-east-1", dest, "stage", "k"));
 
         assertTrue(e.getMessage().contains("Password"), e.getMessage());
     }
