@@ -110,9 +110,11 @@ grep -vE "$RUNNER|$DOCKER_E2E" "$work/selected.txt" > "$work/standard.txt" || tr
 
 # Timeouts in minutes: each group's checks run one after another, plus about twenty minutes for compilation, the image
 # and the prefetch (see nightly-checks.yml). All 135 docker-e2e classes (697 tests), as the scheduled run selects,
-# took about 54 minutes on 2026-12-18.
+# took about 54 minutes on 2026-12-18. The 165 classes selected on 2026-12-22 ran 153 of them (725 tests) in 67 minutes
+# after eight minutes of setup, and the 75-minute limit cut the job off with twelve classes left, so about 85 minutes
+# are needed; 105 leaves room for the growth in classes.
 matrix='[]'
-for entry in standard:359 docker-runner:242 docker-e2e:75; do
+for entry in standard:359 docker-runner:242 docker-e2e:105; do
     group="${entry%%:*}"
     timeout="${entry##*:}"
     count=$(wc -l < "$work/$group.txt" | tr -d ' ')
