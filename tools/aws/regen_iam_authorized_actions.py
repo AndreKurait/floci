@@ -5024,13 +5024,23 @@ def _forwarded_context_holds(context) -> bool:
         and context.get("provided", True) is True
 
 
-def _forwarded_request_holds(request) -> bool:
+# A grant's grantee is None where AWS's pages say that a service creates the grant but not for whom.
+CREATE_GRANT = "kms:CreateGrant"
+GRANTEE = "GranteePrincipal"
+
+
+def _forwarded_request_holds(action: str, request) -> bool:
     """Whether what a forwarded request's body gives beside its context is members each holding a string or a list of
-    them."""
-    return isinstance(request, dict) and bool(request) and all(
+    them. A grant's must list its operations, as "If the Operations parameter is missing or has a null value, the
+    CreateGrant request fails", and give its grantee, or None: a policy limiting either would otherwise be decided
+    without it, and `ForAllValues` holds for a request that carries no value."""
+    if not isinstance(request, dict) or action == CREATE_GRANT and (
+            GRANTEE not in request or not isinstance(request.get("Operations"), list)):
+        return False
+    return bool(request) and all(
         NAME_RE.match(str(member)) is not None and bool(value)
         and (isinstance(value, str) or isinstance(value, list) and all(isinstance(each, str) and each for each in value))
-        for member, value in request.items())
+        for member, value in request.items() if (action, member, value) != (CREATE_GRANT, GRANTEE, None))
 
 
 def _forwarded_when_holds(when) -> bool:
@@ -5234,7 +5244,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         or "context" in use and not _forwarded_context_holds(use["context"]) \
                         or "unless" in use and not _forwarded_unless_holds(use["unless"]) \
                         or "when" in use and not _forwarded_when_holds(use["when"]) \
-                        or "request" in use and not _forwarded_request_holds(use["request"]) \
+                        or ("request" in use or use["action"] == CREATE_GRANT) \
+                        and not _forwarded_request_holds(use["action"], use.get("request")) \
                         or not ACTION_RE.match(str(use.get("action"))) \
                         or str(use.get("action")).startswith(namespace + ":") \
                         or not HEADER_NAME_RE.match(str(use.get("type"))) \

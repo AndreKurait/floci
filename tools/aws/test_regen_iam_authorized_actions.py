@@ -3391,6 +3391,23 @@ def test_a_forwarded_request_may_name_the_service_it_is_called_via_and_give_memb
         assert any("forwarded dynamodb:CreateTable" in problem for problem in r.validate(document, []))
 
 
+@pytest.mark.parametrize("request_, holds", [
+    ({"GranteePrincipal": "dynamodb.<Region>.amazonaws.com", "Operations": ["Decrypt"]}, True),
+    ({"GranteePrincipal": None, "Operations": ["Decrypt"]}, True),
+    (None, False),
+    ({"GranteePrincipal": "dynamodb.<Region>.amazonaws.com"}, False),
+    ({"GranteePrincipal": "dynamodb.<Region>.amazonaws.com", "Operations": "Decrypt"}, False),
+    ({"GranteePrincipal": "dynamodb.<Region>.amazonaws.com", "Operations": None}, False),
+    ({"Operations": ["Decrypt"]}, False),
+    ({"GranteePrincipal": None, "RetiringPrincipal": None, "Operations": ["Decrypt"]}, False),
+])
+def test_a_forwarded_grant_must_give_its_operations_and_its_grantee(request_, holds):
+    document = anchored()
+    use = {"action": "kms:CreateGrant", "type": "key", "endpoint": "dynamodb"}
+    document["forwarded"] = {"dynamodb": {"CreateTable": [use if request_ is None else {**use, "request": request_}]}}
+    assert holds is not any("forwarded dynamodb:CreateTable" in problem for problem in r.validate(document, []))
+
+
 @pytest.mark.parametrize("rows, kms", [
     # A key's action needed for a key the row does not call customer managed.
     ({"PutObject": {"conditional": [{"actions": ["kms:GenerateDataKey"],
