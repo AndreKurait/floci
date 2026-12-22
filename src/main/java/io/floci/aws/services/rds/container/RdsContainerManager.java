@@ -1212,7 +1212,15 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * {@code EXECUTE} grants, and a renamed built-in called directly still runs PostgreSQL's own check against its
      * caller.
      *
-     * <p>Run as a superuser in one database; it does nothing where the built-ins are already wrapped, and two runs
+     * <p>Both reach the built-in through a {@code floci_call_} PL/pgSQL function with the built-in's {@code EXECUTE}
+     * grants and the caller's privileges, which calls it in a block with an exception handler that raises the error
+     * again. Logical decoding, while a slot is created, copied, advanced or read, can apply the invalidations of a
+     * transaction it skips in an internal subtransaction, which leaves the transaction's resource owner current. A
+     * SQL function's query then releases its snapshot under the wrong owner and fails with "snapshot reference is
+     * not owned by resource owner TopTransaction"; PL/pgSQL puts the owner back as it leaves such a block.
+     *
+     * <p>Run as a superuser in one database; it does nothing where the built-ins are already wrapped this way,
+     * moves wrappers made before the {@code floci_call_} functions onto them, keeping their grants, and two runs
      * in one database at once are serialized by a transaction-level advisory lock, waited for at most five seconds.
      */
     public static String postgresSlotFunctionsSql() {
@@ -1224,12 +1232,21 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 DECLARE
                     builtin record;
                     arguments text;
+                    inputs text;
+                    outputs text;
+                    targets text;
+                    call text;
                     physical text;
+                    strictness text;
+                    secured text;
                     grantee oid;
                     grantable boolean;
                 BEGIN
                     PERFORM pg_advisory_xact_lock(7380442993616419);
-                    IF NOT EXISTS (SELECT FROM pg_proc WHERE proname = 'pg_create_logical_replication_slot'
+                    IF EXISTS (SELECT FROM pg_proc WHERE proname = 'floci_call_pg_create_logical_replication_slot'
+                            AND pronamespace = 'pg_catalog'::regnamespace)
+                            OR NOT EXISTS (SELECT FROM pg_proc WHERE proname IN ('pg_create_logical_replication_slot',
+                                'floci_pg_create_logical_replication_slot')
                             AND pronamespace = 'pg_catalog'::regnamespace AND prolang = 12) THEN
                         RETURN;
                     END IF;
@@ -1255,15 +1272,20 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                     END
                     $check$;
                     FOR builtin IN
-                        SELECT p.proname, p.pronargs, p.provariadic, p.proisstrict,
+                        SELECT s.*, format('pg_catalog.%I(%s)', s.base, oidvectortypes(s.proargtypes)) AS wrapper,
+                               format('pg_catalog.%I(%s)', 'floci_call_' || s.base,
+                                   oidvectortypes(s.proargtypes)) AS caller
+                        FROM (SELECT p.proname, CASE WHEN p.proname LIKE 'floci\\_%' THEN substr(p.proname, 7)
+                                   ELSE p.proname END AS base,
+                               p.pronargs, p.provariadic, p.proisstrict, p.proretset, p.proargtypes,
+                               p.proallargtypes, p.proargmodes,
                                pg_get_function_arguments(p.oid) AS signature,
                                pg_get_function_identity_arguments(p.oid) AS identity,
                                pg_get_function_result(p.oid) AS result,
-                               format('pg_catalog.%I(%s)', p.proname, oidvectortypes(p.proargtypes)) AS wrapper,
                                p.proacl AS acl
-                        FROM pg_proc p
-                        WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.prolang = 12
-                          AND p.proname = ANY (ARRAY['pg_create_physical_replication_slot',
+                            FROM pg_proc p
+                            WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.prolang = 12) s
+                        WHERE s.base = ANY (ARRAY['pg_create_physical_replication_slot',
                               'pg_create_logical_replication_slot', 'pg_drop_replication_slot',
                               'pg_replication_slot_advance', 'pg_copy_physical_replication_slot',
                               'pg_copy_logical_replication_slot', 'pg_logical_slot_get_changes',
@@ -1273,41 +1295,68 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                         SELECT string_agg(CASE WHEN builtin.provariadic <> 0 AND n = builtin.pronargs
                                    THEN 'VARIADIC $' ELSE '$' END || n, ', ' ORDER BY n)
                             INTO arguments FROM generate_series(1, builtin.pronargs) n;
+                        SELECT string_agg(CASE WHEN builtin.provariadic <> 0 AND a.n = builtin.pronargs
+                                   THEN 'VARIADIC ' ELSE '' END || format_type(a.t, NULL), ', ' ORDER BY a.n)
+                            INTO inputs FROM unnest(builtin.proargtypes::oid[]) WITH ORDINALITY a(t, n);
+                        SELECT string_agg(format('OUT %I %s', 'floci_' || a.n, format_type(a.t, NULL)), ', '
+                                   ORDER BY a.n),
+                               string_agg(format('%I', 'floci_' || a.n), ', ' ORDER BY a.n)
+                            INTO outputs, targets
+                            FROM unnest(builtin.proallargtypes, builtin.proargmodes) WITH ORDINALITY a(t, m, n)
+                            WHERE a.m IN ('o', 't');
+                        call := format('%I(%s)', 'floci_' || builtin.base, arguments);
                         physical := CASE
-                            WHEN builtin.proname IN ('pg_create_physical_replication_slot',
+                            WHEN builtin.base IN ('pg_create_physical_replication_slot',
                                     'pg_copy_physical_replication_slot') THEN 'true'
-                            WHEN builtin.proname IN ('pg_drop_replication_slot', 'pg_replication_slot_advance')
+                            WHEN builtin.base IN ('pg_drop_replication_slot', 'pg_replication_slot_advance')
                                 THEN 'EXISTS (SELECT FROM pg_replication_slots WHERE slot_name = $1'
                                     || ' AND slot_type = ''physical'')'
                             ELSE 'false' END;
-                        EXECUTE format('ALTER FUNCTION %I(%s) RENAME TO %I',
-                            builtin.proname, builtin.identity, 'floci_' || builtin.proname);
+                        strictness := CASE WHEN builtin.proisstrict THEN 'STRICT' ELSE 'CALLED ON NULL INPUT' END;
+                        IF builtin.proname = builtin.base THEN
+                            EXECUTE format('ALTER FUNCTION %I(%s) RENAME TO %I',
+                                builtin.base, builtin.identity, 'floci_' || builtin.base);
+                        END IF;
+                        -- The block's exception handler is what makes PL/pgSQL restore the resource owner.
+                        EXECUTE format('CREATE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE plpgsql %s'
+                                || ' SET search_path = pg_catalog, pg_temp AS %L',
+                            'floci_call_' || builtin.base, concat_ws(', ', inputs, outputs),
+                            CASE WHEN outputs IS NULL THEN builtin.result
+                                WHEN builtin.proretset THEN 'SETOF record' ELSE 'record' END,
+                            strictness,
+                            format('BEGIN %s EXCEPTION WHEN OTHERS THEN RAISE; END', CASE
+                                WHEN builtin.proretset THEN format('RETURN QUERY SELECT * FROM %s;', call)
+                                WHEN outputs IS NOT NULL THEN format('SELECT * INTO %s FROM %s;', targets, call)
+                                WHEN builtin.result = 'void' THEN format('PERFORM %s;', call)
+                                ELSE format('RETURN %s;', call) END));
                         -- PL/pgSQL rejects an input and an output parameter of the same name, as slot_name is.
-                        EXECUTE format('CREATE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE sql %s SECURITY DEFINER'
-                                || ' SET search_path = pg_catalog, pg_temp AS %L',
-                            'floci_member_' || builtin.proname, builtin.signature, builtin.result,
-                            CASE WHEN builtin.proisstrict THEN 'STRICT' ELSE 'CALLED ON NULL INPUT' END,
+                        EXECUTE format('CREATE OR REPLACE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE sql %s'
+                                || ' SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS %L',
+                            'floci_member_' || builtin.base, builtin.signature, builtin.result, strictness,
                             format('SELECT floci_check_slot_permissions(%s, %L); SELECT * FROM %I(%s)',
-                                physical, builtin.wrapper, 'floci_' || builtin.proname, arguments));
-                        EXECUTE format('CREATE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE sql %s'
+                                physical, builtin.wrapper, 'floci_call_' || builtin.base, arguments));
+                        EXECUTE format('CREATE OR REPLACE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE sql %s'
                                 || ' SET search_path = pg_catalog, pg_temp AS %L',
-                            builtin.proname, builtin.signature, builtin.result,
-                            CASE WHEN builtin.proisstrict THEN 'STRICT' ELSE 'CALLED ON NULL INPUT' END,
+                            builtin.base, builtin.signature, builtin.result, strictness,
                             format('SELECT * FROM %I(%s) WHERE floci_slot_native()'
                                     || ' UNION ALL SELECT * FROM %I(%s) WHERE NOT floci_slot_native()',
-                                'floci_' || builtin.proname, arguments,
-                                'floci_member_' || builtin.proname, arguments));
-                        IF builtin.acl IS NOT NULL THEN
-                            EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', builtin.wrapper);
-                            FOR grantee, grantable IN
-                                SELECT a.grantee, a.is_grantable FROM aclexplode(builtin.acl) a
-                                WHERE a.privilege_type = 'EXECUTE'
-                            LOOP
-                                EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %s%s', builtin.wrapper,
-                                    CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE grantee::regrole::text END,
-                                    CASE WHEN grantable THEN ' WITH GRANT OPTION' ELSE '' END);
-                            END LOOP;
-                        END IF;
+                                'floci_call_' || builtin.base, arguments,
+                                'floci_member_' || builtin.base, arguments));
+                        -- A wrapper made before keeps the grants it has; a new function takes the built-in's.
+                        FOREACH secured IN ARRAY CASE WHEN builtin.proname = builtin.base
+                                THEN ARRAY[builtin.wrapper, builtin.caller] ELSE ARRAY[builtin.caller] END LOOP
+                            IF builtin.acl IS NOT NULL THEN
+                                EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', secured);
+                                FOR grantee, grantable IN
+                                    SELECT a.grantee, a.is_grantable FROM aclexplode(builtin.acl) a
+                                    WHERE a.privilege_type = 'EXECUTE'
+                                LOOP
+                                    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %s%s', secured,
+                                        CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE grantee::regrole::text END,
+                                        CASE WHEN grantable THEN ' WITH GRANT OPTION' ELSE '' END);
+                                END LOOP;
+                            END IF;
+                        END LOOP;
                     END LOOP;
                 END
                 $floci$;

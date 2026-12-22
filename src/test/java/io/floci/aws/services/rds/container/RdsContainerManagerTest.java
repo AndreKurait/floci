@@ -611,6 +611,34 @@ class RdsContainerManagerTest {
         assertFalse(sql.contains("@UNTRUSTED_EXTENSIONS@"));
     }
 
+    /**
+     * Logical decoding can leave the transaction's resource owner current, which a SQL function's query cannot
+     * release its snapshot under: each built-in is called only from a PL/pgSQL block with an exception handler,
+     * which puts the owner back, and both SQL functions reach it through that block.
+     */
+    @Test
+    void slotFunctionsCallEachBuiltInOnlyFromAPlpgsqlBlockThatRaisesAgain() {
+        String sql = RdsContainerManager.postgresSlotFunctionsSql().replaceAll("\\s+", " ");
+
+        assertEquals(1, sql.split("'floci_' \\|\\| builtin.base, arguments", -1).length - 1,
+                "the renamed built-in is called from one place: " + sql);
+        assertTrue(sql.contains("EXECUTE format('CREATE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE plpgsql %s'"
+                + " || ' SET search_path = pg_catalog, pg_temp AS %L', 'floci_call_' || builtin.base,"));
+        assertTrue(sql.contains("format('BEGIN %s EXCEPTION WHEN OTHERS THEN RAISE; END', CASE"
+                + " WHEN builtin.proretset THEN format('RETURN QUERY SELECT * FROM %s;', call)"
+                + " WHEN outputs IS NOT NULL THEN format('SELECT * INTO %s FROM %s;', targets, call)"
+                + " WHEN builtin.result = 'void' THEN format('PERFORM %s;', call)"
+                + " ELSE format('RETURN %s;', call) END)"));
+        assertTrue(sql.contains("format('SELECT floci_check_slot_permissions(%s, %L); SELECT * FROM %I(%s)',"
+                + " physical, builtin.wrapper, 'floci_call_' || builtin.base, arguments)"));
+        assertTrue(sql.contains("format('SELECT * FROM %I(%s) WHERE floci_slot_native()'"
+                + " || ' UNION ALL SELECT * FROM %I(%s) WHERE NOT floci_slot_native()',"
+                + " 'floci_call_' || builtin.base, arguments, 'floci_member_' || builtin.base, arguments)"));
+        assertEquals(1, sql.split("SECURITY DEFINER", -1).length - 1, "only the member function runs as its owner");
+        assertTrue(sql.contains("IF EXISTS (SELECT FROM pg_proc WHERE proname = "
+                + "'floci_call_pg_create_logical_replication_slot' AND pronamespace = 'pg_catalog'::regnamespace)"));
+    }
+
     private void writeStubPgConfig() throws IOException {
         Path pgConfig = tempDir.resolve("pg_config");
         Files.writeString(pgConfig, "#!/bin/sh\nprintf '%s\\n' \"" + tempDir + "/share\"\n");
