@@ -15,6 +15,7 @@ import java.util.Map;
  * got no credentials. The task still reads its role credentials from 169.254.170.2, calls STS with
  * them, and has its security group drop the port it does not allow.
  */
+// Selected on its own for a nightly run on this commit.
 @QuarkusTest
 @TestProfile(EcsInternalNetworkTaskRoleDockerNightlyIntegrationTest.InternalProfile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")

@@ -58,6 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>Skipped without a Linux Docker daemon, which security-group enforcement requires.
  */
+// Selected on its own for a nightly run on this commit.
 @QuarkusTest
 @TestProfile(EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest.ProtectedTaskRoleProfile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")

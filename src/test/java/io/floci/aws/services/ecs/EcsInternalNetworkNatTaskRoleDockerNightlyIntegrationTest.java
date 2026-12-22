@@ -17,6 +17,7 @@ import java.util.Map;
  * public-API helper exists, and the task still reads its role credentials from 169.254.170.2 over the internal Docker
  * network.
  */
+// Selected on its own for a nightly run on this commit.
 @QuarkusTest
 @TestProfile(EcsInternalNetworkNatTaskRoleDockerNightlyIntegrationTest.NatProfile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
