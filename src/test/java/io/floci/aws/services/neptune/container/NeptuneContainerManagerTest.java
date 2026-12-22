@@ -40,9 +40,11 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -772,9 +774,29 @@ class NeptuneContainerManagerTest {
 
         assertTrue(env.contains("NEO4J_AUTH=none"));
         // Every IPv4 and IPv6 address blocked for LOAD CSV, and no file URL read: Neptune's openCypher has neither.
-        assertTrue(env.contains("NEO4J_dbms_cypher_ip__blocklist=0.0.0.0/0,::/0"), env.toString());
+        assertTrue(env.contains("NEO4J_internal_dbms_cypher__ip__blocklist=0.0.0.0/0,::/0"), env.toString());
         assertTrue(env.contains("NEO4J_dbms_security_allow__csv__import__from__file__urls=false"), env.toString());
         assertTrue(env.stream().noneMatch(variable -> variable.startsWith("NEO4J_PLUGINS")), env.toString());
+    }
+
+    // Catches: a setting Neo4j 5 does not declare, which stops the backend starting ("Unrecognized setting").
+    @Test
+    void everySettingANeo4jBackendIsGivenIsOneNeo4j5Declares() {
+        // As Neo4j 5's source declares them: GraphDatabaseInternalSettings.cypher_ip_blocklist and
+        // GraphDatabaseSettings.allow_file_urls.
+        Set<String> declared = Set.of("internal.dbms.cypher_ip_blocklist", "dbms.security.allow_csv_import_from_file_urls");
+        List<String> settings = new ArrayList<>();
+        for (String variable : NeptuneContainerManager.backendEnv(NeptuneDbType.NEO4J)) {
+            String name = variable.substring(0, variable.indexOf('='));
+            // The image's entrypoint reads NEO4J_AUTH itself; it writes no setting.
+            if (!name.equals("NEO4J_AUTH")) {
+                settings.add(neo4jSetting(name));
+            }
+        }
+
+        assertEquals(List.of("internal.dbms.cypher_ip_blocklist", "dbms.security.allow_csv_import_from_file_urls"),
+                settings);
+        assertTrue(declared.containsAll(settings), settings.toString());
     }
 
     @Test
@@ -830,5 +852,13 @@ class NeptuneContainerManagerTest {
         assertTrue(failure.getMessage().contains("container-memory-mb"), failure.getMessage());
         verify(lifecycle, never()).stopAndRemoveIfFlociCreatedExistsStrict(anyString(), anyInt(), anyBoolean(), any());
         verify(lifecycle, never()).createAndStartEphemeral(any(ContainerSpec.class));
+    }
+
+    /**
+     * The setting the Neo4j 5 image's entrypoint writes for an environment variable: the {@code NEO4J_} prefix dropped,
+     * each {@code _} a {@code .}, and each {@code __} a {@code _}.
+     */
+    private static String neo4jSetting(String variable) {
+        return variable.substring("NEO4J_".length()).replace("_", ".").replace("..", "_");
     }
 }

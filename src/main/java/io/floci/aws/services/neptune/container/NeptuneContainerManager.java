@@ -371,7 +371,10 @@ public class NeptuneContainerManager implements ShutdownHook {
         return switch (dbType) {
             case GREMLIN -> List.of();
             case NEO4J -> List.of("NEO4J_AUTH=none",
-                    "NEO4J_dbms_cypher_ip__blocklist=0.0.0.0/0,::/0",
+                    // Neo4j 5 declares the blocklist as internal.dbms.cypher_ip_blocklist, an internal setting whose name
+                    // may change between releases: check it when the image moves, as an undeclared name stops it
+                    // starting.
+                    "NEO4J_internal_dbms_cypher__ip__blocklist=0.0.0.0/0,::/0",
                     "NEO4J_dbms_security_allow__csv__import__from__file__urls=false");
         };
     }
