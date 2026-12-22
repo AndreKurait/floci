@@ -18,6 +18,8 @@ import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.inithook.InitializationHooksRunner;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2Startup;
+import io.floci.aws.testing.ManualRetryTimer;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerTeardown;
@@ -25,6 +27,7 @@ import io.floci.core.lifecycle.InitLifecycleState;
 import io.floci.core.storage.PersistentPathValidator;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.runtime.ShutdownEvent;
+import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
@@ -40,6 +43,7 @@ import org.mockito.verification.VerificationMode;
 
 import java.lang.reflect.Method;
 import java.net.BindException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -49,8 +53,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyCollection;
@@ -84,6 +92,7 @@ class Ec2ControlNetworkTest {
     private HostListenerAddresses listenerAddresses;
     private Ec2MetadataServer imds;
     private Ec2ControlNetwork control;
+    private final ManualRetryTimer retries = new ManualRetryTimer();
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -121,7 +130,7 @@ class Ec2ControlNetworkTest {
         when(imdsInstance.isResolvable()).thenReturn(true);
         when(imdsInstance.get()).thenReturn(imds);
         control = new Ec2ControlNetwork(config, lifecycle, detector, relay, dns, addressesInstance, imdsInstance,
-                address -> Set.of(GATEWAY, OTHER_GATEWAY).contains(address));
+                address -> Set.of(GATEWAY, OTHER_GATEWAY).contains(address), retries);
     }
 
     @Test
@@ -230,7 +239,7 @@ class Ec2ControlNetworkTest {
         assertEquals(Optional.of(GATEWAY), control.gateway());
     }
 
-    /** One restored at startup, before IMDS starts, still learns where it reaches Floci. */
+    /** One restored at startup still learns where it reaches Floci, whichever listener is not open there yet. */
     @Test
     void anInstanceAlreadyOnItIsToldItsGatewayWithNoListenerAsked() {
         Network found = network(owned(), "false", true);
@@ -308,6 +317,143 @@ class Ec2ControlNetworkTest {
         IllegalStateException refused = assertThrows(IllegalStateException.class, control::require);
 
         assertEquals(refusal + " on the EC2 control network's gateway " + GATEWAY + ": why", refused.getMessage());
+    }
+
+    /**
+     * Instances may be running on the network already, as after a restart of Floci, and the listeners that open serve
+     * them: one that cannot must not keep the others from opening. Every one is needed for a launch, so it is refused
+     * with whatever kept each from opening.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"relay", "dns", "imds", "relay dns", "dns imds", "relay imds", "relay dns imds"})
+    void eachListenerIsTriedWhateverBecomesOfTheOthersAndEveryReasonIsGiven(String failing) {
+        Network found = network(owned(), "false", true);
+        when(inspect.exec()).thenReturn(found);
+        cannotOpen(failing);
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, control::require);
+
+        verify(relay).relayOn(GATEWAY, List.of(SUBNET));
+        verify(dns).resolverOnLocalAddress(GATEWAY);
+        verify(imds).listeningOn(GATEWAY);
+        Map<String, String> reasons = Map.of(
+                "relay", "The AWS endpoint relay could not listen on the EC2 control network's gateway " + GATEWAY
+                        + ": relay port taken",
+                "dns", "DNS could not listen on the EC2 control network's gateway " + GATEWAY + ": dns port taken",
+                "imds", "IMDS could not listen on the EC2 control network's gateway " + GATEWAY + ": imds port taken");
+        assertEquals(Stream.of(failing.split(" ")).map(reasons::get).collect(Collectors.joining("; ")),
+                refused.getMessage());
+    }
+
+    private void cannotOpen(String listeners) {
+        List<String> failing = List.of(listeners.split(" "));
+        when(relay.relayOn(anyString(), anyCollection())).thenReturn(failing.contains("relay")
+                ? CompletableFuture.failedFuture(new BindException("relay port taken"))
+                : CompletableFuture.completedFuture(null));
+        if (failing.contains("dns")) {
+            when(dns.resolverOnLocalAddress(anyString())).thenThrow(new IllegalStateException("Cannot serve DNS",
+                    new ExecutionException(new BindException("dns port taken"))));
+        }
+        when(imds.listeningOn(anyString())).thenReturn(failing.contains("imds")
+                ? CompletableFuture.failedFuture(new BindException("imds port taken"))
+                : CompletableFuture.completedFuture(null));
+    }
+
+    /** Someone who keeps instances running may launch none for days: Floci tries again for those there. */
+    @Test
+    void whatStartupCouldNotOpenIsTriedAgainAtGrowingWaitsWhileInstancesRunOnTheNetwork() {
+        Network found = inUse(network(owned(), "false", true));
+        when(inspect.exec()).thenReturn(found);
+        cannotOpen("relay");
+
+        assertEquals(1, startupWarnings().size());
+        for (int i = 0; i < 6; i++) {
+            retries.fire();
+        }
+
+        assertEquals(Stream.of(1, 2, 4, 8, 16, 30, 30).map(Duration::ofSeconds).toList(), retries.delays());
+        verify(relay, times(7)).relayOn(GATEWAY, List.of(SUBNET));
+        verify(imds, times(7)).listeningOn(GATEWAY);
+
+        cannotOpen("nothing");
+        retries.fire();
+
+        verify(relay, times(8)).relayOn(GATEWAY, List.of(SUBNET));
+        assertEquals(7, retries.delays().size(), "nothing is tried again once all three are open");
+    }
+
+    @Test
+    void aFailedReadOfDockerDoesNotEndTheRetries() {
+        Network found = inUse(network(owned(), "false", true));
+        when(inspect.exec()).thenThrow(new IllegalStateException("Docker is unreachable")).thenReturn(found);
+
+        assertEquals(1, startupWarnings().size());
+        verify(relay, never()).relayOn(anyString(), anyCollection());
+        retries.fire();
+
+        verify(relay).relayOn(GATEWAY, List.of(SUBNET));
+        assertEquals(1, retries.delays().size());
+    }
+
+    /** The next launch tries, and until then nobody needs Floci there. */
+    @ParameterizedTest
+    @ValueSource(strings = {"nothing on it", "gone", "another's network"})
+    void nothingIsTriedAgainWithoutInstancesOnThisFlocisNetwork(String network) {
+        Network found = network(owned(), "false", true);
+        Network anothers = inUse(network(Map.of(), "false", true));
+        when(inspect.exec()).thenReturn(found);
+        cannotOpen("relay");
+        startupWarnings();
+
+        switch (network) {
+            case "gone" -> when(inspect.exec()).thenThrow(new NotFoundException("removed"));
+            case "another's network" -> when(inspect.exec()).thenReturn(anothers);
+            default -> { }
+        }
+        retries.fire();
+
+        verify(relay, times(1)).relayOn(anyString(), anyCollection());
+        verify(docker, never()).createNetworkCmd();
+        assertEquals(1, retries.delays().size());
+    }
+
+    @Test
+    void aStoppingFlociTriesNothingAgain() {
+        Network found = inUse(network(owned(), "false", true));
+        when(inspect.exec()).thenReturn(found);
+        cannotOpen("relay");
+        startupWarnings();
+        assertFalse(retries.latestCancelled());
+
+        control.onStop(null);
+
+        assertTrue(retries.latestCancelled());
+        verify(relay, times(1)).relayOn(anyString(), anyCollection());
+    }
+
+    /** DNS opens only as Floci starts, so nothing is tried again for it alone; the others serve the instances there. */
+    @Test
+    void withoutFlocisDnsListenerInstancesRunningOnItStillGetTheOtherTwo() {
+        Network found = inUse(network(owned(), "false", true));
+        when(inspect.exec()).thenReturn(found);
+        when(dns.getServerIp()).thenReturn(Optional.empty());
+
+        List<String> warnings = startupWarnings();
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().contains("FLOCI_DNS_BRIDGE_LISTENER_ENABLED"), warnings.toString());
+        verify(relay).relayOn(GATEWAY, List.of(SUBNET));
+        verify(imds).listeningOn(GATEWAY);
+        verify(dns, never()).resolverOnLocalAddress(anyString());
+        assertEquals(List.of(), retries.delays());
+        assertEquals(GATEWAY, control.locate().gateway());
+        assertThrows(IllegalStateException.class, control::require);
+    }
+
+    private static Network inUse(Network network) {
+        Network.ContainerNetworkConfig attached = mock(Network.ContainerNetworkConfig.class);
+        when(network.getContainers()).thenReturn(Map.of("instance", attached));
+        return network;
     }
 
     @Test
@@ -425,6 +571,7 @@ class Ec2ControlNetworkTest {
         assertEquals(List.of(), startupWarnings());
 
         assertEquals(Optional.of(GATEWAY), control.gateway());
+        assertEquals(List.of(), retries.delays());
     }
 
     private List<String> startupWarnings() {
@@ -491,6 +638,18 @@ class Ec2ControlNetworkTest {
     }
 
     /**
+     * At startup the network is ready before the instances are restored, which are told where they reach Floci there,
+     * and after the emulator's own steps, which start IMDS. The beans are given in the opposite order, which any two
+     * of one priority would keep.
+     */
+    @Test
+    void atStartupItComesAfterTheEmulatorsOwnStepsAndBeforeTheInstancesAreRestored() {
+        assertEquals(List.of(EmulatorLifecycle.class, Ec2ControlNetwork.class, Ec2Startup.class),
+                observers(StartupEvent.class, Ec2Startup.class, Ec2ControlNetwork.class, EmulatorLifecycle.class)
+                        .stream().map(Observer::bean).toList());
+    }
+
+    /**
      * Shutdown removes the network only after the instances on it have stopped, as one still attached would keep it.
      * The observers run here in the order of their priorities, as CDI runs them.
      */
@@ -526,13 +685,15 @@ class Ec2ControlNetworkTest {
         verify(remove).exec();
     }
 
-    /** Runs the beans' shutdown observers in the order of their priorities, as CDI does. */
-    private static void shutDown(Object... beans) throws ReflectiveOperationException {
-        record Observer(Object bean, Method method, int priority) {}
+    /** A bean's observer of an application event. */
+    private record Observer(Class<?> bean, Method method, int priority) {}
+
+    /** The beans' observers of {@code event}, one of each, in the order of their priorities, as CDI runs them. */
+    private static List<Observer> observers(Class<?> event, Class<?>... beans) {
         List<Observer> observers = new ArrayList<>();
-        for (Object bean : beans) {
-            for (Method method : bean.getClass().getDeclaredMethods()) {
-                if (method.getParameterCount() == 1 && method.getParameterTypes()[0] == ShutdownEvent.class
+        for (Class<?> bean : beans) {
+            for (Method method : bean.getDeclaredMethods()) {
+                if (method.getParameterCount() == 1 && method.getParameterTypes()[0] == event
                         && method.getParameters()[0].isAnnotationPresent(Observes.class)) {
                     Priority priority = method.getParameters()[0].getAnnotation(Priority.class);
                     observers.add(new Observer(bean, method,
@@ -540,11 +701,17 @@ class Ec2ControlNetworkTest {
                 }
             }
         }
-        assertEquals(beans.length, observers.size(), "each bean observes the shutdown once");
+        assertEquals(beans.length, observers.size(), "each bean observes the event once");
         observers.sort(Comparator.comparingInt(Observer::priority));
-        for (Observer observer : observers) {
+        return observers;
+    }
+
+    /** Runs the beans' shutdown observers in the order of their priorities. */
+    private static void shutDown(Object... beans) throws ReflectiveOperationException {
+        Map<Class<?>, Object> byClass = Stream.of(beans).collect(Collectors.toMap(Object::getClass, bean -> bean));
+        for (Observer observer : observers(ShutdownEvent.class, byClass.keySet().toArray(Class<?>[]::new))) {
             observer.method().setAccessible(true);
-            observer.method().invoke(observer.bean(), new ShutdownEvent());
+            observer.method().invoke(byClass.get(observer.bean()), new ShutdownEvent());
         }
     }
 
