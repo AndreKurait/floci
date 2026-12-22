@@ -4,12 +4,14 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -53,6 +55,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -283,6 +286,13 @@ public class CodeDeployService {
     }
 
     private record AutomaticTarget(String instanceId, boolean followup) {}
+
+    /** The service role of a deployment group and the group's ARN, which the role's trust policy sees as its source. */
+    private record GroupRole(String roleArn, String groupArn) {
+        String account() {
+            return AwsArnUtils.parse(groupArn).accountId();
+        }
+    }
 
     @PostConstruct
     void initializeStorage() {
@@ -2055,18 +2065,27 @@ public class CodeDeployService {
         deployment.setComputePlatform("ECS");
 
         // Determine ECS cluster/service from deployment group
-        String clusterName = "default";
-        String serviceName = null;
+        String clusterReference = null;
+        String serviceReference = null;
         List<Map<String, Object>> ecsSvcs = group.getEcsServices();
         if (ecsSvcs != null && !ecsSvcs.isEmpty()) {
             Map<String, Object> svc = ecsSvcs.get(0);
-            clusterName = (String) svc.getOrDefault("clusterName", "default");
-            serviceName = (String) svc.get("serviceName");
+            clusterReference = (String) svc.get("clusterName");
+            serviceReference = (String) svc.get("serviceName");
         }
-        if (serviceName == null) {
+        if (serviceReference == null) {
             throw new AwsException("InvalidDeploymentConfigException",
                     "ECS deployment group must specify ecsServices", 400);
         }
+        // The group names its cluster and service as a name, an ARN or, for the cluster, nothing: every check and every
+        // ECS call of the deployment acts on the service ECS finds for them, settled once here.
+        EcsService.ServiceTarget found = ecsService.findServiceTarget(clusterReference, serviceReference, region)
+                .orElse(null);
+        String clusterName = found != null ? found.clusterName()
+                : clusterReference == null || clusterReference.isBlank() ? "default" : clusterReference;
+        EcsService.ServiceTarget target = found != null ? found
+                : new EcsService.ServiceTarget(clusterName, ecsClusterArn(region, clusterName), serviceReference,
+                        ecsServiceArn(region, clusterName, serviceReference));
 
         // Determine blue/green TG ARNs from loadBalancerInfo
         String blueTgArn = null;
@@ -2100,9 +2119,8 @@ public class CodeDeployService {
             }
         }
 
-        String targetId = clusterName + ":" + serviceName;
-        String targetArn = AwsArnUtils.Arn.of("ecs", region, regionResolver.getAccountId(),
-                EcsResourceType.SERVICE.prefix() + clusterName + "/" + serviceName).toString();
+        String targetId = target.clusterName() + ":" + target.serviceName();
+        String targetArn = target.serviceArn();
 
         Map<String, Object> ecsTargetMap = new ConcurrentHashMap<>();
         ecsTargetMap.put("deploymentId", deploymentId);
@@ -2124,14 +2142,14 @@ public class CodeDeployService {
         AtomicBoolean stopFlag = new AtomicBoolean(false);
         stopFlags.put(deploymentId, stopFlag);
 
-        final String finalCluster = clusterName;
-        final String finalService = serviceName;
         final String finalBlueTgArn = blueTgArn;
         final String finalGreenTgArn = greenTgArn;
         final List<String> finalListenerArns = listenerArns;
+        GroupRole serviceRole = new GroupRole(group.getServiceRoleArn(),
+                deploymentGroupArn(region, appName, groupName));
         startDeploymentThread("codedeploy-ecs-" + deploymentId, region,
                 () -> runEcsStateMachine(region, deployment, appSpec, ecsTargetMap, stopFlag,
-                        effectiveConfig, finalCluster, finalService,
+                        effectiveConfig, serviceRole, target, found != null,
                         finalBlueTgArn, finalGreenTgArn, finalListenerArns, List.copyOf(testListenerArns)));
 
         return deploymentId;
@@ -2139,8 +2157,8 @@ public class CodeDeployService {
 
     private void runEcsStateMachine(String region, Deployment deployment, EcsAppSpecInfo appSpec,
                                     Map<String, Object> ecsTargetMap, AtomicBoolean stopFlag,
-                                    String configName, String clusterName, String serviceName,
-                                    String blueTgArn, String greenTgArn,
+                                    String configName, GroupRole serviceRole, EcsService.ServiceTarget target,
+                                    boolean serviceFound, String blueTgArn, String greenTgArn,
                                     List<String> listenerArns, List<String> testListenerArns) {
         String deploymentId = deployment.getDeploymentId();
         TaskSet greenTaskSet = null;
@@ -2157,21 +2175,28 @@ public class CodeDeployService {
 
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
 
-            EcsLoadBalancer serving = servingLoadBalancer(clusterName, serviceName, blueTgArn, greenTgArn, region);
+            if (!serviceFound && roleAuthorizer.enforcementEnabled()) {
+                throw new AwsException("ServiceNotFoundException",
+                        "The ECS service of the deployment group does not exist: " + target.serviceName(), 400);
+            }
+            requireRolePermission(serviceRole, "ecs:DescribeServices", target.serviceArn(), clusterKeys(target),
+                    "AmazonECS");
+            EcsLoadBalancer serving = servingLoadBalancer(target, blueTgArn, greenTgArn, region);
             if (serving != null && serving.getTargetGroupArn().equals(greenTgArn)) {
                 productionTgArn = greenTgArn;
                 replacementTgArn = blueTgArn;
             }
 
             // Find existing primary (blue) task set
-            List<TaskSet> existing = ecsService.describeTaskSets(clusterName, serviceName, null, region);
+            List<TaskSet> existing = ecsService.describeTaskSets(target.clusterName(), target.serviceName(), null,
+                    region);
             blueTaskSet = existing.stream()
                     .filter(ts -> "PRIMARY".equals(ts.getStatus()))
                     .findFirst()
                     .orElse(existing.isEmpty() ? null : existing.get(0));
 
             if (appSpec.beforeInstall != null) {
-                boolean ok = invokeHook(region, deployment, appSpec.beforeInstall,
+                boolean ok = invokeEcsHook(region, serviceRole, deployment, appSpec.beforeInstall,
                         "BeforeInstall", ecsTargetMap, stopFlag);
                 if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
                 if (!ok) {
@@ -2186,10 +2211,11 @@ public class CodeDeployService {
             // Install: create green task set
             Map<String, Object> installEvent = addLifecycleEvent(ecsTargetMap, "Install");
             try {
+                String taskDefinition = requireTaskSetPermissions(region, serviceRole, target, appSpec.taskDefinition);
                 CreateTaskSetRequest createTaskSet = new CreateTaskSetRequest();
-                createTaskSet.setCluster(clusterName);
-                createTaskSet.setService(serviceName);
-                createTaskSet.setTaskDefinition(appSpec.taskDefinition);
+                createTaskSet.setCluster(target.clusterName());
+                createTaskSet.setService(target.serviceName());
+                createTaskSet.setTaskDefinition(taskDefinition);
                 createTaskSet.setScaleValue(100.0);
                 // ECS reports the deployment id as the task set's externalId, and CODE_DEPLOY as
                 // its startedBy, which is how a client tells a CodeDeploy set from an external one.
@@ -2207,19 +2233,20 @@ public class CodeDeployService {
                     createTaskSet.setLoadBalancers(List.of(greenTarget));
                 }
                 greenTaskSet = ecsService.createTaskSet(createTaskSet, region);
-                ecsService.startTaskSetTasks(clusterName, serviceName, greenTaskSet.getTaskSetArn(), region);
+                ecsService.startTaskSetTasks(target.clusterName(), target.serviceName(),
+                        greenTaskSet.getTaskSetArn(), region);
                 appendTaskSetInfo(ecsTargetMap, greenTaskSet, replacementTgArn, 0.0);
                 finishLifecycleEvent(installEvent, "Succeeded");
             } catch (Exception e) {
                 finishLifecycleEvent(installEvent, "Failed");
-                finishEcsFailed(deployment, ecsTargetMap, "InstallFailed", e.getMessage());
+                finishEcsFailed(deployment, ecsTargetMap, ecsFailureCode(e, "InstallFailed"), e.getMessage());
                 return;
             }
 
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
 
             if (appSpec.afterInstall != null) {
-                boolean ok = invokeHook(region, deployment, appSpec.afterInstall,
+                boolean ok = invokeEcsHook(region, serviceRole, deployment, appSpec.afterInstall,
                         "AfterInstall", ecsTargetMap, stopFlag);
                 if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
                 if (!ok) {
@@ -2240,7 +2267,7 @@ public class CodeDeployService {
                     }
                     testTrafficShifted = true;
                     for (String listenerArn : testListenerArns) {
-                        elbV2Service.shiftListenerForward(region, listenerArn, productionTgArn, replacementTgArn, 100);
+                        shiftEcsListener(region, serviceRole, listenerArn, productionTgArn, replacementTgArn, 100);
                     }
                     finishLifecycleEvent(testEvent, "Succeeded");
                 } catch (Exception e) {
@@ -2252,7 +2279,7 @@ public class CodeDeployService {
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
 
             if (appSpec.afterAllowTestTraffic != null) {
-                boolean ok = invokeHook(region, deployment, appSpec.afterAllowTestTraffic,
+                boolean ok = invokeEcsHook(region, serviceRole, deployment, appSpec.afterAllowTestTraffic,
                         "AfterAllowTestTraffic", ecsTargetMap, stopFlag);
                 if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
                 if (!ok) {
@@ -2265,7 +2292,7 @@ public class CodeDeployService {
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
 
             if (appSpec.beforeAllowTraffic != null) {
-                boolean ok = invokeHook(region, deployment, appSpec.beforeAllowTraffic,
+                boolean ok = invokeEcsHook(region, serviceRole, deployment, appSpec.beforeAllowTraffic,
                         "BeforeAllowTraffic", ecsTargetMap, stopFlag);
                 if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
                 if (!ok) {
@@ -2277,7 +2304,7 @@ public class CodeDeployService {
 
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
 
-            if (greenTaskSet != null && !ecsService.taskSetRunsItsTasks(clusterName, serviceName,
+            if (greenTaskSet != null && !ecsService.taskSetRunsItsTasks(target.clusterName(), target.serviceName(),
                     greenTaskSet.getTaskSetArn(), region)) {
                 finishEcsFailed(deployment, ecsTargetMap, "DeploymentFailed",
                         "Replacement task set " + greenTaskSet.getId() + " no longer runs all of its tasks");
@@ -2287,7 +2314,7 @@ public class CodeDeployService {
             // AllowTraffic: shift ELB traffic blue → green
             if (!listenerArns.isEmpty() && productionTgArn != null && replacementTgArn != null) {
                 trafficShifted = true;
-                executeEcsAllowTraffic(region, deployment, configName, ecsTargetMap,
+                executeEcsAllowTraffic(region, deployment, configName, serviceRole, ecsTargetMap,
                         listenerArns, productionTgArn, replacementTgArn, stopFlag);
             } else {
                 Map<String, Object> allowEvent = addLifecycleEvent(ecsTargetMap, "AllowTraffic");
@@ -2297,7 +2324,7 @@ public class CodeDeployService {
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
 
             if (appSpec.afterAllowTraffic != null) {
-                boolean ok = invokeHook(region, deployment, appSpec.afterAllowTraffic,
+                boolean ok = invokeEcsHook(region, serviceRole, deployment, appSpec.afterAllowTraffic,
                         "AfterAllowTraffic", ecsTargetMap, stopFlag);
                 if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
                 if (!ok) {
@@ -2309,7 +2336,9 @@ public class CodeDeployService {
 
             // Promote green as primary
             if (greenTaskSet != null) {
-                ecsService.updateServicePrimaryTaskSet(clusterName, serviceName,
+                requireRolePermission(serviceRole, "ecs:UpdateServicePrimaryTaskSet", target.serviceArn(),
+                        clusterKeys(target), "AmazonECS");
+                ecsService.updateServicePrimaryTaskSet(target.clusterName(), target.serviceName(),
                         greenTaskSet.getTaskSetArn(), region);
                 promoted = true;
             }
@@ -2318,7 +2347,13 @@ public class CodeDeployService {
             if (blueTaskSet != null) {
                 Map<String, Object> terminateEvent = addLifecycleEvent(ecsTargetMap, "TerminateBlueInstances");
                 try {
-                    ecsService.deleteTaskSet(clusterName, serviceName,
+                    requireTaskSetDeletePermission(serviceRole, target, blueTaskSet);
+                } catch (AwsException e) {
+                    finishLifecycleEvent(terminateEvent, "Failed");
+                    throw e;
+                }
+                try {
+                    ecsService.deleteTaskSet(target.clusterName(), target.serviceName(),
                             blueTaskSet.getTaskSetArn(), true, region);
                     finishLifecycleEvent(terminateEvent, "Succeeded");
                 } catch (Exception e) {
@@ -2336,35 +2371,38 @@ public class CodeDeployService {
             finishEcsStopped(deployment, ecsTargetMap);
         } catch (Exception e) {
             LOG.warnv("ECS deployment {0} failed: {1}", deploymentId, e.getMessage());
-            finishEcsFailed(deployment, ecsTargetMap, "DeploymentFailed", e.getMessage());
+            finishEcsFailed(deployment, ecsTargetMap, ecsFailureCode(e, "DeploymentFailed"), e.getMessage());
         } finally {
             if (trafficShifted && !promoted) {
-                restoreTraffic(region, listenerArns, replacementTgArn, productionTgArn);
+                restoreTraffic(region, serviceRole, listenerArns, replacementTgArn, productionTgArn);
             }
             if (testTrafficShifted && !promoted) {
-                restoreTraffic(region, testListenerArns, replacementTgArn, productionTgArn);
+                restoreTraffic(region, serviceRole, testListenerArns, replacementTgArn, productionTgArn);
             }
             if (greenTaskSet != null && !promoted) {
-                discardTaskSet(clusterName, serviceName, greenTaskSet, region);
+                discardTaskSet(region, serviceRole, target, greenTaskSet);
             }
             stopFlags.remove(deploymentId);
         }
     }
 
-    private void discardTaskSet(String clusterName, String serviceName, TaskSet taskSet, String region) {
+    private void discardTaskSet(String region, GroupRole serviceRole, EcsService.ServiceTarget target,
+                                TaskSet taskSet) {
         try {
-            ecsService.deleteTaskSet(clusterName, serviceName, taskSet.getTaskSetArn(), true, region);
+            requireTaskSetDeletePermission(serviceRole, target, taskSet);
+            ecsService.deleteTaskSet(target.clusterName(), target.serviceName(), taskSet.getTaskSetArn(), true,
+                    region);
         } catch (Exception e) {
             LOG.warnv(e, "Could not delete the replacement task set {0}, its tasks keep running", taskSet.getId());
         }
     }
 
     /** Moves each listener back to the production target group, before the replacement tasks are stopped. */
-    private void restoreTraffic(String region, List<String> listenerArns, String replacementTgArn,
-                                String productionTgArn) {
+    private void restoreTraffic(String region, GroupRole serviceRole, List<String> listenerArns,
+                                String replacementTgArn, String productionTgArn) {
         for (String listenerArn : listenerArns) {
             try {
-                elbV2Service.shiftListenerForward(region, listenerArn, replacementTgArn, productionTgArn, 100);
+                shiftEcsListener(region, serviceRole, listenerArn, replacementTgArn, productionTgArn, 100);
             } catch (Exception e) {
                 LOG.warnv(e, "Could not move listener {0} back to target group {1}", listenerArn, productionTgArn);
             }
@@ -2376,9 +2414,9 @@ public class CodeDeployService {
      * group in production: the two swap roles with every deployment, so the pair's order says only which one
      * served before the first.
      */
-    private EcsLoadBalancer servingLoadBalancer(String clusterName, String serviceName, String firstTgArn,
+    private EcsLoadBalancer servingLoadBalancer(EcsService.ServiceTarget target, String firstTgArn,
                                                 String secondTgArn, String region) {
-        return ecsService.describeServices(clusterName, List.of(serviceName), region).stream()
+        return ecsService.describeServices(target.clusterName(), List.of(target.serviceName()), region).stream()
                 .filter(service -> service.getLoadBalancers() != null)
                 .flatMap(service -> service.getLoadBalancers().stream())
                 .filter(loadBalancer -> loadBalancer.getTargetGroupArn() != null
@@ -2389,8 +2427,8 @@ public class CodeDeployService {
     }
 
     private void executeEcsAllowTraffic(String region, Deployment deployment, String configName,
-                                        Map<String, Object> ecsTargetMap, List<String> listenerArns,
-                                        String blueTgArn, String greenTgArn,
+                                        GroupRole serviceRole, Map<String, Object> ecsTargetMap,
+                                        List<String> listenerArns, String blueTgArn, String greenTgArn,
                                         AtomicBoolean stopFlag) throws InterruptedException {
         TrafficRoutingInfo trc = getTrafficRoutingInfo(region, configName);
         Map<String, Object> event = addLifecycleEvent(ecsTargetMap, "AllowTraffic");
@@ -2398,7 +2436,7 @@ public class CodeDeployService {
             switch (trc.type) {
                 case "TimeBasedCanary" -> {
                     for (String listenerArn : listenerArns) {
-                        elbV2Service.shiftListenerForward(region, listenerArn,
+                        shiftEcsListener(region, serviceRole, listenerArn,
                                 blueTgArn, greenTgArn, trc.percentage);
                     }
                     long waitMs = Math.min(trc.intervalSeconds * 1000L, 5000L);
@@ -2407,7 +2445,7 @@ public class CodeDeployService {
                     }
                     if (!stopFlag.get()) {
                         for (String listenerArn : listenerArns) {
-                            elbV2Service.shiftListenerForward(region, listenerArn,
+                            shiftEcsListener(region, serviceRole, listenerArn,
                                     blueTgArn, greenTgArn, 100);
                         }
                     }
@@ -2417,7 +2455,7 @@ public class CodeDeployService {
                     for (int step = 1; step <= steps && !stopFlag.get(); step++) {
                         int pct = Math.min(step * trc.percentage, 100);
                         for (String listenerArn : listenerArns) {
-                            elbV2Service.shiftListenerForward(region, listenerArn,
+                            shiftEcsListener(region, serviceRole, listenerArn,
                                     blueTgArn, greenTgArn, pct);
                         }
                         if (pct < 100) {
@@ -2430,7 +2468,7 @@ public class CodeDeployService {
                 }
                 default -> {
                     for (String listenerArn : listenerArns) {
-                        elbV2Service.shiftListenerForward(region, listenerArn,
+                        shiftEcsListener(region, serviceRole, listenerArn,
                                 blueTgArn, greenTgArn, 100);
                     }
                 }
@@ -2629,20 +2667,154 @@ public class CodeDeployService {
         lambdaService.updateAlias(region, appSpec.functionName, appSpec.aliasName, version, null, routing);
     }
 
-    private void requireLambdaPermission(String region, String roleArn, String function, String qualifier,
-                                           String operation) {
+    private String lambdaFunctionArn(String region, String function, String qualifier) {
         LambdaArnUtils.resolveWithRegion(region, function, qualifier);
         String account = regionResolver.getAccountId();
-        String partition = AwsRegions.partitionFor(region);
-        String arn = LambdaArnUtils.functionArn(function, partition, region, account);
+        String arn = LambdaArnUtils.functionArn(function, AwsRegions.partitionFor(region), region, account);
         if (qualifier != null && LambdaArnUtils.resolve(function).qualifier() == null) {
             arn += ":" + qualifier;
         }
+        return arn;
+    }
+
+    private void requireLambdaPermission(String region, String roleArn, String function, String qualifier,
+                                           String operation) {
+        String arn = lambdaFunctionArn(region, function, qualifier);
+        String account = regionResolver.getAccountId();
+        String partition = AwsRegions.partitionFor(region);
         if (roleAuthorizer.authorizeWithoutSourceContext("codedeploy", roleArn, "lambda:" + operation,
                 arn, account, partition) != Decision.ALLOW) {
             throw new AwsException("IAM_ROLE_PERMISSIONS",
                     "The CodeDeploy service role cannot perform lambda:" + operation + " for " + arn, 403);
         }
+    }
+
+    /** The code a failed step of an ECS deployment reports: the service role's refusal keeps its own. */
+    private static String ecsFailureCode(Exception e, String otherwise) {
+        return e instanceof AwsException failure && "IAM_ROLE_PERMISSIONS".equals(failure.getErrorCode())
+                ? failure.getErrorCode() : otherwise;
+    }
+
+    private AwsException rolePermissionRefused(String roleArn, String action, String resourceArn,
+                                               String awsService) {
+        LOG.warnv("The CodeDeploy service role {0} may not perform {1} on {2}", roleArn, action, resourceArn);
+        return new AwsException("IAM_ROLE_PERMISSIONS", "The IAM role " + roleArn
+                + " does not give you permission to perform operations in the following AWS service: "
+                + awsService + ".", 403);
+    }
+
+    /**
+     * Evaluates {@code action} on {@code resourceArn} for the deployment group's service role, with the trust source
+     * AWS gives CodeDeploy's assume request (the deployment group's ARN and its account), the keys of the request in
+     * {@code requestKeys} and the tags of the resource.
+     */
+    private void requireRolePermission(GroupRole serviceRole, String action, String resourceArn,
+                                       Map<String, List<String>> requestKeys, String awsService) {
+        if (roleAuthorizer.authorizeWithResourceContext("codedeploy", serviceRole.roleArn(), action, resourceArn,
+                serviceRole.groupArn(), serviceRole.account(), requestKeys) != Decision.ALLOW) {
+            throw rolePermissionRefused(serviceRole.roleArn(), action, resourceArn, awsService);
+        }
+    }
+
+    /**
+     * What AWS needs of the service role before the replacement task set is created: {@code ecs:CreateTaskSet}, and
+     * {@code iam:PassRole} of each role the task definition gives its tasks, to {@code ecs-tasks.amazonaws.com}
+     * ("Amazon ECS CodeDeploy IAM role", Amazon ECS developer guide). Returns the task definition resolved to its
+     * revision's ARN, so the task set runs the roles that were checked even if a newer revision is registered.
+     */
+    private String requireTaskSetPermissions(String region, GroupRole serviceRole, EcsService.ServiceTarget target,
+                                             String reference) {
+        Optional<String> resolved = ecsService.taskDefinitionArn(reference, region);
+        if (resolved.isEmpty() && roleAuthorizer.enforcementEnabled()) {
+            LOG.warnv("The task definition {0} cannot be resolved, so the roles it passes cannot be checked",
+                    reference);
+            throw rolePermissionRefused(serviceRole.roleArn(), "iam:PassRole", reference, "AmazonECS");
+        }
+        Map<String, List<String>> requestKeys = serviceKeys(target);
+        resolved.ifPresent(arn -> requestKeys.put("ecs:task-definition", List.of(arn)));
+        requireRolePermission(serviceRole, "ecs:CreateTaskSet", taskSetsArn(region, target), requestKeys,
+                "AmazonECS");
+        String taskDefinition = resolved.orElse(reference);
+        for (String role : ecsService.taskDefinitionRoles(taskDefinition, region)) {
+            if (role != null && !role.isBlank()) {
+                requirePassRole(region, serviceRole, role);
+            }
+        }
+        return taskDefinition;
+    }
+
+    /** {@code iam:PassRole} of a task role or execution role, which a task definition may name by its short name. */
+    private void requirePassRole(String region, GroupRole serviceRole, String passedRole) {
+        String passedRoleArn = AwsArnUtils.looksLikeArn(passedRole) ? passedRole
+                : AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", regionResolver.getAccountId(),
+                        IamResourceType.ROLE.prefix()
+                                + (passedRole.startsWith("/") ? passedRole.substring(1) : passedRole)).toString();
+        if (roleAuthorizer.authorizePassRole("codedeploy", serviceRole.roleArn(), passedRoleArn,
+                ServicePrincipals.of("ecs-tasks"), serviceRole.groupArn(), serviceRole.account()) != Decision.ALLOW) {
+            throw rolePermissionRefused(serviceRole.roleArn(), "iam:PassRole", passedRoleArn, "AmazonECS");
+        }
+    }
+
+    private void requireTaskSetDeletePermission(GroupRole serviceRole, EcsService.ServiceTarget target,
+                                                TaskSet taskSet) {
+        requireRolePermission(serviceRole, "ecs:DeleteTaskSet", taskSet.getTaskSetArn(), serviceKeys(target),
+                "AmazonECS");
+    }
+
+    /** A listener's change to forward to the replacement target group, which needs {@code ModifyListener} on it. */
+    private void shiftEcsListener(String region, GroupRole serviceRole, String listenerArn, String fromTgArn,
+                                  String toTgArn, int percentage) {
+        requireRolePermission(serviceRole, "elasticloadbalancing:ModifyListener", listenerArn, Map.of(),
+                "AmazonElasticLoadBalancing");
+        elbV2Service.shiftListenerForward(region, listenerArn, fromTgArn, toTgArn, percentage);
+    }
+
+    private boolean invokeEcsHook(String region, GroupRole serviceRole, Deployment deployment,
+                                  String hookFunctionName, String lifecycleEventName,
+                                  Map<String, Object> ecsTargetMap, AtomicBoolean stopFlag)
+            throws InterruptedException {
+        return invokeHook(region, deployment, hookFunctionName, lifecycleEventName, ecsTargetMap, stopFlag,
+                () -> requireHookPermission(region, serviceRole, hookFunctionName));
+    }
+
+    /** {@code lambda:InvokeFunction} of a hook function, which the service role needs for an ECS deployment's hooks. */
+    private void requireHookPermission(String region, GroupRole serviceRole, String hookFunctionName) {
+        if (!roleAuthorizer.enforcementEnabled()) {
+            return;
+        }
+        requireRolePermission(serviceRole, "lambda:InvokeFunction", lambdaFunctionArn(region, hookFunctionName, null),
+                Map.of(), "AWSLambda");
+    }
+
+    private String ecsServiceArn(String region, String clusterName, String serviceName) {
+        return AwsArnUtils.Arn.of("ecs", region, regionResolver.getAccountId(),
+                EcsResourceType.SERVICE.prefix() + clusterName + "/" + serviceName).toString();
+    }
+
+    private String ecsClusterArn(String region, String clusterName) {
+        return AwsArnUtils.Arn.of("ecs", region, regionResolver.getAccountId(),
+                EcsResourceType.CLUSTER.prefix() + clusterName).toString();
+    }
+
+    /** Every task set of a service: the resource of {@code ecs:CreateTaskSet}, which names no task set yet. */
+    private String taskSetsArn(String region, EcsService.ServiceTarget target) {
+        return AwsArnUtils.Arn.of("ecs", region, regionResolver.getAccountId(),
+                EcsResourceType.TASK_SET.prefix() + target.clusterName() + "/" + target.serviceName() + "/*")
+                .toString();
+    }
+
+    /** The {@code ecs:cluster} key of a call on a service, as the ARN of the cluster ECS found. */
+    private static Map<String, List<String>> clusterKeys(EcsService.ServiceTarget target) {
+        Map<String, List<String>> keys = new HashMap<>();
+        keys.put("ecs:cluster", List.of(target.clusterArn()));
+        return keys;
+    }
+
+    /** The {@code ecs:cluster} and {@code ecs:service} keys of a call on a service's task sets. */
+    private static Map<String, List<String>> serviceKeys(EcsService.ServiceTarget target) {
+        Map<String, List<String>> keys = clusterKeys(target);
+        keys.put("ecs:service", List.of(target.serviceArn()));
+        return keys;
     }
 
     private boolean waitForTrafficInterval(int intervalSeconds, AtomicBoolean stopFlag)
@@ -2666,6 +2838,14 @@ public class CodeDeployService {
     private boolean invokeHook(String region, Deployment deployment, String hookFunctionName,
                                 String lifecycleEventName, Map<String, Object> lambdaTargetMap,
                                 AtomicBoolean stopFlag) throws InterruptedException {
+        return invokeHook(region, deployment, hookFunctionName, lifecycleEventName, lambdaTargetMap, stopFlag,
+                () -> { });
+    }
+
+    /** As above, once {@code permission} has allowed the invocation; a refusal fails the lifecycle event with its code. */
+    private boolean invokeHook(String region, Deployment deployment, String hookFunctionName,
+                                String lifecycleEventName, Map<String, Object> lambdaTargetMap,
+                                AtomicBoolean stopFlag, Runnable permission) throws InterruptedException {
         String executionId = UUID.randomUUID().toString();
         CompletableFuture<String> future = new CompletableFuture<>();
         hookFutures.put(executionId, future);
@@ -2673,6 +2853,12 @@ public class CodeDeployService {
         Map<String, Object> event = addLifecycleEvent(lambdaTargetMap, lifecycleEventName);
 
         try {
+            try {
+                permission.run();
+            } catch (AwsException refused) {
+                finishLifecycleEvent(event, "Failed", refused.getErrorCode(), refused.getMessage());
+                throw refused;
+            }
             String payload = "{\"DeploymentId\":\"" + deployment.getDeploymentId()
                     + "\",\"LifecycleEventHookExecutionId\":\"" + executionId + "\"}";
 

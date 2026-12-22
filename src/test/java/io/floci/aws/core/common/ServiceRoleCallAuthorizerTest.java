@@ -35,6 +35,7 @@ class ServiceRoleCallAuthorizerTest {
     private static final String RULE = "arn:aws:events:us-east-1:" + ACCOUNT + ":rule/bus/orders";
     private static final String FUNCTION = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":function:receiver:live";
     private static final String INVOKE = "lambda:InvokeFunction";
+    private static final String GROUP = "arn:aws:codedeploy:us-east-1:" + ACCOUNT + ":deploymentgroup:orders/blue";
     private static final String ALLOW = "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}}";
     private static final String DENY = ALLOW.replace("Allow", "Deny");
     private static final String TRUST = """
@@ -58,6 +59,7 @@ class ServiceRoleCallAuthorizerTest {
     private EmulatorConfig.IamServiceConfig config;
     private ResourcePolicyProvider provider;
     private ScpProvider scps;
+    private IamConditionContextResolver conditions;
     private ServiceRoleCallAuthorizer authorizer;
 
     @BeforeEach
@@ -104,8 +106,12 @@ class ServiceRoleCallAuthorizerTest {
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         clock = mock(Clock.class);
         when(clock.instant()).thenReturn(NOW);
+        conditions = mock(IamConditionContextResolver.class);
+        when(conditions.withResourceContext(any(), anyString(), anyString()))
+                .thenAnswer(invocation -> invocation.getArgument(0));
         authorizer = new ServiceRoleCallAuthorizer(emulator, iam,
-                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), evaluator, providers, scpInstance, clock);
+                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), evaluator, providers, scpInstance,
+                conditions, clock);
     }
 
     /**
@@ -681,6 +687,75 @@ class ServiceRoleCallAuthorizerTest {
         assertEquals(Decision.ALLOW, authorizer.authorizeUnscopedWithoutSourceContext(
                 "appconfig", "missing", DESCRIBE_ALARMS, ACCOUNT, "us-east-1"));
         verifyNoInteractions(iam, provider, scps);
+    }
+
+    /** A task's role is passed to {@code ecs-tasks.amazonaws.com}, and a grant conditioned on that service holds for no other. */
+    @Test
+    void passRoleHoldsOnlyForTheServiceTheGrantNames() {
+        role.setAssumeRolePolicyDocument("""
+                {"Statement":{"Effect":"Allow","Principal":{"Service":"codedeploy.amazonaws.com"},
+                "Action":"sts:AssumeRole"}}""");
+        when(iam.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Statement":{"Effect":"Allow","Action":"iam:PassRole","Resource":"*",
+                "Condition":{"StringLike":{"iam:PassedToService":"ecs-tasks.amazonaws.com"}}}}""")));
+        String passed = "arn:aws:iam::" + ACCOUNT + ":role/web-task";
+
+        assertEquals(Decision.ALLOW, authorizer.authorizePassRole("codedeploy", ROLE, passed,
+                "ecs-tasks.amazonaws.com", GROUP, ACCOUNT));
+        assertEquals(Decision.DENY, authorizer.authorizePassRole("codedeploy", ROLE, passed,
+                "ecs.amazonaws.com", GROUP, ACCOUNT));
+        assertEquals(Decision.DENY, authorizer.authorizePassRole("codedeploy", ROLE, "web-task",
+                "ecs-tasks.amazonaws.com", GROUP, ACCOUNT));
+        assertTrue(sessions.isEmpty());
+    }
+
+    @Test
+    void passRoleWithEnforcementOffIsAllowedWithoutResolvingTheRole() {
+        when(config.enforcementEnabled()).thenReturn(false);
+        assertEquals(Decision.ALLOW, authorizer.authorizePassRole("codedeploy", "missing", "missing",
+                "ecs-tasks.amazonaws.com", GROUP, ACCOUNT));
+        verifyNoInteractions(iam, provider, scps, conditions);
+    }
+
+    /** The trust policy the CodeDeploy confused deputy page recommends names the group and the account. */
+    @Test
+    void aTrustConditionOnTheDeploymentGroupHoldsOnlyForThatGroup() {
+        role.setAssumeRolePolicyDocument("""
+                {"Statement":{"Effect":"Allow","Principal":{"Service":"codedeploy.amazonaws.com"},
+                "Action":"sts:AssumeRole","Condition":{
+                "StringEquals":{"aws:SourceAccount":"%s"},
+                "StringLike":{"aws:SourceArn":"arn:aws:codedeploy:us-east-1:%s:deploymentgroup:orders/*"}}}}"""
+                .formatted(ACCOUNT, ACCOUNT));
+        String service = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":service/web/api";
+        String other = "arn:aws:codedeploy:us-east-1:" + ACCOUNT + ":deploymentgroup:billing/blue";
+
+        assertEquals(Decision.ALLOW, authorizer.authorizeWithResourceContext("codedeploy", ROLE, "ecs:DescribeServices",
+                service, GROUP, ACCOUNT, Map.of()));
+        assertEquals(Decision.DENY, authorizer.authorizeWithResourceContext("codedeploy", ROLE, "ecs:DescribeServices",
+                service, other, ACCOUNT, Map.of()));
+        assertEquals(Decision.DENY, authorizer.authorizeWithResourceContext("codedeploy", ROLE, "ecs:DescribeServices",
+                service, GROUP, OTHER, Map.of()));
+        assertTrue(sessions.isEmpty());
+    }
+
+    /** What the service holds on the resource it acts on, its tags, is in the context the role's policies see. */
+    @Test
+    void theTagsOfTheResourceTheCallActsOnAreEvaluated() {
+        role.setAssumeRolePolicyDocument("""
+                {"Statement":{"Effect":"Allow","Principal":{"Service":"codedeploy.amazonaws.com"},
+                "Action":"sts:AssumeRole"}}""");
+        when(iam.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(ALLOW, """
+                {"Statement":{"Effect":"Deny","Action":"ecs:DescribeServices","Resource":"*",
+                "Condition":{"StringEquals":{"aws:ResourceTag/stage":"prod"}}}}""")));
+        String tagged = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":service/web/api";
+        String plain = "arn:aws:ecs:us-east-1:" + ACCOUNT + ":service/web/worker";
+        when(conditions.withResourceContext(any(), eq("ecs:DescribeServices"), eq(tagged)))
+                .thenReturn(Map.of("aws:ResourceTag/stage", List.of("prod")));
+
+        assertEquals(Decision.DENY, authorizer.authorizeWithResourceContext("codedeploy", ROLE, "ecs:DescribeServices",
+                tagged, GROUP, ACCOUNT, Map.of()));
+        assertEquals(Decision.ALLOW, authorizer.authorizeWithResourceContext("codedeploy", ROLE, "ecs:DescribeServices",
+                plain, GROUP, ACCOUNT, Map.of()));
     }
 
     private void denyExceptAccountAndRole() {

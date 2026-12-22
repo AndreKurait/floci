@@ -71,7 +71,7 @@ class CodeDeployTestTrafficTest {
         LambdaService lambda = mock(LambdaService.class);
         service = new CodeDeployService(lambda, ecs, elb, mock(SsmCommandService.class),
                 mock(Ec2Service.class), JSON, new RegionResolver(REGION, "000000000000"), null,
-                Duration.ofSeconds(1), Clock.systemUTC(), null, null);
+                Duration.ofSeconds(1), Clock.systemUTC(), null, CodeDeployTestRoles.allowAll());
         service.initializeStorage();
         service.createApplication(REGION, "triage", "ECS", null);
         when(ecs.describeTaskSets("cluster", "service", null, REGION)).thenAnswer(invocation -> {

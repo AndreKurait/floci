@@ -1,6 +1,7 @@
 package io.floci.aws.testing;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
@@ -102,7 +103,8 @@ public abstract class ServiceRoleLambdaContract {
         when(scpInstance.get()).thenReturn(scps);
         evaluator = new IamPolicyEvaluator(mapper);
         roles = new ServiceRoleCallAuthorizer(config, iam,
-                new AssumeRolePolicyEvaluator(mapper, evaluator), evaluator, providers, scpInstance);
+                new AssumeRolePolicyEvaluator(mapper, evaluator), evaluator, providers, scpInstance,
+                mock(IamConditionContextResolver.class));
         direct = mock(ServiceCallAuthorizer.class);
         lambda = mock(LambdaService.class);
     }

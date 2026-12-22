@@ -3,7 +3,6 @@ package io.floci.aws.services.codedeploy;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.codedeploy.model.Deployment;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecs.EcsService;
@@ -73,7 +72,7 @@ class CodeDeployEcsTrafficShiftTest {
         service = new CodeDeployService(mock(LambdaService.class), ecsService, elbV2Service,
                 mock(SsmCommandService.class), mock(Ec2Service.class), JacksonConfig.jsonMapper(),
                 new RegionResolver(REGION, ACCOUNT_ID), null, Duration.ofHours(1), time.clock(),
-                mock(CodeDeployAgentDeployment.class), mock(ServiceRoleCallAuthorizer.class), null,
+                mock(CodeDeployAgentDeployment.class), CodeDeployTestRoles.allowAll(), null,
                 new TimelineTimer(time));
         service.initializeStorage();
         service.createApplication(REGION, "ecs-app", "ECS", null);
