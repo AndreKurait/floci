@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
+import io.floci.aws.testing.DockerRemoval;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -94,7 +95,7 @@ class ContainerGpuDockerIntegrationTest {
             LOG.infov("GPU visible to container: {0}", output.trim());
         } finally {
             if (containerId != null) {
-                dockerClient.removeContainerCmd(containerId).withForce(true).exec();
+                DockerRemoval.removeAndAwaitGone(dockerClient, containerId);
             }
         }
     }
@@ -132,7 +133,7 @@ class ContainerGpuDockerIntegrationTest {
                     "a container that requested no GPU still reached one: " + logs(containerId));
         } finally {
             if (containerId != null) {
-                dockerClient.removeContainerCmd(containerId).withForce(true).exec();
+                DockerRemoval.removeAndAwaitGone(dockerClient, containerId);
             }
         }
     }

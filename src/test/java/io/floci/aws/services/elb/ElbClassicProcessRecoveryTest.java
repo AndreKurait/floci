@@ -28,6 +28,7 @@ import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
@@ -109,7 +110,7 @@ class ElbClassicProcessRecoveryTest {
             } finally {
                 for (String name : Files.readAllLines(plannedNames).reversed()) {
                     try {
-                        docker.removeContainerCmd(name).withForce(true).withRemoveVolumes(true).exec();
+                        DockerRemoval.removeAndAwaitGone(docker, name);
                     } catch (NotFoundException expected) {
                         // Recovery is expected to have removed this owned test container already.
                     }

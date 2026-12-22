@@ -39,6 +39,7 @@ import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.io.TempDir;
@@ -262,14 +263,14 @@ class ElbClassicVpcPacketTest {
                     assertTrue(docker.inspectContainerCmd(helper).exec().getState().getRunning(), "Backend is not owned by the frontend manager");
                 } finally {
                     manager.close();
-                    docker.removeContainerCmd(helper).withForce(true).withRemoveVolumes(true).exec();
+                    DockerRemoval.removeAndAwaitGone(docker, helper);
                     networks.deleteVpcNetwork("111111111111", "us-east-1", "vpc-owned");
                     assertThrows(NotFoundException.class, () -> docker.inspectNetworkCmd().withNetworkId(networkName).exec());
                 }
             } finally {
                 for (String id : created.reversed()) {
                     try {
-                        docker.removeContainerCmd(id).withForce(true).withRemoveVolumes(true).exec();
+                        DockerRemoval.removeAndAwaitGone(docker, id);
                     } catch (NotFoundException ignored) {
                         // The actual manager already removed this test-owned container.
                     }

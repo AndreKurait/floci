@@ -7,6 +7,7 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.SelfSignedTlsProfile;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.TestImages;
 import io.floci.core.docker.ContainerDetector;
 import io.quarkus.test.junit.QuarkusTest;
@@ -182,7 +183,7 @@ class ContainerCaBundleDockerIntegrationTest {
                     .awaitStatusCode(120, TimeUnit.SECONDS);
             assertEquals(0, status, () -> logs(info.containerId()));
         } finally {
-            dockerClient.removeContainerCmd(info.containerId()).withForce(true).withRemoveVolumes(true).exec();
+            DockerRemoval.removeAndAwaitGone(dockerClient, info.containerId());
         }
         lifecycle.retryTrustSeedCleanup();
         for (String volume : trustVolumes) {

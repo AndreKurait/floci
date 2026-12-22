@@ -9,6 +9,7 @@ import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestImages;
 import io.floci.core.docker.ContainerDetector;
@@ -92,7 +93,7 @@ class PublishedPortAddressDockerIntegrationTest {
                 await().atMost(Duration.ofSeconds(30)).ignoreExceptions().untilAsserted(() -> assertEquals(
                         "published", http.send(request, HttpResponse.BodyHandlers.ofString()).body().strip()));
             } finally {
-                docker.removeContainerCmd(info.containerId()).withForce(true).exec();
+                DockerRemoval.removeAndAwaitGone(docker, info.containerId());
             }
         }
     }

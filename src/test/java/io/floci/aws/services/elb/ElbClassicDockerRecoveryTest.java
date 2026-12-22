@@ -20,6 +20,7 @@ import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -104,7 +105,7 @@ class ElbClassicDockerRecoveryTest {
                     assertTrue(docker.inspectContainerCmd(helper).exec().getState().getRunning());
                     verify(ec2, never()).deleteNetworkInterface(anyString(), anyString());
                     assertEquals(1, store.scanAllAccounts().size());
-                    docker.removeContainerCmd(consumer).withForce(true).withRemoveVolumes(true).exec();
+                    DockerRemoval.removeAndAwaitGone(docker, consumer);
                 }
                 manager.initialize();
                 assertThrows(NotFoundException.class, () -> docker.inspectContainerCmd(workload).exec());
@@ -118,7 +119,7 @@ class ElbClassicDockerRecoveryTest {
             } finally {
                 for (String id : created.reversed()) {
                     try {
-                        docker.removeContainerCmd(id).withForce(true).withRemoveVolumes(true).exec();
+                        DockerRemoval.removeAndAwaitGone(docker, id);
                     } catch (NotFoundException ignored) {
                         // Recovery already removed this test-owned container.
                     }

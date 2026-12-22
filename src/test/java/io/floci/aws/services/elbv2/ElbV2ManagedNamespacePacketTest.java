@@ -32,6 +32,7 @@ import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
@@ -229,14 +230,14 @@ class ElbV2ManagedNamespacePacketTest {
                             "Backend is not owned by the ALB manager");
                 } finally {
                     manager.stopManagedContainers();
-                    docker.removeContainerCmd(helper).withForce(true).withRemoveVolumes(true).exec();
+                    DockerRemoval.removeAndAwaitGone(docker, helper);
                     networks.deleteVpcNetwork("111111111111", "us-east-1", "vpc-owned");
                     assertThrows(NotFoundException.class, () -> docker.inspectNetworkCmd().withNetworkId(networkName).exec());
                 }
             } finally {
                 for (String id : created.reversed()) {
                     try {
-                        docker.removeContainerCmd(id).withForce(true).withRemoveVolumes(true).exec();
+                        DockerRemoval.removeAndAwaitGone(docker, id);
                     } catch (NotFoundException ignored) {
                         // The actual manager already removed this test-owned container.
                     }

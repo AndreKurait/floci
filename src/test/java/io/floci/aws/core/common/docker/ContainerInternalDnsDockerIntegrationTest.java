@@ -13,6 +13,7 @@ import com.github.dockerjava.core.command.LogContainerResultCallback;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ImageCacheService;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -131,7 +132,7 @@ class ContainerInternalDnsDockerIntegrationTest {
                 assertTrue(helperOutput.contains(BUCKET + "=203.0.113.99"), helperOutput);
             } finally {
                 for (String container : containers.reversed()) {
-                    docker.removeContainerCmd(container).withForce(true).withRemoveVolumes(true).exec();
+                    DockerRemoval.removeAndAwaitGone(docker, container);
                 }
                 manager.stopManagedContainers();
                 if (codeCreated) {

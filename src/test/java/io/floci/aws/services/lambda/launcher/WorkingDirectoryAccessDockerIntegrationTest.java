@@ -8,6 +8,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.DockerBuildContext;
 import io.floci.aws.core.common.docker.DockerClientProducer;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestImages;
 import io.smallrye.config.SmallRyeConfigBuilder;
@@ -89,7 +90,7 @@ class WorkingDirectoryAccessDockerIntegrationTest {
                 try {
                     test.run(docker, http, containerId);
                 } finally {
-                    docker.removeContainerCmd(containerId).withForce(true).exec();
+                    DockerRemoval.removeAndAwaitGone(docker, containerId);
                 }
             } finally {
                 docker.removeImageCmd(image).withForce(true).exec();

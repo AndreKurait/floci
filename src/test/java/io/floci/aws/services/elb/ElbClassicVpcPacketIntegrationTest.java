@@ -17,6 +17,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.ResolvedAmiImage;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -369,7 +370,7 @@ class ElbClassicVpcPacketIntegrationTest {
 
     void removeContainer(String container) {
         try {
-            docker.removeContainerCmd(container).withForce(true).exec();
+            DockerRemoval.removeAndAwaitGone(docker, container);
         } catch (NotFoundException ignored) {
             // The recovery assertion may already have retired this test-owned consumer.
         }

@@ -32,6 +32,7 @@ import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
@@ -191,7 +192,7 @@ class ElbClassicManagerPacketTest {
             } finally {
                 for (String id : created.reversed()) {
                     try {
-                        docker.removeContainerCmd(id).withForce(true).withRemoveVolumes(true).exec();
+                        DockerRemoval.removeAndAwaitGone(docker, id);
                     } catch (NotFoundException ignored) {
                         // The actual manager already removed this test-owned container.
                     }

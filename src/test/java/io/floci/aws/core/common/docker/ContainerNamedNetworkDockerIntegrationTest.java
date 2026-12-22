@@ -3,6 +3,7 @@ package io.floci.aws.core.common.docker;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -78,7 +79,7 @@ class ContainerNamedNetworkDockerIntegrationTest {
         } finally {
             try {
                 if (containerId != null) {
-                    dockerClient.removeContainerCmd(containerId).withForce(true).withRemoveVolumes(true).exec();
+                    DockerRemoval.removeAndAwaitGone(dockerClient, containerId);
                 }
             } finally {
                 dockerClient.removeNetworkCmd(networkId).exec();

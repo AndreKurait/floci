@@ -8,6 +8,7 @@ import com.github.dockerjava.api.model.Volume;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.services.opensearch.OpenSearchVersions;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -80,7 +81,7 @@ class ContainerBindDirectoryDockerIntegrationTest {
             return dockerClient.waitContainerCmd(id).exec(new WaitContainerResultCallback())
                     .awaitStatusCode(60, TimeUnit.SECONDS);
         } finally {
-            dockerClient.removeContainerCmd(id).withForce(true).exec();
+            DockerRemoval.removeAndAwaitGone(dockerClient, id);
         }
     }
 }

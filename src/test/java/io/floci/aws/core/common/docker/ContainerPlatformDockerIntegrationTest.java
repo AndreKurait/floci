@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -73,7 +74,7 @@ class ContainerPlatformDockerIntegrationTest {
             assertEquals(requestedArchitecture, architectureReportedByDaemon(containerId, hostArchitecture));
         } finally {
             if (containerId != null) {
-                dockerClient.removeContainerCmd(containerId).withForce(true).exec();
+                DockerRemoval.removeAndAwaitGone(dockerClient, containerId);
             }
         }
     }
