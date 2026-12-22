@@ -7,6 +7,7 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.S3IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -54,7 +55,8 @@ class S3InternalLambdaCodeDownloadIntegrationTest {
                     .delete("/2015-03-31/functions/" + name));
             given().header("Authorization", authorization).contentType("application/json")
                     .body(Map.of("FunctionName", name, "Runtime", "nodejs20.x",
-                            "Role", "arn:aws:iam::" + account + ":role/local-role", "Handler", "index.handler",
+                            "Role", EnforcementFixtures.createLambdaRole(cleanup, RestAssured.port, account),
+                            "Handler", "index.handler",
                             "Code", Map.of("ZipFile", Base64.getEncoder().encodeToString(archive))))
                     .post("/2015-03-31/functions").then().statusCode(201);
             cleanup.register(() -> given().header("Authorization", authorization)

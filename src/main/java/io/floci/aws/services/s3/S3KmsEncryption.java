@@ -1,0 +1,205 @@
+package io.floci.aws.services.s3;
+
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.kms.KmsGrantConditions;
+import io.floci.aws.services.kms.KmsResourceType;
+import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.s3.model.S3KmsEnvelope;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+
+import java.io.InputStream;
+import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+
+/** S3's delegated KMS calls retain the original caller and use the native key policy and key material. */
+@ApplicationScoped
+public class S3KmsEncryption {
+
+    private final KmsService kms;
+    private final IamService iam;
+    private final IamEnforcementFilter authorization;
+    private final RequestContext request;
+    private final RegionResolver regions;
+    private final S3SelectReadGrants selectReadGrants;
+    private final SecureRandom random = new SecureRandom();
+
+    public S3KmsEncryption(KmsService kms, IamEnforcementFilter authorization,
+                           RequestContext request, RegionResolver regions, IamService iam) {
+        this(kms, authorization, request, regions, iam, null);
+    }
+
+    /** As above, with the grants S3 Select reads objects with ({@code selectReadGrants}, null for none). */
+    @Inject
+    public S3KmsEncryption(KmsService kms, IamEnforcementFilter authorization,
+                           RequestContext request, RegionResolver regions, IamService iam,
+                           S3SelectReadGrants selectReadGrants) {
+        this.kms = kms;
+        this.iam = iam;
+        this.authorization = authorization;
+        this.request = request;
+        this.regions = regions;
+        this.selectReadGrants = selectReadGrants;
+    }
+
+    public record Material(S3KmsEnvelope envelope, byte[] plaintextKey) implements AutoCloseable {
+        @Override
+        public void close() {
+            Arrays.fill(plaintextKey, (byte) 0);
+        }
+    }
+
+    Material generate(String bucket, String object, String keyId, String region) {
+        return generate(bucket, object, keyId, region, false, null);
+    }
+
+    Material generate(String bucket, String object, String keyId, String region, boolean bucketKey,
+                      Map<String, String> providedContext) {
+        String selected = keyId == null || keyId.isBlank() ? KmsResourceType.ALIAS.resource("aws/s3") : keyId;
+        String owner = keyOwner(selected, region);
+        String arn = withOwner(owner, () -> kms.describeKey(selected, region).getArn());
+        Map<String, String> context = new HashMap<>();
+        if (providedContext != null) {
+            providedContext.forEach((name, value) -> {
+                if (!"aws:s3:arn".equalsIgnoreCase(name)) {
+                    context.put(name, value);
+                }
+            });
+        }
+        context.put("aws:s3:arn", AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "s3", "",
+                bucketKey ? bucket : bucket + "/" + object).toString());
+        authorize(arn, "kms:GenerateDataKey", context, region);
+        Map<String, Object> result = withOwner(owner,
+                () -> kms.generateDataKey(arn, "AES_256", null, context, region));
+        return new Material(envelope(arn, (byte[]) result.get("CiphertextBlob"), context),
+                (byte[]) result.get("Plaintext"));
+    }
+
+    Material decrypt(S3KmsEnvelope envelope) {
+        requireEnvelope(envelope);
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(envelope.keyArn());
+        if (!decryptGranted(envelope.keyArn())) {
+            authorize(envelope.keyArn(), "kms:Decrypt", envelope.encryptionContext(), arn.region());
+        }
+        byte[] key = withOwner(arn.accountId(),
+                () -> kms.decryptAndResolveKey(envelope.wrappedKey(), envelope.encryptionContext(), arn.region(),
+                        envelope.keyArn()).plaintext());
+        return new Material(envelope, key);
+    }
+
+    Material nextBody(S3KmsEnvelope existing) {
+        Material key = decrypt(existing);
+        return new Material(envelope(existing.keyArn(), existing.wrappedKey(), existing.encryptionContext()),
+                key.plaintextKey());
+    }
+
+    InputStream encrypt(InputStream body, Material material) {
+        return S3KmsCipher.encrypt(body, material.plaintextKey(), material.envelope().noncePrefix());
+    }
+
+    InputStream decrypt(InputStream body, S3KmsEnvelope envelope, long size) {
+        try (Material material = decrypt(envelope)) {
+            return S3KmsCipher.decrypt(body, material.plaintextKey(), envelope.noncePrefix(), size);
+        }
+    }
+
+    static long storedSize(long size, S3KmsEnvelope envelope) {
+        return envelope == null ? size : S3KmsCipher.storedSize(size);
+    }
+
+    static void requireEnvelope(S3KmsEnvelope envelope) {
+        if (envelope == null || envelope.version() != 1) {
+            throw new AwsException("InvalidObjectState",
+                    "This SSE-KMS object predates encrypted storage. Re-upload it with an available KMS key.", 403);
+        }
+    }
+
+    private S3KmsEnvelope envelope(String arn, byte[] wrappedKey, Map<String, String> context) {
+        byte[] prefix = new byte[S3KmsCipher.PREFIX_SIZE];
+        random.nextBytes(prefix);
+        return new S3KmsEnvelope(1, arn, wrappedKey, context, prefix);
+    }
+
+    /**
+     * Whether the request is S3 Select's read of an object with the grant the select minted
+     * ({@link S3SelectReadGrants}), of a version under the key the select was authorized to decrypt: the caller's
+     * {@code kms:Decrypt} on that key was checked on the select, as on AWS S3 asks KMS for the one request, and the
+     * grant's own policy allows the read alone. A grant's read under any other key is checked, and so refused.
+     */
+    private boolean decryptGranted(String keyArn) {
+        String accessKey = request.getAccessKeyId();
+        return selectReadGrants != null && accessKey != null && iam.isPreAuthorizedSession(accessKey)
+                && selectReadGrants.snapshot(accessKey).map(S3SelectReadGrants.Snapshot::kmsKey)
+                .filter(keyArn::equals).isPresent();
+    }
+
+    private String keyOwner(String selected, String region) {
+        if (AwsArnUtils.looksLikeArn(selected)) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(selected);
+            if (!"kms".equals(arn.service()) || !region.equals(arn.region())
+                    || !AwsRegions.partitionFor(region).equals(arn.partition())) {
+                throw new AwsException("KMS.NotFoundException", "The KMS key is not in the bucket's region.", 400);
+            }
+            return arn.accountId();
+        }
+        return callerAccount();
+    }
+
+    private <T> T withOwner(String account, Supplier<T> operation) {
+        String previous = request.getAccountId();
+        request.setAccountId(account);
+        try {
+            return operation.get();
+        } catch (AwsException error) {
+            throw new AwsException("KMS." + error.getErrorCode(), error.getMessage(), error.getHttpStatus());
+        } finally {
+            request.setAccountId(previous);
+        }
+    }
+
+    private String callerAccount() {
+        String accessKey = request.getAccessKeyId();
+        if (accessKey != null && accessKey.matches("[0-9]{12}")) {
+            return accessKey;
+        }
+        return accessKey == null ? regions.getAccountId()
+                : iam.resolveAccountId(accessKey).orElse(regions.getAccountId());
+    }
+
+    private void authorize(String keyArn, String action, Map<String, String> encryptionContext, String region) {
+        String account = callerAccount();
+        Map<String, List<String>> context = new HashMap<>();
+        context.put("kms:ViaService", List.of("s3." + region + "." + AwsRegions.dnsSuffixFor(region)));
+        context.put("kms:CallerAccount", List.of(account));
+        context.put("aws:ViaAWSService", List.of("true"));
+        String forwardedVia = request.getForwardedVia();
+        if (forwardedVia != null) {
+            // S3 asks for the key on a request a service sent with its caller's forward access session.
+            context.put("aws:CalledVia", List.of(forwardedVia));
+            context.put("aws:CalledViaFirst", List.of(forwardedVia));
+            context.put("aws:CalledViaLast", List.of(forwardedVia));
+        }
+        context.put("kms:EncryptionContextKeys", List.copyOf(encryptionContext.keySet()));
+        for (Map.Entry<String, String> entry : encryptionContext.entrySet()) {
+            context.put("kms:EncryptionContext:" + entry.getKey(), List.of(entry.getValue()));
+        }
+        KmsGrantConditions.putEncryptionContext(context, encryptionContext.keySet(), encryptionContext::get);
+        String previousAccount = request.getAccountId();
+        request.setAccountId(account);
+        try {
+            authorization.authorizeDelegatedResource(action, keyArn, context);
+        } finally {
+            request.setAccountId(previousAccount);
+        }
+    }
+}

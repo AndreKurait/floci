@@ -46,6 +46,7 @@ class GlueCustomEntityIamIntegrationTest {
                 assertThrows(EntityNotFoundException.class, () -> root.getCustomEntityType(r -> r.name(pattern)));
                 user.createCustomEntityType(r -> r.name(pattern).regexString("stored"));
                 forbidden(() -> user.getCustomEntityType(r -> r.name(pattern)));
+                forbidden(() -> user.batchGetCustomEntityTypes(r -> r.names(pattern)));
                 forbidden(() -> user.listCustomEntityTypes(r -> r.maxResults(1)));
                 forbidden(() -> user.deleteCustomEntityType(r -> r.name(pattern)));
                 assertEquals("stored", root.getCustomEntityType(r -> r.name(pattern)).regexString());
@@ -58,9 +59,12 @@ class GlueCustomEntityIamIntegrationTest {
                 policy(account, userName, "BatchGetCustomEntityTypes");
                 assertEquals(pattern, user.batchGetCustomEntityTypes(r -> r.names(pattern))
                         .customEntityTypes().getFirst().name());
+                forbidden(() -> user.getCustomEntityType(r -> r.name(pattern)));
+                forbidden(() -> user.listCustomEntityTypes(r -> r.maxResults(1)));
 
                 policy(account, userName, "ListCustomEntityTypes");
                 assertNotNull(user.listCustomEntityTypes(r -> r.maxResults(1)).customEntityTypes());
+                forbidden(() -> user.batchGetCustomEntityTypes(r -> r.names(pattern)));
                 forbidden(() -> user.deleteCustomEntityType(r -> r.name(pattern)));
                 assertEquals("stored", root.getCustomEntityType(r -> r.name(pattern)).regexString());
 
