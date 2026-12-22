@@ -8,6 +8,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
@@ -20,6 +21,7 @@ import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -151,6 +153,36 @@ public class PipesTargetInvoker {
             return snsKeyAuthorizer.roleProducerRefusal(pipe.getRoleArn(), arn);
         }
         return Optional.empty();
+    }
+
+    /**
+     * Why the pipe's execution role may not read the queue {@code queueUrl} names, which the pipe takes its records
+     * from: the queue's key, which SQS decrypts a message with, is one the key's policy or the role's does not allow
+     * {@code kms:Decrypt} on. Empty when the queue has no key to check, the role may or IAM enforcement is off. The
+     * SQS guide asks the consumer of a queue for it and the Pipes pages name the pipe's role as the one it reads as.
+     */
+    Optional<String> sourceKeyRefusal(Pipe pipe, String queueUrl, String region) {
+        try {
+            sqsKeyAuthorizer.requireConsumer(Caller.role(pipe.getRoleArn()), queueUrl, region);
+            return Optional.empty();
+        } catch (AwsException refusal) {
+            return Optional.of(refusal.getMessage());
+        }
+    }
+
+    /**
+     * Why the pipe's role may not read the messages {@code received} from the queue {@code queueUrl} names: a
+     * message sent after {@link #sourceKeyRefusal} looked is checked on the key it was encrypted with, and put back
+     * when the role may not decrypt it. Empty when none of them has a key to check, the role may or IAM enforcement
+     * is off.
+     */
+    Optional<String> receivedKeyRefusal(Pipe pipe, String queueUrl, String region, List<Message> received) {
+        try {
+            sqsKeyAuthorizer.requireReceived(Caller.role(pipe.getRoleArn()), queueUrl, region, received);
+            return Optional.empty();
+        } catch (AwsException refusal) {
+            return Optional.of(refusal.getMessage());
+        }
     }
 
     /** Fails the delivery the way a target the pipe's role may not use fails, which the source retries. */

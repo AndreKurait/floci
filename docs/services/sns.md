@@ -134,12 +134,19 @@ key policy alone, with the source ARN and account the service publishes for, exc
   role) are checked as the schedule's or subscriber's role, with the same inference: a delivery the role may not make
   is refused with `AccessDeniedException` for Scheduler and recorded as `ACCESS_DENIED` for a bus subscriber.
 - Amazon SES event destinations are checked by SES on the key's policy, as [SES](ses.md#iam-enforcement) describes.
-- EventBridge Pipes: a pipe's topic target and its dead-letter topic are checked as the pipe's role. A refused target
-  delivery fails as any other failed delivery does, and a batch the dead-letter topic's key refuses is dropped. The
-  Pipes pages were not read for this, so it is inferred from the role making the publish.
+- EventBridge Pipes: a pipe's topic target and its dead-letter topic are checked as the pipe's role. The Pipes pages
+  give that role as the one the pipe makes its
+  [enrichment and target calls](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-event-target.html)
+  as, and name no KMS action for a target or a dead-letter topic, so the check on the key is inferred from the role
+  making the publish. A refused target delivery fails as any other failed delivery does, and a batch the dead-letter
+  topic's key refuses is dropped.
 - Lambda asynchronous invoke: a topic named as the on-success or on-failure destination, or as the function's
-  dead-letter target, is checked as the function's execution role, with the same inference. A record the role may not
-  publish is logged and dropped.
+  dead-letter target, is checked as the function's execution role. The
+  [Lambda guide](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html) gives
+  `sns:Publish` on a destination as a permission of the execution role and says, of a dead-letter queue or topic
+  encrypted with a customer managed key, that "both your function's execution role and the key's resource-based
+  policy" need the relevant permissions. It names no KMS action for an on-success or on-failure destination, so the
+  same check there is inferred. A record the role may not publish is logged and dropped.
 - AWS IoT rule actions: an `sns` action, and an `sns` error action, is checked as the role its `roleArn` names, with the
   same inference. An action the role may not make fails like any other failed action of the rule.
 

@@ -326,6 +326,36 @@ class PipesPollerTest {
         verify(sqsService).deleteMessage(anyString(), eq("rh1"), eq("us-east-1"));
     }
 
+    @Test
+    void pollSqs_aQueueWhoseKeyThePipeRoleMayNotUseIsNotRead() {
+        Pipe pipe = new Pipe();
+        pipe.setName("sqs-unreadable");
+        pipe.setSource("arn:aws:sqs:us-east-1:000000000000:encrypted");
+        pipe.setTarget("arn:aws:lambda:us-east-1:000000000000:function:target");
+        when(targetInvoker.sourceKeyRefusal(eq(pipe), anyString(), eq("us-east-1")))
+                .thenReturn(Optional.of("the pipe role may not use the key"));
+
+        poller.pollSqs(pipe, "us-east-1");
+
+        verify(sqsService, never()).receiveMessage(anyString(), anyInt(), anyInt(), anyInt(), anyString());
+        verify(targetInvoker, never()).invoke(eq(pipe), anyString(), anyString());
+    }
+
+    @Test
+    void pollSqs_aMessageWhoseKeyThePipeRoleMayNotUseIsNotDelivered() {
+        Message message = new Message("{\"n\":1}");
+        message.setMessageId("m1");
+        message.setReceiptHandle("rh1");
+        Pipe pipe = sqsDeliveryPipe(message);
+        when(targetInvoker.receivedKeyRefusal(eq(pipe), anyString(), eq("us-east-1"), any()))
+                .thenReturn(Optional.of("the pipe role may not use the key"));
+
+        poller.pollSqs(pipe, "us-east-1");
+
+        verify(targetInvoker, never()).invoke(eq(pipe), anyString(), anyString());
+        verify(sqsService, never()).deleteMessage(anyString(), anyString(), anyString());
+    }
+
     private Pipe sqsDeliveryPipe(Message message) {
         Pipe pipe = new Pipe();
         pipe.setName("sqs-record");

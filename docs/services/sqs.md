@@ -341,17 +341,31 @@ reused:
   schedule runs as, and are checked as that role, for a queue target and for the schedule's dead-letter queue as well
   as for the universal `sqs:sendMessage` target. Their AWS pages say nothing about KMS, so this is inferred from the
   role making the send.
-- EventBridge Pipes: a pipe's queue target and its dead-letter queue are checked as the pipe's role. A refused target
-  delivery fails as any other failed delivery does, and a batch the dead-letter queue's key refuses is dropped, as one
-  the queue itself refuses is. The Pipes pages were not read for this, so it is inferred from the role making the send.
+- EventBridge Pipes: a pipe's queue target and its dead-letter queue are checked as the pipe's role. The Pipes pages
+  give that role as the one the pipe makes its
+  [enrichment and target calls](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-event-target.html)
+  as, and its [permissions page](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-permissions.html)
+  gives `sqs:SendMessage` on the dead-letter queue as a permission of the pipe's execution role. Neither page names a
+  KMS action for a target or a dead-letter queue, so the check on the key is inferred from the role making the send. A
+  refused target delivery fails as any other failed delivery does, and a batch the dead-letter queue's key refuses is
+  dropped, as one the queue itself refuses is.
+- EventBridge Pipes, the queue a pipe reads from: the pipe's role is checked for `kms:Decrypt` before it takes a
+  message from a queue with a customer managed key, and again for a message that arrives meanwhile, which is put back.
+  The Pipes [permissions page](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-permissions.html) lists
+  `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` for an SQS source and no KMS action (it names
+  `kms:Decrypt` only for a self managed Apache Kafka source), so this applies the guide's rule that a consumer needs
+  `kms:Decrypt` to the pipe's role, which is inferred. A pipe whose role is refused reads nothing and logs why.
 - Lambda asynchronous invoke: a queue named as the on-success or on-failure destination, or as the function's
-  dead-letter queue, is checked as the function's execution role, with the same inference. A record the role may not
-  send is logged and dropped.
+  dead-letter queue, is checked as the function's execution role. The
+  [Lambda guide](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html) gives
+  `sqs:SendMessage` on a destination as a permission of the execution role and says, of a dead-letter queue or topic
+  encrypted with a customer managed key, that "both your function's execution role and the key's resource-based
+  policy" need the relevant permissions. It names no KMS action for an on-success or on-failure destination, so the
+  same check there is inferred. A record the role may not send is logged and dropped.
 - AWS IoT rule actions: an `sqs` action, and an `sqs` error action, is checked as the role its `roleArn` names, with the
   same inference. An action the role may not make fails like any other failed action of the rule.
 
-Not checked, because the AWS pages do not say what the caller needs: the queue a pipe reads from, and
-`StartMessageMoveTask`.
+Not checked, because the AWS pages do not say what the caller needs: `StartMessageMoveTask`.
 
 Not checked, because the sender passes no caller to the queue: the `OnFailure` destination of a Lambda event source
 mapping on a stream or a table, which delivers a record's failure details to a queue. It sends with no role to check,

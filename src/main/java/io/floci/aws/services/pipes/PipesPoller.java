@@ -248,8 +248,24 @@ public class PipesPoller implements Resettable {
     void pollSqs(Pipe pipe, String region) {
         String queueUrl = AwsArnUtils.arnToQueueUrl(pipe.getSource(), baseUrl);
         int batchSize = getBatchSize(pipe, "SqsQueueParameters");
+        // The pipe's role decrypts what the queue's key encrypted, as the SQS guide asks of a consumer of a queue
+        // that uses a customer managed key: kms:Decrypt. A role that may not reads nothing.
+        Optional<String> unreadable = targetInvoker.sourceKeyRefusal(pipe, queueUrl, region);
+        if (unreadable.isPresent()) {
+            LOG.warnv("Pipe {0}: its role may not read queue {1}: {2}", pipe.getName(), pipe.getSource(),
+                    unreadable.get());
+            return;
+        }
         List<Message> messages = sqsService.receiveMessage(queueUrl, Math.min(10, batchSize), 30, 0, region);
         if (messages.isEmpty()) {
+            return;
+        }
+        // A message sent after the check above is checked on the key it was encrypted with, and put back when the
+        // role may not decrypt it.
+        Optional<String> unreadableMessages = targetInvoker.receivedKeyRefusal(pipe, queueUrl, region, messages);
+        if (unreadableMessages.isPresent()) {
+            LOG.warnv("Pipe {0}: its role may not read queue {1}: {2}", pipe.getName(), pipe.getSource(),
+                    unreadableMessages.get());
             return;
         }
         LOG.infov("Pipe {0}: received {1} SQS message(s)", pipe.getName(), messages.size());
