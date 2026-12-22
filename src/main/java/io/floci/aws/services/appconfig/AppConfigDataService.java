@@ -11,6 +11,7 @@ import io.floci.aws.services.appconfig.model.ConfigurationSession;
 import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.core.storage.StorageBackend;
+import io.smallrye.common.annotation.Identifier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -40,15 +41,19 @@ public class AppConfigDataService {
     private final RegionResolver regions;
     private final Clock clock;
 
-    @Inject
     public AppConfigDataService(StorageFactory storageFactory, AppConfigService appConfigService,
                                 ObjectMapper objectMapper, RegionResolver regions) {
         this(storageFactory, appConfigService, objectMapper, regions, Clock.systemUTC());
     }
 
-    /** As above, with {@code clock} timing the poll interval a session requires. */
-    AppConfigDataService(StorageFactory storageFactory, AppConfigService appConfigService,
-                         ObjectMapper objectMapper, RegionResolver regions, Clock clock) {
+    /**
+     * As above, with {@code clock} timing the poll interval a session requires: the system clock, which a test
+     * can stand in for to pass an interval without waiting it out.
+     */
+    @Inject
+    public AppConfigDataService(StorageFactory storageFactory, AppConfigService appConfigService,
+                                ObjectMapper objectMapper, RegionResolver regions,
+                                @Identifier("appconfigdata") Clock clock) {
         this.sessionStore = new RegionScopedStorage<>(storageFactory, regions,
                 "appconfigdata", "appconfigdata-sessions.json", new TypeReference<>() {});
         this.appConfigService = appConfigService;

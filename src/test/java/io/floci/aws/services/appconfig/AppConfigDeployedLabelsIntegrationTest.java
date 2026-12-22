@@ -1,6 +1,8 @@
 package io.floci.aws.services.appconfig;
 
+import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
+import io.smallrye.common.annotation.Identifier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -15,11 +17,16 @@ import software.amazon.awssdk.services.appconfigdata.model.GetLatestConfiguratio
 import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -129,12 +136,15 @@ class AppConfigDeployedLabelsIntegrationTest extends AppConfigOwnedApplicationFi
     }
 
     @Test
-    void unchangedContentOmitsLabelHeaderAndRetainsContentType() throws InterruptedException {
+    void unchangedContentOmitsLabelHeaderAndRetainsContentType() {
+        // The data plane times the session's poll interval by this clock, which is passed on instead of waited out.
+        AtomicReference<Duration> ahead = new AtomicReference<>(Duration.ZERO);
+        QuarkusMock.installMockForType(new AheadClock(ahead), Clock.class, Identifier.Literal.of("appconfigdata"));
         configureSchema(false);
         start("1");
         GetLatestConfigurationResponse first = poll(newSession());
         assertEquals(15, first.nextPollIntervalInSeconds());
-        Thread.sleep(Duration.ofSeconds(first.nextPollIntervalInSeconds()).plusMillis(200));
+        ahead.set(Duration.ofSeconds(first.nextPollIntervalInSeconds()).plusMillis(200));
         GetLatestConfigurationResponse unchanged = poll(first.nextPollConfigurationToken());
         assertAll(() -> assertArrayEquals(LABELED, first.configuration().asByteArray()),
                 () -> assertArrayEquals(new byte[0], unchanged.configuration().asByteArray()),
@@ -158,5 +168,29 @@ class AppConfigDeployedLabelsIntegrationTest extends AppConfigOwnedApplicationFi
                 () -> assertEquals("application/json", response.contentType()),
                 () -> assertNull(response.versionLabel()),
                 () -> assertEquals(Optional.empty(), response.sdkHttpResponse().firstMatchingHeader("Version-Label")));
+    }
+
+    /** The system clock, {@code ahead} of it. */
+    private static final class AheadClock extends Clock {
+        private final AtomicReference<Duration> ahead;
+
+        AheadClock(AtomicReference<Duration> ahead) {
+            this.ahead = ahead;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return Instant.now().plus(ahead.get());
+        }
     }
 }

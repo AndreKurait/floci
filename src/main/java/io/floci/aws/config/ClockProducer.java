@@ -22,4 +22,15 @@ public class ClockProducer {
     public Clock appConfigClock() {
         return Clock.systemUTC();
     }
+
+    /**
+     * The clock AppConfig Data times a session's required poll interval by: normal-scoped, so a test can stand in
+     * for it.
+     */
+    @Produces
+    @ApplicationScoped
+    @Identifier("appconfigdata")
+    public Clock appConfigDataClock() {
+        return Clock.systemUTC();
+    }
 }
