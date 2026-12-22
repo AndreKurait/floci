@@ -4081,6 +4081,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4096,6 +4097,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "source": true,
           "context": {
             "member": "EncryptionContext",
@@ -4110,6 +4112,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4125,6 +4128,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4140,6 +4144,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4155,6 +4160,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4170,6 +4176,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4185,6 +4192,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4200,6 +4208,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4215,6 +4224,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4230,6 +4240,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "source": true,
           "context": {
             "member": "EncryptionContext",
@@ -4244,6 +4255,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "s3",
+          "calledVia": "s3.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:s3:arn",
@@ -4260,7 +4272,8 @@
           "action": "kms:DescribeKey",
           "type": "key",
           "viaService": "kms:ViaService",
-          "endpoint": "states"
+          "endpoint": "states",
+          "calledVia": "states.amazonaws.com"
         }
       ],
       "CreateStateMachine": [
@@ -4268,13 +4281,15 @@
           "action": "kms:DescribeKey",
           "type": "key",
           "viaService": "kms:ViaService",
-          "endpoint": "states"
+          "endpoint": "states",
+          "calledVia": "states.amazonaws.com"
         },
         {
           "action": "kms:GenerateDataKey",
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:states:stateMachineArn",
@@ -4288,6 +4303,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "unless": {
             "member": "includedData",
             "value": "METADATA_ONLY"
@@ -4305,6 +4321,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "unless": {
             "member": "includedData",
             "value": "METADATA_ONLY"
@@ -4322,6 +4339,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "unless": {
             "member": "includedData",
             "value": "METADATA_ONLY"
@@ -4339,6 +4357,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:states:activityArn",
@@ -4352,6 +4371,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:states:stateMachineArn",
@@ -4365,6 +4385,7 @@
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "unless": {
             "member": "includedData",
             "value": "METADATA_ONLY"
@@ -4381,13 +4402,15 @@
           "action": "kms:DescribeKey",
           "type": "key",
           "viaService": "kms:ViaService",
-          "endpoint": "states"
+          "endpoint": "states",
+          "calledVia": "states.amazonaws.com"
         },
         {
           "action": "kms:GenerateDataKey",
           "type": "key",
           "viaService": "kms:ViaService",
           "endpoint": "states",
+          "calledVia": "states.amazonaws.com",
           "context": {
             "member": "EncryptionContext",
             "key": "aws:states:stateMachineArn",

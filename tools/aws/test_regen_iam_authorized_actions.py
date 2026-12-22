@@ -3451,11 +3451,12 @@ def test_a_guide_row_naming_a_customer_managed_keys_action_is_forwarded_to_the_t
     documents = [service("s3", {"CopyObject": ["s3:PutObject", "s3:GetObject"], "PutObject": ["s3:PutObject"]}),
                  KMS_KEY_ACTIONS, ORGANIZATIONS_ACCOUNT]
     found = r.forwarded(documents, FORWARDING_ROWS, "s3", ENCRYPTION_CONTEXT, KMS_REQUESTS)
+    # S3 makes the request, so aws:CalledVia names its principal.
     assert found == {"s3": {"CopyObject": [
-        {"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "s3", "source": True,
-         "context": OBJECT_CONTEXT},
+        {"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "s3",
+         "calledVia": "s3.amazonaws.com", "source": True, "context": OBJECT_CONTEXT},
         {"action": "kms:GenerateDataKey", "type": "key", "viaService": "kms:ViaService", "endpoint": "s3",
-         "context": OBJECT_CONTEXT}]}}
+         "calledVia": "s3.amazonaws.com", "context": OBJECT_CONTEXT}]}}
     document = anchored()
     document["forwarded"] = found
     assert r.validate(document, []) == []
@@ -3634,7 +3635,8 @@ def states_forwarded(source=STATES_KMS, documents=STATES_REFERENCE, model=STATES
 
 
 def test_a_step_functions_operation_is_forwarded_for_the_actions_its_row_gives_in_their_order():
-    used = {"type": "key", "viaService": "kms:ViaService", "endpoint": "states"}
+    # The guide shows Step Functions' requests to AWS KMS as invoked by its principal, which aws:CalledVia names.
+    used = {"type": "key", "viaService": "kms:ViaService", "endpoint": "states", "calledVia": "states.amazonaws.com"}
     context = {"member": "EncryptionContext", "key": "aws:states:stateMachineArn", "arn": "resource"}
     found = states_forwarded()
     assert found == {"states": {

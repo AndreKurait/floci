@@ -3484,6 +3484,14 @@ def anonymous_refused(documents: list[dict], model: dict | None = None) -> dict[
 # if you want to encrypt an object with an AWS KMS customer managed key"), and those naming the source a copy reads.
 CUSTOMER_MANAGED_KEY_RE = re.compile(r"\bAWS KMS customer managed key\b")
 COPY_SOURCE_RE = re.compile(r"\bfrom the source bucket\b")
+# The principal `aws:CalledVia` names Amazon S3 by in a request it makes for its caller: the IAM user guide's "Forward
+# access sessions" page names Amazon S3 among the services that make them (its example is S3 asking AWS KMS to decrypt an
+# object for a GetObject caller) and says the keys hold the service principal of the service that made the request.
+S3_CALLED_VIA = "s3.amazonaws.com"
+# The principal Step Functions makes its requests to AWS KMS as: the developer guide's page on encryption at rest shows
+# the AWS KMS Decrypt, DescribeKey and GenerateDataKey requests it makes for the caller of its API as invoked by
+# `states.amazonaws.com`.
+STEPFUNCTIONS_CALLED_VIA = "states.amazonaws.com"
 
 
 def s3_endpoint_prefix() -> str:
@@ -3499,10 +3507,10 @@ def forwarded(documents: list[dict], page: dict | None, endpoint: str | None = N
     KMS for kms:GenerateDataKey "if you want to encrypt an object with an AWS KMS customer managed key". Each is
     checked as the caller on the key the operation's target is encrypted with, a customer managed one only, with the
     one resource type the Service Reference gives the action, its namespace's `ViaService` key where the reference
-    lists that for the action, naming S3's endpoint (botocore's endpoint prefix, `endpoint` unless read), and `source`
-    where the row needs it on the object a copy reads ("from the source bucket"). A row naming an action on a key
-    without naming a customer managed key, or one the reference does not list with one resource type, fails rather
-    than dropping a check; one naming an action on another type is no request about what the operation's target
+    lists that for the action, naming S3's endpoint (botocore's endpoint prefix, `endpoint` unless read), S3's principal
+    in `aws:CalledVia` (`S3_CALLED_VIA`), and `source` where the row needs it on the object a copy reads ("from the
+    source bucket"). A row naming an action on a key without naming a customer managed key, or one the reference does
+    not list with one resource type, fails rather than dropping a check; one naming an action on another type is no request about what the operation's target
     holds, and is left out (UpdateObjectEncryption's organizations:DescribeAccount "if you're using AWS
     Organizations").
 
@@ -3537,7 +3545,7 @@ def forwarded(documents: list[dict], page: dict | None, endpoint: str | None = N
                     endpoint = s3_endpoint_prefix()
                 carried = _forwarded_context(namespace, short, context, requests)
                 found.setdefault(name, []).append(
-                    {**_forwarded_use(action, listed, kinds[0], endpoint),
+                    {**_forwarded_use(action, listed, kinds[0], endpoint), "calledVia": S3_CALLED_VIA,
                      **({"source": True} if COPY_SOURCE_RE.search(row["sentence"]) else {}),
                      **({"context": carried} if carried else {})})
     return {"s3": found} if found else {}
@@ -3567,7 +3575,8 @@ def stepfunctions_forwarded(documents: list[dict], source: dict, model: dict | N
     caller needs (`source`, `load_stepfunctions_kms_permissions`): CreateStateMachine's "kms:DescribeKey,
     kms:GenerateDataKey", in the order its row gives them, which is the one AWS refuses them in. An operation whose row
     needs none is left out. Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the
-    action, its `ViaService` key and the endpoint prefix of `model`, botocore's of Step Functions unless given.
+    action, its `ViaService` key and the endpoint prefix of `model`, botocore's of Step Functions unless given, and
+    Step Functions' principal in `aws:CalledVia` (`STEPFUNCTIONS_CALLED_VIA`).
 
     `unless` is the member of the operation's own request leaving the permissions out, with the value that does: "some
     API actions have an option (METADATA_ONLY) to return only metadata, removing the requirement for AWS KMS
@@ -3597,6 +3606,7 @@ def stepfunctions_forwarded(documents: list[dict], source: dict, model: dict | N
                 listed, kind = _stepfunctions_key_action(by_name, name, action)
                 found.setdefault(name, []).append(
                     {**_forwarded_use(action, listed, kind, model["metadata"]["endpointPrefix"]),
+                     "calledVia": STEPFUNCTIONS_CALLED_VIA,
                      **({"unless": {"member": unless, "value": option}} if unless else {}),
                      **_stepfunctions_context(by_name, source, key, action, requests)})
     return {"states": dict(sorted(found.items()))} if found else {}
@@ -4093,7 +4103,8 @@ def ssm_forwarded(documents: list[dict], source: dict, model: dict | None = None
     context the guide gives, where the action's request in botocore (`requests` by namespace, `request_members` unless
     given) has the member its words name joined in camel case: its pair (`PARAMETER_ARN`) holds the ARN of the
     parameter the guide names, the resource type each read acts on in the reference, so of the parameter whose value
-    is decrypted.
+    is decrypted. None carries `calledVia`: no page names the principal Parameter Store makes the request as, the
+    guide saying only that it "calls the AWS KMS Decrypt operation on your behalf".
 
     The guide's encrypt permissions are PutParameter's, needed by the parameter's tier, and are not read here.
 

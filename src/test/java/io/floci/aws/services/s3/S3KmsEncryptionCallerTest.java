@@ -188,4 +188,37 @@ class S3KmsEncryptionCallerTest {
         }
         verify(authorization).authorizeDelegatedResource(eq("kms:Decrypt"), eq(arn), any());
     }
+
+    /**
+     * A read a service forwards for its caller (Athena reading an object with the caller's forward access session) asks
+     * AWS KMS with the service that sent it in the three {@code aws:CalledVia} keys, and one sent by no service with none.
+     */
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void aReadAServiceForwardsNamesThatServiceInTheCalledViaKeysAndOtherReadsDoNot(boolean forwarded) {
+        String service = "athena.amazonaws.com";
+        RequestContext request = new RequestContext();
+        request.setAccountId("111111111111");
+        request.setAccessKeyId("111111111111");
+        request.setForwardedVia(forwarded ? service : null);
+        KmsService kms = mock(KmsService.class);
+        IamEnforcementFilter authorization = mock(IamEnforcementFilter.class);
+        String arn = "arn:aws:kms:us-east-1:111111111111:key/test";
+        S3KmsEnvelope envelope = new S3KmsEnvelope(1, arn, new byte[] {1}, Map.of(), new byte[8]);
+        doAnswer(call -> {
+            Map<String, List<String>> context = call.getArgument(2);
+            for (String key : List.of("aws:CalledVia", "aws:CalledViaFirst", "aws:CalledViaLast")) {
+                assertEquals(forwarded ? List.of(service) : null, context.get(key));
+            }
+            return null;
+        }).when(authorization).authorizeDelegatedResource(eq("kms:Decrypt"), eq(arn), any());
+        when(kms.decryptAndResolveKey(any(), any(), eq("us-east-1"), eq(arn)))
+            .thenReturn(new KmsService.DecryptResult(new byte[32], arn, "SYMMETRIC_DEFAULT"));
+        S3KmsEncryption encryption = new S3KmsEncryption(kms, authorization, request,
+            new RegionResolver("us-east-1", "111111111111"), mock(IamService.class));
+        try (S3KmsEncryption.Material material = encryption.decrypt(envelope)) {
+            assertEquals(32, material.plaintextKey().length);
+        }
+        verify(authorization).authorizeDelegatedResource(eq("kms:Decrypt"), eq(arn), any());
+    }
 }

@@ -1792,6 +1792,33 @@ class IamConditionContextResolverTest {
         assertNull(decrypt.get(IamPolicyEvaluator.UNKNOWN_KEYS));
     }
 
+    /**
+     * What S3 and Step Functions ask AWS KMS for as their caller is decided with the principal each makes the request
+     * as in the three {@code aws:CalledVia} keys: Amazon S3 is named by the IAM user guide's page on forward access
+     * sessions as a service that makes them, and Step Functions' guide on encryption at rest shows its requests to
+     * AWS KMS as invoked by {@code states.amazonaws.com}.
+     */
+    @Test
+    void theRequestsS3AndStepFunctionsMakeForTheirCallerCarryTheirPrincipalInTheCalledViaKeys() {
+        IamConditionContextResolver reading = resolverReading();
+        String key = "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        Map<String, String> principals = Map.of("s3:PutObject", "s3.amazonaws.com", "s3:GetObject",
+                "s3.amazonaws.com", "s3:CopyObject", "s3.amazonaws.com", "states:CreateStateMachine",
+                "states.amazonaws.com", "states:DescribeExecution", "states.amazonaws.com");
+
+        principals.forEach((operation, principal) -> {
+            List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded(operation);
+            assertFalse(uses.isEmpty(), operation);
+            for (IamAuthorizedActions.Forwarded use : uses) {
+                Map<String, List<String>> conditions = reading.forwardedConditions(use, key, "us-west-2", "aws",
+                        "111122223333", null);
+                assertEquals(List.of(principal), conditions.get("aws:CalledVia"), operation + " " + use.action());
+                assertEquals(List.of(principal), conditions.get("aws:CalledViaFirst"));
+                assertEquals(List.of(principal), conditions.get("aws:CalledViaLast"));
+            }
+        });
+    }
+
     /** Whoever makes the request, a service itself among them, and with what its body does say beside them. */
     @Test
     void aGrantsMembersAwsGivesNoValueOfLeaveTheKeysReadFromThemUnknown() {
