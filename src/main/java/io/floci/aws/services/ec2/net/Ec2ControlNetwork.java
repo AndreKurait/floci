@@ -27,7 +27,10 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * The Docker network an EC2 instance reaches Floci on when Floci runs natively and the instance's VPC network is
@@ -57,6 +60,13 @@ public class Ec2ControlNetwork {
 
     /** Where an instance on the control network is and reaches Floci. */
     public record Placement(String network, String gateway) {}
+
+    /** The embedded DNS server, which the control network's instances need as their resolver, is not listening. */
+    private static final class DnsNotListening extends IllegalStateException {
+        private DnsNotListening(String message) {
+            super(message);
+        }
+    }
 
     private final EmulatorConfig config;
     private final ContainerLifecycleManager lifecycleManager;
@@ -116,9 +126,10 @@ public class Ec2ControlNetwork {
     /**
      * The control network, made or adopted, with Floci's IMDS, API relay and DNS listening on its gateway.
      *
-     * @throws IllegalStateException when it does not apply, Docker Desktop runs it, a network of its name is not this
-     *     Floci's, the host does not hold its gateway, or a listener cannot open there: an instance placed on it then
-     *     would have no way to Floci, so its launch is refused
+     * @throws IllegalStateException when it does not apply, Docker Desktop runs it, the embedded DNS server is not
+     *     listening, a network of its name is not this Floci's, the host does not hold its gateway, or a listener
+     *     cannot open there: an instance placed on it then would have no way to Floci, so its launch is refused, and
+     *     the next one tries again
      */
     public synchronized Placement require() {
         if (placement == null) {
@@ -136,6 +147,9 @@ public class Ec2ControlNetwork {
         }
         try {
             require();
+        } catch (DnsNotListening e) {
+            // It opens only as Floci starts, so each launch that needs the network will be refused: said here once.
+            LOG.warnv("EC2 instances on internal VPC networks will not start: {0}", e.getMessage());
         } catch (RuntimeException e) {
             // Its listeners may start after this; each launch that needs the network tries again, and is refused
             // while it cannot be had.
@@ -172,6 +186,8 @@ public class Ec2ControlNetwork {
             throw new IllegalStateException("Docker Desktop holds a network's gateway in its VM, where Floci running"
                     + " natively cannot listen");
         }
+        // Before the network is made: with no resolver for its instances, nothing is left behind on the refusal.
+        requireDnsListening();
         DockerClient docker = lifecycleManager.getDockerClient();
         String name = networkName();
         Network network = inspect(docker, name);
@@ -198,9 +214,25 @@ public class Ec2ControlNetwork {
         return new Placement(name, gateway);
     }
 
+    /**
+     * The gateway's DNS listener shares the port of the one Floci opens for the containers it launches, on the
+     * Docker bridge, and cannot open without it.
+     */
+    private void requireDnsListening() {
+        if (dns.getServerIp().isPresent()) {
+            return;
+        }
+        String cause = config.dns().bridgeListenerEnabled()
+                ? "it found no docker0 bridge, or could not open port 53 there, which needs root, CAP_NET_BIND_SERVICE"
+                        + " or net.ipv4.ip_unprivileged_port_start=53 on this host; allow one of them"
+                : "floci.dns.bridge-listener-enabled (FLOCI_DNS_BRIDGE_LISTENER_ENABLED) is false; set it to true";
+        throw new DnsNotListening("Floci's embedded DNS server, the resolver of the instances there, is not listening: "
+                + cause + " and restart Floci, or run Floci in a container, which joins its VPC networks");
+    }
+
     /** The relay, DNS and IMDS on exactly the gateway; the relay and IMDS only add it once. */
     private void bindListeners(Placement made) {
-        relay.relayOn(made.gateway());
+        await(relay.relayOn(made.gateway()), "The AWS endpoint relay", made);
         if (!dnsBound) {
             dns.resolverOnLocalAddress(made.gateway());
             dnsBound = true;
@@ -208,16 +240,22 @@ public class Ec2ControlNetwork {
         if (metadataServer.isResolvable()) {
             Ec2MetadataServer imds = metadataServer.get();
             if (!imds.listenAddresses().contains(made.gateway())) {
-                try {
-                    imds.syncListeners().get(LISTENER_WAIT_SECONDS, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("Interrupted while IMDS opened the EC2 control network", e);
-                } catch (Exception e) {
-                    throw new IllegalStateException("IMDS could not listen on the EC2 control network's gateway "
-                            + made.gateway() + ": " + e.getMessage(), e);
-                }
+                await(imds.syncListeners(), "IMDS", made);
             }
+        }
+    }
+
+    private static void await(CompletableFuture<Void> opening, String listener, Placement made) {
+        try {
+            opening.get(LISTENER_WAIT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while " + listener + " opened on the EC2 control network", e);
+        } catch (ExecutionException | TimeoutException e) {
+            String cause = e instanceof TimeoutException ? "it did not open within " + LISTENER_WAIT_SECONDS
+                    + " seconds" : e.getCause().getMessage();
+            throw new IllegalStateException(listener + " could not listen on the EC2 control network's gateway "
+                    + made.gateway() + ": " + cause, e);
         }
     }
 

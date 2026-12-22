@@ -6,6 +6,7 @@ import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.core.docker.ContainerDetector;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetServer;
@@ -20,10 +21,12 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.LinkedHashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -68,14 +71,13 @@ public class BridgeGatewayRelay {
     private final TrustedNetworkDrivers trustedDrivers;
 
     private final List<NetServer> servers = new CopyOnWriteArrayList<>();
-    private volatile NetClient client;
+    /** Made by the first listener; guarded by this object's monitor. */
+    private NetClient client;
     private volatile boolean stopped;
     private final Set<String> dockerSubnets = ConcurrentHashMap.newKeySet();
     private volatile long admissionRefreshedAt;
-    /** Gateways relayed on besides the default bridge's ({@link #relayOn}); its own monitor guards the three below. */
-    private final Set<String> extraGateways = new LinkedHashSet<>();
-    private List<Integer> relayPorts;
-    private String relayTarget;
+    /** Each gateway relayed on besides the default bridge's ({@link #relayOn}), with its API port's bind. */
+    private final Map<String, CompletableFuture<Void>> extraGateways = new HashMap<>();
 
     @Inject
     public BridgeGatewayRelay(Vertx vertx, EmulatorConfig config, Config mpConfig,
@@ -90,12 +92,16 @@ public class BridgeGatewayRelay {
     }
 
     void onStart(@Observes StartupEvent ignored) {
-        if (!shouldRun(System.getProperty("os.name", ""), containerDetector.isRunningInContainer(),
-                NetworkExposureGuard.publicHost(mpConfig))) {
+        if (!shouldRun()) {
             return;
         }
         // Inspecting the network is a Docker call; keep it off the startup path.
         Thread.ofVirtual().name("floci-bridge-gateway-relay").start(this::start);
+    }
+
+    private boolean shouldRun() {
+        return shouldRun(System.getProperty("os.name", ""), containerDetector.isRunningInContainer(),
+                NetworkExposureGuard.publicHost(mpConfig));
     }
 
     static boolean shouldRun(String osName, boolean inContainer, String publicHost) {
@@ -119,6 +125,11 @@ public class BridgeGatewayRelay {
         return List.of(flociPort);
     }
 
+    private List<Integer> relayPorts() {
+        return relayPorts(config.tls().enabled(), config.port(),
+                mpConfig.getValue("quarkus.http.port", Integer.class), config.tls().httpsPort());
+    }
+
     void start() {
         String gateway;
         try {
@@ -135,58 +146,51 @@ public class BridgeGatewayRelay {
                     + " containers may not reach Floci on loopback");
             return;
         }
-        String target = NetworkExposureGuard.publicHost(mpConfig);
-        List<Integer> ports = relayPorts(config.tls().enabled(), config.port(),
-                mpConfig.getValue("quarkus.http.port", Integer.class), config.tls().httpsPort());
-        NetClient netClient = vertx.createNetClient();
-        client = netClient;
-        if (stopped) {
-            onStop(null);
-            return;
-        }
-        synchronized (extraGateways) {
-            relayPorts = ports;
-            relayTarget = target;
-            for (int port : ports) {
-                listen(gateway, port, target, netClient, port == ports.getFirst());
-            }
-            for (String extra : extraGateways) {
-                for (int port : ports) {
-                    listen(extra, port, target, netClient, port == ports.getFirst());
-                }
-            }
+        List<Integer> ports = relayPorts();
+        for (int port : ports) {
+            listen(gateway, port, port == ports.getFirst());
         }
     }
 
     /**
      * Relays on {@code gateway} too, exactly that address, with the same ports and admission: the gateway of a network
-     * whose containers have no route to the default bridge's, as the EC2 control network's. Once per gateway; when the
-     * relay has not started yet, it listens there as it starts, and when it does not run at all, Floci's public
-     * listener does not need it.
+     * whose containers have no route to the default bridge's, as the EC2 control network's. Whether or not the relay
+     * has started on the default bridge, and once per gateway: a call after a failed bind tries again.
+     *
+     * @return completes when the API's port is open there, or fails with why it is not; complete already when this
+     *     relay does not run, as with an API that listens on every address
      */
-    public void relayOn(String gateway) {
-        if (gateway == null || gateway.isBlank()) {
-            return;
+    public CompletableFuture<Void> relayOn(String gateway) {
+        if (!shouldRun()) {
+            return CompletableFuture.completedFuture(null);
         }
         synchronized (extraGateways) {
-            if (!extraGateways.add(gateway)) {
-                return;
+            CompletableFuture<Void> known = extraGateways.get(gateway);
+            if (known != null && !known.isCompletedExceptionally()) {
+                return known;
             }
-            NetClient netClient = client;
-            List<Integer> ports = relayPorts;
-            if (netClient != null && ports != null && !stopped) {
-                for (int port : ports) {
-                    listen(gateway, port, relayTarget, netClient, port == ports.getFirst());
-                }
-            }
+            List<Integer> ports = relayPorts();
+            CompletableFuture<Void> opening = listen(gateway, ports.getFirst(), true)
+                    .onSuccess(open -> ports.stream().skip(1).forEach(port -> listen(gateway, port, false)))
+                    .toCompletionStage().toCompletableFuture();
+            extraGateways.put(gateway, opening);
+            return opening;
         }
     }
 
-    private void listen(String gateway, int port, String target, NetClient netClient, boolean primary) {
+    private Future<Void> listen(String gateway, int port, boolean primary) {
+        String target = NetworkExposureGuard.publicHost(mpConfig);
+        NetClient netClient = client();
+        if (netClient == null) {
+            return Future.failedFuture("Floci is stopping");
+        }
         NetServer netServer = vertx.createNetServer();
         netServer.connectHandler(front -> admit(front, netClient, target, port));
         servers.add(netServer);
-        netServer.listen(port, gateway).onComplete(ar -> {
+        return netServer.listen(port, gateway).onComplete(ar -> {
+            if (ar.failed()) {
+                servers.remove(netServer);
+            }
             if (stopped) {
                 netServer.close();
             } else if (ar.succeeded()) {
@@ -202,7 +206,15 @@ public class BridgeGatewayRelay {
                 LOG.debugv("Bridge gateway relay: could not listen on {0}:{1} ({2})", gateway,
                         String.valueOf(port), ar.cause().getMessage());
             }
-        });
+        }).mapEmpty();
+    }
+
+    /** The client connections are relayed with, or null once Floci stops. */
+    private synchronized NetClient client() {
+        if (client == null && !stopped) {
+            client = vertx.createNetClient();
+        }
+        return stopped ? null : client;
     }
 
     /**
@@ -370,15 +382,14 @@ public class BridgeGatewayRelay {
         return null;
     }
 
-    void onStop(@Observes ShutdownEvent ignored) {
+    synchronized void onStop(@Observes ShutdownEvent ignored) {
         // A startup still inspecting the network or binding checks this flag and closes what it opens.
         stopped = true;
         for (NetServer server : servers) {
             server.close();
         }
-        NetClient currentClient = client;
-        if (currentClient != null) {
-            currentClient.close();
+        if (client != null) {
+            client.close();
         }
     }
 }

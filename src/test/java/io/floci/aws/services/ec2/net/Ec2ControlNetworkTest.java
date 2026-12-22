@@ -13,14 +13,17 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.net.BindException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,7 +80,9 @@ class Ec2ControlNetworkTest {
         when(docker.createNetworkCmd()).thenReturn(create);
         detector = mock(ContainerDetector.class);
         relay = mock(BridgeGatewayRelay.class);
+        when(relay.relayOn(anyString())).thenReturn(CompletableFuture.completedFuture(null));
         dns = mock(EmbeddedDnsServer.class);
+        when(dns.getServerIp()).thenReturn(Optional.of("172.17.0.1"));
         listenerAddresses = mock(HostListenerAddresses.class);
         Instance<HostListenerAddresses> addressesInstance = mock(Instance.class);
         when(addressesInstance.isResolvable()).thenReturn(true);
@@ -158,6 +163,23 @@ class Ec2ControlNetworkTest {
         verify(relay, never()).relayOn(anyString());
     }
 
+    /** An instance there would have no AWS endpoint, or would send its requests to whatever holds the port. */
+    @Test
+    void itIsRefusedWhileTheAwsEndpointRelayCannotListenOnItsGatewayAndTriedAgain() {
+        Network found = network(owned(), "false", true);
+        when(inspect.exec()).thenReturn(found);
+        when(relay.relayOn(GATEWAY))
+                .thenReturn(CompletableFuture.failedFuture(new BindException("Address already in use")))
+                .thenReturn(CompletableFuture.completedFuture(null));
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, control::require);
+
+        assertEquals("The AWS endpoint relay could not listen on the EC2 control network's gateway " + GATEWAY
+                + ": Address already in use", refused.getMessage());
+        assertEquals(GATEWAY, control.require().gateway());
+        verify(relay, times(2)).relayOn(GATEWAY);
+    }
+
     @Test
     void aGatewayThisHostDoesNotHoldIsRefused() {
         Network network = network(owned(), "false", true);
@@ -178,6 +200,77 @@ class Ec2ControlNetworkTest {
         assertThrows(IllegalStateException.class, control::require);
 
         verify(docker, never()).createNetworkCmd();
+    }
+
+    /**
+     * With no DNS listener for containers there is no resolver to give an instance, so its launch is refused before
+     * the network is made or anything listens on it, and says what to change.
+     */
+    @ParameterizedTest
+    @CsvSource({"false, FLOCI_DNS_BRIDGE_LISTENER_ENABLED", "true, net.ipv4.ip_unprivileged_port_start=53"})
+    void withoutFlocisDnsListenerItIsRefusedBeforeItIsMadeAndSaysWhatToChange(boolean enabled, String change) {
+        when(config.dns().bridgeListenerEnabled()).thenReturn(enabled);
+        when(dns.getServerIp()).thenReturn(Optional.empty());
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class, control::require);
+
+        assertTrue(refused.getMessage().contains(change), refused.getMessage());
+        verify(docker, never()).inspectNetworkCmd();
+        verify(docker, never()).createNetworkCmd();
+        verify(relay, never()).relayOn(anyString());
+        verify(imds, never()).syncListeners();
+        assertEquals(Optional.empty(), control.gateway());
+    }
+
+    @Test
+    void startupWarnsOnceThatInstancesWillNotStartWithoutFlocisDnsListener() {
+        when(dns.getServerIp()).thenReturn(Optional.empty());
+
+        List<String> warnings = startupWarnings();
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().startsWith("EC2 instances on internal VPC networks will not start"),
+                warnings.toString());
+        assertTrue(warnings.getFirst().contains("FLOCI_DNS_BRIDGE_LISTENER_ENABLED"), warnings.toString());
+    }
+
+    /**
+     * Where instances are not placed on the control network, a missing DNS listener costs them nothing: Floci in a
+     * container joins its VPC networks, security-group enforcement and Docker Desktop keep the shared network, and
+     * no internal VPC network needs another way to Floci.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"in a container", "enforcement", "docker desktop", "not internal"})
+    void whereItDoesNotServeStartupMakesNothingAndWarnsOfNothing(String where) {
+        when(dns.getServerIp()).thenReturn(Optional.empty());
+        switch (where) {
+            case "in a container" -> when(detector.isRunningInContainer()).thenReturn(true);
+            case "enforcement" -> when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
+            case "docker desktop" -> when(lifecycle.isDockerDesktop()).thenReturn(true);
+            default -> when(config.services().ec2().vpcNetworks().internal()).thenReturn(false);
+        }
+
+        assertEquals(List.of(), startupWarnings());
+
+        assertThrows(IllegalStateException.class, control::require);
+        verify(docker, never()).createNetworkCmd();
+        verify(relay, never()).relayOn(anyString());
+        verify(dns, never()).resolverOnLocalAddress(anyString());
+    }
+
+    @Test
+    void startupWithFlocisDnsListenerMakesItAndWarnsOfNothing() {
+        Network found = network(owned(), "false", true);
+        when(inspect.exec()).thenReturn(found);
+
+        assertEquals(List.of(), startupWarnings());
+
+        assertEquals(Optional.of(GATEWAY), control.gateway());
+    }
+
+    private List<String> startupWarnings() {
+        return LogCapture.warnings(LogCapture.captureFromThisThread(Ec2ControlNetwork.class,
+                () -> control.onStart(null)));
     }
 
     @ParameterizedTest

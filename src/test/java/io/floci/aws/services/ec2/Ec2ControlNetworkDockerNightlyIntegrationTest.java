@@ -58,7 +58,10 @@ import static org.mockito.Mockito.when;
 @Timeout(value = 12, unit = TimeUnit.MINUTES)
 class Ec2ControlNetworkDockerNightlyIntegrationTest {
 
-    /** Internal Docker-backed VPC networks, without security-group enforcement, under a namespace of their own. */
+    /**
+     * Internal Docker-backed VPC networks, without security-group enforcement, under a namespace of their own, and
+     * Floci's DNS listener for containers, off in other tests, whose port 53 the control network's DNS shares.
+     */
     public static final class Profile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
@@ -66,6 +69,7 @@ class Ec2ControlNetworkDockerNightlyIntegrationTest {
                     "floci.services.ec2.vpc-networks.enabled", "true",
                     "floci.services.ec2.vpc-networks.internal", "true",
                     "floci.network.security-group-enforcement.enabled", "false",
+                    "floci.dns.bridge-listener-enabled", "true",
                     "floci.docker.resource-namespace", "ec2-control-network-it");
         }
     }
