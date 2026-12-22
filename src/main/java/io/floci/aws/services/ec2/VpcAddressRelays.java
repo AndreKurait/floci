@@ -225,15 +225,23 @@ public final class VpcAddressRelays {
     private record Served(Relay relay, String containerId, String address) {
     }
 
+    /** A subnet has no address to give a relay, nor any other relay until it gets one back. */
+    public static final class NoAddressException extends IllegalStateException {
+        NoAddressException(String message) {
+            super(message);
+        }
+    }
+
     /**
      * Serves {@code relay} and returns its address: at {@code preferredAddress}, the address the endpoint held before,
      * when the subnet still has it to give, and at the next free one otherwise. A relay already serving the same
      * endpoint the same way is kept, and one serving it another way, such as to another target port, is replaced,
      * keeping its address when it can.
      *
-     * @throws IllegalStateException when the subnet has no address to give: EC2 does not know it, its VPC has no
-     *                               Docker-backed network, or every address is held; or when Docker does not
-     *                               confirm the endpoint's earlier relay removed, which stays as it was
+     * @throws NoAddressException    when the subnet has no address to give: EC2 does not know it, its VPC has no
+     *                               Docker-backed network, or every address is held
+     * @throws IllegalStateException when Docker does not confirm the endpoint's earlier relay removed, which stays as
+     *                               it was
      */
     public String serve(Relay relay, String preferredAddress) {
         synchronized (lock(relay.id())) {
@@ -267,7 +275,7 @@ public final class VpcAddressRelays {
             String containerId = lifecycleManager.createAndStart(spec, created -> {
                 VpcContainerLeases.Lease lease = leases.join(relay.accountId(), relay.region(), relay.vpcId(),
                                 relay.subnetId(), created, relay.name(), wanted)
-                        .orElseThrow(() -> new IllegalStateException("Subnet " + relay.subnetId()
+                        .orElseThrow(() -> new NoAddressException("Subnet " + relay.subnetId()
                                 + " has no address to serve " + relay.name() + " at"));
                 joinedContainer.set(created);
                 address.set(lease.address());

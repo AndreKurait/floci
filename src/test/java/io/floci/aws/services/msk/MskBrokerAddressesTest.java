@@ -41,6 +41,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -150,6 +151,37 @@ class MskBrokerAddressesTest {
         assertTrue(addresses.address(cluster, 2).isEmpty());
         assertTrue(addresses.addresses(MskBrokerAddresses.brokerHost(cluster, 2)).isEmpty());
         assertEquals(Optional.of(List.of("10.0.1.20")), addresses.addresses(MskBrokerAddresses.clusterHost(cluster)));
+    }
+
+    // Catches: a relay container created for every broker of a full subnet, each only to find that no address is left,
+    // or a broker that holds its address there not forwarded to again.
+    @Test
+    void aFullSubnetIsAskedForAnAddressOnceAndABrokerServedThereStaysServed() {
+        when(ec2.allocateVpcPrivateIp(anyString(), anyString(), eq("subnet-b"))).thenReturn(Optional.empty());
+        addresses.serve(cluster(ARN, 2, List.of("subnet-b", "subnet-a")), "172.17.0.4");
+        when(ec2.allocateVpcPrivateIp(anyString(), anyString(), eq("subnet-a"))).thenReturn(Optional.empty());
+        clearInvocations(ec2);
+
+        addresses.serve(cluster(ARN, 6, List.of("subnet-a")), "172.17.0.5");
+
+        verify(ec2, times(1)).allocateVpcPrivateIp(anyString(), anyString(), eq("subnet-a"));
+        assertEquals(MskBrokerAddresses.relayId(ARN, 2), onlyRelay().id());
+        assertEquals("172.17.0.5", onlyRelay().targetHost());
+    }
+
+    // Catches: a container started for each of any number of brokers a request names.
+    @Test
+    void noMoreBrokersAreServedThanAClusterHasOnAws() {
+        MskCluster cluster = cluster(ARN, Integer.MAX_VALUE, List.of("subnet-a"));
+
+        addresses.serve(cluster, "172.17.0.4");
+
+        assertEquals(60, fixture.placements.all().size());
+        assertTrue(addresses.address(cluster, 60).isPresent());
+        assertTrue(addresses.address(cluster, 61).isEmpty());
+        assertEquals(60, addresses.bootstrap(cluster).size());
+        addresses.discard(cluster);
+        assertTrue(fixture.present.isEmpty());
     }
 
     // Catches: a deleted cluster's relays left holding their addresses, or its names still answered.

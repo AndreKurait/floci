@@ -32,10 +32,12 @@ import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.IntStream;
 
@@ -74,6 +76,11 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
     private static final int MAX_LABEL_OCTETS = 63;
     private static final String DNS_ID_CHARACTERS = "abcdefghijklmnopqrstuvwxyz0123456789";
     private static final int LOCK_STRIPES = 64;
+    /**
+     * The most brokers of one cluster that get a relay, each a container of its own: Amazon MSK's quota of brokers per
+     * KRaft-based cluster.
+     */
+    static final int MAX_RELAYED_BROKERS = 60;
     private static final Logger LOG = Logger.getLogger(MskBrokerAddresses.class);
 
     private final EmulatorConfig config;
@@ -178,6 +185,12 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
     /** The cluster's broker ids, 1 to its number of broker nodes, as its brokers' names count them. */
     public static List<Integer> brokerIds(MskCluster cluster) {
         return IntStream.rangeClosed(1, cluster.getNumberOfBrokerNodes()).boxed().toList();
+    }
+
+    /** The ids of the brokers that can get a relay, the first {@link #MAX_RELAYED_BROKERS} of {@link #brokerIds}. */
+    private static List<Integer> relayedBrokerIds(MskCluster cluster) {
+        return IntStream.rangeClosed(1, Math.min(cluster.getNumberOfBrokerNodes(), MAX_RELAYED_BROKERS)).boxed()
+                .toList();
     }
 
     /**
@@ -289,7 +302,7 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
         if (address(cluster, 1).isEmpty()) {
             return List.of();
         }
-        return brokerIds(cluster).stream().filter(brokerId -> address(cluster, brokerId).isPresent())
+        return relayedBrokerIds(cluster).stream().filter(brokerId -> address(cluster, brokerId).isPresent())
                 .map(brokerId -> brokerHost(cluster, brokerId) + ":" + RedpandaManager.KAFKA_PORT).toList();
     }
 
@@ -297,20 +310,34 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
      * Serves each broker of the cluster at an address of its subnet, relayed to the cluster's broker at
      * {@code target} on the brokers' network ({@link RedpandaManager.SiblingBroker#relayTarget}), and makes the
      * names of those served known. A broker whose subnet has no address to give is left out, and logged, as is one
-     * Docker does not serve. The relays forward while the cluster's broker container, the one it names now, runs
-     * ({@link #brokerExited}).
+     * Docker does not serve; so is every later broker of that subnet that holds no address yet, and every broker past
+     * the first {@value #MAX_RELAYED_BROKERS}. The relays forward while the cluster's broker container, the one it
+     * names now, runs ({@link #brokerExited}).
      */
     public void serve(MskCluster cluster, String target) {
         synchronized (lock(cluster.getClusterArn())) {
             List<String> served = new ArrayList<>();
-            for (int brokerId : brokerIds(cluster)) {
+            Set<String> fullSubnets = new HashSet<>();
+            if (cluster.getNumberOfBrokerNodes() > MAX_RELAYED_BROKERS) {
+                LOG.warnv("MSK cluster {0} has {1} brokers; only the first {2} are served in its VPC",
+                        cluster.getClusterName(), cluster.getNumberOfBrokerNodes(), MAX_RELAYED_BROKERS);
+            }
+            for (int brokerId : relayedBrokerIds(cluster)) {
                 String relayId = relayId(cluster.getClusterArn(), brokerId);
                 String name = brokerName(cluster, brokerId);
+                String subnetId = subnetOf(cluster, brokerId);
+                if (fullSubnets.contains(subnetId) && address(cluster, brokerId).isEmpty()) {
+                    LOG.warnv("MSK {0} is not served in its VPC: subnet {1} has no address left", name, subnetId);
+                    continue;
+                }
                 try {
                     relays.serve(new VpcAddressRelays.Relay(relayId, accountId(cluster), region(cluster), null,
-                            subnetOf(cluster, brokerId), forwards(cluster), target, name), null);
+                            subnetId, forwards(cluster), target, name), null);
                     relayIdsByHost.put(brokerHost(cluster, brokerId).toLowerCase(Locale.ROOT), List.of(relayId));
                     served.add(relayId);
+                } catch (VpcAddressRelays.NoAddressException e) {
+                    fullSubnets.add(subnetId);
+                    LOG.warnv(e, "MSK {0} is not served in its VPC", name);
                 } catch (RuntimeException e) {
                     LOG.warnv(e, "MSK {0} is not served in its VPC", name);
                 }
@@ -339,7 +366,7 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
             if (tornDown || containerId == null || !forwardingTo.remove(clusterArn, containerId)) {
                 return;
             }
-            for (int brokerId : brokerIds(cluster)) {
+            for (int brokerId : relayedBrokerIds(cluster)) {
                 holdWithNothingForwarded(cluster, brokerId);
             }
         }
@@ -387,7 +414,7 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
         synchronized (lock(cluster.getClusterArn())) {
             forwardingTo.remove(cluster.getClusterArn());
             relayIdsByHost.remove(clusterHost(cluster).toLowerCase(Locale.ROOT));
-            for (int brokerId : brokerIds(cluster)) {
+            for (int brokerId : relayedBrokerIds(cluster)) {
                 relayIdsByHost.remove(brokerHost(cluster, brokerId).toLowerCase(Locale.ROOT));
                 String relayId = relayId(cluster.getClusterArn(), brokerId);
                 try {

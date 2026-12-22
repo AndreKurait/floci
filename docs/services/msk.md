@@ -117,6 +117,9 @@ For a cluster served in its VPC:
   Floci in a container the VPC is the only way to the brokers, unless
   `FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME` is set: when the first broker gets no address, as in a subnet
   with none left, `CreateCluster` fails.
+- **Limit.** Floci serves the first 60 brokers of a cluster, MSK's
+  [quota for a KRaft-based cluster](https://docs.aws.amazon.com/msk/latest/developerguide/limits.html).
+  `ListNodes` reports the rest without an address.
 - **Restarts.** With persistent storage, a cluster's relays come back with its broker when Floci
   starts again. A Floci that is killed removes nothing as it goes. The next one removes its relays,
   and the old broker of each stored cluster. With memory storage it knows no cluster, so remove the
