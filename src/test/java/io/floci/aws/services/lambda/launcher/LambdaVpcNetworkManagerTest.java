@@ -16,6 +16,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerFlags;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
@@ -32,7 +33,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -330,6 +334,61 @@ class LambdaVpcNetworkManagerTest {
 
     @Test
     void theDnsExceptionInstallsOnlyItsOwnPolicyAndTheFinalRegistrationWaitsForPeers() {
+        AtomicReference<String> runtimeAddress = new AtomicReference<>("172.17.0.1");
+        protectedLaunches(runtimeAddress);
+
+        Optional<LambdaVpcNetworkManager.Attachment> attachment = manager.prepare(function(), "environment",
+                "floci-host", 9001, DockerFlags.parse(""));
+        assertTrue(attachment.isPresent());
+        // The resolver the namespace's resolver file names, which decides whether the function may reach AWS by name.
+        assertEquals("172.17.0.53", attachment.orElseThrow().resolver());
+
+        InOrder order = inOrder(firewall);
+        order.verify(firewall).register(controls(), eq("helper"), anyMap(), eq(false));
+        order.verify(firewall).register(controls("172.17.0.1:9001"), eq("helper"), anyMap());
+        verify(firewall, never()).register(any(), anyString(), anyMap(), eq(true));
+    }
+
+    @Test
+    void aLaterEnvironmentRegistersOnceWithTheAddressTheNameLastLedTo() {
+        AtomicReference<String> runtimeAddress = new AtomicReference<>("172.17.0.1");
+        protectedLaunches(runtimeAddress);
+        manager.prepare(function(), "first", "floci-host", 9001, DockerFlags.parse(""));
+        clearInvocations(firewall);
+
+        manager.prepare(function(), "second", "floci-host", 9002, DockerFlags.parse(""));
+
+        verify(firewall, times(1)).register(controls("172.17.0.1:9002"), eq("helper"), anyMap());
+        verify(firewall, never()).register(any(), anyString(), anyMap(), anyBoolean());
+    }
+
+    @Test
+    void anEnvironmentWhoseNameLeadsElsewhereNowIsAdmittedThere() {
+        AtomicReference<String> runtimeAddress = new AtomicReference<>("172.17.0.1");
+        protectedLaunches(runtimeAddress);
+        manager.prepare(function(), "first", "floci-host", 9001, DockerFlags.parse(""));
+        clearInvocations(firewall);
+        runtimeAddress.set("172.17.0.9");
+
+        manager.prepare(function(), "second", "floci-host", 9002, DockerFlags.parse(""));
+
+        InOrder order = inOrder(firewall);
+        order.verify(firewall).register(controls("172.17.0.1:9002"), eq("helper"), anyMap());
+        order.verify(firewall).register(controls("172.17.0.9:9002"), eq("helper"), anyMap());
+        clearInvocations(firewall);
+
+        manager.prepare(function(), "third", "floci-host", 9003, DockerFlags.parse(""));
+        verify(firewall, times(1)).register(any(), anyString(), anyMap());
+        verify(firewall).register(controls("172.17.0.9:9003"), eq("helper"), anyMap());
+    }
+
+    private static SecurityGroupNftCompiler.Endpoint controls(String... expected) {
+        return argThat(endpoint -> endpoint != null && Set.of(expected).equals(endpoint.controlConnections().stream()
+                .map(connection -> connection.address() + ":" + connection.port()).collect(Collectors.toSet())));
+    }
+
+    /** Launches in a VPC whose Runtime API host is a name, resolved inside the namespace to {@code runtimeAddress}. */
+    private void protectedLaunches(AtomicReference<String> runtimeAddress) {
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class, RETURNS_DEEP_STUBS);
         DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         when(config.services()).thenReturn(services);
@@ -349,29 +408,17 @@ class LambdaVpcNetworkManagerTest {
                 .thenReturn(new SecurityGroupFirewallManager.Namespace("helper", "172.17.0.2", null, "172.17.0.53"));
         when(vpcNetworks.attach(anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(Optional.of("attached"));
-        // The Runtime API host is a name, resolved inside the namespace after the DNS exception.
         when(docker.execCreateCmd("helper").withAttachStdout(true).withAttachStderr(true)
                 .withCmd(any(String[].class)).exec().getId()).thenReturn("lookup");
         ExecStartCmd start = mock(ExecStartCmd.class);
         when(docker.execStartCmd("lookup")).thenReturn(start);
         when(start.exec(any())).thenAnswer(invocation -> {
             ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
-            callback.onNext(new Frame(StreamType.STDOUT, "172.17.0.1 floci-host\n".getBytes()));
+            callback.onNext(new Frame(StreamType.STDOUT, (runtimeAddress.get() + " floci-host\n").getBytes()));
             callback.onComplete();
             return callback;
         });
         when(docker.inspectExecCmd("lookup").exec().getExitCodeLong()).thenReturn(0L);
-
-        Optional<LambdaVpcNetworkManager.Attachment> attachment = manager.prepare(function(), "environment",
-                "floci-host", 9001, DockerFlags.parse(""));
-        assertTrue(attachment.isPresent());
-        // The resolver the namespace's resolver file names, which decides whether the function may reach AWS by name.
-        assertEquals("172.17.0.53", attachment.orElseThrow().resolver());
-
-        InOrder order = inOrder(firewall);
-        order.verify(firewall).register(any(), eq("helper"), anyMap(), eq(false));
-        order.verify(firewall).register(any(), eq("helper"), anyMap());
-        verify(firewall, never()).register(any(), anyString(), anyMap(), eq(true));
     }
 
     private static LambdaFunction function() {

@@ -105,6 +105,21 @@ class SecurityGroupFirewallHotAttachTest extends SecurityGroupFirewallPeerFixtur
     }
 
     @Test
+    void anAttachedInterfacesGroupsAreEnforcedUntilItsDeviceIsDetached() {
+        EmulatorConfig config = config(true);
+        SecurityGroupFirewallManager manager = manager(config);
+        register(manager, config, primary(), "helper-a");
+        assertFalse(manager.enforcesAny(CUSTOMER, REGION, Set.of("sg-0customer")));
+
+        manager.attachDevice("eni-0primary", attached("vpc-0customer"), "eth2", Map.of());
+        assertTrue(manager.enforcesAny(CUSTOMER, REGION, Set.of("sg-0customer")));
+        assertFalse(manager.enforcesAny(HOME, REGION, Set.of("sg-0customer")));
+
+        manager.detachDevice("eni-0primary", "eni-0attached");
+        assertFalse(manager.enforcesAny(CUSTOMER, REGION, Set.of("sg-0customer")));
+    }
+
+    @Test
     void attachedIpv6UpdateRollsBackFailureAndPreservesDevice() {
         EmulatorConfig config = config(true);
         SecurityGroupFirewallManager manager = manager(config);

@@ -1,0 +1,145 @@
+package io.floci.aws.services.ec2;
+
+import io.floci.aws.services.ec2.model.SecurityGroup;
+import org.junit.jupiter.api.Test;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Which security groups a rule change has to refresh policies for: those a protected interface holds. */
+class SecurityGroupFirewallEnforcedGroupsTest extends SecurityGroupFirewallPeerFixture {
+    private static final String ACCOUNT = "111111111111";
+    private static final String OTHER_ACCOUNT = "222222222222";
+    private static final String REGION = "us-east-1";
+
+    @Test
+    void onlyAGroupAProtectedInterfaceOfItsAccountAndRegionHoldsIsEnforced() {
+        SecurityGroupFirewallManager manager = manager();
+        assertFalse(manager.enforcesAny(ACCOUNT, REGION, Set.of("sg-a")), "nothing is protected yet");
+        manager.register(endpoint(0), helper(0), Map.of());
+
+        assertTrue(manager.enforcesAny(ACCOUNT, REGION, Set.of("sg-a")));
+        assertTrue(manager.enforcesAny(ACCOUNT, REGION, Set.of("sg-unused", "sg-a")));
+        assertFalse(manager.enforcesAny(ACCOUNT, REGION, Set.of("sg-unused")));
+        assertFalse(manager.enforcesAny(OTHER_ACCOUNT, REGION, Set.of("sg-a")));
+        assertFalse(manager.enforcesAny(ACCOUNT, "eu-west-1", Set.of("sg-a")));
+
+        manager.unregister(endpoint(0).eniId());
+        assertFalse(manager.enforcesAny(ACCOUNT, REGION, Set.of("sg-a")), "a retired interface holds no group");
+    }
+
+    @Test
+    void aRegistrationCountsWhileItWaitsBehindAPolicyPassAndTheAnswerDoesNot() throws Exception {
+        SecurityGroupFirewallManager manager = manager();
+        CountDownLatch installing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        beforeInstall = (helper, script) -> {
+            installing.countDown();
+            awaitUninterruptibly(release);
+        };
+        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> first = workers.submit(() -> manager.register(endpoint(0), helper(0), Map.of()));
+            awaitUninterruptibly(installing);
+            // The first registration holds the monitor inside Docker I/O; the second can only queue for it.
+            Future<?> second = workers.submit(() ->
+                    manager.register(peer(1, OTHER_ACCOUNT, "sg-b"), helper(1), Map.of()));
+            try {
+                await().atMost(5, TimeUnit.SECONDS)
+                        .until(() -> manager.enforcesAny(OTHER_ACCOUNT, REGION, Set.of("sg-b")));
+                assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+                    assertTrue(manager.enforcesAny(ACCOUNT, REGION, Set.of("sg-a")));
+                    assertFalse(manager.enforcesAny(ACCOUNT, REGION, Set.of("sg-unused")));
+                }, "a rule change of an unused group must not wait for the pass");
+                assertFalse(second.isDone());
+            } finally {
+                release.countDown();
+            }
+            first.get(10, TimeUnit.SECONDS);
+            second.get(10, TimeUnit.SECONDS);
+        }
+        assertTrue(manager.enforcesAny(OTHER_ACCOUNT, REGION, Set.of("sg-b")));
+        assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
+    }
+
+    @Test
+    void afterAFailedPassAnyGroupsChangeRunsOneAgainUntilOneSucceeds() {
+        SecurityGroupFirewallManager manager = manager();
+        SecurityGroupNftCompiler.Endpoint first = endpoint(0);
+        SecurityGroupNftCompiler.Endpoint other = peer(1, OTHER_ACCOUNT, "sg-b");
+        manager.register(first, helper(0), Map.of());
+        manager.register(other, helper(1), Map.of());
+        SecurityGroup group = first.groups().getFirst();
+        group.setIpPermissions(List.of());
+        failNextInstall.add(helper(0));
+
+        assertThrows(IllegalStateException.class, () -> manager.refreshPolicies(ACCOUNT, REGION,
+                Map.of(group.getGroupId(), group), Map.of()));
+        assertTrue(manager.enforcesAny(OTHER_ACCOUNT, "eu-west-1", Set.of("sg-unused")),
+                "every helper is quarantined, so the next rule change of any group must restore them");
+
+        manager.refreshPolicies(OTHER_ACCOUNT, "eu-west-1", Map.of(), Map.of());
+        List<SecurityGroupNftCompiler.Endpoint> peers = List.of(first, other);
+        for (int index = 0; index < peers.size(); index++) {
+            assertEquals(canonical(SecurityGroupNftCompiler.compile(peers.get(index), peers, Map.of(), List.of(), false)),
+                    canonical(installed.get(helper(index))));
+        }
+        assertFalse(manager.enforcesAny(OTHER_ACCOUNT, "eu-west-1", Set.of("sg-unused")));
+    }
+
+    /** Docker answers for no helper, so the pass ends before it writes a policy: the namespace keeps the revoked rule. */
+    @Test
+    void afterAPassThatFailedBeforeItWroteAnyPolicyAnyGroupsChangeRunsOneAgain() {
+        SecurityGroupFirewallManager manager = manager();
+        SecurityGroupNftCompiler.Endpoint endpoint = endpoint(0);
+        manager.register(endpoint, helper(0), Map.of());
+        List<String> before = canonical(installed.get(helper(0)));
+        SecurityGroup group = endpoint.groups().getFirst();
+        group.setIpPermissions(List.of());
+        beforeInspect = helper -> {
+            throw new IllegalStateException("Docker did not answer");
+        };
+
+        assertThrows(IllegalStateException.class, () -> manager.refreshPolicies(ACCOUNT, REGION,
+                Map.of(group.getGroupId(), group), Map.of()));
+        beforeInspect = helper -> { };
+        assertEquals(before, canonical(installed.get(helper(0))), "the old rule still stands");
+        assertTrue(manager.enforcesAny(OTHER_ACCOUNT, "eu-west-1", Set.of("sg-unused")));
+
+        manager.refreshPolicies(OTHER_ACCOUNT, "eu-west-1", Map.of(), Map.of());
+        assertEquals(canonical(SecurityGroupNftCompiler.compile(endpoint, List.of(endpoint), Map.of(), List.of(), false)),
+                canonical(installed.get(helper(0))));
+        assertFalse(manager.enforcesAny(OTHER_ACCOUNT, "eu-west-1", Set.of("sg-unused")));
+    }
+
+    private SecurityGroupNftCompiler.Endpoint peer(int index, String account, String groupId) {
+        SecurityGroupNftCompiler.Endpoint original = endpoint(index);
+        SecurityGroup group = original.groups().getFirst();
+        group.setOwnerId(account);
+        group.setGroupId(groupId);
+        return new SecurityGroupNftCompiler.Endpoint(account, REGION, original.vpcId(), original.eniId(),
+                original.logicalAddress(), original.transportAddress(), Set.of(groupId), List.of(group));
+    }
+
+    private static void awaitUninterruptibly(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(interrupted);
+        }
+    }
+}

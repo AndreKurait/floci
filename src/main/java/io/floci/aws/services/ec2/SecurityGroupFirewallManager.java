@@ -115,12 +115,21 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
     private volatile boolean shuttingDown;
     /** Whether {@link #stopManagedContainers} is making the shutdown's one refresh, guarded by this monitor. */
     private boolean lastRefresh;
+    /** The last policy pass did not finish, so a namespace may hold an old policy or none: any rule change runs one. */
+    private volatile boolean policiesUnsettled;
     /** What each admitted helper's nftables table currently enforces, recorded only after it installed. */
     private final Map<String, Applied> applied = new HashMap<>();
-    /** Hot-attached interfaces, by the primary interface whose protected namespace holds their devices. */
-    private final Map<String, Map<String, AttachedPolicy>> attachedDevices = new HashMap<>();
+    /** Each namespace's {@link PeerView} while one pass plans, built once; null outside a pass. */
+    private Map<ProtectedEndpoint, PeerView> passViews;
+    /**
+     * Hot-attached interfaces, by the primary interface whose protected namespace holds their devices. Written under
+     * this monitor; concurrent so {@link #enforcesAny} can read it without.
+     */
+    private final Map<String, Map<String, AttachedPolicy>> attachedDevices = new ConcurrentHashMap<>();
     /** Devices detached since their namespace's policy last installed; that policy's next install flushes them. */
     private final Map<String, Set<SecurityGroupNftCompiler.AttachedDevice>> retiredDevices = new HashMap<>();
+    /** The endpoint of every registration that entered {@link #register} and has not left it, for {@link #enforcesAny}. */
+    private final Map<Arrival, SecurityGroupNftCompiler.Endpoint> registering = new ConcurrentHashMap<>();
     /** Registrations that entered {@link #register} and have not installed their own policy yet. */
     private final AtomicInteger arriving = new AtomicInteger();
     /** Retirements queued for ownership capture or namespace quarantine. */
@@ -985,13 +994,41 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
     public void register(SecurityGroupNftCompiler.Endpoint endpoint, String helperId,
                          Map<String, List<String>> prefixLists, boolean awaitPeers) {
         Arrival arrival = new Arrival();
+        // Before it waits for the monitor, so a rule change meanwhile refreshes the policy it registers with.
+        registering.put(arrival, endpoint);
         arriving.incrementAndGet();
         try {
             registerQueued(endpoint, helperId, prefixLists, awaitPeers, arrival);
         } finally {
+            registering.remove(arrival);
             arrived(arrival);
             clearArrival(arrival);
         }
+    }
+
+    /**
+     * Whether an interface of {@code accountId} in {@code region} that is protected, attached to a protected namespace
+     * or being registered holds any of {@code groupIds}. Only such an interface's policy is built from those groups'
+     * rules, so a change to the rules of groups none holds changes no policy. True for every group after a policy pass
+     * failed, so the next rule change still installs what it did not and restores what it quarantined. Read without
+     * the monitor, which a policy pass holds across Docker I/O.
+     */
+    public boolean enforcesAny(String accountId, String region, Set<String> groupIds) {
+        if (policiesUnsettled) {
+            return true;
+        }
+        // A registration is in registering until it is in endpoints, so reading them in this order never misses it.
+        return registering.values().stream().anyMatch(endpoint -> holdsAny(endpoint, accountId, region, groupIds))
+                || endpoints.values().stream()
+                        .anyMatch(current -> holdsAny(current.endpoint(), accountId, region, groupIds))
+                || attachedDevices.values().stream().flatMap(held -> held.values().stream())
+                        .anyMatch(policy -> holdsAny(policy.endpoint(), accountId, region, groupIds));
+    }
+
+    private static boolean holdsAny(SecurityGroupNftCompiler.Endpoint endpoint, String accountId, String region,
+                                    Set<String> groupIds) {
+        return accountId.equals(endpoint.accountId()) && region.equals(endpoint.region())
+                && !Collections.disjoint(endpoint.groupIds(), groupIds);
     }
 
     private synchronized void clearArrival(Arrival arrival) {
@@ -1171,8 +1208,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         }
         peerRefreshScheduled = false;
         try {
-            retireStoppedHelpers();
-            converge(false);
+            policyPass(false);
         } catch (RuntimeException e) {
             peerRefreshFailures++;
             lastPeerRefreshFailure = e;
@@ -1670,7 +1706,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
             Set<String> previous = routing.publicInstanceAddresses();
             routing.attachPublicInstance(current.endpoint(), current.helperId(), address);
             if (!previous.equals(routing.publicInstanceAddresses())) {
-                converge(false);
+                settling(() -> converge(false));
             }
         }
     }
@@ -1704,7 +1740,8 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         }
         SecurityGroupNftCompiler.AttachedDevice handle = new SecurityGroupNftCompiler.AttachedDevice(
                 device, attached.eniId());
-        Map<String, AttachedPolicy> held = attachedDevices.computeIfAbsent(primaryEniId, ignored -> new HashMap<>());
+        Map<String, AttachedPolicy> held = attachedDevices.computeIfAbsent(primaryEniId,
+                ignored -> new ConcurrentHashMap<>());
         if (held.values().stream().anyMatch(policy -> policy.device().device().equals(device)
                 && !policy.device().eniId().equals(attached.eniId()))) {
             throw new IllegalStateException("Device " + device + " already carries another interface");
@@ -1833,12 +1870,30 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
     }
 
     public synchronized void reconcileAll() {
-        retireStoppedHelpers();
-        converge(true);
+        policyPass(true);
     }
 
     private int policyWriteConcurrency() {
         return config.network().securityGroupEnforcement().policyWriteConcurrency();
+    }
+
+    /** One pass over every namespace: retires those that stopped and brings the others to their complete policies. */
+    private void policyPass(boolean force) {
+        settling(() -> {
+            retireStoppedHelpers();
+            converge(force);
+        });
+    }
+
+    /** Runs what leaves every namespace with its complete policy, and records whether it did. */
+    private void settling(Runnable work) {
+        boolean settled = false;
+        try {
+            work.run();
+            settled = true;
+        } finally {
+            policiesUnsettled = !settled;
+        }
     }
 
     private void retireStoppedHelpers() {
@@ -1926,6 +1981,16 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
     }
 
     private void convergePolicies(boolean force) {
+        // Every policy compares every other namespace's identity, and the monitor keeps identities fixed.
+        passViews = new IdentityHashMap<>();
+        try {
+            convergeRounds(force);
+        } finally {
+            passViews = null;
+        }
+    }
+
+    private void convergeRounds(boolean force) {
         // A namespace that left takes its hot-attached devices with it.
         attachedDevices.keySet().retainAll(endpoints.keySet());
         retiredDevices.keySet().retainAll(endpoints.keySet());
@@ -2116,7 +2181,9 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
 
     /** A namespace's identity for its peers, its hot-attached interfaces included. */
     private PeerView peerView(ProtectedEndpoint endpoint) {
-        return PeerView.of(endpoint, attachedOf(endpoint.endpoint().eniId()));
+        return passViews == null ? PeerView.of(endpoint, attachedOf(endpoint.endpoint().eniId()))
+                : passViews.computeIfAbsent(endpoint,
+                        ignored -> PeerView.of(endpoint, attachedOf(endpoint.endpoint().eniId())));
     }
 
     private record Applied(String helperId, String rules, Map<String, PeerView> known, Set<String> admitted) {}
@@ -2147,6 +2214,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
             }
             List<SecurityGroup> attached = identity.groupIds().stream().map(groups::get).toList();
             if (attached.stream().anyMatch(group -> group == null)) {
+                policiesUnsettled = true;
                 quarantineAll(endpoints.values().stream()
                         .filter(endpoint -> accountId.equals(endpoint.endpoint().accountId())
                                 && region.equals(endpoint.endpoint().region()))
@@ -2165,6 +2233,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
                 }
                 List<SecurityGroup> attached = identity.groupIds().stream().map(groups::get).toList();
                 if (attached.stream().anyMatch(group -> group == null)) {
+                    policiesUnsettled = true;
                     ProtectedEndpoint primary = endpoints.get(held.getKey());
                     if (primary != null) {
                         quarantine(primary.helperId());
@@ -2175,8 +2244,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
                         entry.getValue().device(), Map.copyOf(prefixLists)));
             }
         }
-        retireStoppedHelpers();
-        converge(false);
+        policyPass(false);
     }
 
     /**

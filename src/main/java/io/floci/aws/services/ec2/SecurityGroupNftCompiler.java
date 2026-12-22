@@ -899,9 +899,7 @@ public final class SecurityGroupNftCompiler {
 
     private static boolean literal(String address) {
         try {
-            if (address == null || address.contains("%")
-                    || !(address.contains(":") ? address.matches("[0-9a-fA-F:.]+")
-                    : address.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}"))) {
+            if (address == null || address.contains("%") || !SecurityGroupPolicy.literalAddress(address)) {
                 return false;
             }
             InetAddress.getByName(address);

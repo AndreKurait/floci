@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Network;
@@ -41,10 +42,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** Gateway endpoints admit S3 and DynamoDB from a subnet whose effective route table they list, and nothing else. */
@@ -109,6 +115,7 @@ class VpcGatewayEndpointRoutingTest {
         Network control = mock(Network.class);
         when(control.getContainers()).thenReturn(transportMembers);
         when(docker.inspectNetworkCmd().withNetworkId("control-network").exec()).thenReturn(control);
+        when(docker.inspectNetworkCmd().withNetworkId("other-network").exec()).thenReturn(control);
         ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
         ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);
         when(created.getId()).thenReturn("helper-exec");
@@ -156,6 +163,55 @@ class VpcGatewayEndpointRoutingTest {
                 "An S3 endpoint must not open the rest of the public API");
         assertFalse(installed.contains("daddr 192.0.2.4 tcp dport"));
         assertEquals(Set.of("s3"), manager.gatewayEndpointServices(ACCOUNT, REGION, "vpc", "eni-lambda"));
+    }
+
+    /** The namespaces of a fleet share one transport network, whose description lists every container on it. */
+    @Test
+    void aPassReadsTheSharedNetworkAndTopologyOnceHoweverManyNamespacesItPlans() {
+        register();
+        for (int index = 2; index <= 4; index++) {
+            registerPeer(index, "control-network");
+        }
+        clearInvocations(docker, ec2);
+
+        manager.reconcile();
+
+        verify(docker, times(1)).inspectNetworkCmd();
+        verify(docker, never()).inspectContainerCmd(anyString());
+        verify(docker, never()).execCreateCmd(anyString());
+        verify(ec2, times(1)).describeRouteTables(REGION, List.of(), Map.of());
+        verify(ec2, times(1)).describeVpcEndpoints(REGION, List.of(), Map.of());
+
+        // The next pass reads them again: a backend that left the transport network is withdrawn from every namespace.
+        transportMembers.clear();
+        scripts.clear();
+        manager.reconcile();
+        assertEquals(4, scripts.size());
+        scripts.forEach(this::assertRevoked);
+    }
+
+    /** Without its transport network a namespace only loses the endpoint; the pass goes on for the others. */
+    @Test
+    void aVanishedTransportNetworkUnroutesTheEndpointOfItsOwnNamespaceOnly() {
+        register();
+        registerPeer(2, "other-network");
+        when(docker.inspectContainerCmd(HELPER + 2).exec().getState().getRunning()).thenReturn(true);
+        when(docker.inspectContainerCmd(HELPER).exec().getNetworkSettings().getNetworks())
+                .thenReturn(Map.of("vpc", attachment("vpc-network", LOGICAL)));
+        when(docker.inspectNetworkCmd().withNetworkId("control-network").exec())
+                .thenThrow(new NotFoundException("network control-network not found"));
+        scripts.clear();
+
+        manager.reconcile();
+
+        assertEquals(1, scripts.size(), "the other namespace keeps its policy");
+        assertRevoked(latest());
+
+        // Its helper is on another network now: the next pass finds it there.
+        when(docker.inspectContainerCmd(HELPER).exec().getNetworkSettings().getNetworks()).thenReturn(Map.of(
+                "control", attachment("other-network", TRANSPORT), "vpc", attachment("vpc-network", LOGICAL)));
+        manager.reconcile();
+        assertTrue(latest().contains("dnat to " + BACKEND + ":4566"));
     }
 
     @Test
@@ -392,6 +448,48 @@ class VpcGatewayEndpointRoutingTest {
     private void register() {
         manager.register(new SecurityGroupNftCompiler.Endpoint(ACCOUNT, REGION, "vpc", "eni-lambda", LOGICAL,
                 TRANSPORT, Set.of("sg"), List.of(), List.of(), false, Set.of(LOGICAL)), HELPER, List.of());
+    }
+
+    /** Another Lambda namespace of the subnet, on {@code transportNetwork}. */
+    private void registerPeer(int index, String transportNetwork) {
+        String helper = HELPER + index;
+        String eniId = "eni-lambda" + index;
+        String logical = "10.0.2.1" + index;
+        String transport = "172.18.0.1" + index;
+        NetworkInterface eni = new NetworkInterface();
+        eni.setNetworkInterfaceId(eniId);
+        eni.setVpcId("vpc");
+        eni.setSubnetId("subnet");
+        eni.setPrivateIpAddress(logical);
+        when(ec2.describeNetworkInterfaces(ACCOUNT, REGION, List.of(eniId), Map.of()))
+                .thenReturn(new NetworkInterfaceListResult(List.of(eni), null));
+        when(docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks()).thenReturn(Map.of(
+                "control", attachment(transportNetwork, transport), "vpc", attachment("vpc-network", logical)));
+        ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
+        ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);
+        String execId = "helper-exec" + index;
+        when(created.getId()).thenReturn(execId);
+        when(create.exec()).thenReturn(created);
+        when(docker.execCreateCmd(helper)).thenReturn(create);
+        doAnswer(invocation -> {
+            String[] argv = (String[]) invocation.getRawArguments()[0];
+            if (argv.length == 3 && "sh".equals(argv[0])) {
+                scripts.add(argv[2]);
+            }
+            return create;
+        }).when(create).withCmd(any(String[].class));
+        when(docker.inspectExecCmd(execId).exec().getExitCodeLong()).thenReturn(0L);
+        when(docker.execStartCmd(execId).exec(any())).thenAnswer(invocation -> {
+            ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
+            String addresses = JSON.writeValueAsString(List.of(
+                    Map.of("ifname", "eth0", "addr_info", List.of(Map.of("local", transport))),
+                    Map.of("ifname", "eth1", "addr_info", List.of(Map.of("local", logical)))));
+            callback.onNext(new Frame(StreamType.STDOUT, addresses.getBytes(StandardCharsets.UTF_8)));
+            callback.onComplete();
+            return callback;
+        });
+        manager.register(new SecurityGroupNftCompiler.Endpoint(ACCOUNT, REGION, "vpc", eniId, logical, transport,
+                Set.of("sg"), List.of(), List.of(), false, Set.of(logical)), helper, List.of());
     }
 
     private String latest() {

@@ -290,6 +290,12 @@ public class Ec2ContainerManager {
         }
     }
 
+    /** Whether a protected interface holds any of {@code groupIds}, so a change to their rules changes a policy. */
+    public boolean enforcesSecurityGroups(String accountId, String region, Set<String> groupIds) {
+        return firewallManager != null && firewallManager.enabled()
+                && firewallManager.enforcesAny(accountId, region, groupIds);
+    }
+
     /** Gives a protected ENI's firewall the IPv6 addresses the ENI holds now; nothing when enforcement is off. */
     public void updateIpv6Addresses(String eniId, List<String> addresses) {
         if (firewallManager != null && firewallManager.enabled()) {

@@ -50,6 +50,7 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -183,6 +184,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             if (previous != null && previous.helper.equals(helper)) {
                 endpoint.publicAddress = previous.publicAddress;
                 endpoint.gatewayDevice = previous.gatewayDevice;
+                endpoint.transportNetwork = previous.transportNetwork;
             }
             endpoints.put(key, endpoint);
             reconcile();
@@ -600,12 +602,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     }
 
     private void reconcilePresentNamespaces() {
+        PassReads reads = new PassReads();
         for (Endpoint endpoint : activeEndpoints()) {
             validateNativePublicInterface(endpoint);
         }
         for (Endpoint endpoint : activeEndpoints()) {
             RequestScopes.runAs(endpoint.identity.accountId(), endpoint.identity.region(), () -> {
-                Topology topology = topology(endpoint.identity.region());
+                Topology topology = reads.topology(endpoint.identity.accountId(), endpoint.identity.region());
                 for (NatGateway gateway : topology.nats) {
                     if ("available".equals(gateway.getState()) && "public".equals(gateway.getConnectivityType())
                             && endpoint.identity.vpcId().equals(gateway.getVpcId())) {
@@ -614,15 +617,16 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 }
             });
         }
-        configureAwsApi();
+        configureAwsApi(reads);
         for (NatRuntime nat : activeNats()) {
-            RequestScopes.runAs(nat.account, nat.region, () -> configureNat(nat, topology(nat.region)));
+            RequestScopes.runAs(nat.account, nat.region,
+                    () -> configureNat(nat, reads.topology(nat.account, nat.region)));
         }
         List<EndpointPolicy> policies = new ArrayList<>();
         Map<String, List<EndpointPolicy>> byHelper = new LinkedHashMap<>();
         for (Endpoint endpoint : activeEndpoints()) {
             EndpointPolicy policy = RequestScopes.callAs(endpoint.identity.accountId(), endpoint.identity.region(),
-                    () -> planEndpoint(endpoint, topology(endpoint.identity.region())));
+                    () -> planEndpoint(endpoint, reads));
             if (policy != null) {
                 policies.add(policy);
                 byHelper.computeIfAbsent(endpoint.helper, ignored -> new ArrayList<>()).add(policy);
@@ -758,11 +762,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
     }
 
-    private EndpointPolicy planEndpoint(Endpoint endpoint, Topology topology) {
+    private EndpointPolicy planEndpoint(Endpoint endpoint, PassReads reads) {
         SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
         String account = identity.accountId();
         String region = identity.region();
         String vpc = identity.vpcId();
+        Topology topology = reads.topology(account, region);
         List<VpcRouteSelection.Entry> routes = routes(region, vpc, endpoint.subnet, topology);
         PublicAddress own = publicAddresses.get(key(account, region, identity.eniId()));
         List<VpcRoutingCommands.Hop> hops = new ArrayList<>();
@@ -822,7 +827,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                     denied.add(apiAddress);
                 }
             }
-            gateway = gatewayApi(endpoint, topology);
+            gateway = gatewayApi(endpoint, topology, reads);
             for (String service : VpcRouteSelection.GATEWAY_SERVICES) {
                 String address = VpcRouteSelection.gatewayAddress(service);
                 if (gateway.stream().noneMatch(route -> route.address().equals(address))) {
@@ -869,7 +874,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         String script = VpcRoutingCommands.endpointWithFrontends(identity.logicalAddress(), endpoint.privateDevice,
                 local, hops, denied, endpoint.resolvers, identity.controlConnections(),
                 identity.instanceMetadataAllowed(), own == null ? null : own.device, inbound,
-                identity.controlListeners(), directApi, frontends, instanceIngress, localIpv6Routes(region, vpc));
+                identity.controlListeners(), directApi, frontends, instanceIngress,
+                reads.localIpv6Routes(account, region, vpc));
         if (endpoint.publicAddress != null && endpoint.publicAddress.separateTransport()) {
             NativePublicAddress address = endpoint.publicAddress;
             script += VpcRoutingCommands.publicInstanceSources(identity.logicalAddress(), address.address(),
@@ -929,7 +935,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
      * A Gateway endpoint carries S3 and DynamoDB to the public API backend without an internet route. The
      * caller reaches that backend over its own Docker transport, so the backend must be a member of it.
      */
-    private List<VpcRoutingCommands.GatewayApi> gatewayApi(Endpoint endpoint, Topology topology) {
+    private List<VpcRoutingCommands.GatewayApi> gatewayApi(Endpoint endpoint, Topology topology, PassReads reads) {
         SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
         Set<String> services = VpcRouteSelection.gatewayServices(identity.region(), identity.vpcId(),
                 endpoint.subnet, topology.tables, topology.vpcEndpoints);
@@ -947,12 +953,17 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         String httpsAddress = routing.publicAwsApiNativeHttps() ? emulator : httpAddress;
         int httpsPort = routing.publicAwsApiNativeHttps() ? config.tls().httpsPort()
                 : upstream != null ? routing.publicAwsApiUpstreamHttpsPort() : httpPort;
-        List<ContainerNetwork> attachments = docker.inspectContainerCmd(endpoint.helper).exec()
-                .getNetworkSettings().getNetworks().values().stream()
-                .filter(network -> transport.equals(network.getIpAddress())).toList();
-        Map<String, Network.ContainerNetworkConfig> members = attachments.size() != 1 ? null
-                : docker.inspectNetworkCmd().withNetworkId(attachments.getFirst().getNetworkID()).exec()
-                        .getContainers();
+        if (endpoint.transportNetwork == null) {
+            List<ContainerNetwork> attachments = docker.inspectContainerCmd(endpoint.helper).exec()
+                    .getNetworkSettings().getNetworks().values().stream()
+                    .filter(network -> transport.equals(network.getIpAddress())).toList();
+            endpoint.transportNetwork = attachments.size() != 1 ? null : attachments.getFirst().getNetworkID();
+        }
+        Map<String, Network.ContainerNetworkConfig> members = endpoint.transportNetwork == null ? null
+                : reads.members(endpoint.transportNetwork);
+        if (members == null) {
+            endpoint.transportNetwork = null;
+        }
         for (String backend : new String[]{httpAddress, httpsAddress}) {
             if (backend == null || backend.equals(transport) || members == null || members.values().stream()
                     .map(Network.ContainerNetworkConfig::getIpv4Address)
@@ -1036,7 +1047,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
     }
 
-    private void configureAwsApi() {
+    private void configureAwsApi(PassReads reads) {
         if (!awsApi.enabled()) {
             return;
         }
@@ -1045,18 +1056,19 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             return;
         }
         awsApi.ensure(publicNetwork());
-        List<VpcRoutingCommands.Hop> apiCallers = publicApiCallers(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS);
+        List<VpcRoutingCommands.Hop> apiCallers =
+                publicApiCallers(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS, reads);
         List<VpcRoutingCommands.Hop> albCallers = awsApi.publicAlbHttps()
-                ? publicApiCallers(EmulatorConfig.VpcRoutingConfig.PUBLIC_ALB_HTTPS_ADDRESS) : List.of();
+                ? publicApiCallers(EmulatorConfig.VpcRoutingConfig.PUBLIC_ALB_HTTPS_ADDRESS, reads) : List.of();
         awsApi.configure(apiCallers, albCallers);
     }
 
-    private List<VpcRoutingCommands.Hop> publicApiCallers(String destination) {
+    private List<VpcRoutingCommands.Hop> publicApiCallers(String destination, PassReads reads) {
         List<VpcRoutingCommands.Hop> callers = new ArrayList<>();
         for (NatRuntime nat : activeNats()) {
             if (nat.transport != null) {
                 RequestScopes.runAs(nat.account, nat.region, () -> {
-                    Topology topology = topology(nat.region);
+                    Topology topology = reads.topology(nat.account, nat.region);
                     if (internet(destination,
                             routes(nat.region, nat.vpc, nat.subnet, topology), nat.vpc, topology)) {
                         callers.add(new VpcRoutingCommands.Hop(nat.publicIp, nat.transport, awsApi.device(), true));
@@ -1072,7 +1084,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 }
                 SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
                 RequestScopes.runAs(identity.accountId(), identity.region(), () -> {
-                    Topology topology = topology(identity.region());
+                    Topology topology = reads.topology(identity.accountId(), identity.region());
                     if (internet(destination,
                             routes(identity.region(), identity.vpcId(), endpoint.subnet, topology),
                             identity.vpcId(), topology)) {
@@ -1454,6 +1466,46 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     private record Topology(List<RouteTable> tables, List<NatGateway> nats, List<InternetGateway> gateways,
                             List<VpcEndpoint> vpcEndpoints) {}
 
+    /**
+     * What one pass reads, each once however many namespaces ask for it: the EC2 topology of an account in a Region,
+     * a VPC's IPv6 blocks, and the members of a Docker network. The namespaces of a fleet share one transport network,
+     * whose description lists every container on it, so reading it for each of them made a pass quadratic while it held
+     * this monitor. A change made while a pass runs is left to the next one, as it already was for the namespaces
+     * planned before it.
+     */
+    private final class PassReads {
+        private final Map<String, Topology> topologies = new HashMap<>();
+        private final Map<String, List<String>> ipv6Routes = new HashMap<>();
+        private final Map<String, Map<String, Network.ContainerNetworkConfig>> members = new HashMap<>();
+
+        /** The caller runs as {@code account} in {@code region}. */
+        Topology topology(String account, String region) {
+            return topologies.computeIfAbsent(account + "/" + region,
+                    ignored -> VpcRoutingManager.this.topology(region));
+        }
+
+        /** The caller runs as {@code account} in {@code region}. */
+        List<String> localIpv6Routes(String account, String region, String vpc) {
+            return ipv6Routes.computeIfAbsent(key(account, region, vpc),
+                    ignored -> VpcRoutingManager.this.localIpv6Routes(region, vpc));
+        }
+
+        /** Null for a network that is gone, which leaves the namespaces that were on it, and no others, unrouted. */
+        Map<String, Network.ContainerNetworkConfig> members(String network) {
+            // Not computeIfAbsent, which would ask again for a network Docker reports without members.
+            if (!members.containsKey(network)) {
+                Map<String, Network.ContainerNetworkConfig> found = null;
+                try {
+                    found = docker.inspectNetworkCmd().withNetworkId(network).exec().getContainers();
+                } catch (NotFoundException gone) {
+                    LOG.warnv("Docker network {0} of a VPC namespace is gone: {1}", network, gone.getMessage());
+                }
+                members.put(network, found);
+            }
+            return members.get(network);
+        }
+    }
+
     private record EndpointPolicy(Endpoint endpoint, String script) {}
 
     private record NativePublicAddress(String address, String network, String device, String transport,
@@ -1470,6 +1522,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         NativePublicAddress publicAddress;
         /** The transport device once a Gateway endpoint routed it; its rules are then always rewritten. */
         String gatewayDevice;
+        /** The Docker network of the transport address, which the helper keeps for as long as the network is there. */
+        String transportNetwork;
 
         Endpoint(SecurityGroupNftCompiler.Endpoint identity, String subnet, String helper,
                  String privateDevice, List<String> resolvers) {

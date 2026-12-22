@@ -30,8 +30,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -46,6 +48,8 @@ public class LambdaVpcNetworkManager {
     private final ContainerLifecycleManager lifecycle;
     private final VpcNetworkManager vpcNetworks;
     private final AtomicInteger subnetSelection = new AtomicInteger();
+    /** Where each Runtime API hostname last led from inside a protected namespace. */
+    private final Map<String, List<String>> runtimeAddresses = new ConcurrentHashMap<>();
     private boolean recovered;
 
     public LambdaVpcNetworkManager(EmulatorConfig config, Ec2Service ec2,
@@ -122,20 +126,12 @@ public class LambdaVpcNetworkManager {
                         .forEach(id -> prefixLists.put(id, ec2.getManagedPrefixListEntries(region, id, null)
                                 .stream().map(PrefixListEntry::getCidr).toList()));
             }
-            List<SecurityGroupNftCompiler.ControlConnection> control = literalConnection(runtimeHost, runtimePort);
-            if (control.isEmpty()) {
-                // Install the VPC DNS exception before resolving names inside this namespace.
-                // host.docker.internal is supplied by Docker here, not by the host JVM's resolver.
-                // Only this namespace's own policy is needed to resolve; the registration below
-                // waits for peers, so a launch burst refreshes them once instead of per launch.
-                firewall.register(new SecurityGroupNftCompiler.Endpoint(account, region, eni.getVpcId(), eniId,
-                        eni.getPrivateIpAddress(), namespace.transportAddress(), Set.copyOf(groupIds), groups,
-                        List.of(), false, privateAddresses), namespace.helperId(), prefixLists, false);
-                control = runtimeConnections(namespace.helperId(), runtimeHost, runtimePort);
-            }
-            firewall.register(new SecurityGroupNftCompiler.Endpoint(account, region, eni.getVpcId(), eniId,
-                            eni.getPrivateIpAddress(), namespace.transportAddress(), Set.copyOf(groupIds), groups,
-                            control, false, privateAddresses), namespace.helperId(), prefixLists);
+            String transportAddress = namespace.transportAddress();
+            Function<List<SecurityGroupNftCompiler.ControlConnection>, SecurityGroupNftCompiler.Endpoint> identity =
+                    control -> new SecurityGroupNftCompiler.Endpoint(account, region, eni.getVpcId(), eniId,
+                            eni.getPrivateIpAddress(), transportAddress, Set.copyOf(groupIds), groups,
+                            control, false, privateAddresses);
+            registerWithRuntime(identity, namespace.helperId(), prefixLists, runtimeHost, runtimePort);
             return new Attachment(account, region, eniId, namespace.helperId(), namespace.resolver());
         } catch (RuntimeException failure) {
             try {
@@ -148,6 +144,40 @@ public class LambdaVpcNetworkManager {
                 failure.addSuppressed(cleanupFailure);
             }
             throw failure;
+        }
+    }
+
+    /**
+     * Registers the namespace with its Runtime API connection admitted. A hostname is resolved inside the namespace,
+     * where Docker may supply it ({@code host.docker.internal}) and the host JVM's resolver does not, which needs the
+     * namespace's policy, with its VPC DNS exception, in place first. Every environment's name leads to the same place,
+     * so only the first registers once to resolve it and again to admit it: each registration waits its turn behind
+     * every other namespace's. A later one registers with the address the last one found, then checks it.
+     */
+    private void registerWithRuntime(
+            Function<List<SecurityGroupNftCompiler.ControlConnection>, SecurityGroupNftCompiler.Endpoint> identity,
+            String helperId, Map<String, List<String>> prefixLists, String runtimeHost, int runtimePort) {
+        List<SecurityGroupNftCompiler.ControlConnection> literal = literalConnection(runtimeHost, runtimePort);
+        if (!literal.isEmpty()) {
+            firewall.register(identity.apply(literal), helperId, prefixLists);
+            return;
+        }
+        List<SecurityGroupNftCompiler.ControlConnection> admitted =
+                runtimeAddresses.getOrDefault(runtimeHost, List.of()).stream()
+                        .map(address -> new SecurityGroupNftCompiler.ControlConnection(address, runtimePort)).toList();
+        if (admitted.isEmpty()) {
+            // Only this namespace's own policy is needed to resolve; the registration below
+            // waits for peers, so a launch burst refreshes them once instead of per launch.
+            firewall.register(identity.apply(List.of()), helperId, prefixLists, false);
+        } else {
+            firewall.register(identity.apply(admitted), helperId, prefixLists);
+        }
+        List<SecurityGroupNftCompiler.ControlConnection> resolved =
+                runtimeConnections(helperId, runtimeHost, runtimePort);
+        if (!Set.copyOf(resolved).equals(Set.copyOf(admitted))) {
+            runtimeAddresses.put(runtimeHost, resolved.stream()
+                    .map(SecurityGroupNftCompiler.ControlConnection::address).toList());
+            firewall.register(identity.apply(resolved), helperId, prefixLists);
         }
     }
 
