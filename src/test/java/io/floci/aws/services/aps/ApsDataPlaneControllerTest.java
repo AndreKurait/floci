@@ -204,7 +204,7 @@ class ApsDataPlaneControllerTest {
         Map<String, Set<String>> served = new TreeMap<>();
         for (ApsPrometheusApis.Route route : ApsPrometheusApis.table().routes()) {
             served.computeIfAbsent(route.api(), api -> new TreeSet<>())
-                    .add(route.method() + " " + route.path().replace("{label-name}", "{label_name}"));
+                    .add(route.method() + " " + route.path());
         }
         Map<String, Set<String>> authorized = new TreeMap<>();
         for (Map.Entry<String, JsonNode> operation : model.path("operations").properties()) {
@@ -217,7 +217,7 @@ class ApsDataPlaneControllerTest {
             }
         }
         assertEquals(served, authorized);
-        assertEquals(16, served.size());
+        assertEquals(17, served.size());
     }
 
     /**
