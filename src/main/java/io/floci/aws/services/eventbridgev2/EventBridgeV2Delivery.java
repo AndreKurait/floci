@@ -1221,6 +1221,9 @@ public class EventBridgeV2Delivery {
                 snsService.checkBatchMembers(publishEntries);
                 return accessDenied(topicArn);
             }
+            if (!role.mayUseTopicKey(subscriber, topicArn)) {
+                return accessDenied(topicArn);
+            }
             result = snsService.publishBatch(topicArn, publishEntries, region);
         } catch (AwsException e) {
             if ("NotFound".equals(e.getErrorCode())) {

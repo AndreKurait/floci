@@ -11,6 +11,7 @@ import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.scheduler.model.Schedule;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -28,16 +29,18 @@ public class SchedulerExecutionRole {
     private final ServiceRoleAuthorizer serviceRoles;
     private final PassedRoleLookups passedRoles;
     private final SqsKeyAuthorizer queueKeys;
+    private final SnsKeyAuthorizer topicKeys;
 
     @Inject
     public SchedulerExecutionRole(EmulatorConfig config, RoleResourceAccessAuthorizer roleAccess,
                                   ServiceRoleAuthorizer serviceRoles, PassedRoleLookups passedRoles,
-                                  SqsKeyAuthorizer queueKeys) {
+                                  SqsKeyAuthorizer queueKeys, SnsKeyAuthorizer topicKeys) {
         this.config = config;
         this.roleAccess = roleAccess;
         this.serviceRoles = serviceRoles;
         this.passedRoles = passedRoles;
         this.queueKeys = queueKeys;
+        this.topicKeys = topicKeys;
     }
 
     /** Why the role cannot be checked: under IAM enforcement a missing authorizer refuses, never allows. */
@@ -45,6 +48,9 @@ public class SchedulerExecutionRole {
 
     /** Why a queue's key cannot be checked: under IAM enforcement a missing authorizer refuses, never allows. */
     private static final String NO_QUEUE_KEY_AUTHORIZER = "no queue key authorizer";
+
+    /** Why a topic's key cannot be checked: under IAM enforcement a missing authorizer refuses, never allows. */
+    private static final String NO_TOPIC_KEY_AUTHORIZER = "no topic key authorizer";
 
     /** Scheduler gives {@code aws:SourceArn} the schedule group's ARN when it assumes the role. */
     Optional<String> assumeRefusal(Schedule schedule) {
@@ -95,6 +101,21 @@ public class SchedulerExecutionRole {
             return Optional.of(NO_QUEUE_KEY_AUTHORIZER);
         }
         return queueKeys.roleProducerRefusal(schedule.getTarget().getRoleArn(), queueArn);
+    }
+
+    /**
+     * Why the role may not use the customer managed KMS key of the topic {@code topicArn} names, which SNS encrypts
+     * what Scheduler publishes to it with, or nothing when the topic has no such key or the role may. It is asked after
+     * {@link #refusal} allowed the Publish request itself.
+     */
+    Optional<String> topicKeyRefusal(Schedule schedule, String topicArn) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return Optional.empty();
+        }
+        if (topicKeys == null) {
+            return Optional.of(NO_TOPIC_KEY_AUTHORIZER);
+        }
+        return topicKeys.roleProducerRefusal(schedule.getTarget().getRoleArn(), topicArn);
     }
 
     /**

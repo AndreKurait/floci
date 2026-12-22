@@ -245,7 +245,7 @@ public class AwsJsonController {
                 yield dynamoDbJsonHandler.handle(action, request, region, Caller.signer(authorization));
             }
             case "sqs" -> sqsJsonHandler.handle(action, request, region, authorization);
-            case "sns" -> snsJsonHandler.handle(action, request, region);
+            case "sns" -> snsJsonHandler.handle(action, request, region, authorization);
             case "states" -> sfnJsonHandler.handle(action, request, region, authorization);
             case "swf" -> swfJsonHandler.handle(action, request, region);
             case "monitoring" -> targetMatch.jsonOnly()

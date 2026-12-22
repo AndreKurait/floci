@@ -49,6 +49,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class EventBridgeV2TopicDeliveryTest {
@@ -447,6 +448,29 @@ class EventBridgeV2TopicDeliveryTest {
         awaitDeadLetters(1);
         assertAccessDenied(record(0), subscriber);
         assertEquals(List.of(), published);
+    }
+
+    @Test
+    void roleThatMayNotUseTheTopicsKey_isAccessDeniedNamingTheTopicAndNothingIsPublished() {
+        when(role.mayUseTopicKey(any(), eq(TOPIC_ARN))).thenReturn(false);
+        SubscriberV2 subscriber = subscribe(null, NO_RETRIES, null);
+
+        put(entry("one", ""), entry("two", ""));
+
+        awaitDeadLetters(1);
+        assertAccessDenied(record(0), subscriber);
+        assertEquals(List.of(), published);
+    }
+
+    @Test
+    void roleThatMayUseTheTopicsKey_publishesTheBatch() {
+        when(role.mayUseTopicKey(any(), eq(TOPIC_ARN))).thenReturn(true);
+        subscribe(null, null, null);
+
+        put(entry("one", ""));
+
+        assertEquals(1, published.size());
+        verify(role).mayUseTopicKey(any(), eq(TOPIC_ARN));
     }
 
     private void refuse() {

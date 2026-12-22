@@ -2059,13 +2059,15 @@ public class AslExecutor {
         // SNS optimized integration
         if (integration.is("sns", "publish")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeSnsPublish(input, region, "SNS.");
+            return invokeSnsPublish(input, region, "SNS.",
+                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
         }
 
         // AWS SDK service integration: SNS Publish
         if (integration.isSdk("sns", "publish")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeSnsPublish(input, region, "Sns.");
+            return invokeSnsPublish(input, region, "Sns.",
+                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
         }
 
         // AWS SDK service integration: CloudFormation (query protocol → JSON)
@@ -3493,7 +3495,7 @@ public class AslExecutor {
      * object carrying {@code $$.Task.Token} in a {@code .waitForTaskToken} task, is serialized to
      * its JSON text the way AWS does before the API sees it.
      */
-    private JsonNode invokeSnsPublish(JsonNode input, String region, String errorPrefix) {
+    private JsonNode invokeSnsPublish(JsonNode input, String region, String errorPrefix, String roleArn) {
         ObjectNode request = input != null && input.isObject()
                 ? ((ObjectNode) input.deepCopy())
                 : objectMapper.createObjectNode();
@@ -3509,7 +3511,7 @@ public class AslExecutor {
         String account = AwsArnUtils.isArnFor(arn, "sns") ? AwsArnUtils.parse(arn).accountId() : null;
         Response response;
         try {
-            response = RequestScopes.callAsChecked(account, () -> snsJsonHandler.handle("Publish", request, region));
+            response = RequestScopes.callAsChecked(account, () -> snsJsonHandler.handleAsRole("Publish", request, region, roleArn));
         } catch (AwsException e) {
             throw new FailStateException(snsErrorName(errorPrefix, e.getErrorCode()), e.getMessage());
         } catch (Exception e) {

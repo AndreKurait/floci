@@ -34,6 +34,7 @@ import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.SqsParameters;
 import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sns.SnsJsonHandler;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.sqs.SqsKeyAuthorizer;
@@ -746,7 +747,8 @@ class ScheduleInvokerTest {
         invoke(universalTarget("sns:tagResource", input), "us-east-1");
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(snsJson).handle(eq("TagResource"), request.capture(), eq("us-east-1"));
+        verify(snsJson).handleAsRole(eq("TagResource"), request.capture(), eq("us-east-1"),
+                eq("arn:aws:iam::000000000000:role/x"));
         assertEquals(JacksonConfig.jsonMapper().readTree(input), request.getValue());
     }
 
@@ -1421,7 +1423,7 @@ class ScheduleInvokerTest {
                             .flatMap(Optional::stream).findFirst();
                 });
         return new SchedulerExecutionRole(config, roleAccess, serviceRoles, mock(PassedRoleLookups.class),
-                mock(SqsKeyAuthorizer.class));
+                mock(SqsKeyAuthorizer.class), mock(SnsKeyAuthorizer.class));
     }
 
     /**
@@ -1527,6 +1529,28 @@ class ScheduleInvokerTest {
         verify(executionRole).queueKeyRefusal(any(), eq(SEALED_QUEUE_ARN));
         verify(sqsService).sendMessage(eq("http://localhost:4566/000000000000/sealed"), anyString(), isNull(),
                 isNull(), isNull(), eq("us-east-1"));
+    }
+
+    /** A topic encrypted with a customer managed key takes the execution role's key permissions as well. */
+    @Test
+    void aTopicTargetIsRefusedWhenTheExecutionRoleMayNotUseTheTopicsKey() {
+        when(executionRole.topicKeyRefusal(any(), eq(TOPIC_ARN))).thenReturn(Optional.of(KEY_REFUSAL));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> invoke(roleTarget(TOPIC_ARN, null), "us-east-1"));
+
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals(KEY_REFUSAL, refused.getMessage());
+        verify(snsService, never()).publish(anyString(), any(), any(), any(), anyString());
+    }
+
+    @Test
+    void aTopicTargetTheExecutionRoleMayUseTheKeyOfIsDelivered() {
+        invoke(roleTarget(TOPIC_ARN, null), "us-east-1");
+
+        verify(executionRole).topicKeyRefusal(any(), eq(TOPIC_ARN));
+        verify(snsService).publish(eq(TOPIC_ARN), isNull(), anyString(), eq("Scheduler"), eq("us-east-1"));
     }
 
     @Test

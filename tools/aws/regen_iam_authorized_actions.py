@@ -438,6 +438,11 @@ EBS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ebs-kms-permissions.json"
 # managed key need of AWS KMS, the service principals of the AWS services sending to one, and how long a data key is
 # reused: tools/aws/fetch_sqs_kms_permissions.py copies them.
 SQS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/sqs-kms-permissions.json"
+# The Amazon SNS developer guide's sentences on what a publisher to a topic encrypted with a customer
+# managed key needs of AWS KMS, the service principals of the AWS services publishing to one, how long a
+# data key is reused, and the errors the publish pages give: tools/aws/fetch_sns_kms_permissions.py copies
+# them.
+SNS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/sns-kms-permissions.json"
 # What the AWS KMS developer guide says each KMS condition key holds: tools/aws/fetch_kms_conditions.py copies it.
 KMS_CONDITION_KEYS = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
 # The Systems Manager user guide's and the Amazon ECS developer guide's sentences on a parameter referencing a Secrets
@@ -1507,6 +1512,13 @@ def load_sqs_kms_permissions(source: Path = SQS_KMS_PERMISSIONS) -> dict:
     """The vendored Amazon SQS pages' sentences on the AWS KMS permissions a producer and a consumer of a queue
     encrypted with a customer managed key need (`fetch_sqs_kms_permissions`). The file is required: without it a send to
     or a receive from such a queue would need nothing beside its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_sns_kms_permissions(source: Path = SNS_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon SNS pages' sentences on the AWS KMS permissions a publisher to a topic encrypted
+    with a customer managed key needs (`fetch_sns_kms_permissions`). The file is required: without it a
+    publish to such a topic would need nothing beside its operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -4089,6 +4101,78 @@ def sqs_forwarded(documents: list[dict], source: dict, via_services: dict[str, s
     return {"sqs": found} if found else {}
 
 
+# What each Amazon SNS operation has Amazon SNS ask AWS KMS for as the caller, by the operation, checked against the
+# vendored pages (`sns_forwarded`): the guide's "kms:GenerateDataKey*" is the one data key request SNS makes of a
+# symmetric key, kms:GenerateDataKey, and its kms:Decrypt the request that verifies the data key it gets.
+SNS_KMS_USES = {
+    "Publish": ("kms:GenerateDataKey", "kms:Decrypt"),
+    "PublishBatch": ("kms:GenerateDataKey", "kms:Decrypt"),
+}
+SNS_VIA_SERVICE_NAME = "Amazon Simple Notification Service (Amazon SNS)"
+# The principal `aws:CalledVia` names Amazon SNS by in a request it makes for its caller, as the IAM user guide's
+# "Forward access sessions" page names the services that make them.
+SNS_CALLED_VIA = "sns.amazonaws.com"
+# The pair Amazon SNS sends as the encryption context of its requests to AWS KMS, holding the topic's ARN. No Amazon SNS
+# page names it: it is the key Amazon SNS's own requests are recorded under, and is not read from a vendored page.
+SNS_ENCRYPTION_CONTEXT = {"member": "EncryptionContext", "key": "aws:sns:topicArn", "arn": "resource"}
+
+
+def sns_forwarded(documents: list[dict], source: dict, via_services: dict[str, str],
+                  uses: dict[str, tuple[str, ...]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an Amazon SNS operation has Amazon SNS make as the caller, on the customer managed key its
+    topic is encrypted with, from the vendored pages (`source`, `load_sns_kms_permissions`), for the operations and
+    actions `uses` gives (`SNS_KMS_USES` unless given).
+
+    The key management page says the publisher "must have the kms:GenerateDataKey* and kms:Decrypt permissions for the
+    AWS KMS key": every action of `uses` must be one of those patterns allows (`fnmatch`) and every pattern must allow
+    one, so a page naming another action fails rather than dropping a check. The publish API pages must list the
+    operations, and the services that publish to a topic for their own account (S3, EventBridge, CloudWatch) are decided
+    as a publisher is: the page has a key policy allow them the same actions, which fails if it says otherwise.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key, which the AWS KMS guide gives the value `sns.<Region>.amazonaws.com` (`via_services`, `load_via_services`),
+    naming Amazon SNS's endpoint, its principal in `aws:CalledVia` (`SNS_CALLED_VIA`), and the one-pair encryption
+    context `SNS_ENCRYPTION_CONTEXT` holding the topic's ARN, which no Amazon SNS page names. An operation the reference
+    does not list is left out; an action it does not give a key alone fails."""
+    by_name = {document.get("Name"): document for document in documents}
+    sns = by_name.get("sns")
+    if sns is None or "kms" not in by_name:
+        return {}
+    uses = SNS_KMS_USES if uses is None else uses
+    listed_operations = {operation.get("Name") for operation in sns.get("Operations") or []}
+    via = via_services.get(SNS_VIA_SERVICE_NAME)
+    if via != "sns.AWS_region.amazonaws.com":
+        raise ValueError(f"the AWS KMS guide gives {SNS_VIA_SERVICE_NAME} the ViaService value {via}, not Amazon "
+                         f"SNS's endpoint")
+    needed = source["producer"]["needed"]
+    sources = source["eventSources"]
+    if sources["actions"] != needed or not sources["sources"]:
+        raise ValueError(f"the Amazon SNS key management page has a key policy allow the services that publish to a "
+                         f"topic {sources['actions']}, not what its publisher needs {needed}")
+    published = {name for name in ("Publish", "PublishBatch") if name in source["errors"]}
+    found: dict[str, list[dict]] = {}
+    for name, actions in sorted(uses.items()):
+        if name not in listed_operations:
+            continue
+        if name not in published:
+            raise ValueError(f"the Amazon SNS API pages do not give {name} the AWS KMS errors of an encrypted topic")
+        for pattern in needed:
+            if not any(fnmatch.fnmatchcase(action, pattern) for action in actions):
+                raise ValueError(f"the Amazon SNS key management page says a publisher needs {pattern} of AWS KMS, "
+                                 f"which {name}'s {sorted(actions)} do not include")
+        for action in actions:
+            if not any(fnmatch.fnmatchcase(action, pattern) for pattern in needed):
+                raise ValueError(f"{name} asks AWS KMS for {action}, which the Amazon SNS key management page does "
+                                 f"not say a publisher needs ({needed})")
+            listed, kinds = _action_and_types(by_name, action)
+            if listed is None or kinds != ["key"]:
+                raise ValueError(f"Amazon SNS needs {action}, which the Service Reference does not give a key alone")
+            found.setdefault(name, []).append(
+                {**_forwarded_use(action, listed, kinds[0], "sns"), "calledVia": SNS_CALLED_VIA,
+                 "context": dict(SNS_ENCRYPTION_CONTEXT)})
+    return {"sns": found} if found else {}
+
+
 def ssm_forwarded(documents: list[dict], source: dict, model: dict | None = None,
                   requests: dict[str, dict[str, dict[str, str | None]]] | None = None
                   ) -> dict[str, dict[str, list[dict]]]:
@@ -5601,7 +5685,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **secretsmanager_forwarded(documents, load_secretsmanager_kms_permissions()),
                       **logs_forwarded(documents, load_logs_kms_permissions()),
                       **dynamodb_forwarded(documents, load_dynamodb_kms_permissions()),
-                      **sqs_forwarded(documents, load_sqs_kms_permissions(), load_via_services())},
+                      **sqs_forwarded(documents, load_sqs_kms_permissions(), load_via_services()),
+                      **sns_forwarded(documents, load_sns_kms_permissions(), load_via_services())},
         "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
         "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
@@ -6714,6 +6799,12 @@ def main(argv: list[str] | None = None) -> int:
                           f"pages do (run tools/aws/fetch_sqs_kms_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_sns_kms_permissions
+                if fetch_sns_kms_permissions.stale(load_sns_kms_permissions(), *fetch_sns_kms_permissions.fetch_all()):
+                    print(f"error: {SNS_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon SNS "
+                          f"pages do (run tools/aws/fetch_sns_kms_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_elbv2_access_log_delivery
                 if fetch_elbv2_access_log_delivery.stale(
                         load_elbv2_access_log_delivery(),
@@ -6925,7 +7016,8 @@ def main(argv: list[str] | None = None) -> int:
                                   **secretsmanager_forwarded(documents, load_secretsmanager_kms_permissions()),
                                   **logs_forwarded(documents, load_logs_kms_permissions()),
                                   **dynamodb_forwarded(documents, load_dynamodb_kms_permissions()),
-                                  **sqs_forwarded(documents, load_sqs_kms_permissions(), load_via_services())},
+                                  **sqs_forwarded(documents, load_sqs_kms_permissions(), load_via_services()),
+                                  **sns_forwarded(documents, load_sns_kms_permissions(), load_via_services())},
                     "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
                     "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),

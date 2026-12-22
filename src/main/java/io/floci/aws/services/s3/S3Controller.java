@@ -383,7 +383,7 @@ public class S3Controller {
                     ? queryParams.getFirst("SubscriptionArn")
                     : queryParams.getFirst("TopicArn");
             String region = AwsArnUtils.regionOrDefault(snsArn, regionResolver.resolveRegion(httpHeaders));
-            return snsQueryHandler.handle(action, queryParams, region);
+            return snsQueryHandler.handle(action, queryParams, region, iamCredential(httpHeaders, uriInfo));
         }
         // A browser hitting the root endpoint (Accept: text/html) gets the Floci
         // landing page; SDK/CLI callers (no Accept, */*, or an XML/JSON Accept) fall

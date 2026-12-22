@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.sns.model.PlatformApplication;
 import io.floci.aws.services.sns.model.PlatformEndpoint;
 import io.floci.aws.services.sns.model.SmsSandboxPhoneNumber;
@@ -32,15 +33,38 @@ import java.util.Map;
 public class SnsJsonHandler {
 
     private final SnsService snsService;
+    private final SnsKeyAuthorizer keyAuthorizer;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public SnsJsonHandler(SnsService snsService, ObjectMapper objectMapper) {
+    public SnsJsonHandler(SnsService snsService, SnsKeyAuthorizer keyAuthorizer, ObjectMapper objectMapper) {
         this.snsService = snsService;
+        this.keyAuthorizer = keyAuthorizer;
         this.objectMapper = objectMapper;
     }
 
-    public Response handle(String action, JsonNode request, String region) {
+    /** A handler beside the topics alone, as the tests of the services that publish to a topic build one. */
+    public SnsJsonHandler(SnsService snsService, ObjectMapper objectMapper) {
+        this(snsService, null, objectMapper);
+    }
+
+    /**
+     * Handles a request an integration makes as {@code roleArn}, such as an API Gateway integration's credentials or
+     * a task's execution role, whose use of a topic's KMS key is checked for the role.
+     */
+    public Response handleAsRole(String action, JsonNode request, String region, String roleArn) {
+        return handle(action, request, region, Caller.role(roleArn));
+    }
+
+    /**
+     * @param authorization the caller's credential as {@code IamEnforcementFilter.requestAuthorization} reads it,
+     *                      whose use of a topic's KMS key is checked
+     */
+    public Response handle(String action, JsonNode request, String region, String authorization) {
+        return handle(action, request, region, Caller.signer(authorization));
+    }
+
+    private Response handle(String action, JsonNode request, String region, Caller caller) {
         return switch (action) {
             case "CreateTopic" -> handleCreateTopic(request, region);
             case "DeleteTopic" -> handleDeleteTopic(request, region);
@@ -63,8 +87,8 @@ public class SnsJsonHandler {
             case "Unsubscribe" -> handleUnsubscribe(request, region);
             case "ListSubscriptions" -> handleListSubscriptions(request, region);
             case "ListSubscriptionsByTopic" -> handleListSubscriptionsByTopic(request, region);
-            case "Publish" -> handlePublish(request, region);
-            case "PublishBatch" -> handlePublishBatch(request, region);
+            case "Publish" -> handlePublish(request, region, caller);
+            case "PublishBatch" -> handlePublishBatch(request, region, caller);
             case "GetSubscriptionAttributes" -> handleGetSubscriptionAttributes(request, region);
             case "SetSubscriptionAttributes" -> handleSetSubscriptionAttributes(request, region);
             case "ConfirmSubscription" -> handleConfirmSubscription(request, region);
@@ -85,6 +109,22 @@ public class SnsJsonHandler {
                     .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
                     .build();
         };
+    }
+
+    /**
+     * Checks the role {@code roleArn}, which a service publishes to the topic {@code topicArn} names as, on the topic's
+     * KMS key, as a publish through {@link #handleAsRole} is checked.
+     *
+     * @throws AwsException when the role may not use the key
+     */
+    public void requireProducerKey(String roleArn, String topicArn) {
+        requireProducerKey(Caller.role(roleArn), topicArn);
+    }
+
+    private void requireProducerKey(Caller caller, String topicArn) {
+        if (keyAuthorizer != null) {
+            keyAuthorizer.requireProducer(caller, topicArn);
+        }
     }
 
     private Response handleCreateTopic(JsonNode request, String region) {
@@ -290,7 +330,7 @@ public class SnsJsonHandler {
         }
     }
 
-    private Response handlePublish(JsonNode request, String region) {
+    private Response handlePublish(JsonNode request, String region, Caller caller) {
         String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
         String targetArn = JsonNodes.asText(request.path("TargetArn"), null);
         String phoneNumber = JsonNodes.asText(request.path("PhoneNumber"), null);
@@ -302,6 +342,7 @@ public class SnsJsonHandler {
 
         Map<String, MessageAttributeValue> attributes = SnsMessageAttributes.parse(request.path("MessageAttributes"));
 
+        requireProducerKey(caller, topicArn != null ? topicArn : targetArn);
         String messageId = snsService.publish(topicArn, targetArn, phoneNumber, message, subject,
                 messageStructure, attributes, messageGroupId, messageDeduplicationId, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -349,7 +390,7 @@ public class SnsJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handlePublishBatch(JsonNode request, String region) {
+    private Response handlePublishBatch(JsonNode request, String region, Caller caller) {
         String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
         List<Map<String, Object>> entries = null;
 
@@ -374,6 +415,7 @@ public class SnsJsonHandler {
             }
         }
 
+        requireProducerKey(caller, topicArn);
         SnsService.BatchPublishResult result = snsService.publishBatch(topicArn, entries, region);
 
         ObjectNode response = objectMapper.createObjectNode();

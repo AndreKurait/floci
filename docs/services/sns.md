@@ -81,6 +81,66 @@ S3 object-event notifications require a topic policy allowing the S3 service pri
 `aws:SourceArn` and `aws:SourceAccount`. A denied notification is logged without rejecting the object write.
 PutBucketNotificationConfiguration refuses a topic whose policy does not grant this, with S3's `InvalidArgument`, unless the request sets `x-amz-skip-destination-validation`.
 
+### The topic's KMS key
+
+With IAM enforcement enabled, a publish to a topic encrypted with a customer managed KMS key also needs the
+permissions the [developer guide](https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html) gives for it:
+the publisher "must have the `kms:GenerateDataKey*` and `kms:Decrypt` permissions for the AWS KMS key". The topic's key
+is its `KmsMasterKeyId` attribute: a key ID, an alias name or an ARN of a key or alias.
+
+| Operation | KMS permissions | On the key |
+|-----------|-----------------|------------|
+| `Publish`, `PublishBatch` | `kms:GenerateDataKey`, `kms:Decrypt` | the topic's key |
+
+- Each request is checked against the caller's policies and the key's, with `kms:ViaService` naming
+  `sns.<Region>.amazonaws.com` and `aws:CalledVia` naming `sns.amazonaws.com`. A batch is checked once. The request
+  carries the encryption context `aws:sns:topicArn`, the topic's ARN, so a `kms:EncryptionContext:aws:sns:topicArn`
+  condition matches it. The AWS guides do not name the encryption context key SNS sends, so `aws:sns:topicArn` is
+  Floci's choice and is not verified against AWS. The guide writes the action as `kms:GenerateDataKey*`; Floci checks
+  `kms:GenerateDataKey`, the one request SNS makes.
+- A refusal is answered as `KMSAccessDenied`, the code the Publish page gives, naming the action and the key. A key
+  that KMS no longer uses, disabled or pending deletion, refuses a publish as `KMSDisabled` or `KMSInvalidState`, with
+  IAM enforcement on or off. With IAM enforcement on, a key that KMS holds nothing under is refused as `KMSNotFound`;
+  with it off, a topic named after a key that does not exist still works.
+- Every publish is checked. The guide says SNS "reuses a data key for up to 5 minutes", but not that a request answered
+  from a data key it holds skips the caller's permissions, so Floci does not keep one. A permission removed takes
+  effect on the next publish.
+- A request that names no caller is refused when the topic has a customer managed key and IAM enforcement is on.
+- The AWS managed key `alias/aws/sns` needs no permission of a caller in the topic's account; an explicit Deny on the
+  managed key still refuses the caller.
+- A topic encrypted with a key of another account is checked on the key's policy as for any cross-account use of a
+  key: the caller's policies and the key's policy both have to allow it.
+- `Subscribe`, `Unsubscribe` and the other operations ask nothing of the key.
+
+Services that publish to an encrypted topic for the account are checked on the key's policy naming the service, as the
+guide's table of event sources asks (`kms:GenerateDataKey*`, `kms:Decrypt`); the service's request is decided by the
+key policy alone, with the source ARN and account the service publishes for:
+
+- S3 event notifications (`s3.amazonaws.com`): `PutBucketNotificationConfiguration` refuses a topic whose key policy
+  does not allow S3, and an event is not delivered to one that stops allowing it.
+- EventBridge rule targets: a target with no role is checked on the key policy naming `events.amazonaws.com`, and one
+  with a role on the role's policies, as for the other permissions it needs. EventBridge's pages do not say which of
+  the two AWS evaluates, so the role case is inferred.
+- CloudWatch alarm actions (`cloudwatch.amazonaws.com`), for the alarm's ARN and account. An alarm action the key
+  policy does not allow is logged and not published.
+- API Gateway integrations: checked as the role the integration's credentials name, or as the caller where they pass it
+  through.
+- Step Functions `Publish` tasks and EventBridge Scheduler's universal `sns:publish` target publish as the role the
+  state machine or the schedule runs as, and are checked as that role. Their AWS pages say nothing about KMS, so this
+  is inferred from the role making the publish.
+- EventBridge Scheduler's SNS template target and EventBridge's newer bus subscribers (an SNS target with a delivery
+  role) are checked as the schedule's or subscriber's role, with the same inference: a delivery the role may not make
+  is refused with `AccessDeniedException` for Scheduler and recorded as `ACCESS_DENIED` for a bus subscriber.
+- Amazon SES event destinations are checked by SES on the key's policy, as [SES](ses.md#iam-enforcement) describes.
+
+Not checked, because the AWS pages do not say what the caller needs or Floci publishes without one: EventBridge Pipes
+(`PipesTargetInvoker`), AWS IoT rule `sns` actions (`IotService`), the on-failure destination of a stream event source
+mapping (`StreamBatchFailures`), AWS Backup vault notifications, CloudFormation custom resources that name a topic as
+their service token, Cognito's SMS and email delivery, CodePipeline and Amazon Redshift event notifications, account
+events, IAM delegation notices, the other event sources of the guide's table (CodeCommit, DMS, Directory Service,
+DynamoDB, Glacier, RDS, Snowball Edge, Systems Manager Incident Manager, AWS Config), and delivery from a subscription
+to an encrypted queue, which is the queue's key (see [SQS](sqs.md)).
+
 ## Lambda delivery permissions
 
 With IAM enforcement enabled, a Lambda subscription requires the target function's resource

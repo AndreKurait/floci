@@ -152,7 +152,8 @@ public class AwsServiceRouter {
      *                    managed key of the data it reads or writes, Parameter Store on the key a SecureString value
      *                    it decrypts is encrypted under and the secret a reference names, Secrets Manager on the
      *                    key a secret's value is encrypted with and each secret of a batch, CloudWatch Logs on the
-     *                    key of a log group, and DynamoDB on the key of a table
+     *                    key of a log group, DynamoDB on the key of a table, SQS on the key of a queue and SNS on
+     *                    the key of a topic
      * @return the service response
      */
     public Response invoke(String service, String action, JsonNode requestBody, String region,
@@ -168,7 +169,9 @@ public class AwsServiceRouter {
                 case "sqs" -> caller.roleArn() == null
                         ? sqsHandler.handle(action, requestBody, region, caller.authorization())
                         : sqsHandler.handleAsRole(action, requestBody, region, caller.roleArn());
-                case "sns" -> snsHandler.handle(action, requestBody, region);
+                case "sns" -> caller.roleArn() == null
+                        ? snsHandler.handle(action, requestBody, region, caller.authorization())
+                        : snsHandler.handleAsRole(action, requestBody, region, caller.roleArn());
                 case "events" -> eventBridgeHandler.handle(action, requestBody, region);
                 case "ssm" -> caller.roleArn() == null
                         ? ssmHandler.handle(action, requestBody, region, caller.authorization(), null)
@@ -226,7 +229,9 @@ public class AwsServiceRouter {
                 case "sqs" -> caller.roleArn() == null
                         ? sqsQueryHandler.handle(action, params, region, caller.authorization())
                         : sqsQueryHandler.handleAsRole(action, params, region, caller.roleArn());
-                case "sns" -> snsQueryHandler.handle(action, params, region);
+                case "sns" -> caller.roleArn() == null
+                        ? snsQueryHandler.handle(action, params, region, caller.authorization())
+                        : snsQueryHandler.handleAsRole(action, params, region, caller.roleArn());
                 default -> throw new AwsException("UnknownService",
                         "Unsupported AWS query-protocol service integration: " + service, 400);
             };

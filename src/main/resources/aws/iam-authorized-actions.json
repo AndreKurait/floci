@@ -5704,6 +5704,60 @@
           }
         }
       ]
+    },
+    "sns": {
+      "Publish": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sns",
+          "calledVia": "sns.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sns:topicArn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sns",
+          "calledVia": "sns.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sns:topicArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "PublishBatch": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sns",
+          "calledVia": "sns.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sns:topicArn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "sns",
+          "calledVia": "sns.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:sns:topicArn",
+            "arn": "resource"
+          }
+        }
+      ]
     }
   },
   "forwardedKeys": {

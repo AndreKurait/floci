@@ -141,7 +141,7 @@ public class ScheduleInvoker {
         this(sqsService, sqsJson, lambdaService, snsService, eventBridgeService, ecsService,
                 new EcsJsonHandler(ecsService, objectMapper, new HostVolumePolicy(config)), stepFunctionsService,
                 redshiftDataService, null, null, null, null, null, objectMapper, config, regionResolver, serviceRegistry,
-                new SchedulerExecutionRole(config, null, null, null, null));
+                new SchedulerExecutionRole(config, null, null, null, null, null));
     }
 
     @Inject
@@ -240,6 +240,10 @@ public class ScheduleInvoker {
                 LOG.debugv("Scheduler delivered to Lambda: {0}", arn);
             }
             case SNS -> {
+                Optional<String> keyRefusal = executionRole.topicKeyRefusal(schedule, arn);
+                if (keyRefusal.isPresent()) {
+                    throw new AwsException("AccessDeniedException", keyRefusal.get(), 400);
+                }
                 snsService.publish(arn, null, payload, "Scheduler", targetRegion);
                 LOG.debugv("Scheduler delivered to SNS: {0}", arn);
             }
@@ -744,6 +748,7 @@ public class ScheduleInvoker {
                 String targetArn = text(params, "TargetArn");
                 String snsRegion = AwsArnUtils.regionOrDefault(topicArn != null ? topicArn : targetArn, region);
                 requireAllowed(schedule, serviceAction, params, snsRegion);
+                snsJson.requireProducerKey(principal, topicArn != null ? topicArn : targetArn);
                 String message = text(params, "Message");
                 String subject = text(params, "Subject");
                 String messageGroupId = text(params, "MessageGroupId");
@@ -800,7 +805,7 @@ public class ScheduleInvoker {
                 requireEnabled("sns");
                 requireAllowed(schedule, serviceAction, params, region);
                 RequestScopes.callAs(scheduleAccountId, region,
-                        () -> snsJson.handle("TagResource", params, region));
+                        () -> snsJson.handleAsRole("TagResource", params, region, principal));
                 LOG.debugv("Scheduler tagged an SNS resource (universal target): {0}", text(params, "ResourceArn"));
             }
             case "batch:tagResource" -> {

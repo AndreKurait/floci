@@ -488,7 +488,8 @@ public class AwsJsonCborController {
                 }
                 case "sqs" -> sqsJsonHandler.handle(action, request, region,
                         AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo));
-                case "sns" -> snsJsonHandler.handle(action, request, region);
+                case "sns" -> snsJsonHandler.handle(action, request, region,
+                        AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo));
                 case "kinesis" -> kinesisJsonHandler.handle(action, request, region);
                 case "states" -> sfnJsonHandler.handle(action, request, region,
                         AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo));
@@ -565,7 +566,8 @@ public class AwsJsonCborController {
             }
             case "sqs" -> sqsJsonHandler.handle(operation, request, region,
                     AwsJson11Controller.requestAuthorization(headers, uriInfo));
-            case "sns" -> snsJsonHandler.handle(operation, request, region);
+            case "sns" -> snsJsonHandler.handle(operation, request, region,
+                    AwsJson11Controller.requestAuthorization(headers, uriInfo));
             case "kinesis" -> kinesisJsonHandler.handle(operation, request, region);
             case "states" -> sfnJsonHandler.handle(operation, request, region,
                     AwsJson11Controller.requestAuthorization(headers, uriInfo));

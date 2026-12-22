@@ -5678,3 +5678,65 @@ def test_the_services_that_send_to_a_queue_are_given_the_actions_of_its_producer
                     {"sources": {}, "actions": source["eventSources"]["actions"]}):
         with pytest.raises(ValueError, match="services that send to a queue"):
             r.sqs_forwarded(sqs_documents(), {**source, "eventSources": changed}, via)
+
+
+
+
+def sns_documents() -> list[dict]:
+    """The Service Reference's Amazon SNS operations and the AWS KMS actions they have Amazon SNS ask for."""
+    kms_action = {"Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    return [{"Name": "sns", "Operations": [{"Name": name} for name in ("Publish", "PublishBatch", "Subscribe")]},
+            {"Name": "kms", "Actions": [{"Name": name, **kms_action} for name in ("Decrypt", "GenerateDataKey")]}]
+
+
+def test_an_sns_publish_asks_kms_for_a_data_key_and_to_decrypt_via_sns() -> None:
+    found = r.sns_forwarded(sns_documents(), r.load_sns_kms_permissions(), r.load_via_services())
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "sns", "calledVia": "sns.amazonaws.com",
+           "context": {"member": "EncryptionContext", "key": "aws:sns:topicArn", "arn": "resource"}}
+    publish = [{"action": "kms:GenerateDataKey", **use}, {"action": "kms:Decrypt", **use}]
+    assert found == {"sns": {"Publish": publish, "PublishBatch": publish}}
+    assert r.sns_forwarded([document for document in sns_documents() if document["Name"] != "sns"],
+                           r.load_sns_kms_permissions(), r.load_via_services()) == {}
+
+
+def test_sns_kms_uses_the_pages_do_not_give_are_refused() -> None:
+    source = r.load_sns_kms_permissions()
+    via = r.load_via_services()
+    # A publisher page needing another action than the table asks for fails rather than being ignored.
+    wider = {**source, "producer": {**source["producer"], "needed": ["kms:GenerateDataKey*", "kms:Decrypt",
+                                                                     "kms:Encrypt"]}}
+    with pytest.raises(ValueError, match="needs kms:Encrypt"):
+        r.sns_forwarded(sns_documents(), {**wider, "eventSources": {**source["eventSources"],
+                                                                    "actions": wider["producer"]["needed"]}}, via)
+    # An action the page does not say a publisher needs is refused, and so is leaving out one it does.
+    with pytest.raises(ValueError, match="does not say a publisher needs"):
+        r.sns_forwarded(sns_documents(), source, via,
+                        {"Publish": ("kms:GenerateDataKey", "kms:Decrypt", "kms:Encrypt")})
+    with pytest.raises(ValueError, match="says a publisher needs kms:Decrypt"):
+        r.sns_forwarded(sns_documents(), source, via, {"Publish": ("kms:GenerateDataKey",)})
+    # An operation the API pages give no AWS KMS errors is refused, an unlisted one is left out.
+    with pytest.raises(ValueError, match="do not give Subscribe"):
+        r.sns_forwarded(sns_documents(), source, via, {"Subscribe": ("kms:Decrypt",)})
+    assert r.sns_forwarded(sns_documents(), source, via, {"Unsubscribe": ("kms:Decrypt",)}) == {}
+
+
+def test_an_sns_endpoint_the_kms_guide_names_otherwise_or_an_action_without_a_key_is_refused() -> None:
+    source = r.load_sns_kms_permissions()
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.sns_forwarded(sns_documents(), source, {r.SNS_VIA_SERVICE_NAME: "topic.AWS_region.amazonaws.com"})
+    with pytest.raises(ValueError, match="ViaService value"):
+        r.sns_forwarded(sns_documents(), source, {})
+    documents = sns_documents()
+    documents[1]["Actions"][0]["Resources"] = [{"Name": "key"}, {"Name": "alias"}]
+    with pytest.raises(ValueError, match="does not give a key alone"):
+        r.sns_forwarded(documents, source, r.load_via_services())
+
+
+def test_the_services_that_publish_to_a_topic_are_given_the_actions_of_its_publisher() -> None:
+    source = r.load_sns_kms_permissions()
+    via = r.load_via_services()
+    assert source["eventSources"]["actions"] == source["producer"]["needed"]
+    for changed in ({**source["eventSources"], "actions": ["kms:Decrypt"]},
+                    {**source["eventSources"], "sources": {}}):
+        with pytest.raises(ValueError, match="services that publish to a topic"):
+            r.sns_forwarded(sns_documents(), {**source, "eventSources": changed}, via)
