@@ -20,6 +20,7 @@ import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -30,6 +31,7 @@ import software.amazon.awssdk.services.amp.model.ScraperComponent;
 import software.amazon.awssdk.services.amp.model.ScraperComponentType;
 import software.amazon.awssdk.services.amp.model.ScraperDescription;
 import software.amazon.awssdk.services.amp.model.ScraperStatusCode;
+import software.amazon.awssdk.services.amp.model.ValidationException;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.eks.EksClient;
 import software.amazon.awssdk.services.eks.model.ClusterStatus;
@@ -39,6 +41,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -53,6 +56,7 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * A scraper of a real cluster, as AWS runs one: a k3s cluster with private endpoint access in a VPC, a workspace on a
@@ -62,9 +66,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * which the API server refuses each time, so its failed scrapes reach the scraper's log group as AMP's
  * {@code COLLECTOR} events. Deleting the scraper removes its collector. A scraper of such a cluster writing to the
  * CloudWatch dataset runs AWS's OpenTelemetry collector instead, whose samples CloudWatch's PromQL answers under their
- * scraped names. A scraper of a VPC source with a managed Kafka exporter runs kafka_exporter beside its collector
- * against an MSK cluster's Redpanda broker, and writes the guide's consumer group metrics. It pulls k3s, Cortex,
- * Prometheus, the collector, kafka_exporter and Redpanda, so it runs with the nightly checks.
+ * scraped names. A scraper of a VPC source with a managed Kafka exporter is refused at CreateScraper while collectors
+ * run on their VPC network alone, as its exporter would reach the MSK cluster's Redpanda broker only over Floci's
+ * shared network; the case that runs kafka_exporter beside its collector and writes the guide's consumer group metrics
+ * is kept, disabled, for when the brokers join their cluster's VPC network. It pulls k3s, Cortex, Prometheus, the
+ * collector, kafka_exporter and Redpanda, so it runs with the nightly checks.
  */
 @QuarkusTest
 @TestProfile(EksVpcNetworksProfile.class)
@@ -267,6 +273,71 @@ class ApsScraperDockerNightlyIntegrationTest {
         }
     }
 
+    /**
+     * The scraper the case below runs, refused at CreateScraper while collectors run on their VPC network alone: its
+     * cluster meets every prerequisite, so the refusal is Floci's alone, and no scraper, collector or exporter is made.
+     */
+    @Test
+    void aScraperOfAVpcSourceWithAKafkaExporterIsRefusedWhileCollectorsRunOnTheirVpcNetworkAlone() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        List<Runnable> cleanup = new ArrayList<>();
+        Region region = Region.of(REGION);
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, region, endpoint);
+             AmpClient amp = AwsTestClients.create(AmpClient.builder(), ACCOUNT, region, endpoint)) {
+            try {
+                String vpcId = ec2.createVpc(r -> r.cidrBlock("10.185.0.0/16")).vpc().vpcId();
+                cleanup.add(() -> ec2.deleteVpc(r -> r.vpcId(vpcId)));
+                String subnetId = ec2.createSubnet(r -> r.vpcId(vpcId).cidrBlock("10.185.1.0/24")).subnet()
+                        .subnetId();
+                cleanup.add(() -> ec2.deleteSubnet(r -> r.subnetId(subnetId)));
+                String groupId = ec2.createSecurityGroup(r -> r.vpcId(vpcId).groupName("refused-" + suffix)
+                        .description("AMP collector")).groupId();
+                cleanup.add(() -> ec2.deleteSecurityGroup(r -> r.groupId(groupId)));
+                String clusterName = "aps-kafka-refused-" + suffix;
+                String clusterArn = given().contentType("application/json")
+                        .body("{\"clusterName\": \"" + clusterName + "\", \"provisioned\": {"
+                                + "\"kafkaVersion\": \"3.6.0\", \"brokerNodeGroupInfo\": {"
+                                + "\"instanceType\": \"kafka.m5.large\", \"clientSubnets\": [\"" + subnetId + "\"]}, "
+                                + "\"clientAuthentication\": {\"sasl\": {\"iam\": {\"enabled\": true}}}}}")
+                        .when().post("/api/v2/clusters")
+                        .then().statusCode(200)
+                        .extract().path("clusterArn");
+                cleanup.add(() -> given().delete("/v1/clusters/{clusterArn}", clusterArn));
+                await("MSK cluster ACTIVE").atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofSeconds(2))
+                        .until(() -> "ACTIVE".equals(given().get("/api/v2/clusters/{clusterArn}", clusterArn)
+                                .then().extract().path("clusterInfo.state")));
+                String workspaceId = amp.createWorkspace(r -> r.alias("scraper-kafka-refused-" + suffix))
+                        .workspaceId();
+                cleanup.add(() -> amp.deleteWorkspace(r -> r.workspaceId(workspaceId)));
+                String workspaceArn = amp.describeWorkspace(r -> r.workspaceId(workspaceId)).workspace().arn();
+                String alias = "nightly-kafka-refused-" + suffix;
+
+                ValidationException refused = assertThrows(ValidationException.class, () -> amp.createScraper(r -> r
+                        .alias(alias)
+                        .scrapeConfiguration(c -> c.configurationBlob(SdkBytes.fromUtf8String(KAFKA_CONFIGURATION)))
+                        .source(s -> s.vpcConfiguration(v -> v.subnetIds(subnetId).securityGroupIds(groupId)))
+                        .exporters(e -> e.kafkaConfiguration(k -> k.clusterArn(clusterArn).topicFilter("^orders$")))
+                        .destination(d -> d.ampConfiguration(a -> a.workspaceArn(workspaceArn)))));
+
+                assertEquals(ScraperCollectorManager.KAFKA_EXPORTER_REFUSED, refused.awsErrorDetails().errorMessage());
+                assertThat(amp.listScrapers(r -> r.filters(Map.of("alias", List.of(alias)))).scrapers(), empty());
+            } finally {
+                for (Runnable step : cleanup.reversed()) {
+                    try {
+                        step.run();
+                    } catch (RuntimeException ignored) {
+                        // Best effort, as the deletions before it may have taken it already.
+                    }
+                }
+            }
+        }
+    }
+
+    // #11774's case, kept as it was for when MSK brokers are on their cluster's VPC network: until then CreateScraper
+    // refuses the scraper, which the case above asserts.
+    @Disabled("Floci refuses a managed Kafka exporter while collectors run on their VPC network alone "
+            + "(ScraperCollectorManager.KAFKA_EXPORTER_REFUSED); "
+            + "aScraperOfAVpcSourceWithAKafkaExporterIsRefusedWhileCollectorsRunOnTheirVpcNetworkAlone asserts it.")
     @Test
     void aScraperOfAVpcSourceWritesTheKafkaExportersConsumerGroupMetricsToTheWorkspace() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
