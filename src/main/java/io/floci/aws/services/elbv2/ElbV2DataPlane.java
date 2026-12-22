@@ -864,7 +864,7 @@ public class ElbV2DataPlane implements Resettable {
                     socket.close();
                     return;
                 }
-                relayTcpConnection(socket, listener);
+                relayTcpConnection(socket, listener, binding);
             }));
             int port = awaitListening(server.listen().map(NetServer::actualPort), server::close);
             return new DedicatedSocket(port, binding.secure(), true, server::close, keyManager, binding.certificates(), owner);
@@ -1300,11 +1300,14 @@ public class ElbV2DataPlane implements Resettable {
             RoutedListener listener = new RoutedListener(arn, tls.region(), binding.canonicalHostedZoneId(),
                     tls.chain().get(), binding.certificateHosts(), false);
             RequestScopes.runAs(AwsArnUtils.parse(arn).accountId(), tls.region(),
-                    () -> dispatchTcpConnection(socket, listener));
+                    () -> dispatchTcpConnection(socket, listener, binding));
         });
-        server.listen().onSuccess(ready -> frontendTask(() ->
-                vpcNetworks.publishFrontend(arn, binding.loadBalancerArn(), binding.port(), selected,
-                        new Backend(ready.actualPort(), true, () -> !stopping && ownedListeners.get(arn) == selected)))
+        server.listen().onSuccess(ready -> frontendTask(() -> {
+            LOG.infov("ELBv2 NLB TLS listener {0} started on local port {1}: published as port {2} of {3}",
+                    arn, String.valueOf(ready.actualPort()), String.valueOf(binding.port()), binding.loadBalancerArn());
+            vpcNetworks.publishFrontend(arn, binding.loadBalancerArn(), binding.port(), selected,
+                    new Backend(ready.actualPort(), true, () -> !stopping && ownedListeners.get(arn) == selected));
+        })
                 .whenComplete((done, failure) -> {
                     if (failure != null) {
                         ownedListenerFailed(arn, selected, failure);
@@ -1335,7 +1338,7 @@ public class ElbV2DataPlane implements Resettable {
                 return;
             }
             RequestScopes.runAs(AwsArnUtils.parse(arn).accountId(), listener.region(),
-                    () -> dispatchTcpConnection(socket, listener));
+                    () -> dispatchTcpConnection(socket, listener, binding));
         });
         server.listen().onSuccess(ready -> frontendTask(() ->
                 vpcNetworks.publishFrontend(arn, binding.loadBalancerArn(), binding.port(), selected,
@@ -1582,16 +1585,23 @@ public class ElbV2DataPlane implements Resettable {
             socket.close();
             return;
         }
+        ListenerBinding binding = listenerBindings.get(listener.arn());
         RequestScopes.runAs(AwsArnUtils.parse(listener.arn()).accountId(), listener.region(),
-                () -> dispatchTcpConnection(socket, listener));
+                () -> dispatchTcpConnection(socket, listener, binding));
     }
 
-    private void relayTcpConnection(NetSocket socket, RoutedListener listener) {
+    private void relayTcpConnection(NetSocket socket, RoutedListener listener, ListenerBinding binding) {
         RequestScopes.runAs(AwsArnUtils.parse(listener.arn()).accountId(), listener.region(),
-                () -> dispatchTcpConnection(socket, listener));
+                () -> dispatchTcpConnection(socket, listener, binding));
     }
 
-    private void dispatchTcpConnection(NetSocket socket, RoutedListener listener) {
+    /**
+     * Relays one accepted connection of {@code listener} to a target. {@code binding} is the one the accepting socket
+     * was started for, so every kind of listener that reaches here is dialled the same way: an ip target of a network
+     * load balancer with security groups is reached through the load balancer's own namespace, never from Floci's
+     * process, which has no route to a VPC address.
+     */
+    private void dispatchTcpConnection(NetSocket socket, RoutedListener listener, ListenerBinding binding) {
         Action action = listener.chain().stream().map(rule -> rule.action)
                 .filter(candidate -> candidate != null && "forward".equals(candidate.getType()))
                 .findFirst().orElse(null);
@@ -1608,7 +1618,6 @@ public class ElbV2DataPlane implements Resettable {
             return;
         }
         TargetDescription target = pickRoundRobin(tgArn, candidates);
-        ListenerBinding binding = listenerBindings.get(listener.arn());
         boolean nativeNode = binding != null && vpcNetworks != null && vpcNetworks.frontendsEnabled()
                 && AwsArnUtils.resourceIfArnFor(binding.loadBalancerArn(), "elasticloadbalancing")
                         .filter(resource -> resource.startsWith(ElbResourceType.NETWORK_LOAD_BALANCER.prefix()))
@@ -1654,7 +1663,15 @@ public class ElbV2DataPlane implements Resettable {
                     socket.resume();
                 })
                 .onFailure(err -> {
-                    LOG.debugv("ELBv2 TCP connection to {0}:{1} failed: {2}", host, port, err.getMessage());
+                    if (disconnected.get()) {
+                        LOG.debugv("ELBv2 listener {0}: the client left before its target connection to {1}:{2} was made",
+                                listener.arn(), host, String.valueOf(port));
+                    } else {
+                        // A silent close leaves the client with only an end of stream, so the cause is named here.
+                        LOG.warnv("ELBv2 listener {0} could not connect to its target {1}:{2} ({3} path): {4}",
+                                listener.arn(), host, String.valueOf(port), nativeNode ? "namespace proxy" : "direct",
+                                err.toString());
+                    }
                     socket.close();
                 });
     }
