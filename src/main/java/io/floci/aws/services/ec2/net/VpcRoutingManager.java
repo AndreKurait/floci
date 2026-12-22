@@ -21,6 +21,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
+import io.floci.aws.core.common.docker.RelayLogs;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.PolicyApplyBatch;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
@@ -84,6 +85,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     private static final List<String> TRANSPORT_SUBNETS = List.of("198.18.0.0/16", "198.19.0.0/16");
     private String publicNetwork;
     private boolean draining;
+    @Inject
+    RelayLogs relayLogs;
 
     @Inject
     public VpcRoutingManager(EmulatorConfig config, Ec2Service ec2, VpcNetworkManager vpcs,
@@ -99,6 +102,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         this.mapper = mapper;
         this.awsApi = new VpcAwsApiBridge(config, docker, containers, lifecycle, mapper, endpoint, publicSources);
         this.reachable = endpoint;
+        this.awsApi.relayLogs(() -> relayLogs);
     }
 
     VpcRoutingManager(EmulatorConfig config, Ec2Service ec2, VpcNetworkManager vpcs,

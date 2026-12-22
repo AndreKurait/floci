@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
+import io.floci.aws.core.common.docker.RelayLogs;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.DockerHostResolver;
@@ -54,6 +55,9 @@ public class EcsCredentialsProxy implements ContainerTeardown {
     private final DockerHostResolver dockerHostResolver;
     private final EmulatorConfig config;
     private final Map<String, String> proxyIdByNetwork = new ConcurrentHashMap<>();
+
+    @Inject
+    RelayLogs relayLogs;
 
     @Inject
     public EcsCredentialsProxy(DockerClient dockerClient, ContainerBuilder containerBuilder,
@@ -161,6 +165,9 @@ public class EcsCredentialsProxy implements ContainerTeardown {
         String proxyId = null;
         try {
             proxyId = lifecycleManager.createAndStart(spec).containerId();
+            if (relayLogs != null) {
+                relayLogs.follow(proxyId, "ecs-credentials");
+            }
             requireEndpointReachable(proxyId);
             proxyIdByNetwork.put(network, proxyId);
             LOG.infov("ECS task-role credentials proxy {0} holding {1} on network {2}",
