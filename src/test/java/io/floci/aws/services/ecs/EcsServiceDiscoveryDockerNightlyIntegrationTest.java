@@ -301,10 +301,13 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
             clientApp.setCommand(List.of("sh", "-c", "trap 'exit 0' TERM; sleep 120 & wait"));
             TaskDefinition bridge = ecsService.registerTaskDefinition(unique("client"), List.of(clientApp),
                     NetworkMode.bridge, null, null, null, null, null, REGION);
+            // A bridge task runs on the EC2 launch type, which places it on one of the cluster's container instances.
+            ecsService.registerContainerInstance(clusterName, null, null, REGION);
             CreateServiceRequest client = new CreateServiceRequest();
             client.setCluster(clusterName);
             client.setServiceName("client-svc");
             client.setTaskDefinition(bridge.getTaskDefinitionArn());
+            client.setLaunchType(LaunchType.EC2);
             client.setDesiredCount(1);
             client.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName));
             ecsService.createService(client, REGION);
