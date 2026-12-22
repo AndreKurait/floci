@@ -142,6 +142,27 @@ class ContainerLifecycleManagerCaBundleTest {
         verify(copyCmd).exec();
     }
 
+    @Test
+    void aLabelledContainerAlsoGetsTheBundleAsItsSystemCaFilesAndAnotherDoesNot() throws Exception {
+        when(tlsConfig.enabled()).thenReturn(true);
+        writeBundle();
+        stubCreateContainer();
+        CopyArchiveToContainerCmd copyCmd = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.copyArchiveToContainerCmd("container-id")).thenReturn(copyCmd);
+
+        ContainerSpec plain = new ContainerBuilder(config, null, null).newContainer("busybox:stable")
+                .withName("plain").build();
+        manager().create(plain);
+        verify(copyCmd).withRemotePath("/etc");
+        verify(copyCmd, never()).withRemotePath("/etc/ssl/certs");
+
+        ContainerSpec labelled = new ContainerBuilder(config, null, null).newContainer("busybox:stable")
+                .withName("labelled").withLabels(Map.of(ContainerCaBundle.SYSTEM_TRUST_LABEL, "true")).build();
+        manager().create(labelled);
+        verify(copyCmd).withRemotePath("/etc/ssl/certs");
+        verify(copyCmd).withRemotePath("/etc/pki/ca-trust/extracted/pem");
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void transientCopyFailurePreservesTheContainerAndTrustWithAFreshTar(boolean consumeCompletely) throws Exception {

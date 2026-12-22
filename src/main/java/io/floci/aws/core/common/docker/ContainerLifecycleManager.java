@@ -658,6 +658,10 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                         caBundle.get(), javaTrustStore)
                 : copyCaBundle(containerId, caBundle.get(), javaTrustStore);
         if (copied) {
+            if (!spec.readonlyRootfs() && spec.labels() != null
+                    && "true".equals(spec.labels().get(ContainerCaBundle.SYSTEM_TRUST_LABEL))) {
+                installSystemTrust(containerId);
+            }
             return containerId;
         }
         // SSL_CERT_FILE and friends replace the image's trust store, and so does JAVA_TOOL_OPTIONS
@@ -1050,6 +1054,43 @@ public class ContainerLifecycleManager implements ContainerTeardown {
                     containerId, e.getMessage());
             return false;
         }
+    }
+
+    /** The system CA files common images read, as a directory and the file name in it. */
+    private static final List<List<String>> SYSTEM_TRUST_FILES = List.of(
+            List.of("/etc/pki/ca-trust/extracted/pem", "tls-ca-bundle.pem"),
+            List.of("/etc/ssl/certs", "ca-certificates.crt"));
+
+    /**
+     * Replaces the system CA files {@code containerId}'s image has with Floci's CA bundle, which holds the public
+     * roots as well, for a client that reads them and neither {@code SSL_CERT_FILE} nor {@code AWS_CA_BUNDLE},
+     * such as Fluent Bit. A file whose directory the image lacks, or that a read-only root cannot take, is left
+     * alone. Returns how many files were replaced; none when TLS is off.
+     */
+    public int installSystemTrust(String containerId) {
+        Optional<Path> bundle = ContainerCaBundle.hostPath(config);
+        if (bundle.isEmpty()) {
+            return 0;
+        }
+        byte[] content;
+        try {
+            content = Files.readAllBytes(bundle.get());
+        } catch (IOException e) {
+            LOG.warnv("Cannot read the CA bundle to install it as the system trust of container {0}: {1}",
+                    containerId, e.getMessage());
+            return 0;
+        }
+        int installed = 0;
+        for (List<String> file : SYSTEM_TRUST_FILES) {
+            try {
+                RetryingTarCopier.copyBytes(dockerClient, containerId, file.get(0), file.get(1), content, 0644, 1, 0);
+                installed++;
+            } catch (RuntimeException e) {
+                LOG.debugv("Container {0} has no {1}/{2} to replace: {3}", containerId, file.get(0), file.get(1),
+                        e.getMessage());
+            }
+        }
+        return installed;
     }
 
     /**

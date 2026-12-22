@@ -58,6 +58,12 @@ public final class ContainerCaBundle {
     static final List<String> ENV_KEYS = List.of(
             "SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "AWS_CA_BUNDLE");
 
+    /**
+     * A container labelled with this also has the bundle written over its image's system CA files, for the clients
+     * that read those and none of {@link #ENV_KEYS}.
+     */
+    public static final String SYSTEM_TRUST_LABEL = "io.floci.trust.system";
+
     public static final String JAVA_TRUST_STORE_FILE_NAME = "floci-ca-bundle.p12";
     public static final String JAVA_TRUST_STORE_PATH = CONTAINER_DIR + "/" + JAVA_TRUST_STORE_FILE_NAME;
 

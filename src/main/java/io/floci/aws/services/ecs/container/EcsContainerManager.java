@@ -13,6 +13,7 @@ import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.Ports;
 import com.github.dockerjava.api.model.StatisticNetworksConfig;
 import com.github.dockerjava.api.model.Statistics;
+import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -713,7 +714,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 // withEmbeddedDns() only adds when no server is set yet.
                 dockerFlags.applyTo(specBuilder, "ECS");
                 specBuilder.withEmbeddedDns()
-                        .withJavaTrustStore();
+                        .withJavaTrustStore()
+                        .withLabels(Map.of(ContainerCaBundle.SYSTEM_TRUST_LABEL, "true"));
                 // The definition's own dockerLabels, as ECS applies them; then the labels the ECS
                 // agent sets, which override a duplicate there as on ECS; then Floci's ownership
                 // labels, which win on a key conflict: reconciliation and teardown find their
