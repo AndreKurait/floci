@@ -4686,15 +4686,17 @@ public class S3Controller {
         Map<String, List<String>> requestConditions = new HashMap<>(requestContext.asAccount(formAccount,
                 () -> conditionContextResolver.withFoundResourceArns(IamAuthorizedActions.postObjectFields(),
                         S3ObjectActions.encryptionConditions(encryption, kmsKeyId), null, bucketRegion)));
-        Map<String, List<String>> formSignature = S3SignatureConditions.post(lcFields);
-        requestConditions.putAll(formSignature);
-        if (!formSignature.isEmpty()) {
-            // A form S3 reads as signed with SigV4 is a presigned POST, signed in the form: "presigned POSTs use POST
-            // authentication", its date in its x-amz-date field. A form it cannot read so claims no signing key.
+        if (credential != null && !credential.isEmpty()) {
+            // A form naming a credential is decided as its principal below, so it is a presigned POST to a policy,
+            // signed in the form: "presigned POSTs use POST authentication", its date in its x-amz-date field. That
+            // holds whatever else the form leaves out, or leaving a field out would pass a policy's Deny of POST.
             requestConditions = IamConditionContextResolver.withSigningKeys(requestConditions,
-                    RequestSigning.postForm(lcFields.get("x-amz-algorithm"), lcFields.get("x-amz-date"),
+                    RequestSigning.postForm(AccountResolver.SIGV4_SCHEME, lcFields.get("x-amz-date"),
                             clock.instant()), IamAuthorizedActions.postObject());
+            // Only a form S3 reads as signed names its signature version.
+            requestConditions.remove(S3SignatureConditions.SIGNATURE_VERSION);
         }
+        requestConditions.putAll(S3SignatureConditions.post(lcFields));
         boolean signedForm = isSignedPost(lcFields);
         String formPolicy = lcFields.get("policy");
         boolean hasPolicy = formPolicy != null && !formPolicy.isEmpty();
