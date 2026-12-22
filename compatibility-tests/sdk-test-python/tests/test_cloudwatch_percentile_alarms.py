@@ -9,6 +9,11 @@ import pytest
 from botocore.exceptions import ClientError
 
 
+# SetAlarmState holds the state it sets until the alarm's next evaluation, as AWS does: 60 s for a 60 s period. The
+# evaluator ticks every 10 s, so the alarm's own state is back within 70 s.
+SET_STATE_RETURN_SECONDS = 90
+
+
 def _until(read, predicate, timeout=40):
     deadline = time.monotonic() + timeout
     while True:
@@ -55,6 +60,7 @@ def _read_statistics(scope, metric, timestamp, **statistics):
         Period=60, **statistics)["Datapoints"]
 
 
+@pytest.mark.timeout(180)
 def test_percentile_alarm_round_trip_and_evaluation(percentile_scope):
     scope = percentile_scope
     client = scope["client"]
@@ -82,7 +88,7 @@ def test_percentile_alarm_round_trip_and_evaluation(percentile_scope):
     assert data[0]["Values"] == [10.0]
 
     client.set_alarm_state(AlarmName=scope["name"], StateValue="ALARM", StateReason="Verify reevaluation")
-    _until(lambda: _read_alarm(scope), lambda row: row["StateValue"] == "OK")
+    _until(lambda: _read_alarm(scope), lambda row: row["StateValue"] == "OK", timeout=SET_STATE_RETURN_SECONDS)
     client.put_metric_data(Namespace=scope["namespace"], MetricData=[
         {"MetricName": "Latency", "Value": 1000, "Timestamp": timestamp} for _ in range(20)
     ])
@@ -98,8 +104,9 @@ def test_percentile_alarm_accepts_ignore_for_low_sample_counts(percentile_scope)
 
     # p90 needs 10 / (1 - 0.9) = 100 samples per period before "ignore" lets it decide the state.
     # 99 breaching samples must leave the alarm where it is across evaluator ticks (every 10 s);
-    # "evaluate" would alarm on them.
-    client.set_alarm_state(AlarmName=scope["name"], StateValue="OK", StateReason="Low sample baseline")
+    # "evaluate" would alarm on them. The baseline is the evaluator's own OK on no data, not a
+    # SetAlarmState, which would hold its state through those ticks whatever the samples.
+    _until(lambda: _read_alarm(scope), lambda row: row["StateValue"] == "OK")
     timestamp = _timestamp()
     client.put_metric_data(Namespace=scope["namespace"], MetricData=[
         {"MetricName": "Latency", "Timestamp": timestamp, "StatisticValues": {

@@ -9,6 +9,11 @@ import pytest
 from botocore.exceptions import ClientError
 
 
+# SetAlarmState holds the state it sets until the alarm's next evaluation, as AWS does: 60 s for a 60 s period. The
+# evaluator ticks every 10 s, so the alarm's own state is back within 70 s.
+SET_STATE_RETURN_SECONDS = 90
+
+
 def _until(read, predicate, timeout=40):
     deadline = time.monotonic() + timeout
     while True:
@@ -140,6 +145,7 @@ def test_math_rejects_cycles_and_foreign_account_selection(math_scope):
         assert error.value.response["ResponseMetadata"]["HTTPStatusCode"] == 400
 
 
+@pytest.mark.timeout(180)
 def test_math_cloudformation_alarm_evaluates_error_ratio_and_recovery(math_scope, record_property):
     scope = math_scope
     cloudwatch = scope["cloudwatch"]
@@ -171,7 +177,7 @@ def test_math_cloudformation_alarm_evaluates_error_ratio_and_recovery(math_scope
 
     cloudwatch.set_alarm_state(AlarmName=scope["name"], StateValue="INSUFFICIENT_DATA",
                               StateReason="Wait for real periodic evaluation")
-    _until(state, lambda value: value == "OK")
+    _until(state, lambda value: value == "OK", timeout=SET_STATE_RETURN_SECONDS)
     began = time.monotonic()
     _put(scope, "Errors", 30)
     _until(state, lambda value: value == "ALARM")
