@@ -327,7 +327,7 @@ class RequestChecksTest {
      * The role path reads a write's members as its handler does ({@link TaggingApiMembers}): a list given as an object,
      * or tags given as an array, is a member the handler answers as missing, so it names nothing to check either. Tags
      * given as an array give no key: each resource is still checked for its tagging action, with no
-     * {@code aws:RequestTag} key and no {@code aws:TagKeys}.
+     * {@code aws:RequestTag} key and an empty {@code aws:TagKeys}.
      */
     @Test
     void aTaggingApiWritesMembersOfAnotherShapeNameNothingAsTheHandlerReadsThem() throws Exception {
