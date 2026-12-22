@@ -633,6 +633,30 @@ class IamPassRoleEnforcementIntegrationTest {
         deregisterLater(family + ":2");
     }
 
+    /**
+     * "You can only use the PassRole permission to pass an IAM role to a service that shares the same AWS account":
+     * a role of another account is refused whatever the caller's policy grants, and the same grant passes the
+     * caller's own. It is refused because no resource-based policy can allow iam:PassRole on another account's role:
+     * the check is cross-account, the role's own account owning it (IamEnforcementFilter.firstDenial's account
+     * relationship), so IamPolicyEvaluator.explain needs a resource-based policy allowing the call as well, and none
+     * is supplied for iam:PassRole on a role.
+     */
+    @Test
+    void aRoleOfAnotherAccountCannotBePassedWhateverThePolicyGrants() {
+        String foreign = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), "444455556666", "/",
+                "ecs-foreign-" + suffix(), "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                        + "\"Action\":\"s3:*\",\"Resource\":\"*\"}]}");
+        String own = role("ecs-own");
+        User user = user("passrole-foreign");
+        String family = "passrole-foreign-" + suffix();
+        user.policy(allow("ecs:RegisterTaskDefinition", "*") + "," + allow("iam:PassRole", "*"));
+
+        deniedJson(user.ecs("RegisterTaskDefinition").body(taskDefinition(family, foreign, null)).post("/").then());
+
+        user.ecs("RegisterTaskDefinition").body(taskDefinition(family, own, null)).post("/").then().statusCode(200);
+        deregisterLater(family + ":1");
+    }
+
     @Test
     void runningATaskNeedsPassRoleOnItsTaskDefinitionsRolesAndOnAnyOverride() {
         String taskRole = role("ecs-run");

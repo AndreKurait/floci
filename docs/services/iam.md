@@ -3664,7 +3664,9 @@ A request that passes a role to a service also needs `iam:PassRole` on that role
 guide requires: "To pass a role (and its permissions) to an AWS service, a user must have
 permissions to pass the role to the service." It is checked with `iam:PassedToService` naming the
 service the role goes to, the value AWS's Service Reference gives for the operation, so a grant to
-pass a role to EC2 does not let the same role be passed to Lambda. The operations checked, and the
+pass a role to EC2 does not let the same role be passed to Lambda. A role of another account than the
+caller's is refused whatever the caller's policies grant, as the same guide has it: "You can only use the PassRole
+permission to pass an IAM role to a service that shares the same AWS account". The operations checked, and the
 role each passes:
 - **API Gateway:** direct REST `PutIntegration`, `UpdateIntegration`, `CreateAuthorizer` and
   `UpdateAuthorizer`, and V2 `CreateIntegration`, `UpdateIntegration`, `CreateAuthorizer` and
