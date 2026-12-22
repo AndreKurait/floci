@@ -2,8 +2,10 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.NetworkListeners;
 import io.floci.aws.core.common.docker.NetworksUnreadable;
 import io.floci.aws.core.common.docker.RetryTimer;
@@ -22,12 +24,14 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
 import java.net.BindException;
+import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -43,6 +47,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -115,6 +120,66 @@ class Ec2MetadataServerListenersTest {
         assertEquals(Set.of(), server.listenAddresses());
         awaitRefused("127.0.0.1");
         server = null;
+    }
+
+    /**
+     * Every IMDS connection passes the host's listener admission before any route: on a bridge-side address, as the
+     * EC2 control network's gateway is, a refused source is closed with no answer, while the API's own loopback
+     * address answers an unregistered source with 404. The secondary loopback address stands for the gateway: this
+     * host's own clients are admitted on a real bridge-side address, so a refusal cannot come from loopback.
+     */
+    @Test
+    void aSourceTheAdmissionRefusesOnABridgeSideAddressIsClosedBeforeAnyRoute() throws Exception {
+        Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
+        when(addresses.resolve()).thenReturn(List.of("127.0.0.1", SECONDARY_LOOPBACK));
+        HostListenerAddresses refusingTheGateway = new HostListenerAddresses(config, () -> "127.0.0.1",
+                mock(ContainerDetector.class), mock(DockerBridgeAddress.class), address -> false, Map::of,
+                () -> List.of()) {
+            @Override
+            public Verdict verdict(InetAddress local, InetAddress peer) {
+                return SECONDARY_LOOPBACK.equals(local.getHostAddress()) ? Verdict.REFUSE : Verdict.ADMIT;
+            }
+        };
+        server(addresses).hostListeners(refusingTheGateway);
+        server.start().get(10, TimeUnit.SECONDS);
+
+        assertEquals(404, status("127.0.0.1"));
+        assertThrows(IOException.class, () -> status(SECONDARY_LOOPBACK), "a refused connection is closed");
+    }
+
+    /**
+     * Decided by the host's listener addresses themselves, on the EC2 control network's gateway put on the bridge
+     * side as the network puts it: a source on the control network is admitted, and one on no Docker network, as a LAN
+     * host routing the gateway through this host, is not.
+     */
+    @Test
+    void onTheGuardedControlGatewayAnInstanceIsAdmittedAndAStrangerIsNot() throws Exception {
+        DockerBridgeAddress bridge = mock(DockerBridgeAddress.class);
+        when(bridge.resolve()).thenReturn(Optional.of("172.17.0.1"));
+        HostListenerAddresses addresses = new HostListenerAddresses(config, () -> "127.0.0.1",
+                mock(ContainerDetector.class), bridge, address -> false, Map::of, () -> List.of("172.31.0.0/16"));
+        InetAddress gateway = InetAddress.getByName("172.31.0.1");
+
+        addresses.guardBridgeSide("172.31.0.1");
+
+        // Unknown sources wait on a read of Docker's networks, which here names the control network's subnet.
+        assertNotEquals(ConnectionAdmission.Verdict.ADMIT, addresses.verdict(gateway,
+                InetAddress.getByName("192.0.2.9")));
+        assertTrue(addresses.admits(gateway, InetAddress.getByName("172.31.0.12")));
+        assertFalse(addresses.admits(gateway, InetAddress.getByName("192.0.2.9")));
+    }
+
+    /** The status of a GET to IMDS at {@code address}; an IOException when the connection is closed unanswered. */
+    private int status(String address) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) URI.create(
+                "http://" + address + ":" + port + "/latest/meta-data/").toURL().openConnection();
+        connection.setConnectTimeout(2000);
+        connection.setReadTimeout(5000);
+        try {
+            return connection.getResponseCode();
+        } finally {
+            connection.disconnect();
+        }
     }
 
     @Test

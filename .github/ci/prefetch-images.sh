@@ -75,10 +75,9 @@ if starts Ec2PublishedConnectionNightlyIntegrationTest; then
     pull alpine/socat:1.8.1.3
 fi
 # Ec2GuestShutdownDockerNightlyIntegrationTest launches ami-alpine and attaches a volume through the
-# volume helper (floci.services.ec2.volume-helper-image).
+# volume helper, which is pulled with the other images Floci pins by digest, below.
 if starts Ec2GuestShutdownDockerNightlyIntegrationTest; then
     ecr public.ecr.aws/docker/library/alpine:latest
-    pull alpine:3.21
 fi
 # Ec2SshdRestartDockerNightlyIntegrationTest launches ami-alpine with a key pair.
 if starts Ec2SshdRestartDockerNightlyIntegrationTest; then
@@ -86,16 +85,12 @@ if starts Ec2SshdRestartDockerNightlyIntegrationTest; then
 fi
 # EksNodeRestartDockerNightlyIntegrationTest attaches a volume to a k3s node through the same volume helper; the k3s
 # image is pulled for the /eks/ package below.
-if starts EksNodeRestartDockerNightlyIntegrationTest; then
-    pull alpine:3.21
-fi
 # EksAutoModeBlockStorageDockerNightlyIntegrationTest builds the Auto Mode EBS CSI driver's image from the bases its
 # Dockerfile names (ECR Public ones queued), and attaches the driver's volumes through the volume helper.
 if starts EksAutoModeBlockStorageDockerNightlyIntegrationTest; then
     for image in $(awk '$1 == "FROM" {print $2}' src/main/resources/docker/eks-auto-mode-ebs-csi.Dockerfile); do
         case "$image" in public.ecr.aws/*) ecr "$image";; *) pull "$image";; esac
     done
-    pull alpine:3.21
 fi
 test_image() {
     image="$(grep -oE "$1 *= *\"[^\"]+\"" "${TEST_IMAGES:-/dev/null}" | grep -oE '"[^"]+"' | tr -d '"')"
@@ -153,8 +148,9 @@ if starts MwaaEnvironmentRestartDockerNightlyIntegrationTest; then
         echo "$(date -u +%H:%M:%S) prefetch skipped: MWAA default images not readable" >> "$PREFETCH_LOG"
     fi
 fi
-# EcsImagePullDockerIntegrationTest runs its own registry to move a tag in; the /ecr/ line below
-# covers the shards that run the ECR tests.
+# EcsImagePullDockerIntegrationTest runs its own registry to move a tag in, on the image
+# floci.services.ecr.registry-image ships with (TestImages.REGISTRY, kept equal to it by
+# ImageDefaultsPinnedTest); the /ecr/ line below covers the shards that run the ECR tests.
 REGISTRY_IMAGE="$(test_image REGISTRY)"
 starts EcsImagePullDockerIntegrationTest && [ -n "$REGISTRY_IMAGE" ] && pull "$REGISTRY_IMAGE"
 PYTHON_ALPINE_IMAGE="$(test_image PYTHON_ALPINE)"
@@ -272,9 +268,19 @@ fi
 starts ElastiCacheOTelMetricsDockerNightlyIntegrationTest && pull valkey/valkey:8
 grep -q '/elasticache/' "$SHARD_FILE" && { pull valkey/valkey:8; pull memcached:1.6; }
 grep -q '/memorydb/'    "$SHARD_FILE" && pull valkey/valkey:8
+# Floci pins some images by digest (name:tag@sha256:...). Docker answers such a reference from a local image only
+# when that image's digests include the one named, so pulling the bare tag leaves Floci to download the image again,
+# and a tag that has moved since the pin was written pulls a different image. These are pulled by the exact
+# reference application.yml holds, which is what Floci starts.
 # EcrRegistryAuthenticationDockerNightlyIntegrationTest runs the backing registry, and its probes on the same image.
-starts EcrRegistryAuthenticationDockerNightlyIntegrationTest && pull registry:2
-grep -q '/ecr/'         "$SHARD_FILE" && pull registry:2
+starts EcrRegistryAuthenticationDockerNightlyIntegrationTest && configured_image ecr registry-image
+grep -q '/ecr/'         "$SHARD_FILE" && configured_image ecr registry-image
+# The EC2 volume helper (floci.services.ec2.volume-helper-image) holds the loop devices of the volumes these classes
+# attach, or is the base of an image they build.
+starts Ec2GuestShutdownDockerNightlyIntegrationTest EksNodeRestartDockerNightlyIntegrationTest \
+       EksAutoModeBlockStorageDockerNightlyIntegrationTest Ec2VolumeBlockDeviceDockerNightlyIntegrationTest \
+       Ec2RetainedVolumeDockerIntegrationTest AutoScalingExitedGuestDockerIntegrationTest \
+       SsmExecutableScriptDockerIntegrationTest && configured_image ec2 volume-helper-image
 grep -q '/ec2/'         "$SHARD_FILE" && { pull busybox:stable; pull alpine:latest; }
 # The Cedar sidecar pin lives in application.yml; read it rather than duplicate it.
 CEDAR_IMAGE="$(grep -oE 'cedar-image: *"[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"

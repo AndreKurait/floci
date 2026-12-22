@@ -364,7 +364,7 @@ floci:
 
     ecr:
       enabled: true
-      registry-image: "registry:2"
+      registry-image: "registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
       registry-container-name: floci-ecr-registry
       registry-base-port: 5100              # private loopback backing port range
       registry-max-port: 5199

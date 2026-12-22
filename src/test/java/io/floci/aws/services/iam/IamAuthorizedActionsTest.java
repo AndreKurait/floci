@@ -609,6 +609,42 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * The read a copy needs on its source, as the S3 user guide's table gives it: "Required if you want to copy an
+     * object from the source bucket without specifying versionId in the request", and the version's counterpart.
+     */
+    @Test
+    void theFileGivesTheReadACopyNeedsOnItsSource() {
+        for (String operation : List.of("CopyObject", "UploadPartCopy")) {
+            IamAuthorizedActions.CopySource source = IamAuthorizedActions.copySource("s3", operation).orElseThrow();
+            assertEquals("s3:GetObject", source.forVersion(null));
+            assertEquals("s3:GetObjectVersion", source.forVersion("3HL4kqtJlcpXroDTDmJ"));
+        }
+        assertEquals(Optional.empty(), IamAuthorizedActions.copySource("s3", "PutObject"));
+    }
+
+    /**
+     * The operations botocore's S3 model says only an identity in the bucket owner's account may call, the 405 Method
+     * Not Allowed a caller outside it holding the permission gets, and the owner's root calling them past its bucket
+     * policy.
+     */
+    @Test
+    void theFileGivesTheOperationsOnlyTheBucketOwnersAccountMayCall() {
+        for (String operation : List.of("GetBucketPolicy", "PutBucketPolicy", "DeleteBucketPolicy")) {
+            assertEquals(Optional.of(new IamAuthorizedActions.OwnerAccount(operation, 405, "MethodNotAllowed", true)),
+                    IamAuthorizedActions.ownerAccountOnly("s3:" + operation));
+        }
+        assertEquals(Optional.empty(), IamAuthorizedActions.ownerAccountOnly("s3:GetBucketTagging"));
+    }
+
+    /** The operations botocore's S3 model says refuse every anonymous request. */
+    @Test
+    void theFileGivesTheOperationsRefusingEveryAnonymousRequest() {
+        assertTrue(IamAuthorizedActions.anonymousRefused("s3", "SelectObjectContent"));
+        assertTrue(IamAuthorizedActions.anonymousRefused("s3", "CreateBucket"));
+        assertFalse(IamAuthorizedActions.anonymousRefused("s3", "GetObject"));
+    }
+
+    /**
      * The headers setting what each action the user guide marks conditionally required for an object creation
      * governs: PutObjectAcl's page sets an ACL "explicitly with the x-amz-grant-read, ... headers" as well as with
      * {@code x-amz-acl}, and PutObjectRetention's and PutObjectLegalHold's bodies carry what the creation's Object Lock

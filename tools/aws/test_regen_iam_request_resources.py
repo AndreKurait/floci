@@ -939,7 +939,6 @@ def test_athena_rest_model_preserves_resource_member_locations(tmp_path):
     assert r.load_sdk_models(tmp_path, {"athena"})["athena"] == rest
 
 
-
 def test_athena_legacy_json_model_keeps_body_resource_members(tmp_path):
     legacy = model({"StartSession": {"WorkGroup": "String", "ExecutionRole": "String"}}, "json")
     write_models(tmp_path, {"athena": legacy})
@@ -3004,6 +3003,7 @@ def test_a_namespace_reads_the_operations_of_the_rest_models_floci_routes_under_
                    "PRINCIPAL_SOURCES", "MEMBER_SOURCES", "CATALOG_SOURCES", "INHERITED_PARAMETER_SOURCES"):
         isolated.setattr(r, source, {})
     isolated.setattr(r, "verify_required_type_source", lambda: [])
+    isolated.setattr(r, "verify_smithy_source", lambda: [])
     write_models(tmp_path, {"svc": model({"GetThing": {"ThingName": "String"}, "ListThings": {}}),
                             "svc-v2": rest_model({"DescribeThing": {"ThingName": "String"}},
                                                  {"DescribeThing": {"ThingName": "uri:ThingName"}})})
@@ -3030,6 +3030,7 @@ def test_verify_reports_a_rest_models_operation_whose_action_aws_no_longer_has(i
                    "PRINCIPAL_SOURCES", "MEMBER_SOURCES", "CATALOG_SOURCES", "INHERITED_PARAMETER_SOURCES"):
         isolated.setattr(r, source, {})
     isolated.setattr(r, "verify_required_type_source", lambda: [])
+    isolated.setattr(r, "verify_smithy_source", lambda: [])
     write_models(tmp_path, {"svc": model({"GetThing": {"ThingName": "String"}, "ListThings": {}}),
                             "svc-v2": rest_model({"DescribeThing": {"ThingName": "String"}},
                                                  {"DescribeThing": {"ThingName": "uri:ThingName"}})})
@@ -3788,7 +3789,6 @@ def test_id_prefixes_read_botocores_examples_by_the_shape_of_each_member():
     assert r.id_prefixes({"ec2": ec2}, ("security-group",)) == {}
 
 
-
 def test_vpc_endpoint_prefix_remains_unknown_when_botocore_has_none():
     ec2 = model({"DescribeVpcEndpoints": {"VpcEndpointIds": "VpcEndpointIdList"}}, "ec2")
     ec2["shapes"]["VpcEndpointId"] = {"type": "string"}
@@ -3861,7 +3861,6 @@ def test_explicit_arn_member_set_is_respected_by_resource_mapping():
     assert r.resources_for("svc:ReadPool", ["pool"], formats,
                            {"opaqueReference": "opaqueReference"}, {"opaqueReference"}) == [
         {"types": ["pool"], "arn": "opaqueReference"}]
-
 
 
 @pytest.mark.parametrize("member", ["opaqueReference", "targetApplicationArn", "applicationArn"])
@@ -4691,7 +4690,6 @@ def test_ec2_query_names_follow_model_serialization_and_only_read_resource_membe
         "Groups[]": "ExactGroupWireName"}
     ec2["metadata"]["protocol"] = "query"
     assert r.ec2_query_members("ec2:CreateNetworkInterface", {"ec2": ec2}, {"Groups"}) == {}
-
 
 
 def launch_model() -> dict:
@@ -7095,6 +7093,18 @@ def test_an_action_the_minimum_permissions_need_on_each_arn_is_checked_on_each_t
                                        {**known, "svc:GetView": ["index"]}, authorized, views_model())
 
 
+def test_a_copy_s_source_reads_the_authorized_actions_table_gives_are_not_listed_unread():
+    # The copySource section gives a copy's source reads, without a version ID and with one: both are checked.
+    documents = [{"Name": "s3", "Operations": [{"Name": "UploadPartCopy", "AuthorizedActions": [
+        {"Name": name, "Service": "s3"} for name in ("PutObject", "GetObject", "GetObjectVersion", "Other")]}]}]
+    operations = {"s3:UploadPartCopy": {"action": "s3:PutObject"}}
+    table = {"copySource": {"s3": {"UploadPartCopy": {"without": "s3:GetObject", "with": "s3:GetObjectVersion"}}}}
+    assert r.unread_actions(documents, operations, table, {}, {}, {}, {}) == {
+        "s3:UploadPartCopy": {"s3:Other": "listed"}}
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["unreadActions"]
+    assert "s3:CopyObject" not in vendored and "s3:UploadPartCopy" not in vendored
+
+
 def test_an_action_an_operation_is_listed_as_authorized_by_that_no_table_checks_is_listed_unread():
     documents = [{"Name": "svc", "Operations": [
         {"Name": "Create", "AuthorizedActions": [{"Name": name, "Service": service} for service, name in (
@@ -8043,7 +8053,6 @@ def test_a_create_aws_answers_with_a_minted_arn_leaves_what_it_makes_open(tmp_pa
     assert r.with_recorded_mints([group], "dms:CreateReplicationSubnetGroup") == [group]
     assert r.with_recorded_mints([made], "elasticache:CreateReplicationInstance") == [made]
     r._recorded_creates.cache_clear()
-
 
 
 def test_legacy_configuration_profile_read_does_not_leak_to_cloud_extension_api():

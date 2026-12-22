@@ -48,6 +48,7 @@ import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.Cidr4;
+import io.floci.aws.services.ec2.net.Ec2ControlNetwork;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.core.docker.ContainerDetector;
@@ -1235,9 +1236,15 @@ public class Ec2ContainerManager {
         // Floci's containers share holds every other workload, outside the instance's VPC. Under native public
         // routing the instance's public address is its address on its namespace's primary Docker network, which its
         // security groups filter there, so it keeps that attachment.
-        Optional<String> ownNetwork = nativePublicRoutingEnabled() ? Optional.empty()
+        Optional<String> prepared = nativePublicRoutingEnabled() ? Optional.empty()
                 : vpcNetworkManager.prepare(instance.getOwnerId(), region, instance.getVpcId(), instance.getSubnetId(),
-                        leasedPrivateIp).filter(network -> reachesFlociOn(instanceId, network));
+                        leasedPrivateIp);
+        // An internal VPC network Floci running natively is not on has no way to it: there an instance without a
+        // firewall reaches Floci on the EC2 control network, which it shares with no container it could reach.
+        Optional<Ec2ControlNetwork.Placement> control = prepared.filter(this::controlNetworkServes)
+                .map(network -> requireControlNetwork(instanceId, network));
+        Optional<String> ownNetwork = control.isPresent() ? Optional.empty()
+                : prepared.filter(network -> reachesFlociOn(instanceId, network));
 
         // An sshHostPort of 0 publishes no host port: with disable-ssh-host-publishing, none is allocated.
         IntFunction<StartedContainer> start = sshHostPort -> {
@@ -1267,6 +1274,11 @@ public class Ec2ContainerManager {
                             metadataNamespaces.sshHostBindAddress(), null, ipv6, List.of(), List.of(),
                             ownNetwork.map(network -> leasedPrivateIp).orElse(null));
                     helperId = namespace.helperId();
+                } else if (control.isPresent()) {
+                    // On the control network alone at first, with its gateway as resolver; the VPC network joins next.
+                    helperResolver = control.get().gateway();
+                    helperId = metadataNamespaces.create(instanceId, accountId, region, sshHostPort, ipv6,
+                            control.get().network(), null, helperResolver);
                 } else {
                     helperResolver = ownNetwork.map(this::resolverOn).orElse(null);
                     helperId = metadataNamespaces.create(instanceId, accountId, region, sshHostPort, ipv6,
@@ -1310,8 +1322,8 @@ public class Ec2ContainerManager {
                 metadataServer.registerContainer(containerIp, instanceId, instance);
                 refreshImdsSourceRegistration(instance, helperId, containerIp);
                 refreshMetadataAddresses(instance, helperId);
-                configureLinkLocalMetadataEndpoint(helperId, instance,
-                        metadataHost(vpcNetwork.orElse(null), flociHost), imdsPort, true);
+                configureLinkLocalMetadataEndpoint(helperId, instance, control.map(Ec2ControlNetwork.Placement::gateway)
+                        .orElseGet(() -> metadataHost(vpcNetwork.orElse(null), flociHost)), imdsPort, true);
                 preparePublicAddressRouting(helperId, instance);
                 String publishedPublicAddress = null;
                 if (instance.getPublicIpAddress() != null || AutomaticPublicAddress.isDue(instance, false)) {
@@ -1430,12 +1442,44 @@ public class Ec2ContainerManager {
                         : new IllegalStateException("Interrupted while preparing EC2 metadata", e);
             }
         };
-        if (config.services().ec2().disableSshHostPublishing() || sshUnpublishable(instanceId, ownNetwork)) {
+        if (config.services().ec2().disableSshHostPublishing() || sshUnpublishable(instanceId, ownNetwork)
+                || control.isPresent() && sshUnpublishableOnControlNetwork(instanceId)) {
             return start.apply(0);
         }
         return portAllocator.allocateAndStart(
                 config.services().ec2().sshPortRangeStart(),
                 config.services().ec2().sshPortRangeEnd(), start);
+    }
+
+    /**
+     * Whether an instance on {@code network} is placed on the EC2 control network: the network is internal, Floci
+     * runs natively on Linux and is not on it, no firewall protects the instance, and Docker Desktop, which holds a
+     * network's gateway in its VM, does not run it. On Docker Desktop the instance keeps the shared network.
+     */
+    private boolean controlNetworkServes(String network) {
+        Ec2ControlNetwork control = controlNetwork;
+        return control != null && control.applies() && (firewallManager == null || !firewallManager.enabled())
+                && dockerHostResolver.attachedAddressOn(network).isEmpty() && !lifecycleManager.isDockerDesktop();
+    }
+
+    /** The control network for an instance on {@code network}, or a refused launch when it cannot be had. */
+    private Ec2ControlNetwork.Placement requireControlNetwork(String instanceId, String network) {
+        try {
+            return controlNetwork.require();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("EC2 instance " + instanceId + " cannot start: its VPC network " + network
+                    + " is internal, and it reaches Floci only on the EC2 control network, which is not available: "
+                    + e.getMessage(), e);
+        }
+    }
+
+    /** No SSH host port on the internal control network, from which Docker publishes none; logged once. */
+    private boolean sshUnpublishableOnControlNetwork(String instanceId) {
+        if (unpublishedSshWarnings.add(instanceId)) {
+            LOG.warnv("EC2 instance {0} gets no SSH host port: it is on internal networks alone, its VPC''s and the"
+                    + " EC2 control network, from which Docker publishes none", instanceId);
+        }
+        return true;
     }
 
     /**
@@ -1939,6 +1983,15 @@ public class Ec2ContainerManager {
 
     private volatile List<GuestVmFileSource> guestVmFileSources = List.of();
 
+    /** The network instances on internal VPC networks reach Floci on natively ({@link Ec2ControlNetwork}). */
+    @Inject
+    void controlNetwork(Ec2ControlNetwork controlNetwork) {
+        this.controlNetwork = controlNetwork;
+    }
+
+    /** Null outside CDI, as in tests that do not set it, where no instance is placed on a control network. */
+    private volatile Ec2ControlNetwork controlNetwork;
+
     void setNamespaceListener(NamespaceListener namespaceListener) {
         this.namespaceListener = namespaceListener;
     }
@@ -2002,9 +2055,7 @@ public class Ec2ContainerManager {
             // A service endpoint that isn't a URI is no host to resolve; the guard fails closed on what is left blank.
             hosts.add("");
         }
-        if (instance.getDockerContainerId() != null) {
-            hosts.add(metadataHost(instance, instance.getDockerContainerId()));
-        }
+        hosts.add(flociHostFor(instance));
         return hosts.stream().map(host -> host == null ? "" : host).toList();
     }
 
@@ -2536,10 +2587,16 @@ public class Ec2ContainerManager {
     }
 
     /**
-     * As above, for an instance started again: its VPC's network when its container is on it, as it is when the
-     * launch joined it. One the launch left on the bridge keeps {@code resolve()}, which it reaches.
+     * As above, for an instance launched before: its VPC's network when its container is on it, as it is when the
+     * launch joined it. One the launch left on the bridge keeps {@code resolve()}, which it reaches. One that is
+     * {@code starting} again on the EC2 control network needs Floci listening there, as a launch does.
      */
-    private String metadataHost(Instance instance, String containerId) {
+    private String metadataHost(Instance instance, String containerId, boolean starting) {
+        // One on the EC2 control network reaches Floci at its gateway alone.
+        Ec2ControlNetwork control = controlNetwork;
+        if (control != null && control.applies() && isOnNetwork(containerId, control.networkName())) {
+            return (starting ? control.require() : control.locate()).gateway();
+        }
         String vpcNetwork = instance.getVpcId() == null ? null : vpcNetworkManager.networkNameFor(
                         instance.getOwnerId(), instance.getRegion(), instance.getVpcId())
                 .filter(network -> isOnNetwork(containerId, network)).orElse(null);
@@ -2548,7 +2605,7 @@ public class Ec2ContainerManager {
 
     /**
      * The address {@code instance} reaches Floci at, as its IMDS relay dials it ({@link #metadataHost(Instance,
-     * String)}), or the Docker host for an instance without a container.
+     * String, boolean)}), or the Docker host for an instance without a container.
      */
     String flociHostFor(Instance instance) {
         String containerId = instance.getDockerContainerId();
@@ -2558,7 +2615,7 @@ public class Ec2ContainerManager {
         // An instance whose security groups are enforced joined its firewall helper's namespace: the helper holds
         // the network attachments, as at launch.
         ProtectedNamespace namespace = protectedNamespace(instance);
-        return metadataHost(instance, namespace != null ? namespace.helperId() : containerId);
+        return metadataHost(instance, namespace != null ? namespace.helperId() : containerId, false);
     }
 
     /** Whether the container is attached to {@code network}; false when it can't be inspected. */
@@ -3180,7 +3237,8 @@ public class Ec2ContainerManager {
                         registerProtectedStartAddress(instance, namespace.transportAddress(), addedMetadataAddresses);
                     }
                     configureLinkLocalMetadataEndpoint(namespace.helperId(), instance,
-                            metadataHost(instance, namespace.helperId()), config.services().ec2().imdsPort(), true);
+                            metadataHost(instance, namespace.helperId(), true), config.services().ec2().imdsPort(),
+                            true);
                     preparePublicAddressRouting(namespace.helperId(), instance);
                     if (instance.getPublicIpAddress() != null || AutomaticPublicAddress.isDue(instance, true)) {
                         exposeReachablePublicAddress(instance);
@@ -3331,8 +3389,9 @@ public class Ec2ContainerManager {
                     }
                     if (setUpMetadataEndpoint) {
                         try {
-                            configureLinkLocalMetadataEndpoint(containerId, instance, metadataHost(instance, containerId),
-                                    config.services().ec2().imdsPort(), false, stillRunning);
+                            configureLinkLocalMetadataEndpoint(containerId, instance,
+                                    metadataHost(instance, containerId, true), config.services().ec2().imdsPort(),
+                                    false, stillRunning);
                         } catch (RuntimeException failure) {
                             LOG.warnv("Could not restore the IMDS endpoint of EC2 instance {0}: {1}",
                                     instanceId, failure.getMessage());
@@ -3699,7 +3758,12 @@ public class Ec2ContainerManager {
         if (inspect.getNetworkSettings() == null || inspect.getNetworkSettings().getNetworks() == null) {
             return null;
         }
-        ContainerNetwork bridge = inspect.getNetworkSettings().getNetworks().get("bridge");
+        Map<String, ContainerNetwork> networks = inspect.getNetworkSettings().getNetworks();
+        // On the EC2 control network its IMDS requests come from its address there, where Floci's IMDS listens.
+        Ec2ControlNetwork control = controlNetwork;
+        String controlName = control == null ? null : control.networkName();
+        ContainerNetwork bridge = networks.get(controlName != null && networks.containsKey(controlName)
+                ? controlName : "bridge");
         return bridge == null || bridge.getIpAddress() == null || bridge.getIpAddress().isBlank()
                 ? null : bridge.getIpAddress();
     }

@@ -48,6 +48,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
 import vendored_sources
 from fetch_bedrock_reranking_permissions import Pages
 from fetch_eks_conditions import fetch_url
@@ -172,4 +173,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

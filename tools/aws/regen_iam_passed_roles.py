@@ -119,6 +119,7 @@ import fetch_eks_roles
 import fetch_emr_roles
 import fetch_member_roles
 import fetch_observabilityadmin_roles
+import http_fetch
 from regen_iam_authorized_actions import fetch_references
 from regen_partitions import resolve_botocore_data
 from regen_query_services import client_of, load_model, versioned_models
@@ -1908,4 +1909,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(http_fetch.run_main(main))

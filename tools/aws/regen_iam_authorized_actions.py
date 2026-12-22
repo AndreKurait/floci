@@ -343,11 +343,11 @@ import json
 import re
 import sys
 import unicodedata
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
 from regen_partitions import latest_version, resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
 
@@ -579,6 +579,21 @@ MEASURED_BY_MODEL: dict[tuple[str, str, str], tuple[str, str]] = {
         "s3:GetAccountPublicAccessBlock 'Grants permission to retrieve the PublicAccessBlock configuration for an AWS "
         "account' and links it to https://docs.aws.amazon.com/AmazonS3/latest/API/API_control_GetPublicAccessBlock.html"),
 }
+# ---------------------------------------------------------------------------------------------------------------------
+# What AWS answers where its API reference says nothing: SelectObjectContent's page gives no sentence on a read of a
+# missing object, but AWS answers one AccessDenied unless the caller may also list the bucket, as the API reference
+# says of GetObject's. Each entry is AWS's answer to a probe run against AWS and published with its results in a Floci
+# pull request, linked. An entry is refused without a link, for an operation or action the Service Reference does not
+# list, on a resource type it does not give the action, or for an operation the API reference gives (`missing_object`).
+# ---------------------------------------------------------------------------------------------------------------------
+_MISSING_OBJECT_PROBE = "https://github.com/floci-io/floci/pull/10601"
+MEASURED_MISSING_OBJECT: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("s3", "SelectObjectContent"): (
+        "s3:ListBucket", "bucket",
+        f"measured on AWS in us-east-2 on 2026-12-09 and published in {_MISSING_OBJECT_PROBE}: a SelectObjectContent "
+        "of a missing key, or of one whose current version is a delete marker, answered AccessDenied to a role its "
+        "identity policy allowed the read without s3:ListBucket, and NoSuchKey to one also allowed s3:ListBucket"),
+}
 MEASURED_VERSIONED: dict[tuple[str, str], tuple[str, str, str, str]] = {
     ("s3", operation): ("versionId", f"s3:{operation}", f"s3:{version}",
                         f"the Service Authorization Reference's Amazon S3 actions table ({_S3_ACTIONS_TABLE}) gives "
@@ -598,9 +613,8 @@ MEASURED_VERSIONED: dict[tuple[str, str], tuple[str, str, str, str]] = {
 
 
 def _get_json(url: str):
-    request = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
-        return json.loads(response.read().decode("utf-8"))
+    body = http_fetch.get(url, headers={"Accept": "application/json"}, timeout=FETCH_TIMEOUT_SECONDS)
+    return json.loads(body.decode("utf-8"))
 
 
 def fetch_references(source_dir: Path | None) -> tuple[list[dict], str]:
@@ -1885,7 +1899,6 @@ def bearer_tokens(documents: list[dict], source: dict | None) -> dict[str, dict]
     return dict(sorted(tokens.items()))
 
 
-
 def load_codeartifact_permissions(source: Path = CODEARTIFACT_PERMISSIONS) -> dict:
     """The vendored AWS CodeArtifact guide's permissions. A missing file fails the generation rather than leaving out
     the actions a package manager's requests are checked for."""
@@ -3110,7 +3123,6 @@ def without_permissions(documents: list[dict],
     return dict(sorted(found.items()))
 
 
-
 # The sentence botocore documents an operation's need of another action on a resource its request names with ("You also
 # need lambda:InvokeFunction permissions on the rotation function."), and the words botocore documents the member naming
 # that resource with ("the ARN of the Lambda rotation function").
@@ -3183,13 +3195,16 @@ GOVERNANCE_ROW_RE = re.compile(r"\bgovernance mode\b")
 GOVERNANCE_MEMBER_RE = re.compile(r"\bGovernance-(?:mode|type)\b")
 
 
-def missing_object(documents: list[dict], permissions: dict | None) -> dict[str, dict[str, str]]:
+def missing_object(documents: list[dict], permissions: dict | None,
+                   measured: dict[tuple[str, str], tuple[str, str, str]] | None = None) -> dict[str, dict[str, str]]:
     """The action that lets a read of a missing object be told apart, by operation, from the vendored S3 API reference
     (`permissions`, `load_s3_api_permissions`): "If the object that you request doesn't exist, the error that Amazon S3
     returns depends on whether you also have the s3:ListBucket permission. If you have the s3:ListBucket permission on
     the bucket, Amazon S3 returns an HTTP status code 404 Not Found error." The action must be one the Service
     Reference lists, on the resource type the page names, and the operation one it lists; a page giving an operation
-    two such actions fails rather than choosing one. A namespace the reference documents do not hold is left out."""
+    two such actions fails rather than choosing one. A namespace the reference documents do not hold is left out.
+    `measured` (`MEASURED_MISSING_OBJECT`, unless given) adds what AWS answers for an operation the page says nothing
+    of, held to the same checks."""
     by_name = {document.get("Name"): document for document in documents}
     found: dict[str, dict[str, str]] = {}
     for each in (permissions or {}).get("missingObjectPermissions") or []:
@@ -3210,7 +3225,56 @@ def missing_object(documents: list[dict], permissions: dict | None) -> dict[str,
             raise ValueError(f"the S3 API reference gives {each['operation']} two actions telling a missing object "
                              f"apart")
         operations[each["operation"]] = each["action"]
+    for (namespace, operation), (action, resource, evidence) in (
+            MEASURED_MISSING_OBJECT if measured is None else measured).items():
+        if namespace not in by_name:
+            continue
+        if "https://" not in evidence:
+            raise ValueError(f"MEASURED_MISSING_OBJECT gives {operation} with no link to its evidence")
+        if operation in found.get(namespace, {}):
+            raise ValueError(f"MEASURED_MISSING_OBJECT gives {operation}, which the S3 API reference gives: take it "
+                             f"out")
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or resource not in kinds or not action.startswith(namespace + ":"):
+            raise ValueError(f"MEASURED_MISSING_OBJECT gives {operation} {action} on the {resource}, but the Service "
+                             f"Reference gives it the resource types {kinds}")
+        if not any(each.get("Name") == operation for each in by_name[namespace].get("Operations") or []):
+            raise ValueError(f"MEASURED_MISSING_OBJECT gives {operation}, which the Service Reference does not list")
+        found.setdefault(namespace, {})[operation] = action
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
+
+
+def copy_source(documents: list[dict], page: dict | None) -> dict[str, dict[str, dict[str, str]]]:
+    """The read each S3 operation that copies an object needs on its source, from the S3 user guide's Either row
+    (`page`, `load_s3_required`) whose sentences say the copy reads "from the source bucket": "Required if you want to
+    copy an object from the source bucket without specifying versionId in the request" for `without`, the action of a
+    copy of the source's current version, and "... a specific version of an object from the source bucket by specifying
+    versionId in the request" for `with`, that of a copy naming one. A row naming the source in one sentence and not the
+    other, or giving no such choice, or an action or operation the Service Reference does not list, fails the
+    generation. Without the S3 reference document there is none."""
+    reference = next((document for document in documents if document.get("Name") == "s3"), None)
+    if reference is None:
+        return {}
+    listed = {action.get("Name") for action in reference.get("Actions") or []}
+    operations = {operation.get("Name") for operation in reference.get("Operations") or []}
+    found: dict[str, dict[str, str]] = {}
+    for heading, entry in (page or {}).items():
+        head = LEVEL_RE.match(heading)
+        sentences = entry.get("either", {}).get("sentences", {})
+        sourced = [bool(COPY_SOURCE_RE.search(sentence)) for sentence in sentences.values()]
+        if head is None or head.group(2) or not any(sourced):
+            continue
+        choice = version_choice(entry)
+        if not all(sourced) or choice is None:
+            raise ValueError(f"the S3 user guide's Either row of {heading} names the source bucket, but gives no "
+                             f"choice of the source's version: {sorted(sentences.values())}")
+        unlisted = [action for action in (choice["without"], choice["with"])
+                    if not action.startswith("s3:") or action.split(":", 1)[1] not in listed]
+        if unlisted or head.group(1) not in operations:
+            raise ValueError(f"the S3 user guide gives s3:{head.group(1)} the source reads {choice}, but the Service "
+                             f"Reference does not list {unlisted or 'the operation'}")
+        found[head.group(1)] = {"without": choice["without"], "with": choice["with"]}
+    return {"s3": dict(sorted(found.items()))} if found else {}
 
 
 def governance_bypass(documents: list[dict], page: dict | None, permissions: dict | None,
@@ -3260,6 +3324,96 @@ def governance_bypass(documents: list[dict], page: dict | None, permissions: dic
                          f"user guide row on governance mode reads")
     return {"s3": found} if found else {}
 
+
+# botocore's S3 model on the operations only the bucket owner's account may call. Each such operation's page says "the
+# calling identity must both have the GetBucketPolicy permissions on the specified bucket and belong to the bucket
+# owner's account", what a caller outside it gets ("If you have the correct permissions, but you're not using an
+# identity that belongs to the bucket owner's account, Amazon S3 returns a 405 Method Not Allowed error"), and which of
+# them the owner's root calls past its bucket policy ("the root principal in a bucket owner's Amazon Web Services
+# account can perform the GetBucketPolicy, PutBucketPolicy, and DeleteBucketPolicy API actions, even if their bucket
+# policy explicitly denies the root principal's access").
+OWNER_ACCOUNT_RE = re.compile(r"must both have the (\w+) permissions on the specified bucket and belong to the bucket "
+                              r"owner's account")
+OUTSIDE_OWNER_ACCOUNT_RE = re.compile(r"not using an identity that belongs to the bucket owner's account, Amazon S3 "
+                                      r"returns an? (\d{3}) ([A-Z][a-z]+(?: [A-Z][a-z]+)*) error")
+ROOT_PAST_POLICY_RE = re.compile(r"the root principal in a bucket owner's Amazon Web Services account can perform the "
+                                 r"(.+?) API actions, even if their bucket policy explicitly denies the root "
+                                 r"principal's access")
+
+
+def _documentation_text(documentation: str) -> str:
+    """botocore's HTML documentation as the sentences it reads, tags gone and spaces as written."""
+    text = " ".join(re.sub(r"<[^>]+>", " ", documentation).replace("\u2019", "'").split())
+    return re.sub(r"\s+([,.;:])", r"\1", text)
+
+
+def owner_account(documents: list[dict], model: dict | None = None) -> dict[str, dict[str, dict]]:
+    """The S3 operations botocore's S3 `model` (`s3_model`, unless given) says only an identity in the bucket owner's
+    account may call, by operation: the action they need (the one the sentence names, which the Service Reference has
+    to list among the operation's), the status and error code a caller with the permission outside the owner's
+    account is refused with, and whether the owner's root calls the operation past its bucket policy. An operation
+    whose page names an action other than its own, gives no refusal, or a root sentence naming an operation without
+    the owner's-account sentence, is refused."""
+    reference = next((document for document in documents if document.get("Name") == "s3"), None)
+    if reference is None:
+        return {}
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "s3"))
+    authorized = {operation.get("Name"): {f"{service}:{each}" for service, each in _authorized_actions("s3", operation)}
+                  for operation in reference.get("Operations") or []}
+    found: dict[str, dict] = {}
+    past_policy: dict[str, list[str]] = {}
+    for name, operation in sorted(model.get("operations", {}).items()):
+        text = _documentation_text(operation.get("documentation", ""))
+        roots = [sorted(set(re.findall(r"\b[A-Z][A-Za-z]+\b", match.group(1))))
+                 for match in ROOT_PAST_POLICY_RE.finditer(text)]
+        if roots:
+            past_policy[name] = roots[0]
+            if any(each != roots[0] for each in roots):
+                raise ValueError(f"botocore's {name} names the operations the bucket owner's root calls past its "
+                                 f"bucket policy twice, differently")
+        owned = {match.group(1) for match in OWNER_ACCOUNT_RE.finditer(text)}
+        if not owned:
+            continue
+        refusals = {(int(match.group(1)), match.group(2).replace(" ", ""))
+                    for match in OUTSIDE_OWNER_ACCOUNT_RE.finditer(text)}
+        action = f"s3:{next(iter(owned))}"
+        if owned != {name} or action not in authorized.get(name, set()):
+            raise ValueError(f"botocore says {name} needs {sorted(owned)} from the bucket owner's account, which is "
+                             f"not the action the Service Reference lists for it")
+        if len(refusals) != 1:
+            raise ValueError(f"botocore says only the bucket owner's account may call {name}, and gives "
+                             f"{sorted(refusals)} for a caller outside it: not one refusal")
+        status, code = next(iter(refusals))
+        found[name] = {"action": action, "outside": {"status": status, "code": code}, "rootPastPolicy": False}
+    named = {each for operations in past_policy.values() for each in operations}
+    if named - set(found):
+        raise ValueError(f"botocore says the bucket owner's root calls {sorted(named - set(found))} past its bucket "
+                         f"policy, which no owner's-account sentence names")
+    for name in named:
+        found[name]["rootPastPolicy"] = True
+    return {"s3": found} if found else {}
+
+# botocore's S3 model on the operations no anonymous request may call: "Amazon S3 Select does not support anonymous
+# access." (SelectObjectContent), "Anonymous requests are never allowed to create buckets." (CreateBucket).
+ANONYMOUS_REFUSED_RE = re.compile(r"\bdoes not support anonymous access\.|\bAnonymous requests are never allowed\b")
+
+
+def anonymous_refused(documents: list[dict], model: dict | None = None) -> dict[str, list[str]]:
+    """The S3 operations botocore's S3 `model` (`s3_model`, unless given) says refuse every anonymous request, by
+    namespace. An operation the Service Reference does not list for S3 fails the generation."""
+    reference = next((document for document in documents if document.get("Name") == "s3"), None)
+    if reference is None:
+        return {}
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "s3"))
+    listed = {operation.get("Name") for operation in reference.get("Operations") or []}
+    found = sorted(name for name, operation in model.get("operations", {}).items()
+                   if ANONYMOUS_REFUSED_RE.search(_documentation_text(operation.get("documentation", ""))))
+    if set(found) - listed:
+        raise ValueError(f"botocore says {sorted(set(found) - listed)} refuse anonymous requests, which the Service "
+                         f"Reference does not list for S3")
+    return {"s3": found} if found else {}
 
 # The words a conditionally required row of the S3 user guide names the key a KMS action is needed for with ("Required
 # if you want to encrypt an object with an AWS KMS customer managed key"), and those naming the source a copy reads.
@@ -4849,6 +5003,9 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "conditionallyRequired": conditionally_required(documents, page),
         "governanceBypass": governance_bypass(documents, page, load_s3_api_permissions()),
         "missingObject": missing_object(documents, load_s3_api_permissions()),
+        "copySource": copy_source(documents, page),
+        "ownerAccount": owner_account(documents),
+        "anonymousRefused": anonymous_refused(documents),
         "settingHeaders": setting_headers(documents, page, load_s3_api_permissions(),
                                           conditionally_required(documents, page)),
         "forwarded": {**forwarded(documents, page),
@@ -5205,6 +5362,27 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                 NAME_RE.match(str(operation)) and str(action).startswith(namespace + ":") and ACTION_RE.match(str(action))
                 for operation, action in operations.items()):
             problems.append(f"missingObject {namespace} is not the action telling a missing object apart by operation")
+    for namespace, operations in (document.get("copySource") or {}).items():
+        if not isinstance(operations, dict) or not all(
+                NAME_RE.match(str(operation)) and isinstance(reads, dict) and set(reads) == {"without", "with"}
+                and all(str(action).startswith(namespace + ":") and ACTION_RE.match(str(action))
+                        for action in reads.values())
+                for operation, reads in operations.items()):
+            problems.append(f"copySource {namespace} is not the source reads of a copy by operation")
+    for namespace, operations in (document.get("ownerAccount") or {}).items():
+        if not isinstance(operations, dict) or not all(
+                NAME_RE.match(str(operation)) and isinstance(rule, dict)
+                and set(rule) == {"action", "outside", "rootPastPolicy"}
+                and str(rule["action"]).startswith(namespace + ":") and ACTION_RE.match(str(rule["action"]))
+                and isinstance(rule["outside"], dict) and set(rule["outside"]) == {"status", "code"}
+                and isinstance(rule["outside"]["status"], int) and 400 <= rule["outside"]["status"] < 500
+                and re.fullmatch(r"[A-Z][A-Za-z]+", str(rule["outside"]["code"]))
+                and isinstance(rule["rootPastPolicy"], bool)
+                for operation, rule in operations.items()):
+            problems.append(f"ownerAccount {namespace} is not the owner's-account rule by operation")
+    for namespace, operations in (document.get("anonymousRefused") or {}).items():
+        if not isinstance(operations, list) or not all(NAME_RE.match(str(operation)) for operation in operations):
+            problems.append(f"anonymousRefused {namespace} is not a list of operations")
     delivery = document.get("subscriberDelivery")
     if delivery is not None and (not isinstance(delivery, dict) or set(delivery) != {"targets", "deadLetter"}
                                  or not ACTION_RE.match(str(delivery.get("deadLetter")))
@@ -6054,6 +6232,9 @@ def main(argv: list[str] | None = None) -> int:
                     "conditionallyRequired": conditionally_required(documents, page),
                     "governanceBypass": governance_bypass(documents, page, s3_api_permissions),
                     "missingObject": missing_object(documents, s3_api_permissions),
+                    "copySource": copy_source(documents, page),
+                    "ownerAccount": owner_account(documents),
+                    "anonymousRefused": anonymous_refused(documents),
                     "settingHeaders": setting_headers(documents, page, s3_api_permissions,
                                                       conditionally_required(documents, page)),
                     "forwarded": {**forwarded(documents, page),
@@ -6133,4 +6314,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(http_fetch.run_main(main))

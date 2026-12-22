@@ -79,6 +79,7 @@ import json
 import fetch_kms_conditions
 import fetch_kms_parameter_windows
 import fetch_kms_resource_quotas
+import http_fetch
 import request_shapes
 from request_shapes import REPO_ROOT, input_members
 
@@ -346,4 +347,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

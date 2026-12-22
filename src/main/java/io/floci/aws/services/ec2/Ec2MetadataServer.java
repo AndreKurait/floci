@@ -7,7 +7,9 @@ import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.dns.DnsClientVpcSource;
 import io.floci.aws.core.common.docker.BridgeGatewayRelay;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.NetworkListeners;
 import io.floci.aws.core.common.docker.RetryTimer;
 import io.floci.aws.services.ec2.Ec2InstanceCredentials.RoleDelivery;
@@ -197,6 +199,15 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         this.clock = clock;
         this.instanceConnect = instanceConnect;
         this.ec2Service = ec2Service;
+    }
+
+    /** Admits each connection as the host's listener addresses decide, before any route; every one outside CDI. */
+    private volatile ConnectionAdmission admission = ConnectionAdmission.ALL;
+
+    /** The host's listener addresses, whose bridge-side admission every IMDS connection passes first. */
+    @Inject
+    void hostListeners(HostListenerAddresses addresses) {
+        this.admission = addresses == null ? ConnectionAdmission.ALL : addresses;
     }
 
     /** EC2 Instance Connect's signing material, for installing its trust anchor in guests; empty in tests. */
@@ -502,6 +513,9 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             return false;
         }
         Router router = Router.router(vertx);
+        // First the host's listener admission: on a bridge-side address, as docker0's or the EC2 control network's
+        // gateway, a source on no Docker network is closed, as a LAN host routing that address here would be.
+        router.route().handler(ConnectionAdmission.routing(vertx, admission));
         // One gate before every route, method and unknown path: a source registered to no instance gets the refusal
         // and nothing else, its body unread. Then instance options apply, including to issuing tokens; methods IMDS
         // does not serve retain the router's answers when the instance permits metadata access.
@@ -630,8 +644,16 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
      * Opens a listener on each address {@link Ec2MetadataBindAddresses} now gives and closes the rest
      * ({@link NetworkListeners#sync}).
      */
-    CompletableFuture<Void> syncListeners() {
+    public CompletableFuture<Void> syncListeners() {
         return listeners.sync();
+    }
+
+    /**
+     * Completes once the server listens on {@code address}, or on every address; fails with why when it does not
+     * ({@link NetworkListeners#listeningOn}).
+     */
+    public CompletableFuture<Void> listeningOn(String address) {
+        return listeners.listeningOn(address);
     }
 
     /** The addresses the server listens on or is opening a listener on. */

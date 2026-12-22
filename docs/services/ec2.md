@@ -1007,7 +1007,8 @@ The server is never reachable from anywhere Floci's API is not. With `floci.serv
 (`FLOCI_SERVICES_EC2_IMDS_HOST`) unset it follows `quarkus.http.host`: when the API listens on a wildcard
 address (`0.0.0.0`, as the Floci image sets), so does IMDS; otherwise IMDS listens on the API's host plus only
 the addresses Floci's metadata relays forward to. Natively that is the `docker0` bridge address, the same
-listener switch as the embedded DNS server's (`floci.dns.bridge-listener-enabled`), and
+listener switch as the embedded DNS server's (`floci.dns.bridge-listener-enabled`), the gateway of the EC2 control
+network once Floci makes it (see [VPC Docker networks](#vpc-docker-networks)), and
 `floci.docker.host-override` (`FLOCI_DOCKER_HOST_OVERRIDE`) when it is an IP address of this host (one outside
 loopback, unless it is the API's host or the bridge address, needs
 `floci.security.allow-unsafe-network-exposure`); in a container it is
@@ -1015,7 +1016,8 @@ Floci's address on each Docker network it is on, opened when Floci joins a netwo
 and closed when it leaves. When Docker cannot tell which networks Floci is on, IMDS keeps the listeners it has,
 opens the API's host, and reads the networks again after 1 s, doubling up to 30 s, until a read succeeds.
 Set `imds-host` to listen on one address instead; one outside loopback needs
-`floci.security.allow-unsafe-network-exposure`, as the API's does. With `floci.dns.bridge-listener-enabled=false`
+`floci.security.allow-unsafe-network-exposure`, as the API's does, and on one that is not a wildcard, instances that
+need the EC2 control network are refused. With `floci.dns.bridge-listener-enabled=false`
 and the API on loopback, IMDS natively listens on loopback only, so the containers Floci launches cannot reach it.
 An API on `::` listens on every IPv6 address as well as every IPv4 one, and so does IMDS.
 
@@ -2933,19 +2935,39 @@ to that shared network, since its public address is its address there, where its
 `FLOCI_SERVICES_EC2_VPC_NETWORKS_INTERNAL=true`, Docker publishes no port from the network, so the instance gets no SSH
 host port, which Floci logs once per instance, rather than joining a shared network to get one; leave the setting
 `false` for VPC networks that publish it. An internal network has no route off it either, so only Floci running in a
-container, which joins it, is on the instance's way out; with Floci running natively the instance keeps its attachment
-to the shared network, as before, its way to Floci, which Floci logs once per instance. The SSH host port binds the address it always does (`127.0.0.1` unless
-`FLOCI_SERVICES_EC2_SSH_HOST_BIND_ADDRESS` sets another). Floci's DNS listens on its own address on each VPC network
-it joins, never on every address. Docker Desktop drops a port published on another network at creation, so there
-the instance gets no SSH host port either, which Floci logs once per instance, unless
-`FLOCI_SERVICES_EC2_VPC_NETWORKS_DOCKER_DESKTOP_SSH_HOST_PUBLISHING=true`. Docker Desktop users who SSH to an instance
-through its host port now need that setting. On Docker Desktop, host SSH publishing puts
-the instance on Docker's default bridge as well, where every container on that bridge, instances of other VPCs
-included, can reach it. An EC2 Instance Connect Endpoint reaches the instance at its private address on its VPC
-network, without the host port, when Floci runs in a container, which joins that network, or natively on Linux. Floci
-running natively on Docker Desktop, where container addresses do not answer from the host, needs the host port for
-it. With isolated address spaces,
-the instance's namespace keeps its control attachment, described below.
+container, which joins it, is on the instance's way out. With Floci running natively on Linux and security-group
+enforcement off, the instance reaches Floci on the EC2 control network instead: one internal Docker network
+(`floci-aws-ec2-control`, under `floci.docker.resource-namespace` when set) with traffic between its containers off,
+so its instances reach neither one another nor any address but its gateway, where Floci listens for instance
+metadata, the AWS endpoint and DNS, on that address alone; a host service that listens on every address answers
+there too, as it does on every Docker bridge's gateway. The instance is on its VPC network and the control network
+only, never on Docker's default bridge, has no route beyond those two networks, and gets no SSH host port. Floci makes
+the network as it starts, or at the next such launch when it could not then or the network is gone, as after
+`docker network prune`, refuses one of that name it did not make, and removes it at shutdown once nothing is on it.
+Launching or starting such an instance is refused while any of the three is not listening there, as when another process
+holds the port, and the next try looks again. None can succeed while `FLOCI_SERVICES_EC2_IMDS_HOST` keeps instance
+metadata on one other address, or `QUARKUS_HTTP_HOST` the API on one address outside loopback. Floci warns at startup
+when the network or a listener there is not ready, giving the reason for each, and those that are ready serve the
+instances still running there. While an instance is, it tries the rest again, after a second at first and at most every
+30 seconds. The network's DNS needs the listener Floci opens
+for the containers it launches, so leave `FLOCI_DNS_BRIDGE_LISTENER_ENABLED` at `true` and let Floci bind port 53
+(root, `CAP_NET_BIND_SERVICE` or
+`net.ipv4.ip_unprivileged_port_start=53`; see
+[Floci running natively](../configuration/environment-variables.md#floci-running-natively)). Without that listener Floci
+warns once at startup and refuses to start an instance on an internal VPC network, saying what to change, rather than
+start one with no way to Floci; Floci running in a container needs neither. With security-group enforcement on, or on
+Docker Desktop, which holds a network's gateway in its VM, the instance keeps its attachment to the shared network, its
+way to Floci, which Floci logs once per instance; under enforcement its security groups filter that network. The SSH
+host port binds the address it always does (`127.0.0.1` unless `FLOCI_SERVICES_EC2_SSH_HOST_BIND_ADDRESS` sets
+another). Floci's DNS listens on its own address on each VPC network it joins, never on every address. Docker Desktop
+drops a port published on another network at creation, so there the instance gets no SSH host port either, which Floci
+logs once per instance, unless `FLOCI_SERVICES_EC2_VPC_NETWORKS_DOCKER_DESKTOP_SSH_HOST_PUBLISHING=true`. Docker
+Desktop users who SSH to an instance through its host port now need that setting. On Docker Desktop, host SSH
+publishing puts the instance on Docker's default bridge as well, where every container on that bridge, instances of
+other VPCs included, can reach it. An EC2 Instance Connect Endpoint reaches the instance at its private address on its
+VPC network, without the host port, when Floci runs in a container, which joins that network, or natively on Linux.
+Floci running natively on Docker Desktop, where container addresses do not answer from the host, needs the host port
+for it. With isolated address spaces, the instance's namespace keeps its control attachment, described below.
 
 If a Docker network-attach request fails, Floci checks the guest's actual endpoint on the
 requested VPC network. A confirmed match at the requested private address recovers a lost

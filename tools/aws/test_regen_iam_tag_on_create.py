@@ -1113,7 +1113,6 @@ def test_a_header_member_documented_as_a_query_string_tag_set_is_read_from_its_h
         "tagging": ["svc:TagThing"], "requestTags": True, "requestTagNames": TYPED_NAMES, "notRead": r.NO_TAGS}
 
 
-
 def test_a_header_tag_set_is_read_in_each_of_the_words_aws_documents_it_with():
     # IoT's CreateTopicRule documents its `tags` header as a query string in other words than S3's, its `&` escaped.
     iot = ("<p>Metadata which can be used to manage the topic rule.</p> <note> <p>For URI Request parameters use "

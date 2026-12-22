@@ -46,11 +46,12 @@ import json
 import re
 import subprocess
 import sys
-import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+
+import http_fetch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RESOURCES = REPO_ROOT / "src/main/resources/iam"
@@ -61,6 +62,8 @@ LOCAL_DATASET = REPO_ROOT / "local/aws/iam-dataset"
 DATASET_LIST = "aws/managed_policies.json"
 DATASET_DOCUMENTS = "aws/managedpolicies"
 REFERENCE_PAGE = "https://docs.aws.amazon.com/aws-managed-policy/latest/reference/{name}.html"
+# Where AWS sends the page of a policy it no longer documents: a 302 to the reference index, not a 404.
+REFERENCE_INDEX = "https://docs.aws.amazon.com/aws-managed-policy/latest/reference/"
 
 HEADER = """\
 # AWS managed policy catalog.
@@ -170,16 +173,30 @@ def parse_attachability(html: str) -> bool | None:
     return None
 
 
-def read_reference_page(name: str, purpose: str) -> str | None:
-    """The policy's reference page, or None when it cannot be read: a policy AWS no longer
-    documents has none, and it must not stop the other policies."""
-    request = urllib.request.Request(REFERENCE_PAGE.format(name=name), headers={"User-Agent": "floci-regen"})
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.read().decode("utf-8", "replace")
-    except (urllib.error.URLError, TimeoutError) as e:
-        print(f"warning: no {purpose} for {name}: its reference page could not be read ({e})", file=sys.stderr)
+class _StopAtRedirect(urllib.request.HTTPRedirectHandler):
+    """Hands a redirect back as the answer instead of following it, so a page AWS moved is seen as moved."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+_REFERENCE_OPENER = urllib.request.build_opener(_StopAtRedirect)
+
+
+def read_reference_page(name: str, purpose: str) -> str | None:
+    """The policy's reference page, or None when AWS has no page for the policy: a 404, or the 302 to the reference index
+    that AWS sends for a policy it no longer documents. Such a policy must not stop the others. Any other failure stops
+    the run, since a policy left undated or unattachable because its page could not be read would be written down as if
+    AWS had said so."""
+    try:
+        return http_fetch.get(REFERENCE_PAGE.format(name=name), headers={"User-Agent": "floci-regen"}, timeout=30,
+                              open_url=_REFERENCE_OPENER.open).decode("utf-8", "replace")
+    except http_fetch.FetchError as e:
+        if e.status == 404 or (e.status == 302 and e.location == REFERENCE_INDEX):
+            print(f"warning: no {purpose} for {name}: AWS has no reference page for it (HTTP {e.status})",
+                  file=sys.stderr)
+            return None
+        raise
 
 
 def fetch_creation_time(name: str) -> str | None:
@@ -427,4 +444,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

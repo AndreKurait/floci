@@ -3572,8 +3572,10 @@ An S3 object operation is checked as the action the S3 documentation gives it:
 - **Attributes:** `GetObjectAttributes` needs `s3:GetObject` and `s3:GetObjectAttributes`, as its
   API reference says.
 - **Copying:** `CopyObject` and `UploadPartCopy` also need `s3:GetObject` on the source object, or
-  `s3:GetObjectVersion` when `x-amz-copy-source` names a version, as their API references say. It
-  is checked against the request's credential, a presigned URL's included. A `CopyObject` under the `COPY`
+  `s3:GetObjectVersion` when `x-amz-copy-source` names a version, as the S3 user guide's permissions table gives
+  them ("Required if you want to copy an object from the source bucket without specifying versionId in the
+  request"), which the generated IAM table holds for each copy. It is checked against the request's credential, a
+  presigned URL's included. A `CopyObject` under the `COPY`
   annotation directive, which one naming none is under ("If this header isn't specified, COPY is the default
   behavior."), also needs `s3:GetObjectAnnotation` on the source and `s3:PutObjectAnnotation` on the destination,
   as its API reference says, when the source has annotations to carry over. Each read of the source, its data and
@@ -5370,9 +5372,11 @@ floci populates:
   key table takes each key's facts from them. `s3:authType` is `REST-HEADER` for a request signed in
   its `Authorization` header, `REST-QUERY-STRING` for a presigned URL and `POST` for a presigned
   browser POST ("REST-QUERY-STRING is the s3:authType value for query strings, and POST is the
-  s3:authType value for POST"). `s3:signatureversion` is the algorithm signed with where the table
+  s3:authType value for POST"), which is any form that names a credential, whatever else it leaves
+  out. `s3:signatureversion` is the algorithm signed with where the table
   gives it a signature version, `AWS4-HMAC-SHA256` for Signature Version 4; a SigV4a request has
-  none, since no page gives its algorithm one. `s3:signatureAge` is the age of the signature's
+  none, since no page gives its algorithm one, and neither has a POST whose form lacks its policy, date,
+  algorithm or signature. `s3:signatureAge` is the age of the signature's
   `X-Amz-Date` in milliseconds, on a presigned URL or POST only ("s3:signatureAge limits the maximum
   age of X-Amz-Date in a signature only for presigned requests"). `s3:x-amz-content-sha256` is the
   request's `x-amz-content-sha256` header, `UNSIGNED-PAYLOAD` among its values, on a request signed

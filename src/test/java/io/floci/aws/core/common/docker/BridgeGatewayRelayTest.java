@@ -1,20 +1,270 @@
 package io.floci.aws.core.common.docker;
 
+import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.Network;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.LogCapture;
+import io.floci.core.docker.ContainerDetector;
+import io.smallrye.config.PropertiesConfigSource;
+import io.smallrye.config.SmallRyeConfigBuilder;
+import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
+import org.eclipse.microprofile.config.Config;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.io.IOException;
+import java.net.BindException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+// The relay listens on a port this class picks and releases first.
+@ResourceLock(ParallelLocks.PORTS)
 class BridgeGatewayRelayTest {
+
+    /**
+     * A gateway it is told of, as the EC2 control network's, is listened on as well, exactly that address, before and
+     * after the relay starts on the default bridge, and told twice it opens once.
+     */
+    @Test
+    void itAlsoListensOnExactlyEachGatewayItIsToldOf() throws Exception {
+        int port = freePort();
+        Vertx vertx = Vertx.vertx();
+        BridgeGatewayRelay relay = relay(vertx, "127.0.0.1", port);
+        try {
+            relay.relayOn("127.0.2.2", List.of()).get(5, TimeUnit.SECONDS);
+            assertTrue(connects("127.0.2.2", port), "open once its future completes, with no start on the bridge");
+            relay.start();
+            CompletableFuture<Void> opening = relay.relayOn("127.0.2.3", List.of());
+            assertSame(opening, relay.relayOn("127.0.2.3", List.of()));
+            opening.get(5, TimeUnit.SECONDS);
+
+            for (String gateway : List.of("127.0.2.1", "127.0.2.2", "127.0.2.3")) {
+                await().atMost(Duration.ofSeconds(5)).until(() -> connects(gateway, port));
+            }
+            assertFalse(connects("127.0.2.4", port));
+        } finally {
+            relay.onStop(null);
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /** A gateway whose port another process holds is told to the caller, and tried again when next asked for. */
+    @Test
+    void aGatewayItCannotListenOnFailsAndIsTriedAgain() throws Exception {
+        int port = freePort();
+        Vertx vertx = Vertx.vertx();
+        BridgeGatewayRelay relay = relay(vertx, "127.0.0.1", port);
+        try {
+            try (ServerSocket held = new ServerSocket(port, 1, InetAddress.getByName("127.0.2.2"))) {
+                CompletableFuture<Void> refused = relay.relayOn("127.0.2.2", List.of());
+                ExecutionException failure = assertThrows(ExecutionException.class,
+                        () -> refused.get(5, TimeUnit.SECONDS));
+                assertThat(failure.getCause(), instanceOf(BindException.class));
+                assertThat(held.getLocalPort(), equalTo(port));
+            }
+
+            relay.relayOn("127.0.2.2", List.of()).get(5, TimeUnit.SECONDS);
+
+            assertTrue(connects("127.0.2.2", port));
+        } finally {
+            relay.onStop(null);
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /** An API on every address answers on the gateway itself, so the relay opens nothing there and refuses nothing. */
+    @Test
+    void withAnApiOnEveryAddressAGatewayNeedsNoListener() throws Exception {
+        int port = freePort();
+        Vertx vertx = Vertx.vertx();
+        BridgeGatewayRelay relay = relay(vertx, "0.0.0.0", port);
+        try {
+            relay.relayOn("127.0.2.2", List.of()).get(5, TimeUnit.SECONDS);
+
+            assertFalse(connects("127.0.2.2", port));
+        } finally {
+            relay.onStop(null);
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * An API on one address outside loopback answers neither on the gateway nor through this relay, so whoever needs
+     * the gateway is told, with the setting that puts the API there.
+     */
+    @Test
+    void withAnApiOnOneOtherAddressAGatewayIsRefused() throws Exception {
+        int port = freePort();
+        Vertx vertx = Vertx.vertx();
+        BridgeGatewayRelay relay = relay(vertx, "192.0.2.10", port);
+        try {
+            ExecutionException refused = assertThrows(ExecutionException.class,
+                    () -> relay.relayOn("127.0.2.2", List.of()).get(5, TimeUnit.SECONDS));
+
+            assertThat(refused.getCause().getMessage(),
+                    containsString("QUARKUS_HTTP_HOST) puts the API on 192.0.2.10"));
+            assertFalse(connects("127.0.2.2", port));
+        } finally {
+            relay.onStop(null);
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * Its containers' first connections are relayed with no read of Docker's networks, which a burst of them would
+     * outrun: the relay reads at most once in five seconds.
+     */
+    @Test
+    void theSubnetsOfAGatewaysNetworkAreAdmittedWithoutReadingDocker() throws Exception {
+        int port = freePort();
+        Vertx vertx = Vertx.vertx();
+        DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        BridgeGatewayRelay relay = relay(vertx, "127.0.0.1", port, docker);
+        clearInvocations(docker);
+        vertx.createNetServer().connectHandler(socket -> socket.end(Buffer.buffer("floci")))
+                .listen(port, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        try {
+            relay.relayOn("127.0.2.2", List.of("127.0.3.0/24")).get(5, TimeUnit.SECONDS);
+
+            assertThat(read("127.0.3.7", "127.0.2.2", port), equalTo("floci"));
+            verify(docker, never()).listNetworksCmd();
+            assertThat(read("127.0.4.7", "127.0.2.2", port), equalTo(""));
+            verify(docker).listNetworksCmd();
+        } finally {
+            relay.onStop(null);
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /** Once its network is gone the gateway may be another network's, whose containers Floci does not serve there. */
+    @Test
+    void aGatewayItLeavesIsClosedAndCanBeRelayedOnAgain() throws Exception {
+        int port = freePort();
+        Vertx vertx = Vertx.vertx();
+        BridgeGatewayRelay relay = relay(vertx, "127.0.0.1", port);
+        try {
+            relay.relayOn("127.0.2.2", List.of()).get(5, TimeUnit.SECONDS);
+            relay.relayOn("127.0.2.3", List.of()).get(5, TimeUnit.SECONDS);
+
+            relay.leave("127.0.2.2");
+            relay.leave("127.0.2.4");
+
+            await().atMost(Duration.ofSeconds(5)).until(() -> !connects("127.0.2.2", port));
+            assertTrue(connects("127.0.2.3", port));
+            await().atMost(Duration.ofSeconds(5)).ignoreException(ExecutionException.class).until(() -> {
+                relay.relayOn("127.0.2.2", List.of()).get(5, TimeUnit.SECONDS);
+                return connects("127.0.2.2", port);
+            });
+        } finally {
+            relay.onStop(null);
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * Whoever asked for a gateway reports why it could not be had. The relay's own advice, to put the API on another
+     * address, is for the default bridge alone: here it would widen the API and leave the gateway without it.
+     */
+    @Test
+    void onlyTheDefaultBridgesGatewayIsWarnedOfWithAdviceToWidenTheApi() throws Exception {
+        int port = freePort();
+        Vertx vertx = Vertx.vertx();
+        BridgeGatewayRelay relay = relay(vertx, "127.0.0.1", port);
+        try (ServerSocket onBridge = new ServerSocket(port, 1, InetAddress.getByName("127.0.2.1"));
+             ServerSocket onGateway = new ServerSocket(port, 1, InetAddress.getByName("127.0.2.2"))) {
+            List<String> warnings = LogCapture.warnings(LogCapture.capture(BridgeGatewayRelay.class, () -> {
+                assertThrows(ExecutionException.class,
+                        () -> relay.relayOn("127.0.2.2", List.of()).get(5, TimeUnit.SECONDS));
+                LogCapture.awaitRecord(BridgeGatewayRelay.class, Duration.ofSeconds(5),
+                        warning -> LogCapture.formatted(warning).contains("QUARKUS_HTTP_HOST"), () -> {
+                            relay.start();
+                            return null;
+                        });
+            }));
+
+            assertThat(onBridge.isBound() && onGateway.isBound(), is(true));
+            assertThat(warnings, hasSize(1));
+            assertThat(warnings.getFirst(), containsString("127.0.2.1:" + port));
+        } finally {
+            relay.onStop(null);
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static int freePort() throws IOException {
+        try (ServerSocket probe = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            return probe.getLocalPort();
+        }
+    }
+
+    private static boolean connects(String address, int port) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(address, port), 1000);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** What the relay sends {@code source}, a loopback address, on {@code address} until it closes the connection. */
+    private static String read(String source, String address, int port) throws IOException {
+        try (Socket socket = new Socket()) {
+            socket.bind(new InetSocketAddress(source, 0));
+            socket.connect(new InetSocketAddress(address, port), 1000);
+            socket.setSoTimeout(5000);
+            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static BridgeGatewayRelay relay(Vertx vertx, String apiHost, int port) {
+        return relay(vertx, apiHost, port, mock(DockerClient.class, RETURNS_DEEP_STUBS));
+    }
+
+    private static BridgeGatewayRelay relay(Vertx vertx, String apiHost, int port, DockerClient docker) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.tls().enabled()).thenReturn(false);
+        Config mpConfig = new SmallRyeConfigBuilder().withSources(new PropertiesConfigSource(Map.of(
+                "quarkus.http.host", apiHost, "quarkus.http.port", String.valueOf(port)), "test", 400)).build();
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        Network bridge = network(subnet("127.0.2.0/24"));
+        when(bridge.getIpam().getConfig().getFirst().getGateway()).thenReturn("127.0.2.1");
+        when(docker.inspectNetworkCmd().withNetworkId("bridge").exec()).thenReturn(bridge);
+        when(docker.listNetworksCmd().exec()).thenReturn(List.of());
+        return new BridgeGatewayRelay(vertx, config, mpConfig, mock(ContainerDetector.class), lifecycle,
+                mock(TrustedNetworkDrivers.class));
+    }
 
     @Test
     void runsOnlyOnALinuxHostListeningOnLoopback() {

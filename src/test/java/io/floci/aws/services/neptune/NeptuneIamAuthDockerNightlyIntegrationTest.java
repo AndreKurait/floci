@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.neptune.model.NeptuneCluster;
 import io.floci.aws.services.neptune.proxy.NeptuneTestSigner;
+import io.floci.aws.testing.BoundedClose;
 import io.floci.aws.testing.DockerAvailability;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -83,14 +84,14 @@ class NeptuneIamAuthDockerNightlyIntegrationTest {
             assertThrows(Exception.class, () -> unsigned.connect().submit("g.V().count()").all()
                     .get(30, TimeUnit.SECONDS), "an unsigned upgrade is refused");
         } finally {
-            unsigned.close();
+            BoundedClose.close(unsigned);
         }
         Cluster signed = gremlin(port, true);
         try {
             assertEquals(1L, signed.connect().submit("g.addV('person').count()").all().get(30, TimeUnit.SECONDS)
                     .getFirst().getLong());
         } finally {
-            signed.close();
+            BoundedClose.close(signed);
         }
     }
 
@@ -113,7 +114,7 @@ class NeptuneIamAuthDockerNightlyIntegrationTest {
             assertEquals(0L, unsigned.connect().submit("g.V().count()").all().get(30, TimeUnit.SECONDS)
                     .getFirst().getLong());
         } finally {
-            unsigned.close();
+            BoundedClose.close(unsigned);
         }
     }
 

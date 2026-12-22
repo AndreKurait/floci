@@ -467,6 +467,7 @@ import fetch_sqs_owner_accounts
 import fetch_sqs_redrive_permissions
 import fetch_ssm_session_permissions
 import fetch_verifiedpermissions_alias_permissions
+import http_fetch
 import regen_iam_passed_network_connectors
 from fetch_bedrock_managed_agents_routes import single
 from regen_iam_authorized_actions import (ROUTES as ROUTES_FILE, authorized_actions, fetch_references,
@@ -1006,7 +1007,7 @@ SMITHY_REQUIRED = REPO_ROOT / "tools/aws/sources/smithy-required-actions.json"
 # namespace one (the bearer token a request authenticates with).
 OPERATION_SECTIONS = ("authorizedActions", "spellings", "versioned", "companions", "perEntry", "preconditions",
                       "returnedOnlyIf", "conditionallyRequired", "governanceBypass", "missingObject", "settingHeaders",
-                      "forwarded", "neededOn")
+                      "forwarded", "neededOn", "copySource")
 NAMESPACE_SECTIONS = ("authTokens", "bearerTokens", "packageEndpoints")
 # The ARN format the guide gives a namespace's resources, the path naming one after its empty account.
 RESOURCE_PATH_FORMAT_RE = re.compile(r"arn:aws:(?P<namespace>[a-z0-9-]+):\{region}::\{resource-path-specifier}")
@@ -7074,7 +7075,6 @@ def minimum_permission_resources(operation: str, checked_as: str, resources: lis
     return rows, {checked_as: known[checked_as], **{action: known[action] for action, _, _ in extra}}
 
 
-
 # A clause of botocore's documentation of an operation saying its request needs an action beside the one it is checked
 # as when it sets a member, in each wording botocore gives one, as GetClusterCredentials': "If the DbGroups parameter
 # is specified, the IAM policy must allow the redshift:JoinGroup action with access to the listed dbgroups." and "In
@@ -10821,4 +10821,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(http_fetch.run_main(main))

@@ -632,7 +632,7 @@ These services spawn Docker containers. They require access to the Docker socket
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_ECR_ENABLED` | `true` | Enable the ECR service |
-| `FLOCI_SERVICES_ECR_REGISTRY_IMAGE` | `registry:2` | Docker image for the ECR registry sidecar |
+| `FLOCI_SERVICES_ECR_REGISTRY_IMAGE` | `registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373` | Docker image for the ECR registry sidecar |
 | `FLOCI_SERVICES_ECR_REGISTRY_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for the registry container; unset preserves the Docker daemon default |
 | `FLOCI_SERVICES_ECR_REGISTRY_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for the registry container (1024 is one CPU); unset preserves the Docker daemon default. A CPU quota needs the daemon's CFS quota support; without it Docker refuses to create the container. |
 | `FLOCI_SERVICES_ECR_REGISTRY_CONTAINER_NAME` | `floci-ecr-registry` | Name of the ECR registry sidecar container. The naming helper normalises it to `floci-aws-ecr-registry` |

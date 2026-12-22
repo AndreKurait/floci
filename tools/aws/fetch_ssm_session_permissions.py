@@ -7,10 +7,11 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
+
+import http_fetch
 
 ROOT = "https://docs.aws.amazon.com/systems-manager/latest"
 DEFAULT_PAGE = f"{ROOT}/userguide/getting-started-default-session-document.html"
@@ -87,9 +88,7 @@ def build(pages: Mapping[str, str]) -> dict[str, object]:
 
 
 def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
 
 
 def fetch_all(fetch: Callable[[str], str] = fetch_url) -> tuple[dict[str, str]]:
@@ -123,4 +122,4 @@ def main(argv: list[str] | None = None, fetch: Callable[[str], str] = fetch_url)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

@@ -128,8 +128,12 @@ def test_the_shape_check_refuses_another_ca_in_the_six_regions(tmp_path):
 def test_download_skips_a_region_with_no_bundle_and_fails_on_anything_else(tmp_path, monkeypatch, capsys):
     import io
     import urllib.error
+    import urllib.request
 
-    def urlopen(url, timeout):
+    import http_fetch
+
+    def urlopen(request, timeout):
+        url = request.full_url
         if "/us-east-1/" in url:
             return io.BytesIO(US_WEST_2_ECC384.encode())
         if "/us-west-1/" in url:
@@ -138,10 +142,13 @@ def test_download_skips_a_region_with_no_bundle_and_fails_on_anything_else(tmp_p
             raise urllib.error.HTTPError(url, 503, "Service Unavailable", {}, None)
         raise urllib.error.URLError("name resolution failed")
 
-    monkeypatch.setattr(r.urllib.request, "urlopen", urlopen)
+    waits: list[float] = []
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(http_fetch.time, "sleep", waits.append)  # the busy region is asked again, without waiting
     bundles = tmp_path / "bundles"
     regions = partitions(tmp_path, ["us-east-1", "us-west-1", "us-west-2", "eu-west-1"])
     assert r.download(bundles, regions) == ["eu-west-1", "us-west-2"]
+    assert waits == [1.0, 2.0, 4.0, 8.0]  # us-west-2's 503 was asked again five times before it failed
     assert sorted(p.name for p in bundles.iterdir()) == ["us-east-1-bundle.pem"]
     assert r.main(["--download", "--bundles", str(bundles), "--partitions", str(regions)]) == 1
     assert "no bundle saved for eu-west-1, us-west-2" in capsys.readouterr().err

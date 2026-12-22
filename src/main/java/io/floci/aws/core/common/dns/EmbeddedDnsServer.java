@@ -48,11 +48,13 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.SequencedMap;
 import java.util.SequencedSet;
 import java.util.Set;
 import java.util.concurrent.Callable;
@@ -158,8 +160,14 @@ public class EmbeddedDnsServer {
     /** Whether the listeners handed to containers forward names Floci does not own (floci.dns.forward-enabled). */
     private volatile boolean containerListenersForward = true;
     private volatile WorkerExecutor forwardPool;
+    /**
+     * Guards the making of {@link #forwardPool}, not this object's monitor: {@link #resolverOnLocalAddress} holds that
+     * while it waits for a bind, which the event loop making the pool for the first forwarded query may have to finish.
+     */
+    private final Object forwardPoolLock = new Object();
     private final List<Listeners> listeners = new CopyOnWriteArrayList<>();
-    private final SequencedSet<String> networkResolverIps = new LinkedHashSet<>();
+    /** The listeners {@link #resolverOnLocalAddress} opened, by address; guarded by this object's monitor. */
+    private final SequencedMap<String, Listeners> networkResolvers = new LinkedHashMap<>();
     private final Vertx listenerVertx;
     // Held as the Iterable a CDI Instance already is, so iterating resolves the beans lazily on
     // the packet path rather than at startup, where a source's storage must not be touched yet.
@@ -457,7 +465,7 @@ public class EmbeddedDnsServer {
 
     /** Addresses with both transports bound on an attached workload network. */
     public synchronized List<String> networkResolverIps() {
-        return List.copyOf(networkResolverIps);
+        return List.copyOf(networkResolvers.keySet());
     }
 
     /** Adds a listener on Floci's own address on an internal Docker network. */
@@ -465,7 +473,7 @@ public class EmbeddedDnsServer {
         if (serverIp == null || primaryListenerPort < 0 || listenerVertx == null) {
             throw new IllegalStateException("The embedded DNS resolver is not listening");
         }
-        if (serverIp.equals(address) || networkResolverIps.contains(address)) {
+        if (serverIp.equals(address) || networkResolvers.containsKey(address)) {
             return address;
         }
         try {
@@ -477,18 +485,29 @@ public class EmbeddedDnsServer {
             Future<Listeners> opening = openListeners(listenerVertx, address, primaryListenerPort,
                     containerListenersForward);
             try {
-                listeners.add(opening.toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS));
+                Listeners bound = opening.toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+                listeners.add(bound);
+                networkResolvers.put(address, bound);
             } catch (Exception failure) {
                 opening.onSuccess(Listeners::close);
                 throw failure;
             }
-            networkResolverIps.add(address);
             return address;
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while binding a network DNS resolver", failure);
         } catch (IOException | IllegalArgumentException | ExecutionException | TimeoutException failure) {
             throw new IllegalStateException("Cannot serve DNS on connected network address " + address, failure);
+        }
+    }
+
+    /** Closes what {@link #resolverOnLocalAddress} opened on {@code address}, once its network is gone. */
+    public synchronized void leaveLocalAddress(String address) {
+        Listeners gone = networkResolvers.remove(address);
+        if (gone != null) {
+            listeners.remove(gone);
+            gone.close().onFailure(e -> LOG.warnv("Embedded DNS server could not close its listener on {0}: {1}",
+                    address, e.getMessage()));
         }
     }
 
@@ -644,7 +663,7 @@ public class EmbeddedDnsServer {
     @PreDestroy
     synchronized void stop() {
         serverIp = null;
-        networkResolverIps.clear();
+        networkResolvers.clear();
         try {
             Future.join(listeners.stream().map(Listeners::close).toList())
                     .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
@@ -657,8 +676,10 @@ public class EmbeddedDnsServer {
         } catch (TimeoutException failure) {
             throw new CompletionException("Timed out stopping the embedded DNS listeners", failure);
         } finally {
-            if (forwardPool != null) {
-                forwardPool.close();
+            synchronized (forwardPoolLock) {
+                if (forwardPool != null) {
+                    forwardPool.close();
+                }
             }
         }
     }
@@ -1693,10 +1714,10 @@ public class EmbeddedDnsServer {
         return pool.executeBlocking(task, false);
     }
 
-    private WorkerExecutor forwardPool(Vertx vertx) {
+    WorkerExecutor forwardPool(Vertx vertx) {
         WorkerExecutor pool = forwardPool;
         if (pool == null) {
-            synchronized (this) {
+            synchronized (forwardPoolLock) {
                 pool = forwardPool;
                 if (pool == null) {
                     pool = vertx.createSharedWorkerExecutor(FORWARD_POOL_NAME, FORWARD_POOL_SIZE);

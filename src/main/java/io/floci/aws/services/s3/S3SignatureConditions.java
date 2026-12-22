@@ -10,6 +10,9 @@ import java.util.Map;
 /** S3 policy facts from signing metadata, independent of whether signature verification is enabled. */
 public final class S3SignatureConditions {
 
+    /** The key holding the signature version of a request S3 reads as signed. */
+    static final String SIGNATURE_VERSION = "s3:signatureversion";
+
     private static final String SIGV4_ALGORITHM = "AWS4-HMAC-SHA256";
 
     private S3SignatureConditions() {
@@ -47,6 +50,6 @@ public final class S3SignatureConditions {
         if (!SIGV4_ALGORITHM.equals(algorithm)) {
             return Map.of();
         }
-        return Map.of("s3:signatureversion", List.of(algorithm));
+        return Map.of(SIGNATURE_VERSION, List.of(algorithm));
     }
 }

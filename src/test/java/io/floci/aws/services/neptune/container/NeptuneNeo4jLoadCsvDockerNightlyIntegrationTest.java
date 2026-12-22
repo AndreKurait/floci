@@ -1,6 +1,7 @@
 package io.floci.aws.services.neptune.container;
 
 import io.floci.aws.services.neptune.model.NeptuneDbType;
+import io.floci.aws.testing.BoundedClose;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.neo4j.driver.AuthTokens;
 import org.neo4j.driver.Driver;
-import org.neo4j.driver.GraphDatabase;
 import org.neo4j.driver.Session;
 
 import java.io.IOException;
@@ -115,7 +115,7 @@ class NeptuneNeo4jLoadCsvDockerNightlyIntegrationTest {
         containers.add(name);
         int port = Integer.parseInt(docker("inspect", "--format",
                 "{{(index (index .NetworkSettings.Ports \"7687/tcp\") 0).HostPort}}", name));
-        Driver driver = GraphDatabase.driver("bolt://127.0.0.1:" + port, AuthTokens.none());
+        Driver driver = BoundedClose.driver("bolt://127.0.0.1:" + port, AuthTokens.none());
         await("Neo4j to answer").atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofSeconds(1))
                 .ignoreExceptions().until(() -> {
                     driver.verifyConnectivity();

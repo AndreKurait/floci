@@ -4,9 +4,12 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.NetworksUnreadable;
+import io.floci.aws.services.ec2.net.Ec2ControlNetwork;
 import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.Config;
 import org.jboss.logging.Logger;
@@ -26,8 +29,9 @@ import java.util.function.Predicate;
  * addresses Floci's metadata relays forward to, which are
  * <ul>
  *   <li>natively, the {@code docker0} bridge address, where {@code host.docker.internal} points, unless
- *   {@code floci.dns.bridge-listener-enabled} turns the bridge listeners off, DNS's with it, and the Docker host
- *   override when it is an address of this host;</li>
+ *   {@code floci.dns.bridge-listener-enabled} turns the bridge listeners off, DNS's with it, the gateway of the EC2
+ *   control network once it is made ({@link Ec2ControlNetwork}), and the Docker host override when it is an address
+ *   of this host;</li>
  *   <li>in a container, Floci's own address on each Docker network it is on, which changes as it joins and leaves
  *   them.</li>
  * </ul>
@@ -43,6 +47,12 @@ public class Ec2MetadataBindAddresses {
     private final DockerBridgeAddress dockerBridge;
     private final CurrentContainerNetworkResolver currentContainer;
     private final Predicate<String> hostAddress;
+    /** The EC2 control network, whose gateway IMDS also listens on; null outside CDI. */
+    @Inject
+    Instance<Ec2ControlNetwork> controlNetwork;
+    /** Whose admission guards the {@code docker0} address before IMDS listens there; null outside CDI. */
+    @Inject
+    HostListenerAddresses hostListeners;
 
     @Inject
     public Ec2MetadataBindAddresses(EmulatorConfig config, Config mpConfig, ContainerDetector containerDetector,
@@ -94,11 +104,26 @@ public class Ec2MetadataBindAddresses {
             }
         } else {
             if (config.dns().bridgeListenerEnabled()) {
-                dockerBridge.resolve().ifPresent(relayTargets::add);
+                dockerBridge.resolve().ifPresent(address -> {
+                    if (hostListeners != null) {
+                        hostListeners.guardBridgeSide(address);
+                    }
+                    relayTargets.add(address);
+                });
             }
+            controlGateway().ifPresent(relayTargets::add);
             hostOverride(apiHost, relayTargets).ifPresent(relayTargets::add);
         }
         return select(apiHost, relayTargets);
+    }
+
+    /**
+     * Natively, the gateway of the EC2 control network, once it is made: the instances on internal VPC networks reach
+     * IMDS there, and from nowhere else.
+     */
+    private Optional<String> controlGateway() {
+        Instance<Ec2ControlNetwork> network = controlNetwork;
+        return network == null || !network.isResolvable() ? Optional.empty() : network.get().gateway();
     }
 
     private Optional<String> explicitHost() {

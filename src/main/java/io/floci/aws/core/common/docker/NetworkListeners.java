@@ -1,5 +1,6 @@
 package io.floci.aws.core.common.docker;
 
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.HttpServerListener;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
@@ -14,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
 
@@ -50,6 +52,8 @@ public final class NetworkListeners {
     private int port;
     /** One listener per address, by address; guarded by this object's monitor. */
     private final Map<String, HttpServerListener> listeners = new LinkedHashMap<>();
+    /** Each address's last bind, under way, done or failed, until it is closed; guarded by this object's monitor. */
+    private final Map<String, CompletableFuture<Void>> binds = new HashMap<>();
     /** Closes still under way, by address, which a new listener there waits for; guarded by this object's monitor. */
     private final Map<String, Future<Void>> closing = new HashMap<>();
     /** Addresses a listener was closed on and none has listened on since; guarded by this object's monitor. */
@@ -136,6 +140,41 @@ public final class NetworkListeners {
     }
 
     /**
+     * Completes once a listener is open on {@code address}, an IPv4 literal, or on a wildcard, opening it with a
+     * {@link #sync} when none is; fails with why when none opens there, also when {@code address} is not one the
+     * server should listen on. Unlike {@link #sync}, it does not fail for another address that cannot be listened on.
+     */
+    public CompletableFuture<Void> listeningOn(String address) {
+        CompletableFuture<Void> bind = bindOf(address);
+        if (bind == null || bind.isCompletedExceptionally()) {
+            CompletableFuture<Void> synced = sync();
+            bind = bindOf(address);
+            if (bind == null) {
+                Set<String> elsewhere = new TreeSet<>(addresses());
+                String why = elsewhere.isEmpty() ? name + " is not listening"
+                        : name + " listens on " + String.join(", ", elsewhere) + " alone";
+                return synced.handle((opened, failure) -> {
+                    throw new IllegalStateException(why, failure);
+                });
+            }
+        }
+        CompletableFuture<Void> current = bind;
+        // A bind whose address was dropped meanwhile completes too, with nothing listening.
+        return current.thenRun(() -> {
+            if (bindOf(address) != current) {
+                throw new IllegalStateException(name + " no longer listens on " + address);
+            }
+        });
+    }
+
+    private synchronized CompletableFuture<Void> bindOf(String address) {
+        CompletableFuture<Void> bind = binds.get(address);
+        return bind != null ? bind : binds.entrySet().stream()
+                .filter(other -> NetworkExposureGuard.isWildcard(other.getKey())).map(Map.Entry::getValue).findFirst()
+                .orElse(null);
+    }
+
+    /**
      * Stops following Floci's networks and closes every listener. Completes when every listener is closed, so the
      * addresses can be bound again at once.
      */
@@ -151,6 +190,7 @@ public final class NetworkListeners {
             listeners.forEach((address, server) -> closed.add(close(address, server).toCompletionStage()
                     .toCompletableFuture()));
             listeners.clear();
+            binds.clear();
             router = null;
         }
         return CompletableFuture.allOf(closed.toArray(CompletableFuture[]::new));
@@ -225,10 +265,15 @@ public final class NetworkListeners {
             LOG.infov("{0} stopped listening on {1}:{2,number,#}", name, listener.getKey(), port);
             return true;
         });
+        if (closeOthers) {
+            binds.keySet().retainAll(wanted);
+        }
         List<CompletableFuture<Void>> opening = new ArrayList<>();
         for (String address : wanted) {
             if (!listeners.containsKey(address)) {
-                opening.add(listen(address));
+                CompletableFuture<Void> bind = listen(address);
+                binds.put(address, bind);
+                opening.add(bind);
             }
         }
         return CompletableFuture.allOf(opening.toArray(CompletableFuture[]::new));

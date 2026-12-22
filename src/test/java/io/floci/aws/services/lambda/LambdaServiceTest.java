@@ -3,10 +3,16 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
+import io.floci.aws.services.cloudformation.provisioners.LambdaCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -34,6 +40,8 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -53,6 +61,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -2769,6 +2778,106 @@ class LambdaServiceTest {
         byte[] data = Base64.getDecoder().decode(zipBase64);
         return new S3Service.ObjectRead(new S3Object("code-bucket", "function.zip", data, "application/zip"),
                 new ByteArrayInputStream(data));
+    }
+
+    @Test
+    void concurrentCreateCannotOverwriteCodeUnderAnEquivalentName() throws Exception {
+        ZipExtractor extractor = spy(new ZipExtractor());
+        LambdaService backed = s3BackedService(singleAccountS3(), new WarmPool(), extractor);
+        CountDownLatch extracting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            extracting.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return invocation.callRealMethod();
+        }).when(extractor).extractTo(any(byte[].class), any(Path.class), anyInt(), any(Runnable.class));
+
+        String name = "contended-" + UUID.randomUUID();
+        Map<String, Object> request = baseRequest(name);
+        request.put("Code", Map.of("ZipFile", zipWithBody("winner")));
+        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<LambdaFunction> create = workers.submit(() -> backed.createFunction(REGION, request));
+            try {
+                assertTrue(extracting.await(5, TimeUnit.SECONDS));
+                String arn = "arn:aws:lambda:us-east-1:000000000000:function:" + name;
+                AwsException conflict = assertThrows(AwsException.class,
+                        () -> backed.createFunction(REGION, baseRequest(arn)));
+                assertEquals("ResourceConflictException", conflict.getErrorCode());
+            } finally {
+                release.countDown();
+            }
+            assertEquals(create.get(5, TimeUnit.SECONDS).getRevisionId(), backed.getFunction(REGION, name).getRevisionId());
+        }
+    }
+
+    /**
+     * A stack's create and a direct one of the same name, the second while the first still stores its code: the first
+     * makes the function, and the second fails and changes nothing, its stack's rollback owning no function to delete.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStackAndADirectCreateOfOneNameHaveOneWinner(boolean stackFirst) throws Exception {
+        ZipExtractor extractor = spy(new ZipExtractor());
+        LambdaService backed = s3BackedService(singleAccountS3(), new WarmPool(), extractor);
+        CountDownLatch extracting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            extracting.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return invocation.callRealMethod();
+        }).when(extractor).extractTo(any(byte[].class), any(Path.class), anyInt(), any(Runnable.class));
+        String name = "raced-" + UUID.randomUUID();
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Worker");
+        resource.setResourceType("AWS::Lambda::Function");
+        resource.setAttributes(new HashMap<>());
+        Callable<LambdaFunction> direct = () -> {
+            Map<String, Object> request = baseRequest(name);
+            request.put("Description", "direct");
+            request.put("Code", Map.of("ZipFile", zipWithBody("// direct")));
+            return backed.createFunction(REGION, request);
+        };
+        Callable<LambdaFunction> stack = () -> {
+            ObjectNode properties = JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", name)
+                    .put("Runtime", "nodejs20.x").put("Handler", "index.handler").put("Description", "stack")
+                    .put("Role", "arn:aws:iam::000000000000:role/test-role");
+            properties.putObject("Code").put("ZipFile", "// stack");
+            new LambdaCfnProvisioner(backed, null, null, null).provision(resource, properties,
+                    new ProvisionContext(literalEngine(), REGION, "000000000000", "raced-stack"));
+            return backed.getFunction(REGION, name);
+        };
+
+        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<LambdaFunction> winner = workers.submit(stackFirst ? stack : direct);
+            try {
+                assertTrue(extracting.await(5, TimeUnit.SECONDS));
+                AwsException conflict = assertThrows(AwsException.class, (stackFirst ? direct : stack)::call);
+                assertEquals("ResourceConflictException", conflict.getErrorCode());
+            } finally {
+                release.countDown();
+            }
+            LambdaFunction made = winner.get(5, TimeUnit.SECONDS);
+            LambdaFunction stored = backed.getFunction(REGION, name);
+            assertEquals(made.getRevisionId(), stored.getRevisionId());
+            String owner = stackFirst ? "stack" : "direct";
+            assertEquals(owner, stored.getDescription());
+            assertTrue(Files.readString(Path.of(stored.getCodeLocalPath(), "index.js")).contains("// " + owner));
+        }
+        verify(extractor, times(1)).extractTo(any(byte[].class), any(Path.class), anyInt(), any(Runnable.class));
+        assertEquals(stackFirst ? name : null, resource.getPhysicalId());
+        assertFalse(resource.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
+    /** An engine for properties that are literals. */
+    private static CloudFormationTemplateEngine literalEngine() {
+        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
+        when(engine.resolve(any())).thenAnswer(call -> {
+            JsonNode node = call.getArgument(0);
+            return node == null || node.isMissingNode() ? null : JsonNodes.asText(node);
+        });
+        when(engine.resolveNode(any())).thenAnswer(call -> call.getArgument(0));
+        when(engine.omitNoValue(any())).thenAnswer(call -> call.getArgument(0));
+        return engine;
     }
 
     @Test

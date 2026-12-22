@@ -1,5 +1,6 @@
 package io.floci.aws.services.neptune;
 
+import io.floci.aws.testing.BoundedClose;
 import io.floci.aws.testing.IndependentServiceSettingsProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -7,7 +8,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.neo4j.driver.AuthTokens;
 import org.neo4j.driver.Driver;
-import org.neo4j.driver.GraphDatabase;
 import org.neo4j.driver.Session;
 
 import java.util.regex.Matcher;
@@ -58,7 +58,7 @@ class NeptuneOpenCypherDockerNightlyIntegrationTest {
 
         int boltPort = parsePort(createResponse);
 
-        try (Driver driver = GraphDatabase.driver(
+        try (Driver driver = BoundedClose.driver(
                 "bolt://localhost:" + boltPort, AuthTokens.none())) {
             driver.verifyConnectivity();
             try (Session session = driver.session()) {

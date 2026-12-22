@@ -2,6 +2,7 @@ package io.floci.aws.services.neptune;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.neptune.proxy.NeptuneTestSigner;
+import io.floci.aws.testing.BoundedClose;
 import io.floci.aws.testing.IndependentServiceSettingsProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -11,7 +12,6 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.neo4j.driver.AuthToken;
 import org.neo4j.driver.AuthTokens;
 import org.neo4j.driver.Driver;
-import org.neo4j.driver.GraphDatabase;
 import org.neo4j.driver.Session;
 
 import java.util.LinkedHashMap;
@@ -49,10 +49,10 @@ class NeptuneBoltIamAuthDockerNightlyIntegrationTest {
         port.find();
         int boltPort = Integer.parseInt(port.group(1));
         try {
-            try (Driver unsigned = GraphDatabase.driver("bolt://localhost:" + boltPort, AuthTokens.none())) {
+            try (Driver unsigned = BoundedClose.driver("bolt://localhost:" + boltPort, AuthTokens.none())) {
                 assertThrows(Exception.class, unsigned::verifyConnectivity, "AuthTokens.none() is refused");
             }
-            try (Driver signed = GraphDatabase.driver("bolt://localhost:" + boltPort, signedToken(boltPort));
+            try (Driver signed = BoundedClose.driver("bolt://localhost:" + boltPort, signedToken(boltPort));
                  Session session = signed.session()) {
                 assertEquals(1L, session.run("RETURN 1 AS n").single().get("n").asLong());
             }

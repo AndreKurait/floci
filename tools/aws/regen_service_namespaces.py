@@ -45,9 +45,10 @@ import argparse
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+import http_fetch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-service-namespaces.json"
@@ -64,9 +65,8 @@ def fetch_index(source: Path | None) -> tuple[list[dict], str]:
     """The Service Reference index and a provenance label for where it came from."""
     if source is not None:
         return json.loads(source.read_text(encoding="utf-8")), f"--source {source}"
-    request = urllib.request.Request(INDEX_URL, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
-        payload = response.read().decode("utf-8")
+    payload = http_fetch.get(INDEX_URL, headers={"Accept": "application/json"},
+                             timeout=FETCH_TIMEOUT_SECONDS).decode("utf-8")
     return json.loads(payload), INDEX_URL
 
 
@@ -206,4 +206,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(http_fetch.run_main(main))

@@ -85,6 +85,7 @@ from typing import Callable
 import fetch_service_authorization_tagging
 import fetch_tagging_api_exceptions
 import fetch_tagging_api_permissions
+import http_fetch
 from regen_iam_authorized_actions import fetch_references
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -880,4 +881,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(http_fetch.run_main(main))
