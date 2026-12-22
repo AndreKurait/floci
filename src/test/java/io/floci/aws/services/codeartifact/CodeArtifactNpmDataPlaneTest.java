@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
@@ -1912,7 +1913,8 @@ class CodeArtifactNpmDataPlaneTest {
                 .thenReturn(NPM_REPOSITORY_ID);
         VerdaccioSidecarManager leases = new VerdaccioSidecarManager(mock(ContainerBuilder.class),
                 mock(ContainerLifecycleManager.class), mock(EmulatorConfig.class),
-                new CodeArtifactContainerRuns(mock(ContainerLifecycleManager.class), mock(EmulatorConfig.class)).containers());
+                new CodeArtifactContainerRuns(mock(ContainerLifecycleManager.class), mock(EmulatorConfig.class)).containers(),
+                mock(BackendNetworks.class));
         leases.registerRepository(NPM_REPOSITORY_ID);
         VerdaccioSidecarClient verdaccioClient = mock(VerdaccioSidecarClient.class);
         doAnswer(call -> {
