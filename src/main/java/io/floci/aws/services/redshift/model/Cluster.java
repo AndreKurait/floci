@@ -146,6 +146,12 @@ public class Cluster {
     public boolean isMultiAZ() { return multiAZ; }
     public void setMultiAZ(boolean multiAZ) { this.multiAZ = multiAZ; }
 
+    /** Private unless a request made it public, as on AWS. A cluster stored without the setting is private too. */
+    private boolean publiclyAccessible = false;
+
+    public boolean isPubliclyAccessible() { return publiclyAccessible; }
+    public void setPubliclyAccessible(boolean publiclyAccessible) { this.publiclyAccessible = publiclyAccessible; }
+
     // Real backend address of this cluster's PostgreSQL container. `endpoint` now points at the
     // auth proxy, not the container, so the container address is kept here for proxy wiring and
     // for restarting the proxy after a reboot or an adopt-on-startup.

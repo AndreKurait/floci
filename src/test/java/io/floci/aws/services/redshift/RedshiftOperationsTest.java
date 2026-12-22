@@ -224,11 +224,24 @@ public class RedshiftOperationsTest {
             .formParam("Action", "ModifyCluster")
             .formParam("ClusterIdentifier", "cluster-src")
             .formParam("NodeType", "ra3.xlplus")
+            .formParam("PubliclyAccessible", "true")
         .when()
             .post("/")
         .then()
             .statusCode(200)
-            .body(containsString("<NodeType>ra3.xlplus</NodeType>"));
+            .body(containsString("<NodeType>ra3.xlplus</NodeType>"))
+            .body(containsString("<PubliclyAccessible>true</PubliclyAccessible>"));
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", AUTH_HEADER)
+            .formParam("Action", "DescribeClusters")
+            .formParam("ClusterIdentifier", "cluster-src")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body(containsString("<PubliclyAccessible>true</PubliclyAccessible>"));
 
         // 1d. ModifyClusterIamRoles adds a role, then removes it
         given()
