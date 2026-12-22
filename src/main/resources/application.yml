@@ -1588,18 +1588,18 @@ floci:
       enabled: true
       # cortex-url: http://floci-cortex:9009  # set to skip Cortex container management; run with -auth.enabled=true
       # Exact version on purpose: a cached :latest is never re-pulled.
-      cortex-image: "quay.io/cortexproject/cortex:v1.22.0"
+      cortex-image: "quay.io/cortexproject/cortex:v1.22.0@sha256:29627bff114372a26b5c867887d4568a0d04adb976a9babe601e3d4c4b62c961"
       # The Prometheus each scraper's collector runs in agent mode; exact version for the same reason.
-      scraper-image: "prom/prometheus:v3.17.0"   # FLOCI_SERVICES_APS_SCRAPER_IMAGE
+      scraper-image: "prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c"   # FLOCI_SERVICES_APS_SCRAPER_IMAGE
       # The OpenTelemetry collector (AWS's ADOT build) of a scraper writing to a CloudWatch dataset; exact version too.
-      cloudwatch-collector-image: "public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0"   # FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
+      cloudwatch-collector-image: "public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0@sha256:955e240b27d7fd3c7995fd937db4b963975948eb553f656d8c37a564e5b5e07d"   # FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
       # The kafka_exporter a scraper's managed Kafka exporter runs; exact version too.
-      kafka-exporter-image: "danielqsj/kafka-exporter:v1.12.0"   # FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE
+      kafka-exporter-image: "danielqsj/kafka-exporter:v1.12.0@sha256:c3e9a1ee6bdaea3f912e59d6faf2acde71264fa6182823bdd4626dd67fbc3451"   # FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE
       # The elasticsearch_exporter a scraper's managed OpenSearch exporter runs; exact version too.
-      opensearch-exporter-image: "prometheuscommunity/elasticsearch-exporter:v1.11.0"   # FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE
+      opensearch-exporter-image: "prometheuscommunity/elasticsearch-exporter:v1.11.0@sha256:a056739b095df4baaa076f0b31321394233da9a240eeada2623d1b028b7ee7a6"   # FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE
       # rcf-url: http://floci-rcf:8182  # set to skip Random Cut Forest sidecar container management
       # The Random Cut Forest sidecar that scores anomaly detectors; exact version for the same reason.
-      rcf-image: "floci/floci-sidecar-rcf:0.2.0"   # FLOCI_SERVICES_APS_RCF_IMAGE
+      rcf-image: "floci/floci-sidecar-rcf:0.2.0@sha256:7b99b155240096713f942e08d5a5cc49b795dec0625a7f863bbe16caf228e4d2"   # FLOCI_SERVICES_APS_RCF_IMAGE
       # prometheusEndpoint shape. floci is http://aps-workspaces.<region>.<hostname or localhost.floci.io>:<port>/workspaces/<id>/,
       # aws is https://aps-workspaces.<region>.<partition dns suffix>/workspaces/<id>/
       endpoint-strategy: floci   # FLOCI_SERVICES_APS_ENDPOINT_STRATEGY

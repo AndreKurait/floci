@@ -1225,7 +1225,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * request. An exact version on purpose: a cached {@code :latest} is never re-pulled.
          * Env: FLOCI_SERVICES_APS_CORTEX_IMAGE
          */
-        @WithDefault("quay.io/cortexproject/cortex:v1.22.0")
+        @WithDefault("quay.io/cortexproject/cortex:v1.22.0@sha256:29627bff114372a26b5c867887d4568a0d04adb976a9babe601e3d4c4b62c961")
         String cortexImage();
 
         /**
@@ -1233,7 +1233,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * exact version on purpose: a cached {@code :latest} is never re-pulled.
          * Env: FLOCI_SERVICES_APS_SCRAPER_IMAGE
          */
-        @WithDefault("prom/prometheus:v3.17.0")
+        @WithDefault("prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c")
         String scraperImage();
 
         /**
@@ -1242,7 +1242,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * re-pulled.
          * Env: FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
          */
-        @WithDefault("public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0") // partition-literal: configurable; ECR Public exists only in the commercial partition
+        @WithDefault("public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0@sha256:955e240b27d7fd3c7995fd937db4b963975948eb553f656d8c37a564e5b5e07d") // partition-literal: configurable; ECR Public exists only in the commercial partition
         String cloudwatchCollectorImage();
 
         /**
@@ -1250,7 +1250,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * has one. An exact version on purpose: a cached {@code :latest} is never re-pulled.
          * Env: FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE
          */
-        @WithDefault("danielqsj/kafka-exporter:v1.12.0")
+        @WithDefault("danielqsj/kafka-exporter:v1.12.0@sha256:c3e9a1ee6bdaea3f912e59d6faf2acde71264fa6182823bdd4626dd67fbc3451")
         String kafkaExporterImage();
 
         /**
@@ -1258,7 +1258,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * of a scraper that has one. An exact version on purpose: a cached {@code :latest} is never re-pulled.
          * Env: FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE
          */
-        @WithDefault("prometheuscommunity/elasticsearch-exporter:v1.11.0")
+        @WithDefault("prometheuscommunity/elasticsearch-exporter:v1.11.0@sha256:a056739b095df4baaa076f0b31321394233da9a240eeada2623d1b028b7ee7a6")
         String opensearchExporterImage();
 
         /**
@@ -1273,7 +1273,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * the first detector or preview. An exact version on purpose: a cached {@code :latest} is never re-pulled.
          * Env: FLOCI_SERVICES_APS_RCF_IMAGE
          */
-        @WithDefault("floci/floci-sidecar-rcf:0.2.0")
+        @WithDefault("floci/floci-sidecar-rcf:0.2.0@sha256:7b99b155240096713f942e08d5a5cc49b795dec0625a7f863bbe16caf228e4d2")
         String rcfImage();
 
         /**
