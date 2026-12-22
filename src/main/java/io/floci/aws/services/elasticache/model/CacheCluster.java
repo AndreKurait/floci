@@ -37,7 +37,7 @@ public class CacheCluster {
     private String ipDiscovery;
     private boolean atRestEncryptionEnabled;
     private List<String> securityGroupIds = new ArrayList<>();
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private Boolean transitEncryptionEnabled;
     private String serverlessCacheName;
     private String ownerAccountId;

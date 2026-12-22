@@ -28,7 +28,7 @@ public class ElastiCacheSnapshot {
     private String arn;
     private Instant createdAt;
     private long sizeBytes;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
 
     public ElastiCacheSnapshot() {
     }

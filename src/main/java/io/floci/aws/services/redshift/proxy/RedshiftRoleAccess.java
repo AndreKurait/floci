@@ -2,6 +2,7 @@ package io.floci.aws.services.redshift.proxy;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
@@ -87,7 +88,7 @@ public final class RedshiftRoleAccess {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "IAM Role '" + iamRoleArn + "' could not be assumed: malformed ARN", e);
         }
-        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")) {
+        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "IAM Role '" + iamRoleArn + "' could not be assumed: not an IAM role ARN", null);
         }
@@ -129,6 +130,28 @@ public final class RedshiftRoleAccess {
     }
 
     /**
+     * As {@link #resolveRoleSession(String, IamService, String, List)}, for a session Floci's own backends use for S3
+     * alone: floci-duck's reads and writes and the transfer's own checks. It is restricted to S3's own signature checks
+     * ({@link IamService#restrictToS3Verification}), so no other verifier takes it for the role. Credentials a
+     * {@code COPY} statement carries to the cluster are not of this kind.
+     */
+    public static RoleSession resolveBackendRoleSession(String iamRoleArn, IamService iamService,
+                                                        String clusterAccountId, List<String> associatedRoleArns) {
+        return resolveBackendRoleSession(iamRoleArn, iamService, clusterAccountId, associatedRoleArns,
+                ROLE_SESSION_TTL);
+    }
+
+    /** As {@link #resolveBackendRoleSession(String, IamService, String, List)}, living {@code sessionTtl}. */
+    public static RoleSession resolveBackendRoleSession(String iamRoleArn, IamService iamService,
+                                                        String clusterAccountId, List<String> associatedRoleArns,
+                                                        Duration sessionTtl) {
+        RoleSession session = resolveRoleSession(iamRoleArn, iamService, clusterAccountId, associatedRoleArns,
+                sessionTtl);
+        iamService.restrictToS3Verification(session.accessKeyId());
+        return session;
+    }
+
+    /**
      * Mints an ephemeral session owned by {@code accountId} for an internal DuckDB staging transfer.
      * Using a dedicated session per transfer lets IAM user keys work when auth is enforced and keeps
      * concurrent transfers from overwriting each other's scratch prefix.
@@ -138,9 +161,12 @@ public final class RedshiftRoleAccess {
         String sessionToken = randomString(SECRET_CHARACTERS, 200);
         String secretAccessKey = randomString(SECRET_CHARACTERS, 40);
         String stagingRoleArn = AwsArnUtils.Arn.global(
-                partition, "iam", accountId, "role/floci-internal-redshift-staging").toString();
+                partition, "iam", accountId, IamResourceType.ROLE.prefix() + "floci-internal-redshift-staging")
+                .toString();
         iamService.registerSessionForAccount(accountId, accessKeyId, secretAccessKey, sessionToken,
                 stagingRoleArn, Instant.now().plus(ROLE_SESSION_TTL), null);
+        // floci-duck's staging writes are S3 calls alone, so no other verifier takes the session.
+        iamService.restrictToS3Verification(accessKeyId);
         return new RoleSession(accessKeyId, secretAccessKey, sessionToken);
     }
 
@@ -157,7 +183,7 @@ public final class RedshiftRoleAccess {
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }
-        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")) {
+        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
             return Optional.empty();
         }
         String roleName = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);

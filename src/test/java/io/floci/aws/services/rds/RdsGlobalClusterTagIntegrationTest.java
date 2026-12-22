@@ -7,7 +7,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.rds.RdsClient;
-import software.amazon.awssdk.services.rds.model.GlobalClusterNotFoundException;
+import software.amazon.awssdk.services.rds.model.RdsException;
 import software.amazon.awssdk.services.rds.model.Tag;
 
 import java.util.List;
@@ -119,11 +119,15 @@ class RdsGlobalClusterTagIntegrationTest {
     void anArnThatIsNotTheGlobalClustersOwnNamesNoGlobalCluster() {
         createGlobalCluster();
 
-        // the same identifier with a Region in the ARN, which a global cluster's own ARN does not have
+        // the same identifier with a Region in the ARN, which a global cluster's own ARN does not have: RDS
+        // answers that it names no RDS resource
         try (RdsClient client = rdsClient("us-east-1", ACCOUNT)) {
-            assertThrows(GlobalClusterNotFoundException.class, () -> client.addTagsToResource(b -> b
+            RdsException refused = assertThrows(RdsException.class, () -> client.addTagsToResource(b -> b
                     .resourceName("arn:aws:rds:us-east-1:" + ACCOUNT + ":global-cluster:" + id)
                     .tags(Tag.builder().key("k").value("v").build())));
+            assertEquals("InvalidParameterValue", refused.awsErrorDetails().errorCode());
+            assertTrue(refused.awsErrorDetails().errorMessage()
+                    .contains("does not match an RDS resource in this region"));
         }
         // and one of another account
         rds("AddTagsToResource")
