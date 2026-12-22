@@ -13413,8 +13413,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         // Last of the refusals, on the prepared copies, so a refused request leaves the caller's permissions as sent.
-        requireSecurityGroupRuleQuota(region, egress ? group.getIpPermissionsEgress() : group.getIpPermissions(),
-                permissions);
+        requireSecurityGroupRuleQuota(region, group, egress, permissions);
         if (!dryRun) {
             for (int i = 0; i < permissions.size(); i++) {
                 adoptPrepared(requestedPermissions.get(i), permissions.get(i));
@@ -13536,8 +13535,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!config.services().ec2().enforceSecurityGroupRuleQuota()) {
             return;
         }
-        int limit = config.services().servicequotas().rulesPerSecurityGroup();
         for (SecurityGroup group : securityGroups.scan(k -> k.startsWith(region + "::"))) {
+            int limit = effectiveRuleLimit(group);
             requireManagedPrefixListResizeWithinQuota(region, group.getIpPermissions(), prefixListId, increase, limit);
             requireManagedPrefixListResizeWithinQuota(region, group.getIpPermissionsEgress(), prefixListId,
                     increase, limit);
@@ -13568,12 +13567,53 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .count();
     }
 
+    /**
+     * The rules a group may hold on each of its ingress and egress sides: its own MaxRules when it has one, else the
+     * account quota. AWS documents MaxRules as "a limit that differs from your quota for inbound or outbound rules per
+     * security group".
+     */
+    private int effectiveRuleLimit(SecurityGroup group) {
+        return group.getMaxRules() != null ? group.getMaxRules()
+                : config.services().servicequotas().rulesPerSecurityGroup();
+    }
+
+    /**
+     * The largest MaxRules Floci accepts: the maximum the CloudFormation schema gives the property. AWS's EC2 API bounds
+     * it by the rule quota per network interface, which Floci does not model, so this published maximum is the bound.
+     */
+    static final int MAX_RULES_MAXIMUM = 1000;
+
+    /** Refuses a MaxRules outside 1 to {@link #MAX_RULES_MAXIMUM}. Null, meaning the account quota, is accepted. */
+    public void requireMaxRulesInRange(Integer maxRules) {
+        if (maxRules == null) {
+            return;
+        }
+        if (maxRules < 1 || maxRules > MAX_RULES_MAXIMUM) {
+            throw new AwsException("InvalidParameterValue",
+                    "MaxRules must be between 1 and " + MAX_RULES_MAXIMUM, 400);
+        }
+    }
+
+    /**
+     * Sets a group's MaxRules, or with null gives it back the account quota. AWS applies the update asynchronously and
+     * reports it as in progress for a while; the emulator applies it at once.
+     */
+    public void setSecurityGroupMaxRules(String region, String groupId, Integer maxRules) {
+        requireMaxRulesInRange(maxRules);
+        synchronized (lockFor(key(region, groupId))) {
+            SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
+            sg.setMaxRules(maxRules);
+            securityGroups.put(key(region, groupId), sg);
+        }
+    }
+
     /** Check the complete authorization before createRules writes any flattened rules. */
-    private void requireSecurityGroupRuleQuota(String region, List<IpPermission> existing,
+    private void requireSecurityGroupRuleQuota(String region, SecurityGroup group, boolean egress,
                                                List<IpPermission> requested) {
         if (!config.services().ec2().enforceSecurityGroupRuleQuota()) {
             return;
         }
+        List<IpPermission> existing = egress ? group.getIpPermissionsEgress() : group.getIpPermissions();
         long[] usage = new long[2];
         for (IpPermission permission : nullToEmpty(existing)) {
             addSecurityGroupRuleUsage(region, permission, usage);
@@ -13581,7 +13621,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         for (IpPermission permission : requested) {
             addSecurityGroupRuleUsage(region, permission, usage);
         }
-        int limit = config.services().servicequotas().rulesPerSecurityGroup();
+        int limit = effectiveRuleLimit(group);
         if (usage[0] > limit || usage[1] > limit) {
             throw new AwsException("RulesPerSecurityGroupLimitExceeded",
                     "The maximum number of rules per security group has been reached.", 400);
@@ -13862,6 +13902,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         copy.setIpPermissions(mergedPermissions(group.getIpPermissions(), List.of()));
         copy.setIpPermissionsEgress(mergedPermissions(group.getIpPermissionsEgress(), List.of()));
         copy.setTags(group.getTags());
+        copy.setMaxRules(group.getMaxRules());
         return copy;
     }
 

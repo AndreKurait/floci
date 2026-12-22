@@ -12265,6 +12265,47 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void aGroupsOwnMaxRulesReplacesTheAccountQuotaAndAResetGivesItBack() {
+        EmulatorConfig config = mockConfig(true);
+        when(config.services().ec2().enforceSecurityGroupRuleQuota()).thenReturn(true);
+        EmulatorConfig.ServiceQuotasServiceConfig quotas = mock(EmulatorConfig.ServiceQuotasServiceConfig.class);
+        when(config.services().servicequotas()).thenReturn(quotas);
+        when(quotas.rulesPerSecurityGroup()).thenReturn(5);
+        Ec2Service service = mockModeService(config);
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+        service.setSecurityGroupMaxRules("us-east-1", groupId, 2);
+        service.authorizeSecurityGroupIngress("us-east-1", groupId,
+                List.of(ipv4Permission("10.1.0.0/16"), ipv4Permission("10.2.0.0/16")));
+
+        AwsException e = assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(
+                "us-east-1", groupId, List.of(ipv4Permission("10.3.0.0/16"))));
+        assertEquals("RulesPerSecurityGroupLimitExceeded", e.getErrorCode());
+
+        service.setSecurityGroupMaxRules("us-east-1", groupId, null);
+        service.authorizeSecurityGroupIngress("us-east-1", groupId, List.of(ipv4Permission("10.3.0.0/16")));
+        assertNull(service.describeSecurityGroups("us-east-1", List.of(groupId), List.of(), Map.of())
+                .getFirst().getMaxRules());
+    }
+
+    @Test
+    void aMaxRulesOutsideWhatAWSDocumentsIsRefusedAndTheGroupKeepsItsLimit() {
+        EmulatorConfig config = mockConfig(true);
+        EmulatorConfig.ServiceQuotasServiceConfig quotas = mock(EmulatorConfig.ServiceQuotasServiceConfig.class);
+        when(config.services().servicequotas()).thenReturn(quotas);
+        when(quotas.rulesPerSecurityGroup()).thenReturn(5);
+        Ec2Service service = mockModeService(config);
+        String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();
+
+        for (int refused : new int[] {0, Ec2Service.MAX_RULES_MAXIMUM + 1}) {
+            AwsException e = assertThrows(AwsException.class,
+                    () -> service.setSecurityGroupMaxRules("us-east-1", groupId, refused));
+            assertEquals("InvalidParameterValue", e.getErrorCode());
+        }
+        assertNull(service.describeSecurityGroups("us-east-1", List.of(groupId), List.of(), Map.of())
+                .getFirst().getMaxRules());
+    }
+
+    @Test
     void aRuleStoredBeforeCanonicalisationIsRevokedAndCollidesByItsBlock() {
         Ec2Service service = mockModeService();
         String groupId = service.createSecurityGroup("us-east-1", "web", "web", null).getGroupId();

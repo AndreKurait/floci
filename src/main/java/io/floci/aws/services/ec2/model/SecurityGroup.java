@@ -19,6 +19,8 @@ public class SecurityGroup {
     private List<IpPermission> ipPermissions = new ArrayList<>();
     private List<IpPermission> ipPermissionsEgress = new ArrayList<>();
     private List<Tag> tags = new ArrayList<>();
+    /** The group's own limit on its inbound or outbound rules (MaxRules); null keeps the account quota. */
+    private Integer maxRules;
 
     public SecurityGroup() {}
 
@@ -48,4 +50,7 @@ public class SecurityGroup {
 
     public List<Tag> getTags() { return tags; }
     public void setTags(List<Tag> tags) { this.tags = tags; }
+
+    public Integer getMaxRules() { return maxRules; }
+    public void setMaxRules(Integer maxRules) { this.maxRules = maxRules; }
 }

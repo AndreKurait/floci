@@ -12,6 +12,7 @@ import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -35,6 +36,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -561,6 +563,22 @@ class Ec2SecurityGroupCfnProvisionerTest {
              "Tags": [{"Key": "team", "Value": "core"}]}
             """;
 
+    private static final String WEB_80_MAX_RULES_20 = """
+            {"GroupName": "web", "GroupDescription": "web tier", "VpcId": "vpc-1", "MaxRules": 20,
+             "SecurityGroupIngress": [
+               {"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "CidrIp": "0.0.0.0/0"}
+             ]}
+            """;
+
+    private static final String WEB_80_443_MAX_RULES_20 = """
+            {"GroupName": "web", "GroupDescription": "web tier", "VpcId": "vpc-1", "MaxRules": 20,
+             "SecurityGroupIngress": [
+               {"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "CidrIp": "0.0.0.0/0"},
+               {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "CidrIp": "0.0.0.0/0"}
+             ],
+             "Tags": [{"Key": "team", "Value": "core"}]}
+            """;
+
     private static final String WEB_80_8080 = """
             {"GroupName": "web", "GroupDescription": "web tier", "VpcId": "vpc-1",
              "SecurityGroupIngress": [
@@ -578,6 +596,81 @@ class Ec2SecurityGroupCfnProvisionerTest {
         provisioner.provision(r, props(WEB_80_443), ctx(null));
         r.setPhysicalId("sg-1");
         return r;
+    }
+
+    @Test
+    void maxRulesIsSetOnTheNewGroupBeforeItsRulesAreAuthorized() throws Exception {
+        when(ec2.createSecurityGroup("us-east-1", "web", "web tier", "vpc-1"))
+                .thenReturn(group("sg-1", "web", "web tier", "vpc-1"));
+        StackResource r = resource("WebSg");
+
+        provisioner.provision(r, props(WEB_80_MAX_RULES_20), ctx(null));
+
+        InOrder order = inOrder(ec2);
+        order.verify(ec2).setSecurityGroupMaxRules("us-east-1", "sg-1", 20);
+        order.verify(ec2).authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-1"), argThat(port(80)));
+    }
+
+    @Test
+    void aTemplateWithoutMaxRulesLeavesTheGroupsLimitAlone() throws Exception {
+        when(ec2.createSecurityGroup("us-east-1", "web", "web tier", "vpc-1"))
+                .thenReturn(group("sg-1", "web", "web tier", "vpc-1"));
+
+        provisioner.provision(resource("WebSg"), props(WEB_80_443), ctx(null));
+
+        verify(ec2, never()).setSecurityGroupMaxRules(anyString(), anyString(), any());
+    }
+
+    @Test
+    void aMaxRulesThatIsNotAnIntegerIsRefusedBeforeAnythingIsCreated() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource("WebSg"),
+                props("""
+                        {"GroupName": "web", "GroupDescription": "web tier", "VpcId": "vpc-1", "MaxRules": "many"}
+                        """), ctx(null)));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        verify(ec2, never()).createSecurityGroup(anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void anUpdateThatChangesTheLimitSetsItAndARollbackPutsThePriorOneBack() throws Exception {
+        StackResource r = createdWeb();
+        SecurityGroup before = webBeforeUpdate();
+        before.setMaxRules(10);
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-1"), List.of(), Map.of()))
+                .thenReturn(List.of(before));
+
+        provisioner.provision(r, props(WEB_80_443_MAX_RULES_20), ctx("sg-1"));
+        verify(ec2).setSecurityGroupMaxRules("us-east-1", "sg-1", 20);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(ec2).setSecurityGroupMaxRules("us-east-1", "sg-1", 10);
+    }
+
+    @Test
+    void anUpdateThatKeepsTheLimitDoesNotTouchIt() throws Exception {
+        StackResource r = createdWeb();
+        SecurityGroup before = webBeforeUpdate();
+        before.setMaxRules(20);
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-1"), List.of(), Map.of()))
+                .thenReturn(List.of(before));
+
+        provisioner.provision(r, props(WEB_80_443_MAX_RULES_20), ctx("sg-1"));
+
+        verify(ec2, never()).setSecurityGroupMaxRules(anyString(), anyString(), any());
+    }
+
+    @Test
+    void anUpdateThatDropsMaxRulesGivesTheGroupBackTheAccountQuota() throws Exception {
+        StackResource r = createdWeb();
+        SecurityGroup before = webBeforeUpdate();
+        before.setMaxRules(20);
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-1"), List.of(), Map.of()))
+                .thenReturn(List.of(before));
+
+        provisioner.provision(r, props(WEB_80_443), ctx("sg-1"));
+
+        verify(ec2).setSecurityGroupMaxRules("us-east-1", "sg-1", null);
     }
 
     /** The group as the first deployment left it, with a port 22 rule a standalone resource added. */

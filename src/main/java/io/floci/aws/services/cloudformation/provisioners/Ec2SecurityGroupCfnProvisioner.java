@@ -94,6 +94,7 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             description = "Managed by CloudFormation";
         }
         String vpcId = ctx.resolveOptional(props, "VpcId");
+        Integer maxRules = maxRules(ctx.resolveOptional(props, "MaxRules"));
         // provision() re-runs for every resource on every update. Re-creating an unchanged group
         // would mint a new group id (and collide on the name whenever the VPC id is stable), so
         // reuse the group this resource already points at.
@@ -145,7 +146,11 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
                     implicitEgress.isEmpty() ? sg.getIpPermissionsEgress() : List.of(), engine, peerGroupId,
                     r.getAttributes().get(EGRESS_RULES_ATTR));
             if (reused && ctx.isUpdate()) {
-                snapshotInPlace(r, region, groupId, ingress, egress, ownedTags, desiredTags);
+                snapshotInPlace(r, region, groupId, sg.getMaxRules(), ingress, egress, ownedTags, desiredTags);
+            }
+            // The group's own rule limit comes before the rules, so a raised limit admits the rules authorized below.
+            if (!Objects.equals(sg.getMaxRules(), maxRules)) {
+                ec2Service.setSecurityGroupMaxRules(region, groupId, maxRules);
             }
             // Release obsolete owned rules first, so an in-place replacement also works at the quota.
             for (IpPermission perm : ingress.revoke()) {
@@ -301,11 +306,30 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
      * keys it touches with their values and the tag-key record. Written on every update that keeps
      * the group, so a rollback can tell an in-place update from a replacement.
      */
-    private void snapshotInPlace(StackResource r, String region, String groupId, RulePlan ingress, RulePlan egress,
-                                 Set<String> ownedTags, Map<String, String> desiredTags) {
+    /** The MaxRules a template gives, or null when it leaves the property out, which keeps the account quota. */
+    private static Integer maxRules(String resolved) {
+        if (resolved == null || resolved.isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(resolved.trim());
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError", SECURITY_GROUP + " MaxRules must be an integer, not " + resolved,
+                    400);
+        }
+    }
+
+    private void snapshotInPlace(StackResource r, String region, String groupId, Integer maxRules,
+                                 RulePlan ingress, RulePlan egress, Set<String> ownedTags,
+                                 Map<String, String> desiredTags) {
         ObjectNode prior = MAPPER.createObjectNode();
         prior.put("region", region);
         prior.put("groupId", groupId);
+        if (maxRules == null) {
+            prior.putNull("maxRules");
+        } else {
+            prior.put("maxRules", maxRules);
+        }
         snapshotRules(prior.putObject("ingress"), ingress, r.getAttributes().get(INGRESS_RULES_ATTR));
         snapshotRules(prior.putObject("egress"), egress, r.getAttributes().get(EGRESS_RULES_ATTR));
         Ec2Tags.snapshotOwned(prior, ownedTags, desiredTags, Ec2Tags.current(ec2Service, region, groupId),
@@ -335,6 +359,11 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         }
         String region = JsonNodes.asText(prior.path("region"));
         String groupId = JsonNodes.asText(prior.path("groupId"));
+        // Restored before the rules are authorized again, so the prior limit is in force for them.
+        if (prior.has("maxRules")) {
+            JsonNode maxRules = prior.get("maxRules");
+            ec2Service.setSecurityGroupMaxRules(region, groupId, maxRules.isNull() ? null : maxRules.asInt());
+        }
         SecurityGroup current = ec2Service.describeSecurityGroups(region, List.of(groupId), List.of(), Map.of())
                 .getFirst();
         UnaryOperator<String> peerGroupId = peerGroupIdResolver(region);

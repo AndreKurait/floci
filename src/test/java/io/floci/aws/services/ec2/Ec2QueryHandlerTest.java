@@ -18,6 +18,7 @@ import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Reservation;
+import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Volume;
@@ -817,6 +818,76 @@ class Ec2QueryHandlerTest {
         assertEquals(412, response.getStatus());
         assertTrue(response.getEntity().toString().contains("<Code>DryRunOperation</Code>"));
         verifyNoInteractions(clientVpn);
+    }
+
+    @Test
+    void aCreatedGroupTakesTheMaxRulesItsRequestGivesAndDescribeReportsIt() {
+        Ec2Service service = mock(Ec2Service.class);
+        SecurityGroup created = new SecurityGroup();
+        created.setGroupId("sg-0maxrules0000001");
+        when(service.createSecurityGroup("us-east-1", "web", "web", null, false)).thenReturn(created);
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("GroupName", "web");
+        params.putSingle("GroupDescription", "web");
+        params.putSingle("MaxRules", "25");
+
+        Response response = handler(service).handle("CreateSecurityGroup", params, "us-east-1");
+
+        assertEquals(200, response.getStatus());
+        verify(service).requireMaxRulesInRange(25);
+        verify(service).setSecurityGroupMaxRules("us-east-1", "sg-0maxrules0000001", 25);
+    }
+
+    @Test
+    void aMaxRulesThatIsNotAnIntegerIsRefusedBeforeTheGroupExists() {
+        Ec2Service service = mock(Ec2Service.class);
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("GroupName", "web");
+        params.putSingle("GroupDescription", "web");
+        params.putSingle("MaxRules", "many");
+
+        Response response = handler(service).handle("CreateSecurityGroup", params, "us-east-1");
+
+        assertEquals(400, response.getStatus());
+        assertTrue(response.getEntity().toString().contains("<Code>InvalidParameterValue</Code>"));
+        verify(service, never()).createSecurityGroup(any(), any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void aMaxRulesOutsideTheRangeIsRefusedBeforeTheGroupExists() {
+        Ec2Service service = mock(Ec2Service.class);
+        doThrow(new AwsException("InvalidParameterValue", "MaxRules must be at least 1", 400))
+                .when(service).requireMaxRulesInRange(0);
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("GroupName", "web");
+        params.putSingle("GroupDescription", "web");
+        params.putSingle("MaxRules", "0");
+
+        Response response = handler(service).handle("CreateSecurityGroup", params, "us-east-1");
+
+        assertEquals(400, response.getStatus());
+        verify(service, never()).createSecurityGroup(any(), any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void describeReportsTheRuleLimitOnlyWhereOneIsSet() {
+        Ec2Service service = mock(Ec2Service.class);
+        SecurityGroup limited = new SecurityGroup();
+        limited.setGroupId("sg-0limited0000001");
+        limited.setOwnerId("000000000000");
+        limited.setMaxRules(25);
+        SecurityGroup unlimited = new SecurityGroup();
+        unlimited.setGroupId("sg-0unlimited000001");
+        unlimited.setOwnerId("000000000000");
+        when(service.describeSecurityGroups(eq("us-east-1"), anyList(), anyList(), anyList()))
+                .thenReturn(List.of(limited, unlimited));
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+
+        Response response = handler(service).handle("DescribeSecurityGroups", params, "us-east-1");
+
+        String body = response.getEntity().toString();
+        assertEquals(1, body.split("<maxRules>25</maxRules>", -1).length - 1);
+        assertFalse(body.contains("<maxRules>0</maxRules>"));
     }
 
     @Test

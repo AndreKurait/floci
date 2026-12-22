@@ -4422,8 +4422,15 @@ public class Ec2QueryHandler {
         String groupName = requireParameter(p, "GroupName");
         String description = requireParameter(p, "GroupDescription");
         String vpcId = p.getFirst("VpcId");
+        String maxRulesParam = p.getFirst("MaxRules");
+        Integer maxRules = maxRulesParam == null || maxRulesParam.isEmpty() ? null : integerValue(maxRulesParam);
+        // Refused before the group exists, so a refused request leaves nothing behind.
+        service.requireMaxRulesInRange(maxRules);
         SecurityGroup sg = service.createSecurityGroup(region, groupName, description, vpcId,
                 Boolean.parseBoolean(p.getFirst("DryRun")));
+        if (maxRules != null) {
+            service.setSecurityGroupMaxRules(region, sg.getGroupId(), maxRules);
+        }
         applyResourceTags(resourceTags, region, sg.getGroupId());
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateSecurityGroupResponse", AwsNamespaces.EC2)
@@ -7148,6 +7155,9 @@ public class Ec2QueryHandler {
                 .elem("groupName", sg.getGroupName())
                 .elem("groupDescription", sg.getDescription())
                 .elem("vpcId", sg.getVpcId());
+        if (sg.getMaxRules() != null) {
+            xml.elem("maxRules", String.valueOf(sg.getMaxRules()));
+        }
         xml.raw(ipPermissionsXml(sg.getIpPermissions(), "ipPermissions"));
         xml.raw(ipPermissionsXml(sg.getIpPermissionsEgress(), "ipPermissionsEgress"));
         xml.raw(tagSetXml(sg.getTags()));
