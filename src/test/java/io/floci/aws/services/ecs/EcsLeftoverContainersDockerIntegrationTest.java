@@ -11,6 +11,7 @@ import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.TaskDefinition;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.floci.aws.testing.ValidateSignaturesProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -24,9 +25,9 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static io.floci.aws.testing.EcsTaskWaits.awaitLastStatus;
+import static io.floci.aws.testing.UniqueNames.Hex8.unique;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -60,7 +61,7 @@ class EcsLeftoverContainersDockerIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(),
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
                 "Docker daemon must be available for the ECS leftover container test");
     }
 
@@ -75,6 +76,7 @@ class EcsLeftoverContainersDockerIntegrationTest {
         TaskDefinition taskDef = ecsService.registerTaskDefinition(unique("leftover-td"), List.of(app),
                 NetworkMode.bridge, null, null, null, null, null, REGION);
 
+        ecsService.registerContainerInstance(clusterName, null, null, REGION);
         EcsTask task = ecsService.runTask(clusterName, taskDef.getTaskDefinitionArn(), 1, LaunchType.EC2, null, null,
                 null, null, REGION).getFirst();
         String foreignId = null;
@@ -134,18 +136,5 @@ class EcsLeftoverContainersDockerIntegrationTest {
         } catch (NotFoundException e) {
             return false;
         }
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (RuntimeException e) {
-            return false;
-        }
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
     }
 }

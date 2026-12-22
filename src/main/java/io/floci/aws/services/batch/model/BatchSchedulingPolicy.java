@@ -20,7 +20,7 @@ public class BatchSchedulingPolicy {
     private int computeReservation;
     private List<BatchShareAttributes> shareDistribution = new ArrayList<>();
     private String idleResourceAssignmentStrategy;
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
     private String region;
     private String accountId;
 

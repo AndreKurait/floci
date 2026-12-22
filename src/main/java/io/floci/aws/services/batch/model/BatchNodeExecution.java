@@ -15,6 +15,7 @@ public class BatchNodeExecution {
     private int nodeIndex;
     private boolean mainNode;
     private String containerImage;
+    private String executionRoleArn;
     private List<String> resolvedCommand = new ArrayList<>();
     private List<BatchKeyValue> resolvedEnvironment = new ArrayList<>();
     private List<BatchResourceRequirement> resourceRequirements = new ArrayList<>();
@@ -34,6 +35,14 @@ public class BatchNodeExecution {
 
     public void setMainNode(boolean mainNode) {
         this.mainNode = mainNode;
+    }
+
+    public String getExecutionRoleArn() {
+        return executionRoleArn;
+    }
+
+    public void setExecutionRoleArn(String executionRoleArn) {
+        this.executionRoleArn = executionRoleArn;
     }
 
     public String getContainerImage() {

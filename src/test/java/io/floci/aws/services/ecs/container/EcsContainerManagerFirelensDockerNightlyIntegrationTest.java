@@ -12,6 +12,7 @@ import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.FirelensConfiguration;
 import io.floci.aws.services.ecs.model.LogConfiguration;
 import io.floci.aws.services.ecs.model.TaskDefinition;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -56,7 +57,7 @@ class EcsContainerManagerFirelensDockerNightlyIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(),
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
                 "Docker daemon must be available for FireLens integration tests");
     }
 
@@ -179,15 +180,6 @@ class EcsContainerManagerFirelensDockerNightlyIntegrationTest {
             return output.toString(StandardCharsets.UTF_8);
         } finally {
             callback.close();
-        }
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception e) {
-            return false;
         }
     }
 

@@ -1,0 +1,29 @@
+{
+  "includeDefaultImages": false,
+  "defaultDockerImage": "@WORKER_IMAGE_ID@",
+  "images": [
+    {
+      "imageId": "ami-0f10c1e0a12023364",
+      "dockerImage": "@WORKER_IMAGE_ID@",
+      "name": "floci-private-al2023-eks-1.36-guest-vm-x86_64",
+      "description": "Private owned guest VM worker image; not an AWS-published AMI",
+      "state": "available",
+      "ownerId": "000000000000",
+      "publicImage": false,
+      "architecture": "x86_64",
+      "rootDeviceType": "ebs",
+      "rootDeviceName": "/dev/xvda",
+      "virtualizationType": "hvm",
+      "creationDate": "2026-12-16T00:00:00.000Z",
+      "guestRuntime": "image",
+      "cloudInit": true,
+      "kubeletRegistersNode": true,
+      "guestVmMemoryOverheadMib": 1024,
+      "nodeLocalClusterDns": true,
+      "provenance": "@PROVENANCE@",
+      "publicParameterNames": [
+        "/aws/service/eks/optimized-ami/1.36/amazon-linux-2023/x86_64/standard/recommended/image_id"
+      ]
+    }
+  ]
+}

@@ -13,11 +13,13 @@ import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.CreateServiceRequest;
 import io.floci.aws.services.ecs.model.EcsTask;
+import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.UpdateServiceRequest;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.floci.aws.testing.ValidateSignaturesProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -32,8 +34,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.unique;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -79,7 +81,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(),
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
                 "Docker daemon must be available for the ECS service discovery test");
     }
 
@@ -300,10 +302,13 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
             clientApp.setCommand(List.of("sh", "-c", "trap 'exit 0' TERM; sleep 120 & wait"));
             TaskDefinition bridge = ecsService.registerTaskDefinition(unique("client"), List.of(clientApp),
                     NetworkMode.bridge, null, null, null, null, null, REGION);
+            // A bridge task runs on the EC2 launch type, which places it on one of the cluster's container instances.
+            ecsService.registerContainerInstance(clusterName, null, null, REGION);
             CreateServiceRequest client = new CreateServiceRequest();
             client.setCluster(clusterName);
             client.setServiceName("client-svc");
             client.setTaskDefinition(bridge.getTaskDefinitionArn());
+            client.setLaunchType(LaunchType.EC2);
             client.setDesiredCount(1);
             client.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName));
             ecsService.createService(client, REGION);
@@ -402,6 +407,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
         request.setServiceName(ECS_SERVICE_NAME);
         request.setTaskDefinition(taskDef.getTaskDefinitionArn());
         request.setDesiredCount(1);
+        request.setLaunchType(LaunchType.FARGATE);
         request.setNetworkConfiguration(networkConfiguration);
         if (cloudMapSvc != null) {
             request.setServiceRegistries(List.of(Map.of(
@@ -429,18 +435,5 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
         String namespaceId = operation.getTargets().get("NAMESPACE");
         return cloudMapService.createService(CLOUD_MAP_SERVICE_NAME, namespaceId, null, null,
                 null, null, null, null, Map.of(), REGION);
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
-    }
-
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (RuntimeException e) {
-            return false;
-        }
     }
 }

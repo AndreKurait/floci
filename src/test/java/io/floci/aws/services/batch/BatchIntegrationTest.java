@@ -4,6 +4,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
@@ -16,6 +17,7 @@ import software.amazon.awssdk.services.batch.model.ListJobsResponse;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -46,6 +48,9 @@ class BatchIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/batch/aws4_request";
     private static final String EU_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/eu-west-1/batch/aws4_request";
+
+    @Inject
+    Clock clock;
 
     @Test
     void submitDescribeAndListImmediateJob() {
@@ -265,6 +270,8 @@ class BatchIntegrationTest {
         String newName = prefix + "-new";
 
         String oldId = submit(queueArn, definitionArn, oldName);
+        // The test clock moves 1 ms on every reading, so this falls strictly between the two submits.
+        long createdAfter = clock.millis();
         String newId = submit(queueArn, definitionArn, newName);
         String otherId = submit(queueArn, definitionArn, "batch-dedupe-other-" + suffix);
 
@@ -286,6 +293,7 @@ class BatchIntegrationTest {
         try (BatchClient batch = AwsTestClients.create(BatchClient.builder(), "test", Region.US_EAST_1)) {
             List<JobDetail> jobs = batch.describeJobs(r -> r.jobs(oldId, newId, otherId)).jobs();
             assertThat(jobs.stream().map(JobDetail::jobId).toList(), containsInAnyOrder(oldId, newId, otherId));
+            assertThat(jobsCreatedAfter(batch, queueArn, createdAfter), containsInAnyOrder(newId, otherId));
             List<Long> creationTimes = jobs.stream().map(JobDetail::createdAt).toList();
             long earliest = Collections.min(creationTimes);
             assertThat(jobsCreatedAfter(batch, queueArn, earliest - 1), containsInAnyOrder(oldId, newId, otherId));

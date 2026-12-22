@@ -326,7 +326,7 @@ class EcsContainerManagerLifecycleTest {
         EcsContainerManager manager = manager(lifecycle, namespacedConfig());
         assertTrue(manager.removeLeftoverContainers("current"));
         assertFalse(manager.removeLeftoverTaskVolumes("current"));
-        verify(lifecycle, never()).removeVolume(anyString());
+        verify(lifecycle, never()).removeOwnedVolumeOutcome(anyString());
     }
 
     @Test
@@ -352,7 +352,7 @@ class EcsContainerManagerLifecycleTest {
                 logLevelsOnCurrentThread(records));
         verify(lifecycle, times(4)).removeVolumeStrict("alpha");
         verify(lifecycle, times(4)).removeVolumeStrict("beta");
-        verify(lifecycle, never()).removeVolume(anyString());
+        verify(lifecycle, never()).removeOwnedVolumeOutcome(anyString());
     }
 
     @Test

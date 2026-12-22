@@ -440,7 +440,7 @@ class EksAccessEntryServiceTest {
         String principalId = fixture.storage.scan(key -> true).getFirst().principalId();
 
         AccessEntry updated = service.update(fixture.cluster, PRINCIPAL,
-                new UpdateAccessEntryRequest(List.of("writers", "auditors"), "bob", "update-token"));
+                new UpdateAccessEntryRequest("bob", List.of("writers", "auditors"), "update-token"));
 
         assertEquals(List.of("writers", "auditors"), updated.kubernetesGroups());
         assertEquals("bob", updated.username());
@@ -467,12 +467,12 @@ class EksAccessEntryServiceTest {
                 new CreateAccessEntryRequest(PRINCIPAL, null, "alice", List.of("readers"), null, null));
 
         AccessEntry groupsOnly = fixture.service.update(fixture.cluster, PRINCIPAL,
-                new UpdateAccessEntryRequest(List.of("writers"), null, null));
+                new UpdateAccessEntryRequest(null, List.of("writers"), null));
         assertEquals(generated, groupsOnly.username());
         assertEquals(List.of("writers"), groupsOnly.kubernetesGroups());
 
         AccessEntry usernameOnly = fixture.service.update(fixture.cluster, PRINCIPAL,
-                new UpdateAccessEntryRequest(null, "bob", null));
+                new UpdateAccessEntryRequest("bob", null, null));
         assertEquals("bob", usernameOnly.username());
         assertEquals(List.of(), usernameOnly.kubernetesGroups());
 
@@ -492,7 +492,7 @@ class EksAccessEntryServiceTest {
                 new CreateAccessEntryRequest(principal, null, "alice", null, null, null));
 
         AccessEntry updated = fixture.service.update(fixture.cluster, principal,
-                new UpdateAccessEntryRequest(List.of("readers"), null, null));
+                new UpdateAccessEntryRequest(null, List.of("readers"), null));
 
         assertEquals(principal, updated.username());
     }
@@ -503,18 +503,18 @@ class EksAccessEntryServiceTest {
         AccessEntry created = fixture.service.create(fixture.cluster,
                 new CreateAccessEntryRequest(PRINCIPAL, null, "alice", List.of("readers"), null, null));
         for (UpdateAccessEntryRequest refused : List.of(
-                new UpdateAccessEntryRequest(null, "system:admin", null),
-                new UpdateAccessEntryRequest(null, "system:\nadmin", null),
-                new UpdateAccessEntryRequest(null, " ", null),
-                new UpdateAccessEntryRequest(null, "{{SessionName}}", null),
-                new UpdateAccessEntryRequest(Arrays.asList("writers", " "), "bob", null))) {
+                new UpdateAccessEntryRequest("system:admin", null, null),
+                new UpdateAccessEntryRequest("system:\nadmin", null, null),
+                new UpdateAccessEntryRequest(" ", null, null),
+                new UpdateAccessEntryRequest("{{SessionName}}", null, null),
+                new UpdateAccessEntryRequest("bob", Arrays.asList("writers", " "), null))) {
             AwsException error = assertThrows(AwsException.class,
                     () -> fixture.service.update(fixture.cluster, PRINCIPAL, refused));
             assertEquals("InvalidParameterException", error.getErrorCode());
             assertEquals(created, fixture.service.describe(fixture.cluster, PRINCIPAL));
         }
         AwsException missing = assertThrows(AwsException.class, () -> fixture.service.update(fixture.cluster,
-                "arn:aws:iam::123456789012:role/absent", new UpdateAccessEntryRequest(List.of("writers"), null, null)));
+                "arn:aws:iam::123456789012:role/absent", new UpdateAccessEntryRequest(null, List.of("writers"), null)));
         assertEquals("ResourceNotFoundException", missing.getErrorCode());
         assertEquals(404, missing.getHttpStatus());
     }
@@ -524,15 +524,15 @@ class EksAccessEntryServiceTest {
         Fixture fixture = fixture();
         AccessEntry node = fixture.service.create(fixture.cluster, request(PRINCIPAL, "EC2_LINUX", null));
         for (UpdateAccessEntryRequest refused : List.of(
-                new UpdateAccessEntryRequest(List.of("writers"), null, null),
-                new UpdateAccessEntryRequest(null, "bob", null))) {
+                new UpdateAccessEntryRequest(null, List.of("writers"), null),
+                new UpdateAccessEntryRequest("bob", null, null))) {
             assertEquals("InvalidParameterException", assertThrows(AwsException.class,
                     () -> fixture.service.update(fixture.cluster, PRINCIPAL, refused)).getErrorCode());
         }
         assertEquals(node, fixture.service.describe(fixture.cluster, PRINCIPAL));
         // Neither resending what a client read back nor leaving both members out changes the generated identity.
         for (UpdateAccessEntryRequest kept : List.of(
-                new UpdateAccessEntryRequest(node.kubernetesGroups(), node.username(), null),
+                new UpdateAccessEntryRequest(node.username(), node.kubernetesGroups(), null),
                 new UpdateAccessEntryRequest(null, null, null))) {
             AccessEntry same = fixture.service.update(fixture.cluster, PRINCIPAL, kept);
             assertEquals(node.username(), same.username());
@@ -549,7 +549,7 @@ class EksAccessEntryServiceTest {
         assertEquals("arn:aws:sts::123456789012:assumed-role/worker/{{SessionName}}", created.username());
 
         AccessEntry updated = fixture.service.update(fixture.cluster, PRINCIPAL,
-                new UpdateAccessEntryRequest(List.of("writers"), created.username(), null));
+                new UpdateAccessEntryRequest(created.username(), List.of("writers"), null));
 
         assertEquals(created.username(), updated.username());
         assertEquals(List.of("writers"), updated.kubernetesGroups());

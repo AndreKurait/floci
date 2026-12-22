@@ -18,7 +18,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -50,7 +50,7 @@ class EcsBackgroundTaskStopIntegrationTest {
 
     @Test
     void aServiceTaskStoppedInTheBackgroundLandsInItsOwnAccount() {
-        AtomicReference<String> stoppedOn = new AtomicReference<>();
+        Map<String, String> stoppedOn = new ConcurrentHashMap<>();
         when(containerManager.getExitCodeIfStopped(anyString())).thenReturn(null);
         when(containerManager.startTask(any(), any(), any(), anyString())).thenAnswer(invocation -> {
             EcsTask task = invocation.getArgument(0);
@@ -61,8 +61,8 @@ class EcsBackgroundTaskStopIntegrationTest {
             return new EcsTaskHandle(task.getTaskArn(), Map.of("app", container.getRuntimeId()), Map.of());
         });
         when(containerManager.stopTaskAndCollectExitCodes(any())).thenAnswer(invocation -> {
-            stoppedOn.set(Thread.currentThread().getName());
             EcsTaskHandle handle = invocation.getArgument(0);
+            stoppedOn.putIfAbsent(handle.getTaskArn(), Thread.currentThread().getName());
             handle.getContainerIds().keySet().forEach(handle::recordContainerRemoved);
             return Map.of("app", 137);
         });
@@ -98,7 +98,9 @@ class EcsBackgroundTaskStopIntegrationTest {
             }
         });
 
-        assertTrue(stoppedOn.get().startsWith("ecs-task-stopper-"), "stopped on " + stoppedOn.get());
+        String stoppingThread = stoppedOn.get(task.getTaskArn());
+        assertTrue(stoppingThread != null && stoppingThread.startsWith("ecs-task-stopper-"),
+                "stopped on " + stoppingThread);
         assertEquals(137, task.getContainers().getFirst().getExitCode());
         assertEquals(0, runningTasksCount(cluster), "the stop must land in the task's own account");
         RequestScopes.runAs(ACCOUNT, () -> ecsService.deleteService(cluster, service, true, REGION));

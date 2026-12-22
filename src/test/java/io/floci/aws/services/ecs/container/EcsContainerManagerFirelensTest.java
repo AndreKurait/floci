@@ -56,6 +56,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.core.common.docker.ContainerLifecycleManager.VolumeRemoval.FAILED;
+import static io.floci.aws.core.common.docker.ContainerLifecycleManager.VolumeRemoval.REMOVED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -72,6 +74,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -105,7 +108,7 @@ class EcsContainerManagerFirelensTest {
         lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.resolveImageForLaunch(any(), any(), any()))
                 .thenAnswer(invocation -> new LaunchImage(invocation.getArgument(0), null));
-        when(lifecycleManager.removeVolume(anyString())).thenReturn(true);
+        when(lifecycleManager.removeOwnedVolumeOutcome(anyString())).thenReturn(REMOVED);
         when(lifecycleManager.createAndStartEphemeral(any(), any())).thenReturn(new ContainerInfo("app-id", Map.of()));
         when(lifecycleManager.create(any(), any())).thenReturn("router-id");
         when(lifecycleManager.stopAndConfirmRemoved(eq("router-id"), eq(null), eq(5), eq(true), any()))
@@ -228,6 +231,38 @@ class EcsContainerManagerFirelensTest {
         ArgumentCaptor<LogConfig> logConfig = ArgumentCaptor.forClass(LogConfig.class);
         verify(builder).withLogConfig(logConfig.capture());
         assertEquals(LogConfig.LoggingType.FLUENTD, logConfig.getValue().getType());
+        assertEquals("true", logConfig.getValue().getConfig().get("fluentd-async"));
+    }
+
+    /**
+     * A sandbox-style task: the app waits on a mock server's START, the LogRouter waits on the app's START, and
+     * the app logs through awsfirelens. The ECS agent adds no implicit router wait when the router has a
+     * dependsOn, so the task starts in dependsOn order instead of failing with a cycle at LogRouter.
+     */
+    @Test
+    void routerWithItsOwnDependsOnStartsAfterTheApplicationItWaitsOn() {
+        ContainerDefinition mockServer = new ContainerDefinition();
+        mockServer.setName("MockServer");
+        mockServer.setImage("mock:latest");
+
+        ContainerDefinition app = new ContainerDefinition();
+        app.setName("App");
+        app.setImage("app:latest");
+        app.setLogConfiguration(new LogConfiguration("awsfirelens", Map.of(), null));
+        app.setDependsOn(List.of(new ContainerDependency("MockServer", ContainerDependency.START)));
+
+        ContainerDefinition router = router("fluentbit", List.of());
+        router.setName("LogRouter");
+        router.setDependsOn(List.of(new ContainerDependency("App", ContainerDependency.START)));
+
+        EcsTaskHandle handle = manager.startTask(task(),
+                taskDefinition(List.of(app, mockServer, router)), null, "us-east-1");
+
+        assertEquals(List.of("MockServer", "App", "LogRouter"),
+                handle.getContainerIds().keySet().stream().toList());
+        ArgumentCaptor<LogConfig> logConfig = ArgumentCaptor.forClass(LogConfig.class);
+        verify(builder).withLogConfig(logConfig.capture());
+        assertEquals("App-firelens-abc123", logConfig.getValue().getConfig().get("tag"));
         assertEquals("true", logConfig.getValue().getConfig().get("fluentd-async"));
     }
 
@@ -742,7 +777,7 @@ class EcsContainerManagerFirelensTest {
     @Test
     void failedPreparationCleanupRetainsTheVolumeForRetry() {
         when(dockerClient.inspectVolumeCmd(anyString()).exec().getMountpoint()).thenReturn(null);
-        when(lifecycleManager.removeVolume(anyString())).thenReturn(false, true);
+        when(lifecycleManager.removeOwnedVolumeOutcome(anyString())).thenReturn(FAILED, REMOVED);
         EcsTaskLaunchException failure = assertThrows(EcsTaskLaunchException.class, () -> manager.startTask(
                 task(), retryTaskDefinition("fluentbit", false, ""), null, "us-east-1"));
         assertTrue(failure.getHandle().hasTaskVolumes());
@@ -751,12 +786,24 @@ class EcsContainerManagerFirelensTest {
     }
 
     @Test
+    void aFirelensVolumeNameHeldByAForeignVolumeFailsTheLaunchBeforeTheRouterIsCreated() {
+        doThrow(new IllegalStateException("held by a volume Floci did not create"))
+                .when(lifecycleManager).ensureOwnedVolume(anyString(), any());
+
+        assertThrows(RuntimeException.class, () -> manager.startTask(
+                task(), retryTaskDefinition("fluentbit", false, ""), null, "us-east-1"));
+
+        verify(lifecycleManager, never()).create(any(), any());
+        verify(lifecycleManager, never()).createAndStartEphemeral(any(), any());
+    }
+
+    @Test
     void socketVolumeKeepsFullOwnershipLabels() {
         when(config.docker().resourceNamespace()).thenReturn(Optional.of("long-owner-namespace"));
         when(config.port()).thenReturn(4566);
         manager.startTask(task(), retryTaskDefinition("fluentbit", false, ""), null, "us-east-1");
         ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.captor();
-        verify(lifecycleManager).ensureVolume(anyString(), labels.capture());
+        verify(lifecycleManager).ensureOwnedVolume(anyString(), labels.capture());
         assertEquals("long-owner-namespace/4566", labels.getValue().get("io.floci.owner"));
         assertEquals("ecs", labels.getValue().get("io.floci.service"));
         assertTrue(labels.getValue().containsKey("io.floci.ecs.run"));
@@ -768,7 +815,7 @@ class EcsContainerManagerFirelensTest {
     void handleCleanupRetriesBothLegacyAndBoundedVolumeNames(String volumeName) {
         EcsTaskHandle handle = new EcsTaskHandle(task().getTaskArn(), Map.of(), Map.of(),
                 volumeName, null, "us-east-1");
-        when(lifecycleManager.removeVolume(volumeName)).thenReturn(false, true);
+        when(lifecycleManager.removeOwnedVolumeOutcome(volumeName)).thenReturn(FAILED, REMOVED);
         manager.cleanupStoppedTask(handle);
         assertTrue(handle.hasTaskVolumes());
         manager.cleanupStoppedTask(handle);
@@ -808,8 +855,8 @@ class EcsContainerManagerFirelensTest {
 
     private void verifyFirelensVolumeRemoved() {
         ArgumentCaptor<String> volumeName = ArgumentCaptor.forClass(String.class);
-        verify(lifecycleManager).ensureVolume(volumeName.capture(), any());
-        verify(lifecycleManager).removeVolume(volumeName.getValue());
+        verify(lifecycleManager).ensureOwnedVolume(volumeName.capture(), any());
+        verify(lifecycleManager).removeOwnedVolumeOutcome(volumeName.getValue());
     }
 
     private TaskDefinition retryTaskDefinition(String type, boolean external, String extra) {

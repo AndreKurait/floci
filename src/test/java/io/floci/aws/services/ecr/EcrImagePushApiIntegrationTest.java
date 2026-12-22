@@ -53,7 +53,8 @@ class EcrImagePushApiIntegrationTest {
         for (String action : new String[]{"CreateRepository", "PutImageTagMutability"}) {
             call(action, body).statusCode(400)
                     .body("__type", equalTo("InvalidParameterException"))
-                    .body("message", equalTo("Invalid parameter at 'imageTagMutabilityExclusionFilters.filter' "
+                    // ECR's text, as measured: the member is numbered from 1.
+                    .body("message", equalTo("Invalid parameter at 'imageTagMutabilityExclusionFilters.1.member.filter' "
                             + "failed to satisfy constraint: 'Member must not be null'"));
         }
     }

@@ -167,7 +167,7 @@ class EcsContainerManagerVolumesFromTest {
         lifecycleOrder.verify(lifecycleManager).createAndStartEphemeral(any(ContainerSpec.class), any());
         verify(routerBuilder).withVolumesFrom("source-id", false);
         verify(appBuilder).withVolumesFrom("source-id", true);
-        verify(lifecycleManager).ensureVolume(eq(handle.getFirelensVolumeName()), any());
+        verify(lifecycleManager).ensureOwnedVolume(eq(handle.getFirelensVolumeName()), any());
         verify(routerBuilder).withNamedVolume(handle.getFirelensVolumeName(), "/var/run");
         verify(copyCmd).withRemotePath("/fluent-bit/etc");
         verify(routerBuilder, never()).withLoopbackPortBinding(anyInt(), anyInt());
@@ -207,7 +207,7 @@ class EcsContainerManagerVolumesFromTest {
         verify(containerBuilder, never()).newContainer(anyString());
         verify(lifecycleManager, never()).create(any(), any());
         verify(lifecycleManager, never()).createAndStartEphemeral(any(), any());
-        verify(lifecycleManager, never()).ensureVolume(anyString(), any());
+        verify(lifecycleManager, never()).ensureOwnedVolume(anyString(), any());
     }
 
     @Test
@@ -236,7 +236,7 @@ class EcsContainerManagerVolumesFromTest {
         verify(containerBuilder, never()).newContainer(anyString());
         verify(lifecycleManager, never()).create(any(), any());
         verify(lifecycleManager, never()).createAndStartEphemeral(any(), any());
-        verify(lifecycleManager, never()).ensureVolume(anyString(), any());
+        verify(lifecycleManager, never()).ensureOwnedVolume(anyString(), any());
     }
 
     @Test

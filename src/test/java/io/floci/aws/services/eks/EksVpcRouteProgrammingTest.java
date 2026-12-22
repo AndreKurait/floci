@@ -112,6 +112,38 @@ class EksVpcRouteProgrammingTest {
     }
 
     @Test
+    void anUnavailableTransitGatewayKeepsItsMoreSpecificRouteBlackholedUntilRestored() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        Cluster cluster = new Cluster();
+        cluster.setName("test-cluster");
+        cluster.setAccountId("123456789012");
+        Route wide = new Route("10.82.0.0/15", null, "CreateRoute");
+        wide.setTransitGatewayId("tgw-wide");
+        Route specific = new Route("10.82.0.0/16", null, "CreateRoute");
+        specific.setTransitGatewayId("tgw-specific");
+        RouteTable table = new RouteTable();
+        table.setVpcId("vpc-1");
+        table.setRoutes(List.of(wide, specific));
+        when(ec2.transitGatewayRouterAddress("tgw-wide", "123456789012", "us-east-1", "vpc-1"))
+                .thenReturn(Optional.of("10.0.0.2"));
+        when(ec2.transitGatewayRouterAddress("tgw-specific", "123456789012", "us-east-1", "vpc-1"))
+                .thenReturn(Optional.of("10.0.0.3"), Optional.empty(), Optional.of("10.0.0.4"));
+
+        assertEquals(List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.82.0.0/15", "10.0.0.2", true),
+                        new EksVpcRouteProgramming.VpcRouteEntry("10.82.0.0/16", "10.0.0.3", true)),
+                EksVpcRouteProgramming.resolveProgrammableRoutes(cluster, "us-east-1", List.of(table), ec2));
+        List<EksVpcRouteProgramming.VpcRouteEntry> unavailable =
+                EksVpcRouteProgramming.resolveProgrammableRoutes(cluster, "us-east-1", List.of(table), ec2);
+        assertEquals(List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.82.0.0/15", "10.0.0.2", true),
+                new EksVpcRouteProgramming.VpcRouteEntry("10.82.0.0/16", null, false)), unavailable);
+        assertTrue(EksVpcRouteProgramming.script(unavailable, List.of(), List.of())
+                .contains("ip route replace blackhole 10.82.0.0/16"));
+        assertEquals(List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.82.0.0/15", "10.0.0.2", true),
+                        new EksVpcRouteProgramming.VpcRouteEntry("10.82.0.0/16", "10.0.0.4", true)),
+                EksVpcRouteProgramming.resolveProgrammableRoutes(cluster, "us-east-1", List.of(table), ec2));
+    }
+
+    @Test
     void findApplicableRouteTablesMatchesExplicitSubnetAssociations() {
         String vpcId = "vpc-test";
         String subnetA = "subnet-a";

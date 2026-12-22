@@ -16,6 +16,7 @@ import io.floci.aws.services.batch.model.BatchKeyValue;
 import io.floci.aws.services.batch.model.BatchNodeExecution;
 import io.floci.aws.services.batch.model.BatchResourceRequirement;
 import io.floci.aws.services.batch.model.BatchRunResult;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcContainerLeases;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
@@ -58,6 +59,9 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
     private final VpcContainerLeases vpcLeases;
     /** This run's job containers, so a later run knows the ones a crash leaves for leftovers. */
     private final RunLabelledContainers runContainers;
+    private final RunTimer timer;
+    /** Authorizes private ECR image pulls; null only where a test builds the runner without enforcement. */
+    private final BatchImagePullService imagePulls;
 
     @Inject
     public BatchDockerRunner(ContainerBuilder containerBuilder,
@@ -66,7 +70,37 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                              EmulatorConfig config,
                              ContainerDetector containerDetector,
                              RegionResolver regionResolver,
-                             Ec2Service ec2Service) {
+                             Ec2Service ec2Service,
+                             BatchImagePullService imagePulls) {
+        this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector,
+                regionResolver, ec2Service, RunTimer.SYSTEM, imagePulls);
+    }
+
+    BatchDockerRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                      ContainerLogStreamer logStreamer, EmulatorConfig config,
+                      ContainerDetector containerDetector, RegionResolver regionResolver, Ec2Service ec2Service) {
+        this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector, regionResolver, ec2Service,
+                RunTimer.SYSTEM, null);
+    }
+
+    BatchDockerRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                      ContainerLogStreamer logStreamer, EmulatorConfig config,
+                      ContainerDetector containerDetector, RunTimer timer) {
+        this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector, null, null, timer, null);
+    }
+
+    BatchDockerRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                      ContainerLogStreamer logStreamer, EmulatorConfig config,
+                      ContainerDetector containerDetector, RegionResolver regionResolver,
+                      Ec2Service ec2Service, RunTimer timer) {
+        this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector, regionResolver,
+                ec2Service, timer, null);
+    }
+
+    BatchDockerRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                      ContainerLogStreamer logStreamer, EmulatorConfig config,
+                      ContainerDetector containerDetector, RegionResolver regionResolver,
+                      Ec2Service ec2Service, RunTimer timer, BatchImagePullService imagePulls) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
@@ -75,6 +109,35 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         this.regionResolver = regionResolver;
         this.vpcLeases = new VpcContainerLeases(ec2Service, "Batch job", () -> lifecycleManager.getDockerClient());
         this.runContainers = new RunLabelledContainers(lifecycleManager, config, "batch", RUN_LABEL, LOG);
+        this.timer = timer;
+        this.imagePulls = imagePulls;
+    }
+
+    /** The wall clock run results are stamped with, and how a run waits for its container to exit. */
+    interface RunTimer {
+        RunTimer SYSTEM = new RunTimer() {
+            @Override
+            public long currentTimeMillis() {
+                return System.currentTimeMillis();
+            }
+
+            @Override
+            public long nanoTime() {
+                return System.nanoTime();
+            }
+
+            @Override
+            public void sleepMillis(long millis) throws InterruptedException {
+                Thread.sleep(millis);
+            }
+        };
+
+        long currentTimeMillis();
+
+        /** A monotonic reading in nanoseconds, like {@link System#nanoTime()}. */
+        long nanoTime();
+
+        void sleepMillis(long millis) throws InterruptedException;
     }
 
     /**
@@ -89,7 +152,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                 "batch:" + job.getJobName() + ":" + job.getJobId(),
                 job.getContainerImage(), "Job definition container image is missing",
                 job.getResolvedCommand(), buildEnvironment(job, attemptNumber), job.getResourceRequirements(),
-                subnetId);
+                subnetId, null);
     }
 
     // A distinct inFlightContainers key per node, since nodes of one job run concurrently.
@@ -103,14 +166,15 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                 "batch:" + job.getJobName() + ":" + job.getJobId() + ":node" + node.getNodeIndex(),
                 node.getContainerImage(), "Node " + node.getNodeIndex() + " container image is missing",
                 node.getResolvedCommand(), buildNodeEnvironment(job, attemptNumber, node), node.getResourceRequirements(),
-                subnetId);
+                subnetId, node.getExecutionRoleArn());
     }
 
     private BatchRunResult runContainer(BatchJob job, String inFlightKey, String containerName, String logStreamName,
                                         String logSourceLabel, String image, String missingImageMessage,
                                         List<String> command, List<String> env,
-                                        List<BatchResourceRequirement> resourceRequirements, String subnetId) {
-        long startedAt = System.currentTimeMillis();
+                                        List<BatchResourceRequirement> resourceRequirements, String subnetId,
+                                        String executionRoleArn) {
+        long startedAt = timer.currentTimeMillis();
         Closeable logHandle = null;
         String containerId = null;
 
@@ -140,7 +204,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
             ContainerSpec spec = builder.build();
             // Job state does not outlive the process, so a crash's job containers have nothing left to finish.
             runContainers.removeLeftovers();
-            containerId = lifecycleManager.create(spec);
+            containerId = createContainer(job, executionRoleArn, spec);
             inFlightContainers.put(inFlightKey, containerId);
             // AWS Batch runs the job on an instance or Fargate task in its compute environment's subnets; the
             // command is the entrypoint, so the container joins that network before it starts.
@@ -157,7 +221,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
             }
 
             Integer exitCode = waitForExit(containerId, timeout(job));
-            long stoppedAt = System.currentTimeMillis();
+            long stoppedAt = timer.currentTimeMillis();
             releaseAndStop(inFlightKey, containerId, logHandle);
             if (exitCode == null) {
                 return new BatchRunResult(137, "Job timed out", logStreamName, startedAt, stoppedAt, true);
@@ -171,6 +235,18 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
             }
             return failed(startedAt, logStreamName, e.getMessage());
         }
+    }
+
+    /**
+     * Creates the container, pulling a private ECR image with the credentials of the role Batch pulls with when IAM
+     * enforcement is on; any other image is created as before.
+     */
+    private String createContainer(BatchJob job, String executionRoleArn, ContainerSpec spec) {
+        if (imagePulls == null) {
+            return lifecycleManager.create(spec);
+        }
+        return imagePulls.pull(job, executionRoleArn, spec.image(), credentials -> credentials == null
+                ? lifecycleManager.create(spec) : lifecycleManager.createWithCredentials(spec, null, credentials));
     }
 
     /** A job container's labels: its resource identity, and the deployment and run that created it. */
@@ -255,12 +331,12 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
     }
 
     private BatchRunResult failed(long startedAt, String logStreamName, String reason) {
-        return new BatchRunResult(1, reason, logStreamName, startedAt, System.currentTimeMillis(), false);
+        return new BatchRunResult(1, reason, logStreamName, startedAt, timer.currentTimeMillis(), false);
     }
 
     private BatchRunResult stopped(long startedAt, String logStreamName) {
         return new BatchRunResult(137, "Job terminated", logStreamName,
-                startedAt, System.currentTimeMillis(), false);
+                startedAt, timer.currentTimeMillis(), false);
     }
 
     private List<String> buildEnvironment(BatchJob job, int attemptNumber) {
@@ -286,9 +362,8 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         List<String> env = new ArrayList<>();
         env.add("AWS_REGION=" + job.getRegion());
         env.add("AWS_DEFAULT_REGION=" + job.getRegion());
-        env.add("AWS_ACCESS_KEY_ID=test");
-        env.add("AWS_SECRET_ACCESS_KEY=test");
-        env.add("AWS_SESSION_TOKEN=test");
+        boolean iamEnforced = LaunchedContainerAwsEnv.iamEnforced(config);
+        env.addAll(LaunchedContainerAwsEnv.placeholderCredentials(iamEnforced, "test"));
         String hostname = resolveEndpointHostname();
         String endpoint = "http://" + hostname + ":" + config.port();
         env.add("FLOCI_ENDPOINT=" + endpoint);
@@ -344,13 +419,14 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
     }
 
     private Integer waitForExit(String containerId, Duration timeout) throws InterruptedException {
-        long deadline = timeout.isZero() ? Long.MAX_VALUE : System.currentTimeMillis() + timeout.toMillis();
-        while (System.currentTimeMillis() <= deadline) {
+        // Measured on the monotonic timer, so setting the host's clock cannot end or extend an attempt.
+        long started = timer.nanoTime();
+        while (timeout.isZero() || timer.nanoTime() - started <= timeout.toNanos()) {
             Integer exitCode = getExitCodeIfStopped(containerId);
             if (exitCode != null) {
                 return exitCode;
             }
-            Thread.sleep(250);
+            timer.sleepMillis(250);
         }
         return null;
     }

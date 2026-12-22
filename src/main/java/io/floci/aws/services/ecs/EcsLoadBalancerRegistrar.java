@@ -71,6 +71,11 @@ public class EcsLoadBalancerRegistrar {
                 new TypeReference<Map<String, EcsRegisteredTargets>>() {});
     }
 
+    public EcsLoadBalancerRegistrar(ElbV2Service elbV2Service, EcsContainerManager containerManager,
+                                    StorageFactory storageFactory) {
+        this(elbV2Service, containerManager, storageFactory, new Ec2InstancePorts());
+    }
+
     /**
      * Registers the task's load-balanced containers as ELBv2 targets. The targets are recorded
      * before they are registered, so a process killed in between still leaves a record for the
@@ -100,7 +105,7 @@ public class EcsLoadBalancerRegistrar {
     public void registerTask(EcsTask task, List<EcsLoadBalancer> loadBalancers, String ec2InstanceId,
                              String region) {
         List<EcsRegisteredTargets.Target> planned = new ArrayList<>();
-        forEachTarget(task, loadBalancers, (tgArn, td, container, binding) -> {
+        forEachTarget(task, loadBalancers, region, (tgArn, td, container, binding) -> {
             TargetDescription target = instanceTarget(task, region, tgArn, ec2InstanceId, td, container, binding)
                     .orElse(td);
             planned.add(new EcsRegisteredTargets.Target(tgArn, target.getId(), target.getPort()));
@@ -143,7 +148,7 @@ public class EcsLoadBalancerRegistrar {
     public Duration deregisterTask(EcsTask task, EcsServiceModel svc, String region) {
         List<Duration> drains = new ArrayList<>();
         if (task.getTaskArn() == null) {
-            forEachTarget(task, svc == null ? null : svc.getLoadBalancers(),
+            forEachTarget(task, svc == null ? null : svc.getLoadBalancers(), region,
                     (tgArn, td, container, binding) -> drains.add(deregister(region, tgArn, td)));
         } else {
             Optional<EcsRegisteredTargets> recorded = ledger.get(task.getTaskArn());
@@ -220,7 +225,11 @@ public class EcsLoadBalancerRegistrar {
         }
         for (String tgArn : targetGroupArns) {
             List<TargetHealth> health;
+            List<EcsTaskAddress> scoped;
             try {
+                String vpc = elbV2Service.describeTargetGroups(region, null, List.of(tgArn), null)
+                        .getFirst().getVpcId();
+                scoped = addresses.stream().filter(address -> address.appliesTo(vpc)).toList();
                 health = elbV2Service.describeTargetHealth(region, tgArn, null);
             } catch (Exception e) {
                 // A target group deleted while a service still names it: nothing in it to evict.
@@ -229,7 +238,7 @@ public class EcsLoadBalancerRegistrar {
             }
             for (TargetHealth th : health) {
                 TargetDescription td = th.getTarget();
-                boolean atTaskAddress = addresses.stream().anyMatch(a -> a.matches(td.getId(), td.getPort()));
+                boolean atTaskAddress = scoped.stream().anyMatch(a -> a.matches(td.getId(), td.getPort()));
                 if (!atTaskAddress
                         || recorded.contains(new EcsRegisteredTargets.Target(tgArn, td.getId(), td.getPort()))) {
                     continue;
@@ -278,6 +287,22 @@ public class EcsLoadBalancerRegistrar {
                     tgArn, delay, e.getMessage());
             return Duration.ZERO;
         }
+    }
+
+    private String targetHost(EcsTask task, Container container, String targetGroupArn, String region) {
+        if (container.getAttachedVpcAddress() != null) {
+            String taskVpc = containerManager.taskVpcId(task, region);
+            try {
+                String targetVpc = elbV2Service.describeTargetGroups(region, null, List.of(targetGroupArn), null)
+                        .getFirst().getVpcId();
+                if (taskVpc != null && taskVpc.equals(targetVpc)) {
+                    return containerManager.resolveLoadBalancerHost(container);
+                }
+            } catch (Exception e) {
+                LOG.debugv("Could not resolve the VPC of target group {0}: {1}", targetGroupArn, e.getMessage());
+            }
+        }
+        return containerManager.resolveContainerHost(container);
     }
 
     /**
@@ -380,7 +405,8 @@ public class EcsLoadBalancerRegistrar {
                     NetworkBinding binding);
     }
 
-    private void forEachTarget(EcsTask task, List<EcsLoadBalancer> loadBalancers, TargetAction action) {
+    private void forEachTarget(EcsTask task, List<EcsLoadBalancer> loadBalancers, String region,
+                               TargetAction action) {
         if (loadBalancers == null || loadBalancers.isEmpty()) {
             return;
         }
@@ -408,7 +434,7 @@ public class EcsLoadBalancerRegistrar {
                 continue;
             }
             TargetDescription td = new TargetDescription();
-            td.setId(containerManager.resolveContainerHost(container));
+            td.setId(targetHost(task, container, lb.getTargetGroupArn(), region));
             td.setPort(EcsTaskAddress.isLoopback(td.getId()) ? binding.hostPort() : binding.containerPort());
             action.accept(lb.getTargetGroupArn(), td, container, binding);
         }

@@ -1,25 +1,36 @@
 package io.floci.aws.services.ecs.container;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
+import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.NetworkListeners;
 import io.floci.aws.core.common.docker.NetworksUnreadable;
 import io.floci.aws.core.common.docker.RetryTimer;
+import io.floci.aws.services.ecs.EcsTaskMetadataController;
+import io.floci.aws.services.ecs.EcsTaskMetadataV3Controller;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.vertx.core.Vertx;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.Router;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Serves the AWS container-credentials wire contract that
@@ -37,6 +48,12 @@ import java.util.concurrent.CompletionException;
  *
  * <p>It serves a CodeBuild build its project's service role the same way, and a build's need starts
  * it whether or not ECS task-role credentials are enabled.
+ *
+ * <p>It also serves the task metadata endpoint's {@code /v3} and {@code /v4} paths, which AWS serves on
+ * the same address. A task that reaches 169.254.170.2 is pointed here for its metadata, as on AWS, so
+ * a task whose route table has no path to Floci's own API, such as one in an isolated subnet under VPC
+ * routing, still reads it. On the Docker bridge side it answers only a source on a Docker network or this
+ * host ({@link HostListenerAddresses}).
  */
 @ApplicationScoped
 public class EcsTaskRoleCredentialsServer {
@@ -44,10 +61,16 @@ public class EcsTaskRoleCredentialsServer {
     private static final Logger LOG = Logger.getLogger(EcsTaskRoleCredentialsServer.class);
     private static final DateTimeFormatter ISO = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'")
             .withZone(ZoneOffset.UTC);
+    private static final ObjectMapper METADATA_MAPPER = JacksonConfig.jsonMapper();
 
     private final Vertx vertx;
     private final EmulatorConfig config;
     private final EcsTaskRoleCredentials credentials;
+    /** Looked up when a request arrives: the metadata controllers depend on the ECS beans that start this server. */
+    private final Instance<EcsTaskMetadataController> metadataV4;
+    private final Instance<EcsTaskMetadataV3Controller> metadataV3;
+    /** Which connections every listener serves: on the bridge side, those from a Docker network or this host. */
+    private final ConnectionAdmission admission;
     /** The listeners, on the addresses {@link EcsTaskRoleCredentialsBindAddresses} gives and following them. */
     private final NetworkListeners listeners;
 
@@ -56,23 +79,82 @@ public class EcsTaskRoleCredentialsServer {
 
     @Inject
     public EcsTaskRoleCredentialsServer(Vertx vertx, EmulatorConfig config, EcsTaskRoleCredentials credentials,
+                                        Instance<EcsTaskMetadataController> metadataV4,
+                                        Instance<EcsTaskMetadataV3Controller> metadataV3,
+                                        EcsTaskRoleCredentialsBindAddresses bindAddresses,
+                                        HostListenerAddresses hostListeners) {
+        this(vertx, config, credentials, metadataV4, metadataV3, bindAddresses, hostListeners, null);
+    }
+
+    /** A server outside CDI, listening where {@link EcsTaskRoleCredentialsBindAddresses} says for this host. */
+    public EcsTaskRoleCredentialsServer(Vertx vertx, EmulatorConfig config, EcsTaskRoleCredentials credentials,
+                                        Instance<EcsTaskMetadataController> metadataV4,
+                                        Instance<EcsTaskMetadataV3Controller> metadataV3) {
+        this(vertx, config, credentials, metadataV4, metadataV3,
+                EcsTaskRoleCredentialsBindAddresses.forThisHost(config), null, null);
+    }
+
+    /** A credentials-only server on {@code bindAddresses} that admits every connection and serves no task metadata. */
+    public EcsTaskRoleCredentialsServer(Vertx vertx, EmulatorConfig config, EcsTaskRoleCredentials credentials,
                                         EcsTaskRoleCredentialsBindAddresses bindAddresses) {
         this(vertx, config, credentials, bindAddresses, null);
     }
 
-    /** A server outside CDI, listening where {@link EcsTaskRoleCredentialsBindAddresses} says for this host. */
+    /** A credentials-only server outside CDI, which serves no task metadata. */
     public EcsTaskRoleCredentialsServer(Vertx vertx, EmulatorConfig config, EcsTaskRoleCredentials credentials) {
-        this(vertx, config, credentials, EcsTaskRoleCredentialsBindAddresses.forThisHost(config), null);
+        this(vertx, config, credentials, null, null, EcsTaskRoleCredentialsBindAddresses.forThisHost(config), null,
+                null);
     }
 
     /** {@code retryTimer} schedules the retries of a failed read of Floci's networks; null means Vert.x timers. */
     EcsTaskRoleCredentialsServer(Vertx vertx, EmulatorConfig config, EcsTaskRoleCredentials credentials,
                                  EcsTaskRoleCredentialsBindAddresses bindAddresses, RetryTimer retryTimer) {
+        this(vertx, config, credentials, null, null, bindAddresses, null, retryTimer);
+    }
+
+    /**
+     * {@code hostListeners}, when set, puts the bridge-side addresses the server is given on the bridge side and
+     * admits connections there; null admits every connection, as for a server outside CDI.
+     */
+    EcsTaskRoleCredentialsServer(Vertx vertx, EmulatorConfig config, EcsTaskRoleCredentials credentials,
+                                 Instance<EcsTaskMetadataController> metadataV4,
+                                 Instance<EcsTaskMetadataV3Controller> metadataV3,
+                                 EcsTaskRoleCredentialsBindAddresses bindAddresses,
+                                 HostListenerAddresses hostListeners, RetryTimer retryTimer) {
         this.vertx = vertx;
         this.config = config;
         this.credentials = credentials;
-        this.listeners = new NetworkListeners(vertx, "ECS task-role credentials server", bindAddresses::resolve,
-                bindAddresses::membershipSource, retryTimer);
+        this.metadataV4 = metadataV4;
+        this.metadataV3 = metadataV3;
+        this.admission = hostListeners == null ? ConnectionAdmission.ALL : hostListeners;
+        this.listeners = new NetworkListeners(vertx, "ECS task-role credentials server",
+                guarded(config, hostListeners, bindAddresses::resolve), bindAddresses::membershipSource, retryTimer);
+    }
+
+    /**
+     * {@code addresses}, each put on the bridge side when it is the {@code docker0} address or one of Floci's own
+     * Docker network addresses, also those an unreadable read still gives. A configured host is the operator's
+     * choice, and is left alone.
+     */
+    private static Supplier<List<String>> guarded(EmulatorConfig config, HostListenerAddresses hostListeners,
+                                                  Supplier<List<String>> addresses) {
+        if (hostListeners == null) {
+            return addresses;
+        }
+        return () -> {
+            boolean configured = config.services().ecs().taskRoleCredentials().host()
+                    .map(String::strip).filter(host -> !host.isEmpty()).isPresent();
+            try {
+                List<String> resolved = addresses.get();
+                if (!configured) {
+                    resolved.forEach(hostListeners::guardBridgeSideIfBridge);
+                }
+                return resolved;
+            } catch (NetworksUnreadable e) {
+                e.addresses().forEach(hostListeners::guardBridgeSideIfBridge);
+                throw e;
+            }
+        };
     }
 
     /**
@@ -90,7 +172,10 @@ public class EcsTaskRoleCredentialsServer {
         // Set before the listeners start: a bind that has already failed completes on this thread.
         listening = future;
         Router router = Router.router(vertx);
+        // First: the routes after it see only the requests a bridge-side listener admits.
+        router.route().handler(ConnectionAdmission.routing(vertx, admission));
         router.get("/v2/credentials/:id").blockingHandler(this::handleCredentials);
+        addMetadataRoutes(router);
         listeners.start(router, config.services().ecs().taskRoleCredentials().port()).whenComplete((ok, failure) -> {
             Throwable cause = failure instanceof CompletionException && failure.getCause() != null
                     ? failure.getCause() : failure;
@@ -128,6 +213,43 @@ public class EcsTaskRoleCredentialsServer {
     public synchronized void stop() {
         listening = null;
         listeners.stop();
+    }
+
+    private void addMetadataRoutes(Router router) {
+        if (metadataV4 != null && metadataV4.isResolvable()) {
+            metadataRoute(router, "/v4/:id", id -> metadataV4.get().container(id));
+            metadataRoute(router, "/v4/:id/task", id -> metadataV4.get().task(id));
+            metadataRoute(router, "/v4/:id/taskWithTags", id -> metadataV4.get().taskWithTags(id));
+            metadataRoute(router, "/v4/:id/stats", id -> metadataV4.get().containerStats(id));
+            metadataRoute(router, "/v4/:id/task/stats", id -> metadataV4.get().taskStats(id));
+        }
+        if (metadataV3 != null && metadataV3.isResolvable()) {
+            metadataRoute(router, "/v3/:id", id -> metadataV3.get().container(id));
+            metadataRoute(router, "/v3/:id/task", id -> metadataV3.get().task(id));
+            metadataRoute(router, "/v3/:id/taskWithTags", id -> metadataV3.get().taskWithTags(id));
+            metadataRoute(router, "/v3/:id/stats", id -> metadataV3.get().containerStats(id));
+            metadataRoute(router, "/v3/:id/task/stats", id -> metadataV3.get().taskStats(id));
+        }
+    }
+
+    private static void metadataRoute(Router router, String path, Function<String, Response> handler) {
+        router.get(path).blockingHandler(ctx -> serveMetadata(ctx, handler), false);
+    }
+
+    private static void serveMetadata(RoutingContext ctx, Function<String, Response> handler) {
+        Response response;
+        String body;
+        try {
+            response = handler.apply(ctx.pathParam("id"));
+            Object entity = response.getEntity();
+            body = entity == null ? "" : METADATA_MAPPER.writeValueAsString(entity);
+        } catch (RuntimeException e) {
+            LOG.warnv("Task metadata request {0} failed: {1}", ctx.normalizedPath(), e.getMessage());
+            ctx.response().setStatusCode(500).end();
+            return;
+        }
+        ctx.response().setStatusCode(response.getStatus())
+                .putHeader("content-type", "application/json; charset=utf-8").end(body);
     }
 
     private void handleCredentials(RoutingContext ctx) {

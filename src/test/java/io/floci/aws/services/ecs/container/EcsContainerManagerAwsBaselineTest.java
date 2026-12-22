@@ -221,6 +221,9 @@ class EcsContainerManagerAwsBaselineTest {
         // The id in the URI is the one the container is then found by.
         String id = metadataUri.substring(metadataUri.lastIndexOf('/') + 1);
         assertEquals(id, task.getContainers().getFirst().getMetadataId());
+        // Version 3, which older clients such as aws-for-fluent-bit's cloudwatch output read, names the same id.
+        assertTrue(envCaptor.getValue().contains("ECS_CONTAINER_METADATA_URI=http://host.docker.internal:4566/v3/" + id),
+                envCaptor.getValue().toString());
     }
 
     @Test

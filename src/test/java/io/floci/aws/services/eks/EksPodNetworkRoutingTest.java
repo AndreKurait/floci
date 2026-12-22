@@ -24,6 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -73,6 +74,113 @@ class EksPodNetworkRoutingTest {
                 EksPodNetworkRouting.buildImdsForwardCommand("10.0.1.224/28,bogus", true, "10.0.0.5", 9169));
         assertThrows(IllegalArgumentException.class, () ->
                 EksPodNetworkRouting.buildImdsForwardCommand("10.0.1.224/28,", true, "10.0.0.5", 9169));
+    }
+
+    private static final String WORKER_POD_RULE = "-t nat -I PREROUTING 1 -s 10.42.0.0/16 -d 169.254.170.23/32 -p tcp"
+            + " --dport 80 -j DNAT --to-destination 172.18.0.5:4566";
+    private static final String WORKER_OUTPUT_RULE = "-t nat -I OUTPUT 1 -d 169.254.170.23/32 -p tcp --dport 80 -j DNAT"
+            + " --to-destination 172.18.0.5:4566";
+
+    /**
+     * A worker node takes its pods' requests, the pod CIDR's and its VPC's range's, from every interface but the one
+     * holding its own VPC address: a pod's arrive on the node's pod network, and on that one only what another
+     * machine of the VPC routed through the node. The interface is the one holding exactly that address: here
+     * {@code 10.0.1.4} is on another than {@code 10.0.1.40}, which is listed before it. Run against
+     * {@link #fakeStockNode} with an {@code ip} that lists the node's interfaces ({@link #fakeInterfaces}).
+     */
+    @ParameterizedTest
+    @CsvSource({"10.0.1.40, eth1", "10.0.1.4, eth2"})
+    void aWorkerTakesItsPodsRequestsFromEveryInterfaceButTheOneHoldingItsVpcAddress(String nodeIp, String device,
+                                                                                    @TempDir Path dir)
+            throws Exception {
+        Path bin = fakeStockNode(dir);
+        fakeInterfaces(bin, "10.0.1.40");
+
+        int exit = HelperShellFixture.run(EksPodNetworkRouting.buildWorkerPodIdentityForwardCommand(null,
+                        "10.0.0.0/16", nodeIp, "172.18.0.5", 4566), dir,
+                Map.of("PATH", bin.toString(), "http_proxy", "http://127.0.0.1:9"));
+
+        assertEquals(0, exit, HelperShellFixture.output(dir));
+        List<String> expected = new ArrayList<>(EARLIER_RULES_REMOVED);
+        expected.add("-t nat -I PREROUTING 1 ! -i " + device + " -s 10.42.0.0/16,10.0.0.0/16 -d 169.254.170.23/32 -p tcp"
+                + " --dport 80 -j DNAT --to-destination 172.18.0.5:4566");
+        expected.add(WORKER_OUTPUT_RULE);
+        assertEquals(expected, Files.readAllLines(dir.resolve("iptables-calls")));
+    }
+
+    /**
+     * Without the interface that holds the worker's VPC address the VPC's range is not forwarded at all: when another
+     * address is on the node's interfaces, when the node has no {@code ip} to list them, and when no one interface
+     * holds the worker's address, as for a worker with several. The pod CIDR's rule is then the one every node gets.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"another address", "no ip", "no address"})
+    void aWorkerWhoseVpcInterfaceIsNotFoundDoesNotForwardItsVpcsRange(String why, @TempDir Path dir) throws Exception {
+        Path bin = fakeStockNode(dir);
+        if (!why.equals("no ip")) {
+            fakeInterfaces(bin, "10.0.1.99");
+        }
+
+        int exit = HelperShellFixture.run(EksPodNetworkRouting.buildWorkerPodIdentityForwardCommand(null,
+                        "10.0.0.0/16", why.equals("no address") ? null : "10.0.1.40", "172.18.0.5", 4566), dir,
+                Map.of("PATH", bin.toString(), "http_proxy", "http://127.0.0.1:9"));
+
+        assertEquals(0, exit, HelperShellFixture.output(dir));
+        List<String> expected = new ArrayList<>(EARLIER_RULES_REMOVED);
+        expected.add(WORKER_POD_RULE);
+        expected.add(WORKER_OUTPUT_RULE);
+        assertEquals(expected, Files.readAllLines(dir.resolve("iptables-calls")));
+        assertTrue(HelperShellFixture.output(dir).contains("requests from 10.0.0.0/16 are not forwarded"),
+                HelperShellFixture.output(dir));
+    }
+
+    /** Off the VPC pod network a worker's rule takes the pod CIDR alone, and still not from that interface. */
+    @Test
+    void aWorkerWithoutAVpcRangeTakesThePodCidrFromEveryInterfaceButTheOneHoldingItsVpcAddress(@TempDir Path dir)
+            throws Exception {
+        Path bin = fakeStockNode(dir);
+        fakeInterfaces(bin, "10.0.1.40");
+
+        int exit = HelperShellFixture.run(EksPodNetworkRouting.buildWorkerPodIdentityForwardCommand(null, null,
+                "10.0.1.40", "172.18.0.5", 4566), dir, Map.of("PATH", bin.toString(), "http_proxy", "http://127.0.0.1:9"));
+
+        assertEquals(0, exit, HelperShellFixture.output(dir));
+        List<String> expected = new ArrayList<>(EARLIER_RULES_REMOVED);
+        expected.add("-t nat -I PREROUTING 1 ! -i eth1 -s 10.42.0.0/16 -d 169.254.170.23/32 -p tcp --dport 80 -j DNAT"
+                + " --to-destination 172.18.0.5:4566");
+        expected.add(WORKER_OUTPUT_RULE);
+        assertEquals(expected, Files.readAllLines(dir.resolve("iptables-calls")));
+    }
+
+    /** A worker with neither a VPC range nor an address to find its interface by gets the command every node gets. */
+    @Test
+    void aWorkerWithNeitherAVpcRangeNorAnAddressGetsTheCommandEveryNodeGets() {
+        String[] every = EksPodNetworkRouting.buildPodIdentityForwardCommand("10.244.0.0/16", "floci", 4566);
+
+        assertArrayEquals(every, EksPodNetworkRouting.buildWorkerPodIdentityForwardCommand("10.244.0.0/16", null,
+                null, "floci", 4566));
+        assertArrayEquals(every, EksPodNetworkRouting.buildWorkerPodIdentityForwardCommand("10.244.0.0/16", " ",
+                " ", "floci", 4566));
+        assertFalse(every[2].contains(" -i "), every[2]);
+    }
+
+    /**
+     * The range and the address go into a shell command, so neither is anything a shell could read as more, and no
+     * rule of the command takes the VPC's range without the interface it leaves out.
+     */
+    @Test
+    void aWorkersForwardRefusesABadVpcRangeOrNodeAddress() {
+        assertThrows(IllegalArgumentException.class, () -> EksPodNetworkRouting.buildWorkerPodIdentityForwardCommand(
+                null, "10.0.0.0/16,10.1.0.0/16", "10.0.1.40", "floci", 4566));
+        assertThrows(IllegalArgumentException.class, () -> EksPodNetworkRouting.buildWorkerPodIdentityForwardCommand(
+                null, "10.0.0.0/16; reboot", "10.0.1.40", "floci", 4566));
+        assertThrows(IllegalArgumentException.class, () -> EksPodNetworkRouting.buildWorkerPodIdentityForwardCommand(
+                null, "10.0.0.0/16", "10.0.1.40' x='", "floci", 4566));
+        String script = EksPodNetworkRouting.buildWorkerPodIdentityForwardCommand(null, "10.0.0.0/16", "10.0.1.40",
+                "floci", 4566)[2];
+        assertEquals(List.of("    $IPTABLES -t nat -I PREROUTING 1 ! -i \"$DEVICE\" -s 10.42.0.0/16,10.0.0.0/16"
+                        + " -d 169.254.170.23/32 -p tcp --dport 80 -j DNAT --to-destination \"$TARGET\""),
+                script.lines().filter(line -> line.contains("$IPTABLES") && line.contains("10.0.0.0/16")).toList());
     }
 
     /**
@@ -493,6 +601,25 @@ class EksPodNetworkRoutingTest {
                 + "echo '  HTTP/1.1 400 Bad Request' >&2\n"
                 + "echo 'wget: server returned error: HTTP/1.1 400 Bad Request' >&2\nexit 1\n");
         return bin;
+    }
+
+    /**
+     * An {@code ip} for {@link #fakeStockNode}. As {@code ip -o -4 addr show} prints them, it lists the loopback, a
+     * bridge address on {@code eth0}, {@code vpcIp} on {@code eth1}, {@code 10.0.1.4} on {@code eth2} after it and a
+     * pod gateway on {@code cni0}; its loopback holds no link-local address.
+     */
+    private static void fakeInterfaces(Path bin, String vpcIp) throws Exception {
+        HelperShellFixture.writeTool(bin, "ip", "case \"$*\" in\n"
+                + "  '-o -4 addr show')\n"
+                + "    printf '%s\\n' '1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever'\n"
+                + "    printf '%s\\n' '2: eth0    inet 172.18.0.3/16 brd 172.18.255.255 scope global eth0\\       valid'\n"
+                + "    printf '%s\\n' '4: eth1    inet " + vpcIp + "/24 brd 10.0.1.255 scope global eth1\\       valid'\n"
+                + "    printf '%s\\n' '5: eth2    inet 10.0.1.4/24 brd 10.0.1.255 scope global eth2\\       valid'\n"
+                + "    printf '%s\\n' '7: cni0    inet 10.0.1.225/28 brd 10.0.1.239 scope global cni0\\       valid' ;;\n"
+                + "  'addr show dev lo')\n"
+                + "    printf '%s\\n' '    inet 127.0.0.1/8 scope host lo' ;;\n"
+                + "  *) exit 1 ;;\n"
+                + "esac\n");
     }
 
     /**

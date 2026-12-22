@@ -1,0 +1,229 @@
+#!/usr/bin/python3 -I
+"""Runs one command in the guest VM through its QEMU guest agent and answers with the guest process's result.
+
+    floci-guest-exec [--timeout SECONDS] -- PROGRAM [ARG...]
+    floci-guest-exec [--timeout SECONDS] --fsfreeze freeze|thaw|status
+
+The command is executed by the guest kernel's qemu-ga (guest-exec), never in this container. stdout and stderr are the
+guest process's output; the exit status is its exit code, 128 plus the signal that ended it, 124 when it did not end
+within the timeout, or 125 when the guest agent could not be reached.
+
+--fsfreeze asks the guest agent to freeze (guest-fsfreeze-freeze: the guest flushes and suspends writes to its file
+systems), thaw, or report their state, which Floci does around a capture of the guest's disk. It prints the agent's
+answer (how many file systems it froze or thawed, or frozen/thawed) and exits 0, 1 when the agent refused, 124 on
+timeout or 125 when it could not be reached. Python 3.9 standard library only.
+"""
+import base64
+import fcntl
+import json
+import os
+import socket
+import sys
+import time
+
+QGA_SOCKET = '/tmp/floci-vm/qga.sock'
+QGA_LOCK = '/tmp/floci-vm/qga.lock'
+UNREACHABLE = 125
+TIMED_OUT = 124
+REFUSED = 1
+FSFREEZE_ACTIONS = ('freeze', 'thaw', 'status')
+
+
+class AgentError(Exception):
+    pass
+
+
+def parse_timeout(argv):
+    timeout = 25
+    args = list(argv)
+    if args[:1] == ['--timeout']:
+        if len(args) < 2:
+            raise ValueError('--timeout needs a value')
+        timeout = int(args[1])
+        args = args[2:]
+    if timeout < 1:
+        raise ValueError('--timeout must be positive')
+    return timeout, args
+
+
+def parse_fsfreeze(argv):
+    """(timeout, action) for an --fsfreeze invocation, or None for a command one."""
+    timeout, args = parse_timeout(argv)
+    if args[:1] != ['--fsfreeze']:
+        return None
+    if len(args) != 2 or args[1] not in FSFREEZE_ACTIONS:
+        raise ValueError('usage: floci-guest-exec [--timeout SECONDS] --fsfreeze freeze|thaw|status')
+    return timeout, args[1]
+
+
+def parse(argv):
+    timeout = 25
+    args = list(argv)
+    if args[:1] == ['--timeout']:
+        if len(args) < 2:
+            raise ValueError('--timeout needs a value')
+        timeout = int(args[1])
+        args = args[2:]
+    if args[:1] != ['--'] or len(args) < 2:
+        raise ValueError('usage: floci-guest-exec [--timeout SECONDS] -- PROGRAM [ARG...]')
+    if timeout < 1:
+        raise ValueError('--timeout must be positive')
+    return timeout, args[1], args[2:]
+
+
+class Agent:
+    """One guest-agent session: requests are answered in order, after a delimited sync drops stale replies."""
+
+    def __init__(self, path, deadline):
+        self.deadline = deadline
+        self.conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.conn.settimeout(self.remaining())
+            self.conn.connect(path)
+        except BaseException:
+            self.conn.close()
+            raise
+        self.buffer = b''
+
+    def remaining(self):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError('guest agent deadline reached')
+        return left
+
+    def reply(self):
+        while b'\n' not in self.buffer:
+            self.conn.settimeout(self.remaining())
+            chunk = self.conn.recv(65536)
+            if not chunk:
+                raise AgentError('guest agent closed the connection')
+            self.buffer += chunk
+        line, self.buffer = self.buffer.split(b'\n', 1)
+        line = line.lstrip(b'\xff').strip()
+        return json.loads(line) if line else None
+
+    def call(self, command, arguments=None):
+        request = {'execute': command}
+        if arguments is not None:
+            request['arguments'] = arguments
+        self.conn.sendall(json.dumps(request).encode() + b'\n')
+        while True:
+            answer = self.reply()
+            if answer is None:
+                continue
+            if 'error' in answer:
+                raise AgentError(answer['error'].get('desc', str(answer['error'])))
+            if 'return' in answer:
+                return answer['return']
+
+    def sync(self):
+        token = int.from_bytes(os.urandom(4), 'big') & 0x7fffffff
+        # 0xff resets the agent's parser; the reply to guest-sync-delimited is preceded by 0xff too.
+        self.conn.sendall(b'\xff' + json.dumps({'execute': 'guest-sync-delimited',
+                                                 'arguments': {'id': token}}).encode() + b'\n')
+        while True:
+            answer = self.reply()
+            if answer is not None and answer.get('return') == token:
+                return
+
+    def close(self):
+        self.conn.close()
+
+
+def fsfreeze(timeout, action, out, err, socket_path=QGA_SOCKET, lock_path=QGA_LOCK):
+    """Asks the guest agent to freeze, thaw or report the guest's file systems; see the module's usage."""
+    deadline = time.monotonic() + timeout
+    with open(lock_path, 'a') as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    err.write(b'floci-guest-exec: guest agent busy\n')
+                    return TIMED_OUT
+                time.sleep(0.1)
+        try:
+            agent = Agent(socket_path, deadline)
+        except (OSError, TimeoutError) as error:
+            err.write(('floci-guest-exec: guest agent unreachable: %s\n' % error).encode())
+            return UNREACHABLE
+        try:
+            agent.sync()
+            answer = agent.call('guest-fsfreeze-' + action)
+        except TimeoutError:
+            err.write(('floci-guest-exec: fsfreeze %s did not finish in time\n' % action).encode())
+            return TIMED_OUT
+        except AgentError as error:
+            err.write(('floci-guest-exec: guest agent refused fsfreeze %s: %s\n' % (action, error)).encode())
+            return REFUSED
+        except (OSError, ValueError) as error:
+            err.write(('floci-guest-exec: guest agent failed: %s\n' % error).encode())
+            return UNREACHABLE
+        finally:
+            agent.close()
+    out.write(('%s\n' % answer).encode())
+    return 0
+
+
+def run(timeout, program, arguments, out, err, socket_path=QGA_SOCKET, lock_path=QGA_LOCK):
+    deadline = time.monotonic() + timeout
+    with open(lock_path, 'a') as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    err.write(b'floci-guest-exec: guest agent busy\n')
+                    return TIMED_OUT
+                time.sleep(0.1)
+        try:
+            agent = Agent(socket_path, deadline)
+        except (OSError, TimeoutError) as error:
+            err.write(('floci-guest-exec: guest agent unreachable: %s\n' % error).encode())
+            return UNREACHABLE
+        try:
+            agent.sync()
+            pid = agent.call('guest-exec', {'path': program, 'arg': arguments, 'capture-output': True})['pid']
+            while True:
+                status = agent.call('guest-exec-status', {'pid': pid})
+                if status.get('exited'):
+                    break
+                time.sleep(0.2)
+        except TimeoutError:
+            err.write(b'floci-guest-exec: guest command did not finish in time\n')
+            return TIMED_OUT
+        except (OSError, AgentError, ValueError) as error:
+            err.write(('floci-guest-exec: guest agent failed: %s\n' % error).encode())
+            return UNREACHABLE
+        finally:
+            agent.close()
+    out.write(base64.b64decode(status.get('out-data', '')))
+    err.write(base64.b64decode(status.get('err-data', '')))
+    if status.get('out-truncated') or status.get('err-truncated'):
+        err.write(b'floci-guest-exec: guest output truncated by the agent\n')
+    if 'signal' in status:
+        return 128 + int(status['signal'])
+    return int(status.get('exitcode', UNREACHABLE))
+
+
+def main():
+    try:
+        freeze = parse_fsfreeze(sys.argv[1:])
+        if freeze is None:
+            timeout, program, arguments = parse(sys.argv[1:])
+    except ValueError as error:
+        sys.stderr.write('floci-guest-exec: %s\n' % error)
+        return 2
+    if freeze is not None:
+        code = fsfreeze(freeze[0], freeze[1], sys.stdout.buffer, sys.stderr.buffer)
+    else:
+        code = run(timeout, program, arguments, sys.stdout.buffer, sys.stderr.buffer)
+    sys.stdout.buffer.flush()
+    sys.stderr.buffer.flush()
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())

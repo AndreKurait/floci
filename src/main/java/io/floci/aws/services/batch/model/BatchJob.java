@@ -35,15 +35,45 @@ public class BatchJob {
     private BatchTimeout timeout;
     private List<BatchAttempt> attempts = new ArrayList<>();
     private BatchAttemptContainer container = new BatchAttemptContainer();
-    private Map<String, String> tags = new HashMap<>();
+    private volatile Map<String, String> tags = new HashMap<>();
     private String region;
     private String accountId;
     private String containerImage;
+    private String executionRoleArn;
+    private String pullPlatform;
+    private String instanceProfile;
     private String arrayJobId;
     private Integer arrayIndex;
     private Integer arraySize;
     private BatchNodeProperties nodeProperties;
     private List<BatchNodeExecution> nodeExecutions = new ArrayList<>();
+
+    /** The job definition's execution role as the job was submitted, the Fargate image-pull identity. */
+    public String getExecutionRoleArn() {
+        return executionRoleArn;
+    }
+
+    public void setExecutionRoleArn(String executionRoleArn) {
+        this.executionRoleArn = executionRoleArn;
+    }
+
+    /** {@code FARGATE} or {@code EC2}: whose role pulls the job's images, fixed when the job was submitted. */
+    public String getPullPlatform() {
+        return pullPlatform;
+    }
+
+    public void setPullPlatform(String pullPlatform) {
+        this.pullPlatform = pullPlatform;
+    }
+
+    /** The instance profile of the queue's compute environment, as submitted: the EC2 image-pull identity. */
+    public String getInstanceProfile() {
+        return instanceProfile;
+    }
+
+    public void setInstanceProfile(String instanceProfile) {
+        this.instanceProfile = instanceProfile;
+    }
 
     public String getJobId() {
         return jobId;

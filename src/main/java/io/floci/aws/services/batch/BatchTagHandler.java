@@ -7,6 +7,7 @@ import jakarta.inject.Inject;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Batch's tag endpoints, which AWS puts on {@code /v1/tags/{resourceArn}}: served by the shared
@@ -24,10 +25,16 @@ import java.util.Map;
 public class BatchTagHandler implements TagHandler {
 
     private final BatchService batchService;
+    private final BatchSchedulingPolicyReader policyReader;
 
     @Inject
-    public BatchTagHandler(BatchService batchService) {
+    public BatchTagHandler(BatchService batchService, BatchSchedulingPolicyReader policyReader) {
         this.batchService = batchService;
+        this.policyReader = policyReader;
+    }
+
+    public BatchTagHandler(BatchService batchService) {
+        this(batchService, null);
     }
 
     @Override
@@ -58,5 +65,12 @@ public class BatchTagHandler implements TagHandler {
     @Override
     public void untagResource(String region, String arn, List<String> tagKeys) {
         batchService.untagResource(arn, tagKeys);
+    }
+
+    /** A scheduling policy's TagResource body is read strictly: a duplicate key or trailing data is refused. */
+    @Override
+    public Optional<Map<String, String>> parseTagResourceBody(String arn, String body) {
+        return policyReader != null && BatchSchedulingPolicyTarget.isPolicySelector(arn)
+                ? Optional.of(BatchSchedulingPolicyReader.tags(policyReader.object(body), true)) : Optional.empty();
     }
 }

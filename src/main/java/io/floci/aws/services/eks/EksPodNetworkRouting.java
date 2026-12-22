@@ -95,6 +95,46 @@ public final class EksPodNetworkRouting {
     }
 
     /**
+     * As {@link #buildPodIdentityForwardCommand(String, String, int)}, for a worker node, an EC2 instance its VPC
+     * reaches on the interface holding {@code nodeIp}: the {@code PREROUTING} rule leaves out what arrives on that
+     * interface, and takes requests from {@code vpcCidr} as well as the pod CIDR. A pod's requests arrive on the
+     * node's pod network. On that interface arrive only the ones another machine of the VPC routed through the node,
+     * and a VPC carries no link-local address from one instance to another. Where the interface is not found (no
+     * {@code nodeIp}, none holding it, or no {@code ip} on the node to look with), the rule is the one every node
+     * gets, for the pod CIDR alone: {@code vpcCidr} is then not forwarded.
+     *
+     * @param podCidr   pod network CIDR (defaults to {@link #DEFAULT_POD_CIDR} if null or blank)
+     * @param vpcCidr   the VPC's range, or null or blank where the node's pods take no addresses from it
+     * @param nodeIp    the node's address in its VPC, or null or blank where no one interface holds it
+     * @param flociHost the address or hostname the node reaches Floci on
+     * @param flociPort Floci's port
+     * @return command array suitable for container exec (["sh", "-c", "..."])
+     */
+    public static String[] buildWorkerPodIdentityForwardCommand(String podCidr, String vpcCidr, String nodeIp,
+                                                                String flociHost, int flociPort) {
+        return buildWorkerPodIdentityForwardCommand(podCidr, vpcCidr, nodeIp, flociHost, flociPort, HOSTS_FILE);
+    }
+
+    /** As above, reading host names from {@code hostsFile} rather than {@code /etc/hosts}. */
+    static String[] buildWorkerPodIdentityForwardCommand(String podCidr, String vpcCidr, String nodeIp,
+                                                         String flociHost, int flociPort, String hostsFile) {
+        boolean ranged = vpcCidr != null && !vpcCidr.isBlank();
+        boolean known = nodeIp != null && !nodeIp.isBlank();
+        if (ranged && !IPV4_CIDR.matcher(vpcCidr).matches()) {
+            throw new IllegalArgumentException("vpcCidr must be an IPv4 CIDR: " + vpcCidr);
+        }
+        if (known && !IPV4.matcher(nodeIp).matches()) {
+            throw new IllegalArgumentException("nodeIp must be an IPv4 address: " + nodeIp);
+        }
+        if (!ranged && !known) {
+            return buildPodIdentityForwardCommand(podCidr, flociHost, flociPort, hostsFile);
+        }
+        return buildForwardCommand(POD_IDENTITY_ENDPOINT, POD_IDENTITY_RELAY, podCidrOf(podCidr), true,
+                new VpcSide(known ? nodeIp : null, ranged ? vpcCidr : null), flociHost, flociPort, hostsFile,
+                podIdentityProbeCommand("http://" + POD_IDENTITY_ENDPOINT.ip()));
+    }
+
+    /**
      * {@code podCidr}, or {@link #DEFAULT_POD_CIDR} if null or blank: an IPv4 CIDR, or several separated by commas, as
      * the VPC prefixes a node's pods take addresses from are, which {@code iptables -s} takes as one rule each.
      */
@@ -117,6 +157,16 @@ public final class EksPodNetworkRouting {
     private static String[] buildForwardCommand(LinkLocalEndpoint endpoint, String relay, String podCidr,
                                                 boolean podNetwork, String flociHost, int flociPort, String hostsFile,
                                                 String probe) {
+        return buildForwardCommand(endpoint, relay, podCidr, podNetwork, null, flociHost, flociPort, hostsFile, probe);
+    }
+
+    /**
+     * As above, with the {@code PREROUTING} rule of a worker node ({@link #workerPodRuleLines}) when {@code vpc} is
+     * given.
+     */
+    private static String[] buildForwardCommand(LinkLocalEndpoint endpoint, String relay, String podCidr,
+                                                boolean podNetwork, VpcSide vpc, String flociHost, int flociPort,
+                                                String hostsFile, String probe) {
         if (flociHost == null || !HOST.matcher(flociHost).matches()) {
             throw new IllegalArgumentException("flociHost must be an IPv4 address or a hostname: " + flociHost);
         }
@@ -148,7 +198,9 @@ public final class EksPodNetworkRouting {
         lines.add("fi");
         lines.add("TARGET=\"$ADDR:" + flociPort + "\"");
         addRuleRemoval(lines, endpoint, relay);
-        if (podNetwork) {
+        if (podNetwork && vpc != null) {
+            lines.addAll(workerPodRuleLines(vpc, podCidr, match));
+        } else if (podNetwork) {
             lines.add("$IPTABLES -t nat -I PREROUTING 1 -s " + podCidr + " " + match
                     + " -j DNAT --to-destination \"$TARGET\"");
         } else {
@@ -238,6 +290,51 @@ public final class EksPodNetworkRouting {
                 + " | grep -oE '^ +HTTP/1[.][01] [0-9]{3}' | grep -oE '[0-9]{3}$' || true);"
                 + " fi;"
                 + " case \"$STATUS\" in " + statuses + ") exit 0 ;; esac";
+    }
+
+    /**
+     * What a worker node's forward knows of its VPC: the node's own address there, by which the interface the VPC
+     * reaches it on is found, or null; and the VPC's range if the node's pods take addresses from it, or null.
+     */
+    private record VpcSide(String nodeIp, String vpcCidr) {}
+
+    /**
+     * A worker node's {@code PREROUTING} rule. With the interface holding the node's VPC address found, which
+     * {@code ip} lists, the rule takes the pod CIDR's and the VPC range's requests from every interface but that one.
+     * Without it, and for a node with no address to find it by, the rule is the one every node gets, for the pod CIDR
+     * alone, and a line says that the VPC's range is not forwarded.
+     */
+    private static List<String> workerPodRuleLines(VpcSide vpc, String podCidr, String match) {
+        String rule = " " + match + " -j DNAT --to-destination \"$TARGET\"";
+        String everyNodes = "$IPTABLES -t nat -I PREROUTING 1 -s " + podCidr + rule;
+        String notForwarded = vpc.vpcCidr() == null ? null : "echo 'requests from " + vpc.vpcCidr()
+                + " are not forwarded: no interface is known to hold the node address' >&2";
+        List<String> lines = new ArrayList<>();
+        if (vpc.nodeIp() == null) {
+            lines.add(everyNodes);
+            if (notForwarded != null) {
+                lines.add(notForwarded);
+            }
+            return lines;
+        }
+        lines.add("DEVICE=");
+        lines.add("if command -v ip >/dev/null 2>&1; then");
+        lines.add("  DEVICE=$(ip -o -4 addr show | awk -v ip='" + vpc.nodeIp() + "'"
+                + " '{ split($4, a, \"/\"); if ((a[1] \"\") == (ip \"\")) { print $2; exit } }' || true)");
+        lines.add("fi");
+        lines.add("case \"$DEVICE\" in");
+        lines.add("  ''|-*|*[!A-Za-z0-9_.-]*)");
+        lines.add("    " + everyNodes);
+        if (notForwarded != null) {
+            lines.add("    " + notForwarded);
+        }
+        lines.add("    ;;");
+        lines.add("  *)");
+        lines.add("    $IPTABLES -t nat -I PREROUTING 1 ! -i \"$DEVICE\" -s "
+                + (vpc.vpcCidr() == null ? podCidr : podCidr + "," + vpc.vpcCidr()) + rule);
+        lines.add("    ;;");
+        lines.add("esac");
+        return lines;
     }
 
     /**

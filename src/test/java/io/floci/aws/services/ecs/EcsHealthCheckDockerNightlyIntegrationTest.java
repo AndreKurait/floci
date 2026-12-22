@@ -6,6 +6,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.HealthCheck;
 import io.floci.aws.core.common.docker.DockerBuildContext;
 import io.floci.aws.services.ecs.model.EcsTask;
+import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.ScopedServiceSettingsProfile;
@@ -147,7 +148,7 @@ class EcsHealthCheckDockerNightlyIntegrationTest {
                 .extract().path("taskDefinition.taskDefinitionArn");
         ecsService.createCluster(name, REGION);
         taskArn = ecsService.runTask(name, taskDefinitionArn, 1,
-                null, null, null, null, null, REGION).getFirst().getTaskArn();
+                LaunchType.FARGATE, null, null, null, null, REGION).getFirst().getTaskArn();
         EcsTask task = awaitLastStatus(this::describe, EcsTask::getLastStatus, Duration.ofMinutes(2),
                 "RUNNING", "STOPPED");
         assertEquals("RUNNING", task.getLastStatus(), task.getStoppedReason());

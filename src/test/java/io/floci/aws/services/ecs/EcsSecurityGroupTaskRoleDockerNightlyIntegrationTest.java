@@ -2,6 +2,7 @@ package io.floci.aws.services.ecs;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.CreateNetworkCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Network;
@@ -25,8 +26,8 @@ import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.RestAssured;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -67,6 +68,7 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
     private static final String SUBNET = Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000");
     private static final String NETWORK = "floci-ecs-sg-task-role-it";
     private static final int CREDENTIALS_PORT = freePort();
+    private static final String API_PORT = System.getProperty("floci.port", String.valueOf(freePort()));
 
     /** STS GetCallerIdentity signed with the vended credentials, using only the Python standard library. */
     private static final String TASK_SCRIPT = """
@@ -74,28 +76,33 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
             uri = os.environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"]
             creds = json.loads(urllib.request.urlopen("http://169.254.170.2" + uri, timeout=10).read())
             print("CREDENTIALS " + creds["AccessKeyId"], flush=True)
-            endpoint = urllib.parse.urlparse(os.environ["FLOCI_URL"])
-            body = "Action=GetCallerIdentity&Version=2011-06-15"
-            now = datetime.datetime.now(datetime.timezone.utc)
-            amz_date, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
-            region = os.environ.get("AWS_REGION", "us-east-1")
-            headers = {"content-type": "application/x-www-form-urlencoded; charset=utf-8",
-                       "host": endpoint.netloc, "x-amz-date": amz_date, "x-amz-security-token": creds["Token"]}
-            signed = ";".join(sorted(headers))
-            canonical = "\\n".join(["POST", "/", "", "".join(k + ":" + headers[k] + "\\n" for k in sorted(headers)),
-                                    signed, hashlib.sha256(body.encode()).hexdigest()])
-            scope = day + "/" + region + "/sts/aws4_request"
-            to_sign = "\\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()])
-            key = ("AWS4" + creds["SecretAccessKey"]).encode()
-            for part in (day, region, "sts", "aws4_request"):
-                key = hmac.new(key, part.encode(), hashlib.sha256).digest()
-            signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
-            headers["authorization"] = ("AWS4-HMAC-SHA256 Credential=" + creds["AccessKeyId"] + "/" + scope
-                                        + ", SignedHeaders=" + signed + ", Signature=" + signature)
-            request = urllib.request.Request(endpoint.geturl().rstrip("/") + "/", data=body.encode(),
-                                             headers=headers, method="POST")
-            reply = urllib.request.urlopen(request, timeout=10).read().decode()
-            print("IDENTITY " + re.search("<Arn>([^<]+)</Arn>", reply).group(1), flush=True)
+            try:
+                advertised = urllib.parse.urlparse(os.environ["AWS_ENDPOINT_URL"])
+                endpoint = urllib.parse.urlparse("http://" + advertised.hostname + ":" + os.environ["FLOCI_TEST_PORT"])
+                body = "Action=GetCallerIdentity&Version=2011-06-15"
+                now = datetime.datetime.now(datetime.timezone.utc)
+                amz_date, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
+                region = os.environ.get("AWS_REGION", "us-east-1")
+                headers = {"content-type": "application/x-www-form-urlencoded; charset=utf-8",
+                           "host": endpoint.netloc, "x-amz-date": amz_date, "x-amz-security-token": creds["Token"]}
+                signed = ";".join(sorted(headers))
+                canonical = "\\n".join(["POST", "/", "", "".join(k + ":" + headers[k] + "\\n" for k in sorted(headers)),
+                                        signed, hashlib.sha256(body.encode()).hexdigest()])
+                scope = day + "/" + region + "/sts/aws4_request"
+                to_sign = "\\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+                key = ("AWS4" + creds["SecretAccessKey"]).encode()
+                for part in (day, region, "sts", "aws4_request"):
+                    key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+                signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
+                headers["authorization"] = ("AWS4-HMAC-SHA256 Credential=" + creds["AccessKeyId"] + "/" + scope
+                                            + ", SignedHeaders=" + signed + ", Signature=" + signature)
+                request = urllib.request.Request(endpoint.geturl().rstrip("/") + "/", data=body.encode(),
+                                                 headers=headers, method="POST")
+                reply = urllib.request.urlopen(request, timeout=10).read().decode()
+                print("IDENTITY " + re.search("<Arn>([^<]+)</Arn>", reply).group(1), flush=True)
+            except OSError as e:
+                print("IDENTITY unreachable " + type(e).__name__, flush=True)
+            endpoint = urllib.parse.urlparse("http://" + urllib.parse.urlparse(os.environ["AWS_ENDPOINT_URL"]).hostname + ":" + os.environ["FLOCI_TEST_PORT"])
             probe = socket.socket()
             probe.settimeout(3)
             try:
@@ -110,13 +117,18 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
      * Real containers, task-role credentials on, and a user-defined network for the proxy. Security-group
      * enforcement is already on in the test configuration.
      */
-    public static final class ProtectedTaskRoleProfile implements QuarkusTestProfile {
+    public static class ProtectedTaskRoleProfile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
             return Map.of("floci.services.ecs.mock", "false",
                     "floci.services.ecs.docker-network", NETWORK,
                     "floci.services.ecs.task-role-credentials.enabled", "true",
                     "floci.services.ecs.task-role-credentials.port", String.valueOf(CREDENTIALS_PORT),
+                    "floci.port", API_PORT,
+                    "quarkus.http.port", API_PORT,
+                    "quarkus.http.test-port", API_PORT,
+                    "quarkus.http.host", "127.0.0.1",
+                    "quarkus.http.test-host", "localhost",
                     "floci.docker.resource-namespace", "ecs-sg-task-role-it");
         }
     }
@@ -135,6 +147,9 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
 
     @Inject
     DockerClient dockerClient;
+
+    @ConfigProperty(name = "floci.port")
+    int apiPort;
 
     @BeforeEach
     void requireLinuxDockerWithEnforcement() {
@@ -159,11 +174,12 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
 
             // Egress to Floci's API only: the credentials server's port stays closed to the task.
             String vpcId = ec2Service.describeSubnets(REGION, List.of(SUBNET), Map.of()).getFirst().getVpcId();
+            prepareVpc(vpcId);
             SecurityGroup group = ec2Service.createSecurityGroup(REGION, "ecs-protected-" + suffix,
                     "egress to the Floci API only", vpcId);
             ec2Service.revokeSecurityGroupEgress(REGION, group.getGroupId(), List.of(permission("-1", null)));
             ec2Service.authorizeSecurityGroupEgress(REGION, group.getGroupId(),
-                    List.of(permission("tcp", RestAssured.port)));
+                    List.of(permission("tcp", apiPort)));
 
             ecsService.createCluster(cluster, REGION);
             ContainerDefinition app = new ContainerDefinition();
@@ -171,9 +187,9 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
             app.setImage(TestImages.PYTHON_ALPINE);
             app.setEntryPoint(List.of("python3", "-u", "-c"));
             app.setCommand(List.of(TASK_SCRIPT));
-            // The test listener is on a random port, unlike the base URL AWS_ENDPOINT_URL is built from.
+            // Guests call the managed API proxy; the Quarkus test listener is loopback-only.
             app.setEnvironment(List.of(
-                    new KeyValuePair("FLOCI_URL", "http://host.docker.internal:" + RestAssured.port),
+                    new KeyValuePair("FLOCI_TEST_PORT", String.valueOf(apiPort)),
                     new KeyValuePair("DENIED_PORT", String.valueOf(CREDENTIALS_PORT))));
             TaskDefinition taskDef = ecsService.registerTaskDefinition("ecs-protected-" + suffix, List.of(app),
                     NetworkMode.awsvpc, null, null, "arn:aws:iam::000000000000:role/" + roleName, null, null,
@@ -194,16 +210,20 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
                     .pollInterval(Duration.ofMillis(500))
                     .until(() -> logs(dockerId), output -> output.contains("DENIED_PORT "));
             assertTrue(logs.contains("CREDENTIALS ASIA"), logs);
-            assertTrue(logs.contains("IDENTITY arn:aws:sts::000000000000:assumed-role/" + roleName + "/"), logs);
+            if (guestReachesApi()) {
+                assertTrue(logs.contains("IDENTITY arn:aws:sts::000000000000:assumed-role/" + roleName + "/"), logs);
+            }
             assertTrue(logs.contains("DENIED_PORT blocked"), logs);
 
             ecsService.stopTask(cluster, taskArn, "protected task role test", REGION);
+            awaitStopped(cluster, taskArn);
             taskArn = null;
             assertThrows(NotFoundException.class, () -> dockerClient.inspectContainerCmd(helper).exec(),
                     "a stopped task's protected helper, which held its link-local address, must be removed");
         } finally {
             if (taskArn != null) {
                 ecsService.stopTask(cluster, taskArn, "test teardown", REGION);
+                awaitStopped(cluster, taskArn);
             }
             credentialsProxy.stopManagedContainers();
             try {
@@ -214,12 +234,55 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
         }
     }
 
+    private void awaitStopped(String cluster, String taskArn) {
+        awaitLastStatus(() -> ecsService.describeTasks(cluster, List.of(taskArn), REGION).getFirst(),
+                task -> {
+                    synchronized (task) {
+                        return task.getLastStatus();
+                    }
+                }, Duration.ofMinutes(2), "STOPPED");
+    }
+
+    /** Adds to the task's VPC, before the task runs, what a variant of this test runs the task alongside. */
+    void prepareVpc(String vpcId) {
+    }
+
+    /** The Ec2 service the variants prepare the VPC through. */
+    Ec2Service ec2() {
+        return ec2Service;
+    }
+
+    /** Whether a guest can call Floci's API at all; not from an internal network when Floci runs on the host. */
+    boolean guestReachesApi() {
+        return true;
+    }
+
+    /** Whether the Docker network the task runs on is created {@code --internal}, as a fleet's run network is. */
+    boolean internalNetwork() {
+        return false;
+    }
+
     private String ensureNetwork() {
         List<Network> existing = dockerClient.listNetworksCmd().withNameFilter(NETWORK).exec().stream()
                 .filter(network -> NETWORK.equals(network.getName())).toList();
         return existing.isEmpty()
-                ? dockerClient.createNetworkCmd().withName(NETWORK).exec().getId()
+                ? createNetwork()
                 : existing.getFirst().getId();
+    }
+
+    private String createNetwork() {
+        CreateNetworkCmd create = dockerClient.createNetworkCmd().withName(NETWORK).withInternal(internalNetwork());
+        String subnet = networkSubnet();
+        if (subnet != null) {
+            create.withIpam(new Network.Ipam().withConfig(new Network.Ipam.Config().withSubnet(subnet)
+                    .withGateway(subnet.substring(0, subnet.lastIndexOf('.')) + ".1")));
+        }
+        return create.exec().getId();
+    }
+
+    /** The subnet to give the network, or null for Docker's pick. */
+    String networkSubnet() {
+        return null;
     }
 
     private String logs(String containerId) throws InterruptedException {

@@ -30,6 +30,8 @@ public class RegistryHttpClient {
 
     private static final Logger LOG = Logger.getLogger(RegistryHttpClient.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** How long {@link #ping()} and {@link #ready()} wait for each answer. */
+    private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(2);
 
     private final String baseUrl;
     /** The {@code Authorization} value every request carries, or null for a registry that asks for none. */
@@ -107,9 +109,14 @@ public class RegistryHttpClient {
      * a registry that refuses it, such as one still holding an earlier run's, is never taken as ready.
      */
     public boolean ping() {
+        return ping(PROBE_TIMEOUT);
+    }
+
+    /** {@link #ping()}, waiting at most {@code timeout} for the answer, so a caller's own deadline holds. */
+    boolean ping(Duration timeout) {
         try {
             HttpResponse<Void> response = http.send(request(URI.create(baseUrl + "/v2/"))
-                    .timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.discarding());
+                    .timeout(timeout).GET().build(), HttpResponse.BodyHandlers.discarding());
             return authorization != null ? response.statusCode() == 200 : response.statusCode() < 500;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -127,16 +134,21 @@ public class RegistryHttpClient {
      * wait for it at once. A registry that cannot be asked yet is not ready.
      */
     public boolean ready() {
+        return ready(PROBE_TIMEOUT);
+    }
+
+    /** {@link #ready()}, waiting at most {@code timeout} for each of its two answers, so a caller's deadline holds. */
+    boolean ready(Duration timeout) {
         if (authorization == null) {
             throw new IllegalStateException("Only a client with the registry's credential can tell it is ready");
         }
-        if (!ping()) {
+        if (!ping(timeout)) {
             return false;
         }
         int anonymous;
         try {
             anonymous = http.send(HttpRequest.newBuilder(URI.create(baseUrl + "/v2/"))
-                    .timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode();
+                    .timeout(timeout).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return false;

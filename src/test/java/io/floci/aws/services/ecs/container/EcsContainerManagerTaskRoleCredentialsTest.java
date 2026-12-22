@@ -164,6 +164,27 @@ class EcsContainerManagerTaskRoleCredentialsTest {
     }
 
     @Test
+    void pointsATaskWithRoleCredentialsAtItsMetadataOnTheEndpointAddress() {
+        manager.startTask(task(), taskDef(ROLE_ARN, "app"), null, "us-east-1");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass(List.class);
+        verify(builder).withEnv(env.capture());
+        List<String> containerEnv = env.getValue();
+        // The address the credentials come from, which a VPC-routed task reaches when Floci's own port is not routed.
+        assertTrue(containerEnv.stream().anyMatch(e -> e.matches(
+                "ECS_CONTAINER_METADATA_URI=http://169\\.254\\.170\\.2/v3/[0-9a-f]{32}")), containerEnv.toString());
+        assertTrue(containerEnv.stream().anyMatch(e -> e.matches(
+                "ECS_CONTAINER_METADATA_URI_V4=http://169\\.254\\.170\\.2/v4/[0-9a-f]{32}")), containerEnv.toString());
+        String v3 = containerEnv.stream().filter(e -> e.startsWith("ECS_CONTAINER_METADATA_URI=")).findFirst()
+                .orElseThrow();
+        String v4 = containerEnv.stream().filter(e -> e.startsWith("ECS_CONTAINER_METADATA_URI_V4=")).findFirst()
+                .orElseThrow();
+        assertEquals(v3.substring(v3.lastIndexOf('/')), v4.substring(v4.lastIndexOf('/')),
+                "both versions name the same container");
+    }
+
+    @Test
     void keepsCredentialsATaskSetsForItselfEvenWhenVendingARole() {
         TaskDefinition taskDef = taskDef(ROLE_ARN, "app");
         taskDef.getContainerDefinitions().getFirst().setEnvironment(

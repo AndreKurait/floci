@@ -1,0 +1,226 @@
+#!/usr/bin/python3 -I
+"""Hot-plugs an EBS volume into the guest VM, or unplugs it, through the emulator's own QMP monitor.
+
+    floci-vm-control [--timeout SECONDS] attach --slot N --port PORT --export VOLUME-ID --serial SERIAL
+    floci-vm-control [--timeout SECONDS] detach --slot N
+
+Floci serves each attached volume's backing file with qemu-nbd on 127.0.0.1:PORT, in the network namespace this
+container shares, which nothing outside it reaches. attach adds that export as a block node and plugs a virtio disk
+carrying SERIAL (the volume ID without its dash, as the guest's /dev/disk/by-id/virtio-SERIAL) into PCIe root port N,
+one of those the launcher created; detach unplugs it, waits for the guest to release it, and removes the node. Both
+are idempotent: a disk already plugged with that serial is left as it is, one already gone is not looked for.
+Exit status: 0 done, 1 refused by the emulator, 2 usage, 124 the guest did not release the disk in time, 125 the
+emulator could not be reached. Python 3.9 standard library only.
+"""
+import fcntl
+import json
+import re
+import socket
+import sys
+import time
+
+QMP_SOCKET = '/tmp/floci-vm/qmp.sock'
+QMP_LOCK = '/tmp/floci-vm/qmp.lock'
+ROOT_PORTS = 8
+REFUSED, USAGE, TIMED_OUT, UNREACHABLE = 1, 2, 124, 125
+VOLUME_ID = re.compile(r'vol-[0-9a-f]{8,17}')
+SERIAL = re.compile(r'[A-Za-z0-9]{1,20}')
+
+
+class QmpError(Exception):
+    pass
+
+
+def node(slot):
+    return 'floci-vol-%d' % slot
+
+
+def port_bus(slot):
+    return 'floci-port-%d' % slot
+
+
+def parse(argv):
+    """(timeout, action, options) or a ValueError."""
+    args = list(argv)
+    timeout = 30
+    if args[:1] == ['--timeout']:
+        if len(args) < 2:
+            raise ValueError('--timeout needs a value')
+        timeout = int(args[1])
+        args = args[2:]
+    if timeout < 1 or not args or args[0] not in ('attach', 'detach'):
+        raise ValueError('usage: floci-vm-control [--timeout S] attach|detach --slot N ...')
+    action, rest = args[0], args[1:]
+    wanted = {'attach': ('--slot', '--port', '--export', '--serial'), 'detach': ('--slot',)}[action]
+    if len(rest) != 2 * len(wanted) or tuple(rest[0::2]) != wanted:
+        raise ValueError('usage: floci-vm-control %s %s' % (action, ' '.join(w + ' X' for w in wanted)))
+    options = dict(zip(rest[0::2], rest[1::2]))
+    slot = int(options['--slot'])
+    if not 0 <= slot < ROOT_PORTS:
+        raise ValueError('--slot must be 0 to %d' % (ROOT_PORTS - 1))
+    parsed = {'slot': slot}
+    if action == 'attach':
+        port = int(options['--port'])
+        if not 1 <= port <= 65535:
+            raise ValueError('--port out of range')
+        if not VOLUME_ID.fullmatch(options['--export']):
+            raise ValueError('--export must be a volume ID')
+        if not SERIAL.fullmatch(options['--serial']):
+            raise ValueError('--serial must be 1 to 20 letters or digits')
+        parsed.update(port=port, export=options['--export'], serial=options['--serial'])
+    return timeout, action, parsed
+
+
+class Qmp:
+    """One QMP session: commands answered in order; events seen meanwhile are kept for wait_event."""
+
+    def __init__(self, path, deadline):
+        self.deadline = deadline
+        self.events = []
+        while True:
+            self.conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                self.conn.settimeout(self.remaining())
+                self.conn.connect(path)
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                # The emulator may still be starting: its monitor appears with it.
+                self.conn.close()
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.2)
+            except BaseException:
+                self.conn.close()
+                raise
+        self.reader = self.conn.makefile('rb')
+        self.message()
+        self.call('qmp_capabilities')
+
+    def remaining(self):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError('QMP deadline reached')
+        return left
+
+    def message(self):
+        self.conn.settimeout(self.remaining())
+        line = self.reader.readline()
+        if not line:
+            raise QmpError('the emulator closed its monitor')
+        return json.loads(line)
+
+    def call(self, command, arguments=None):
+        request = {'execute': command}
+        if arguments is not None:
+            request['arguments'] = arguments
+        self.conn.sendall(json.dumps(request).encode() + b'\n')
+        while True:
+            answer = self.message()
+            if 'event' in answer:
+                self.events.append(answer)
+            elif 'error' in answer:
+                raise QmpError('%s: %s' % (command, answer['error'].get('desc', answer['error'])))
+            elif 'return' in answer:
+                return answer['return']
+
+    def wait_event(self, name, device):
+        while True:
+            for event in self.events:
+                if event.get('event') == name and event.get('data', {}).get('device') == device:
+                    return
+            answer = self.message()
+            if 'event' in answer:
+                self.events.append(answer)
+
+    def close(self):
+        self.reader.close()
+        self.conn.close()
+
+
+def plugged(qmp):
+    """The ids of the devices plugged by id, as QEMU lists its peripherals."""
+    return {entry['name'] for entry in qmp.call('qom-list', {'path': '/machine/peripheral'})
+            if entry.get('type', '').startswith('child<')}
+
+
+def nodes(qmp):
+    return {entry.get('node-name') for entry in qmp.call('query-named-block-nodes', {'flat': True})}
+
+
+def attach(qmp, slot, port, export, serial):
+    name = node(slot)
+    if name in plugged(qmp):
+        current = qmp.call('qom-get', {'path': '/machine/peripheral/' + name, 'property': 'serial'})
+        if current != serial:
+            raise QmpError('slot %d holds another disk (%s)' % (slot, current))
+        return
+    if name not in nodes(qmp):
+        qmp.call('blockdev-add', {'driver': 'raw', 'node-name': name, 'file': {
+            'driver': 'nbd', 'server': {'type': 'inet', 'host': '127.0.0.1', 'port': str(port)}, 'export': export}})
+    try:
+        qmp.call('device_add', {'driver': 'virtio-blk-pci', 'id': name, 'drive': name, 'serial': serial,
+                                'bus': port_bus(slot)})
+    except QmpError:
+        qmp.call('blockdev-del', {'node-name': name})
+        raise
+
+
+def detach(qmp, slot):
+    name = node(slot)
+    if name in plugged(qmp):
+        qmp.call('device_del', {'id': name})
+        # The guest ejects the disk; QEMU reports it gone only then.
+        qmp.wait_event('DEVICE_DELETED', name)
+    if name in nodes(qmp):
+        qmp.call('blockdev-del', {'node-name': name})
+
+
+def run(timeout, action, options, err, socket_path=QMP_SOCKET, lock_path=QMP_LOCK):
+    deadline = time.monotonic() + timeout
+    with open(lock_path, 'a') as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    err.write('floci-vm-control: the emulator monitor is busy\n')
+                    return TIMED_OUT
+                time.sleep(0.1)
+        try:
+            qmp = Qmp(socket_path, deadline)
+        except (OSError, TimeoutError, QmpError, ValueError) as error:
+            err.write('floci-vm-control: the emulator monitor is unreachable: %s\n' % error)
+            return UNREACHABLE
+        try:
+            if action == 'attach':
+                attach(qmp, options['slot'], options['port'], options['export'], options['serial'])
+            else:
+                detach(qmp, options['slot'])
+        except (TimeoutError, socket.timeout):
+            err.write('floci-vm-control: %s of slot %d did not finish in time\n' % (action, options['slot']))
+            return TIMED_OUT
+        except QmpError as error:
+            err.write('floci-vm-control: %s refused: %s\n' % (action, error))
+            return REFUSED
+        except (OSError, ValueError) as error:
+            err.write('floci-vm-control: the emulator monitor failed: %s\n' % error)
+            return UNREACHABLE
+        finally:
+            qmp.close()
+    return 0
+
+
+def main():
+    try:
+        timeout, action, options = parse(sys.argv[1:])
+    except ValueError as error:
+        sys.stderr.write('floci-vm-control: %s\n' % error)
+        return USAGE
+    code = run(timeout, action, options, sys.stderr)
+    sys.stderr.flush()
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())

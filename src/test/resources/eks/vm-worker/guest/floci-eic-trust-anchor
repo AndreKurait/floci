@@ -1,0 +1,121 @@
+#!/usr/bin/python3 -I
+"""Installs the EC2 Instance Connect trust anchor Floci hands the guest, before sshd starts.
+
+Floci serves the EC2 Instance Connect signer chain through IMDS, ending at Floci's local CA where EC2's ends at a public
+root the AMI already trusts. The guest's launcher hands that CA over on a small read-only virtio disk, a raw tar of the
+PEM and its file name, found by its serial: this oneshot reads the device without mounting it, checks it holds exactly
+one PEM certificate under a plain file name, adds it to the system trust store (update-ca-trust), and also puts it where
+the EC2 Instance Connect agent looks a root up by its common name. Nothing is installed when Floci gave none or it is
+malformed: the agent then cannot verify the chain, and EC2 Instance Connect keys are refused.
+Python 3.9 standard library only.
+"""
+import base64
+import io
+import os
+import re
+import subprocess
+import sys
+import tarfile
+
+SYS_BLOCK = '/sys/block'
+CONFIG_SERIAL = 'floci-config'
+PEM_MEMBER = 'eic-anchor.pem'
+NAME_MEMBER = 'eic-anchor-name'
+CONFIG_MAX_BYTES = 1024 * 1024
+MEMBER_MAX_BYTES = {PEM_MEMBER: 64 * 1024, NAME_MEMBER: 256}
+ANCHORS = '/etc/pki/ca-trust/source/anchors'
+BY_NAME = '/etc/pki/tls/certs'
+NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
+PEM = re.compile(r'-----BEGIN CERTIFICATE-----\n([A-Za-z0-9+/=\n]+)-----END CERTIFICATE-----\n?')
+
+
+def log(message):
+    sys.stderr.write('floci-eic-trust-anchor: ' + message + '\n')
+    sys.stderr.flush()
+
+
+def validate(pem_bytes, name_bytes):
+    """The anchor's PEM text and file stem, or a ValueError: one certificate, nothing around it, a plain name."""
+    pem = pem_bytes.decode('ascii').replace('\r\n', '\n')
+    name = name_bytes.decode('ascii').strip()
+    if not NAME.fullmatch(name) or '..' in name:
+        raise ValueError('trust anchor name is not a plain file stem: %r' % name)
+    match = PEM.fullmatch(pem.strip() + '\n')
+    if not match or pem.count('-----BEGIN') != 1:
+        raise ValueError('trust anchor is not exactly one PEM certificate')
+    der = base64.b64decode(match.group(1).replace('\n', ''), validate=True)
+    if len(der) < 64 or der[0] != 0x30:
+        raise ValueError('trust anchor is not a DER certificate')
+    return pem.strip() + '\n', name
+
+
+def find_config_device(sys_block=SYS_BLOCK, dev='/dev'):
+    """The read-only virtio disk whose serial is CONFIG_SERIAL, or None."""
+    try:
+        names = sorted(os.listdir(sys_block))
+    except OSError:
+        return None
+    for name in names:
+        if not name.startswith('vd'):
+            continue
+        try:
+            with open(os.path.join(sys_block, name, 'serial')) as handle:
+                serial = handle.read().strip()
+            with open(os.path.join(sys_block, name, 'ro')) as handle:
+                read_only = handle.read().strip() == '1'
+        except OSError:
+            continue
+        if serial == CONFIG_SERIAL:
+            if not read_only:
+                raise ValueError('the config disk %s is writable' % name)
+            return os.path.join(dev, name)
+    return None
+
+
+def read_config(data):
+    """The anchor's PEM text and file stem from the config disk's bytes, or a ValueError: exactly the two members,
+    regular files within their sizes, then as validate() requires."""
+    contents = {}
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as archive:
+        for member in archive:
+            if member.name not in MEMBER_MAX_BYTES or member.name in contents or not member.isreg() \
+                    or member.size > MEMBER_MAX_BYTES[member.name]:
+                raise ValueError('unexpected config disk member %r' % member.name)
+            contents[member.name] = archive.extractfile(member).read()
+    if set(contents) != set(MEMBER_MAX_BYTES):
+        raise ValueError('the config disk lacks %s' % sorted(set(MEMBER_MAX_BYTES) - set(contents)))
+    return validate(contents[PEM_MEMBER], contents[NAME_MEMBER])
+
+
+def install(pem, name, anchors=ANCHORS, by_name=BY_NAME, run=subprocess.run):
+    for directory, path in ((anchors, os.path.join(anchors, name + '.pem')),
+                            (by_name, os.path.join(by_name, name + '.pem'))):
+        os.makedirs(directory, exist_ok=True)
+        with open(path, 'w') as handle:
+            handle.write(pem)
+        os.chmod(path, 0o644)
+    run(['update-ca-trust', 'extract'], check=True)
+    rehash = run(['openssl', 'rehash', by_name], check=False)
+    if rehash.returncode != 0:
+        log('openssl rehash %s failed; the common-name file is still in place' % by_name)
+
+
+def main():
+    try:
+        device = find_config_device()
+        if device is None:
+            log('Floci gave no trust anchor; EC2 Instance Connect keys will not verify')
+            return 0
+        with open(device, 'rb') as handle:
+            data = handle.read(CONFIG_MAX_BYTES)
+        pem, name = read_config(data)
+    except (OSError, ValueError, UnicodeDecodeError, tarfile.TarError) as error:
+        log('refusing the trust anchor: %s' % error)
+        return 0
+    install(pem, name)
+    log('installed %s.pem' % name)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
