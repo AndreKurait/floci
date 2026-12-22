@@ -753,10 +753,29 @@ public class EmbeddedDnsServer {
         if (!matchesSuffix(name)) {
             return Optional.empty();
         }
-        if (publicAwsApi && origin != null && isUsableOrigin(origin) && isAwsEndpointName(name)) {
+        if (routesPublicApi(origin, clientAddress) && isUsableOrigin(origin) && isAwsEndpointName(name)) {
             return Optional.of(routedApiAddress(name, origin, clientAddress));
         }
         return getServerIp();
+    }
+
+    /**
+     * Whether this client reaches the public AWS API through its VPC's routes. Any other client, in a VPC or not,
+     * reaches it at this server's own address. A caller that does not know the client's address asks for one with
+     * the routes.
+     */
+    private boolean routesPublicApi(DnsClientVpcSource.ClientVpc origin, String clientAddress) {
+        if (!publicAwsApi || origin == null) {
+            return false;
+        }
+        if (clientAddress != null) {
+            for (DnsClientVpcSource source : clientVpcSources) {
+                if (!source.hasVpcRoutes(clientAddress)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**
@@ -979,12 +998,13 @@ public class EmbeddedDnsServer {
     public Optional<DnsAnswer> resolveOwnedName(String name, int type, String listenerAddress,
                                                 DnsClientVpcSource.ClientVpc origin, String clientAddress) {
         boolean authoritative = hasAuthoritativeSuffix(name);
-        boolean externalPeer = publicAwsApi && origin == null && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
+        boolean routed = routesPublicApi(origin, clientAddress);
+        boolean externalPeer = publicAwsApi && !routed && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
         boolean emulatorAddress = matchesSuffix(name) && (type == 1 || type == 28) && !externalPeer && !authoritative;
         Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, listenerAddress, origin,
                 emulatorAddress, clientAddress);
         if (emulatorAddress && stored.filter(DnsAnswer::isPublicAuthorityAnswer).isPresent()) {
-            String address = publicAwsApi && origin != null && isAwsEndpointName(name)
+            String address = routed && isAwsEndpointName(name)
                     ? routedApiAddress(name, origin, clientAddress) : listenerAddress;
             return resolveEmulatorName(name, address, type);
         }
@@ -1102,8 +1122,9 @@ public class EmbeddedDnsServer {
         }
         DnsClientVpcSource.ClientVpc origin = clientOrigin.vpc();
         boolean awsEndpointName = isAwsEndpointName(name);
-        boolean routedApi = publicAwsApi && origin != null && awsEndpointName;
-        boolean externalPeer = publicAwsApi && origin == null && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
+        boolean routed = routesPublicApi(origin, clientAddress);
+        boolean routedApi = routed && awsEndpointName;
+        boolean externalPeer = publicAwsApi && !routed && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
         boolean authoritative = hasAuthoritativeSuffix(name);
         boolean emulatorAddress = standardQuery && matchesSuffix(name) && (type == 1 || type == 28)
                 && !externalPeer && !authoritative;
@@ -1134,10 +1155,10 @@ public class EmbeddedDnsServer {
             // An EC2 public DNS name is backed by the address it carries, so it still answers inside a scope.
             return QueryPlan.answeringReservedAuthority(authoritativeAnswer(resource.or(() -> ec2PublicAnswer(name, type))));
         }
-        QueryPlan upstream = publicApiDnsResponse != null && origin != null ? QueryPlan.ROUTED_UPSTREAM
+        QueryPlan upstream = publicApiDnsResponse != null && routed ? QueryPlan.ROUTED_UPSTREAM
                 : QueryPlan.UPSTREAM;
         return resource
-                .or(() -> publicAwsApi && origin != null && publicApiHosts.contains(name.toLowerCase(Locale.ROOT))
+                .or(() -> routed && publicApiHosts.contains(name.toLowerCase(Locale.ROOT))
                         ? Optional.of(type == 1 ? DnsAnswer.records(
                                 List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS),
                                 DnsAnswer.DEFAULT_TTL_SECONDS) : DnsAnswer.noData())

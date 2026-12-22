@@ -30,6 +30,16 @@ public interface DnsClientVpcSource {
     Optional<ClientVpc> vpcForClient(String clientAddress);
 
     /**
+     * False when VPC routing programs no routes in the network namespace at {@code clientAddress}. A client can be in
+     * a VPC without them: a bridge-mode ECS task resolves names as its container instance does, in that instance's
+     * VPC, but its containers sit on Floci's Docker network. The addresses AWS services are answered at inside a VPC
+     * lead nowhere from there.
+     */
+    default boolean hasVpcRoutes(String clientAddress) {
+        return true;
+    }
+
+    /**
      * A deployment-owned control dependency explicitly admitted for this exact live namespace.
      * Empty preserves normal DNS for unrelated callers and names; it never trusts request headers.
      */

@@ -2029,7 +2029,9 @@ Enable DNS spoofing
 (`FLOCI_DNS_SPOOF_AWS_ENDPOINTS=true`) and TLS (`FLOCI_TLS_ENABLED=true`) for clients
 using normal AWS HTTPS endpoints, and install Floci's CA in the client's trust store.
 Known VPC clients resolve spoofed AWS API names to `192.0.2.1`; stored resource
-DNS answers still take precedence. Security-group egress, a private-subnet NAT
+DNS answers still take precedence. A client in a VPC whose namespace gets no VPC
+routes, such as a `bridge` or `host` mode ECS task on a container instance, resolves
+them to Floci's own address, as a client outside any VPC does. Security-group egress, a private-subnet NAT
 route and the NAT subnet's attached internet-gateway route remain required for
 private callers. Public EC2 callers require security-group egress and their
 own internet-gateway route, without a NAT gateway. Elastic IP association and

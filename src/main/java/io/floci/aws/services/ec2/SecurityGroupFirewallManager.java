@@ -214,6 +214,13 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         return Optional.of(type == 1 ? DnsAnswer.records(List.of(connection.address()), 5) : DnsAnswer.noData());
     }
 
+    /** VPC routing programs the namespaces admitted here and no others. */
+    @Override
+    public boolean hasVpcRoutes(String clientAddress) {
+        return vpcRouting == null || vpcRouting.isUnsatisfied() || !vpcRouting.get().enabled()
+                || dnsOrigins.containsKey(clientAddress);
+    }
+
     @Override
     public Set<String> gatewayEndpointServices(String clientAddress) {
         DnsOrigin origin = clientAddress == null ? null : dnsOrigins.get(clientAddress);

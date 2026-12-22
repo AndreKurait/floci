@@ -169,7 +169,8 @@ starts SecurityGroupFirewallDockerNightlyIntegrationTest && pull alpine:3.21
 # locally built helper image.
 if starts EcsPrivateDnsGuestDockerNightlyIntegrationTest EcsSharedPrivateDnsGuestDockerNightlyIntegrationTest \
           EcsProtectedPrivateDnsGuestDockerNightlyIntegrationTest Ec2PrivateDnsGuestDockerNightlyIntegrationTest \
-          Ec2ProtectedPrivateDnsGuestDockerNightlyIntegrationTest Ec2UnprivilegedInstanceDockerNightlyIntegrationTest; then
+          Ec2ProtectedPrivateDnsGuestDockerNightlyIntegrationTest Ec2UnprivilegedInstanceDockerNightlyIntegrationTest \
+          EcsBridgeTaskAwsEndpointDockerNightlyIntegrationTest; then
     [ -n "$PYTHON_ALPINE_IMAGE" ] && pull "$PYTHON_ALPINE_IMAGE"
     pull alpine:3.21
 fi
