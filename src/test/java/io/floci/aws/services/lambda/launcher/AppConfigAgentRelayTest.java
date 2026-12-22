@@ -115,7 +115,8 @@ class AppConfigAgentRelayTest {
     void aFailedUpstreamLegEndsTheScriptWhileTheFunctionKeepsItsConnectionOpen() throws Exception {
         Path bin = Files.createDirectory(directory.resolve("bin"));
         Path socat = bin.resolve("socat");
-        Files.writeString(socat, "#!/bin/sh\nexit 1\n");
+        // The leg fails only after it has read the request line, so the script cannot end before the test has written it.
+        Files.writeString(socat, "#!/bin/sh\nread -r line\nexit 1\n");
         Files.setPosixFilePermissions(socat, PosixFilePermissions.fromString("rwxr-xr-x"));
         Path file = directory.resolve("relay.sh");
         Files.writeString(file, AppConfigAgentRelay.forwardScript("t", "floci", 443, "https", "/etc/ca.pem"));
