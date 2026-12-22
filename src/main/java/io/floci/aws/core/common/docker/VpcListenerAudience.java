@@ -3,7 +3,6 @@ package io.floci.aws.core.common.docker;
 import org.jboss.logging.Logger;
 
 import java.net.InetAddress;
-import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -55,6 +54,10 @@ final class VpcListenerAudience implements ConnectionAdmission {
         String literal = peer.getHostAddress();
         if (current == null || addresses.admittedAsHost(literal)) {
             return true;
+        }
+        // Docker lists no container's link-local address, so one there would pass for a client outside Docker.
+        if (peer.isLinkLocalAddress()) {
+            return refused(peer, "a link-local address does not tell which container it is");
         }
         DockerNetworkSubnets subnets = addresses.subnets();
         Set<VpcNetworkOwner> holders = subnets.ownersOf(literal);

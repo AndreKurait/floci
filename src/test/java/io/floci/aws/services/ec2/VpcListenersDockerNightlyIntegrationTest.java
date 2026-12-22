@@ -341,9 +341,13 @@ class VpcListenersDockerNightlyIntegrationTest {
                 + balancerPort + "/");
     }
 
-    /** Asks the cache, holding the connection open for its answer. */
+    /**
+     * Asks the cache, holding the connection open for its answer. The command is an array, as clients send it: Floci's
+     * proxy closes a connection that opens with an inline one, which would look like a refusal.
+     */
     private ContainerExec.Result ping(Workload workload) {
-        return workloads.run(workload, "(printf 'PING\\r\\n'; sleep 2) | nc -w 5 " + floci + " " + cachePort);
+        return workloads.run(workload, "(printf '*1\\r\\n$4\\r\\nPING\\r\\n'; sleep 2) | nc -w 5 " + floci + " "
+                + cachePort);
     }
 
     /** A workload on the network Floci's containers share alone, of which {@code placed} says where it is. */
