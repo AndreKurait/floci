@@ -172,6 +172,57 @@ class ElbV2DnsRecordSourceTest {
                 "owned.elb.example", "OWNED", 1, origin).orElseThrow().isEmpty());
         verifyNoInteractions(dns);
     }
+
+    @Test
+    void anInternalNetworkBalancerAnswersItsOwnVpcWithItsNodesAndEveryoneElseAsBefore() {
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        when(networks.frontendsEnabled()).thenReturn(true);
+        ElbV2DnsRecordSource nativeSource = new ElbV2DnsRecordSource(service, dns, null, networks);
+        target.setType("network");
+        target.setScheme("internal");
+        target.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-west-2:111111111111:loadbalancer/net/owned/1");
+        target.setRegion("us-west-2");
+        target.setVpcId("vpc-owned");
+        target.setSecurityGroups(List.of("sg-owned"));
+        ClientVpc owner = new ClientVpc("111111111111", "us-west-2", "vpc-owned");
+        when(networks.frontendAddresses(target, owner)).thenReturn(List.of("10.0.1.10", "10.0.2.10"));
+        Optional<DnsAnswer> nodes = Optional.of(DnsAnswer.records(List.of("10.0.1.10", "10.0.2.10"), 60));
+
+        assertEquals(nodes, nativeSource.resolve("owned.elb.example", 1, owner));
+        assertEquals(nodes, nativeSource.resolveAuthoritative("owned.elb.example", 1, owner));
+        assertEquals(nodes, nativeSource.resolveAuthoritative("owned.elb.example", 1, "192.0.2.10", owner));
+        assertEquals(nodes, nativeSource.resolveAliasTarget("owned.elb.example", "OWNED", 1, owner));
+        assertEquals(Optional.of(DnsAnswer.refused()),
+                nativeSource.resolveAliasTarget("owned.elb.example", "OTHER", 1, owner));
+        for (ClientVpc other : List.of(new ClientVpc("222222222222", "us-west-2", "vpc-owned"),
+                new ClientVpc("111111111111", "us-east-1", "vpc-owned"),
+                new ClientVpc("111111111111", "us-west-2", "vpc-other"))) {
+            assertEquals(Optional.empty(), nativeSource.resolve("owned.elb.example", 1, other));
+            assertEquals(Optional.of(DnsAnswer.refused()),
+                    nativeSource.resolveAliasTarget("owned.elb.example", "OWNED", 1, other));
+        }
+        assertEquals(Optional.empty(), nativeSource.resolve("owned.elb.example", 1, null));
+        assertEquals(Optional.of(DnsAnswer.refused()),
+                nativeSource.resolveAliasTarget("owned.elb.example", "OWNED", 1));
+
+        // A bridge mode ECS task resolves names in its instance's VPC, but the VPC's routes do not reach it.
+        when(networks.hasVpcRoutes("10.0.3.7")).thenReturn(true);
+        assertEquals(nodes, nativeSource.resolve("owned.elb.example", 1, owner, "10.0.3.7"));
+        assertEquals(nodes, nativeSource.resolveAuthoritative("owned.elb.example", 1, "192.0.2.10", owner, "10.0.3.7"));
+        assertEquals(Optional.empty(), nativeSource.resolve("owned.elb.example", 1, owner, "172.18.0.9"));
+        assertEquals(Optional.empty(),
+                nativeSource.resolveAuthoritative("owned.elb.example", 1, "192.0.2.10", owner, "172.18.0.9"));
+
+        when(networks.frontendAddresses(target, owner)).thenReturn(List.of());
+        assertEquals(Optional.empty(), nativeSource.resolve("owned.elb.example", 1, owner),
+                "Its name keeps Floci's address until its frontends serve every listener");
+        target.setSecurityGroups(List.of());
+        assertEquals(Optional.of(DnsAnswer.refused()),
+                nativeSource.resolveAliasTarget("owned.elb.example", "OWNED", 1, owner),
+                "Without security groups it has no frontends");
+        verifyNoInteractions(dns);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"internal", "internet-facing"})
     void aValidatedApplicationBalancerUsesItsListenerAddress(String scheme) {
