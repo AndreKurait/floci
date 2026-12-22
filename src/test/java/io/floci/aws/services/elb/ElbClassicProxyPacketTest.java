@@ -1,7 +1,6 @@
 package io.floci.aws.services.elb;
 
 import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.core.DefaultDockerClientConfig;
@@ -20,6 +19,7 @@ import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
+import io.floci.aws.testing.DockerRemoval;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.io.TempDir;
@@ -79,7 +79,7 @@ class ElbClassicProxyPacketTest {
                     "/docker/network-helper.Dockerfile");
             String proxyImage = new ImageCacheService(docker, config).ensureImageExists(PROXY);
             List<String> created = new ArrayList<>();
-            try {
+            try (DockerRemoval.Cleanup cleanup = DockerRemoval.ofContainers(docker, created)) {
                 planned(prefix + "-helper");
                 String helper = docker.createContainerCmd(builder.resolveImage(helperImage)).withName(prefix + "-helper")
                         .withLabels(Map.of("test-owner", prefix))
@@ -149,19 +149,8 @@ class ElbClassicProxyPacketTest {
                 assertUnavailable(docker, helper, protocol, request);
                 changeHealth(docker, helper, server, "ready");
                 assertEquals("owned-backend", exec(docker, helper, request).stdout());
-                docker.removeContainerCmd(proxy).withForce(true).withRemoveVolumes(true).exec();
+                DockerRemoval.removeAndAwaitGone(docker, proxy);
                 assertNotEquals(0, exec(docker, helper, request).exitCode());
-            } finally {
-                for (String id : created.reversed()) {
-                    try {
-                        docker.removeContainerCmd(id).withForce(true).withRemoveVolumes(true).exec();
-                    } catch (NotFoundException ignored) {
-                        // The packet test already removed its proxy.
-                    }
-                }
-                for (String id : created) {
-                    assertThrows(NotFoundException.class, () -> docker.inspectContainerCmd(id).exec());
-                }
             }
         }
     }
