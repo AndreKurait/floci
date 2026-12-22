@@ -83,10 +83,11 @@ class ResourceGroupsTaggingIntegrationTest {
 
     /**
      * With IAM enforcement off, an ARN whose owning service's tagging permission Floci does not know is still kept in
-     * the tagging store, as it always was: only an enforcing Floci refuses it.
+     * the tagging store, as it always was: only an enforcing Floci refuses it. It runs last and leaves the store as it
+     * found it, so the ordered tests that read the store see none of its writes.
      */
     @Test
-    @Order(2)
+    @Order(32)
     void tagResourcesKeepsAnUnmappedArnWithEnforcementOff() {
         String unmapped = "arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:"
                 + "6d6b9f9b-0000-0000-0000-000000000000:autoScalingGroupName/unmapped";
