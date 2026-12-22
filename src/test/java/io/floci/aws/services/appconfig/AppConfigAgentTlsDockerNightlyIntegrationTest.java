@@ -1,6 +1,9 @@
 package io.floci.aws.services.appconfig;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.config.SelfSignedTlsProfile;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
@@ -21,6 +24,7 @@ import software.amazon.awssdk.services.lambda.model.Runtime;
 
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -68,11 +72,40 @@ class AppConfigAgentTlsDockerNightlyIntegrationTest {
                         .payload(SdkBytes.fromUtf8String("{\"application\":\"" + name + "\"}")));
 
                 assertEquals(200, response.statusCode());
-                assertEquals("{\"status\":200,\"body\":\"{\\\"limit\\\":7}\"}", response.payload().asUtf8String());
+                assertEquals("{\"status\":200,\"body\":\"{\\\"limit\\\":7}\"}", response.payload().asUtf8String(),
+                        () -> containerLogs(name));
             } finally {
                 lambda.deleteFunction(request -> request.functionName(name));
             }
         }
+    }
+
+    /** The logs of the function's container and of every agent relay, which show where a read stopped. */
+    private String containerLogs(String functionName) {
+        StringBuilder out = new StringBuilder();
+        for (Container container : dockerClient.listContainersCmd().withShowAll(true).exec()) {
+            String names = String.join(",", container.getNames());
+            if (names.contains(functionName) || names.contains("appconfig-agent-relay")) {
+                out.append("\n== ").append(names).append('\n').append(logs(container.getId()));
+            }
+        }
+        return out.toString();
+    }
+
+    private String logs(String containerId) {
+        StringBuilder out = new StringBuilder();
+        try {
+            dockerClient.logContainerCmd(containerId).withStdOut(true).withStdErr(true)
+                    .exec(new ResultCallback.Adapter<Frame>() {
+                        @Override
+                        public void onNext(Frame frame) {
+                            out.append(new String(frame.getPayload(), StandardCharsets.UTF_8));
+                        }
+                    }).awaitCompletion(10, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            out.append("(could not read logs: ").append(e.getMessage()).append(')');
+        }
+        return out.toString();
     }
 
     private static void deploy(AppConfigClient client, String name) {

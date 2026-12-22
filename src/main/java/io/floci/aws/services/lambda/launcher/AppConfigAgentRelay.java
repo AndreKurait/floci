@@ -148,20 +148,34 @@ public class AppConfigAgentRelay implements ContainerTeardown {
      * as it came. A keep-alive connection is rewritten request by request, and the reply flows back as it arrives. The
      * agent's API takes {@code GET} requests with no body. An {@code https} Floci is reached over TLS, its certificate
      * verified against {@code caFile}, the CA bundle every workload is given.
+     *
+     * <p>The rewritten request reaches the upstream {@code socat} through a FIFO, and the script ends as soon as that
+     * {@code socat} does. A failed upstream leg (a refused connection or a certificate that does not verify) therefore
+     * closes the function's connection at once rather than holding it open until the function closes it, and the
+     * upstream {@code socat} logs why to the relay's own log.
      */
     static String forwardScript(String token, String host, int port, String scheme, String caFile) {
         String target = "https".equals(scheme) ? "OPENSSL:" + host + ":" + port + ",cafile=" + caFile + ",verify=1"
                 : "TCP:" + host + ":" + port;
         return "cr=$(printf '\\r')\n"
-                + "start=1\n"
-                + "while IFS= read -r line; do\n"
-                + "  if [ \"$start\" = 1 ] && [ -n \"$line\" ] && [ \"$line\" != \"$cr\" ]; then\n"
-                + "    printf '%s\\n' \"${line%% *} /_floci/appconfig-agent/" + token + "${line#* }\"\n"
-                + "    start=0\n"
-                + "  else\n"
-                + "    printf '%s\\n' \"$line\"\n"
-                + "  fi\n"
-                + "  if [ -z \"$line\" ] || [ \"$line\" = \"$cr\" ]; then start=1; fi\n"
-                + "done | socat - " + target + "\n";
+                + "fifo=/tmp/relay-$$\n"
+                + "mkfifo \"$fifo\"\n"
+                + "exec 3<&0\n"
+                + "(\n"
+                + "  start=1\n"
+                + "  while IFS= read -r line <&3; do\n"
+                + "    if [ \"$start\" = 1 ] && [ -n \"$line\" ] && [ \"$line\" != \"$cr\" ]; then\n"
+                + "      printf '%s\\n' \"${line%% *} /_floci/appconfig-agent/" + token + "${line#* }\"\n"
+                + "      start=0\n"
+                + "    else\n"
+                + "      printf '%s\\n' \"$line\"\n"
+                + "    fi\n"
+                + "    if [ -z \"$line\" ] || [ \"$line\" = \"$cr\" ]; then start=1; fi\n"
+                + "  done\n"
+                + ") > \"$fifo\" &\n"
+                + "rewriter=$!\n"
+                + "socat -d -d - " + target + " < \"$fifo\"\n"
+                + "kill \"$rewriter\" 2>/dev/null\n"
+                + "rm -f \"$fifo\"\n";
     }
 }
