@@ -884,7 +884,33 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 dbSubnetGroupName, dbClusterIdentifier, availabilityZone, multiAz,
                 manageMasterUserPassword, masterUserSecretKmsKeyId, tags, vpcSecurityGroupIds,
                 optionGroupName, region, autoMinorVersionUpgrade, settings, publiclyAccessible,
-                requestedPort, deletionProtection, false, null);
+                requestedPort, deletionProtection, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public DbInstance createDbInstance(String id, String engineParam, String engineVersion,
+                                       String masterUsername, String masterPassword,
+                                       String dbName, String dbInstanceClass,
+                                       int allocatedStorage, boolean iamEnabled,
+                                       String paramGroupName, String dbSubnetGroupName,
+                                       String dbClusterIdentifier, String availabilityZone,
+                                       boolean multiAz, boolean manageMasterUserPassword,
+                                       String masterUserSecretKmsKeyId,
+                                       Map<String, String> tags,
+                                       List<String> vpcSecurityGroupIds,
+                                       String optionGroupName,
+                                       String region,
+                                       boolean autoMinorVersionUpgrade,
+                                       DbInstanceSettings settings,
+                                       Boolean publiclyAccessible,
+                                       Integer requestedPort,
+                                       Boolean deletionProtection, Caller caller) {
+        return createDbInstance(id, engineParam, engineVersion, masterUsername, masterPassword,
+                dbName, dbInstanceClass, allocatedStorage, iamEnabled, paramGroupName,
+                dbSubnetGroupName, dbClusterIdentifier, availabilityZone, multiAz,
+                manageMasterUserPassword, masterUserSecretKmsKeyId, tags, vpcSecurityGroupIds,
+                optionGroupName, region, autoMinorVersionUpgrade, settings, publiclyAccessible,
+                requestedPort, deletionProtection, false, caller);
     }
 
     /** Acknowledges the public CreateDBInstance request after validation and publishes a stable creating response. */
@@ -1087,7 +1113,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String effectiveSecretKmsKeyId = manageInstancePassword
                 ? resolveManagedSecretKmsKeyId(masterUserSecretKmsKeyId, effectiveRegion) : null;
         if (manageInstancePassword && caller != null) {
-            secretAccess.requireCallerMayCreate(managedSecretName(dbiResourceId),
+            secretAccess.requireCallerMayCreate(caller, managedSecretName(dbiResourceId),
                     managedSecretTags(DB_INSTANCE_ARN_TAG, dbInstanceArn), masterUserSecretKmsKeyId, effectiveRegion);
         }
         // Always reserve a unique port (even in mock) so endpoints stay distinct and usedPorts
@@ -6929,7 +6955,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String effectiveSecretKmsKeyId = manageMasterUserPassword
                 ? resolveManagedSecretKmsKeyId(masterUserSecretKmsKeyId, effectiveRegion) : null;
         if (manageMasterUserPassword && caller != null) {
-            secretAccess.requireCallerMayCreate(managedSecretName(clusterResourceId),
+            secretAccess.requireCallerMayCreate(caller, managedSecretName(clusterResourceId),
                     managedSecretTags(DB_CLUSTER_ARN_TAG, clusterArn), masterUserSecretKmsKeyId, effectiveRegion);
         }
         // Always reserve a unique port (even in mock) so endpoints stay distinct and usedPorts
@@ -7591,12 +7617,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 ? resolveManagedSecretKmsKeyId(masterUserSecretKmsKeyId, effectiveRegion) : null;
         if (caller != null) {
             if (effectiveSecretKmsKeyId != null) {
-                secretAccess.requireCallerMayCreate(managedSecretName(cluster.getDbClusterResourceId()),
+                secretAccess.requireCallerMayCreate(caller, managedSecretName(cluster.getDbClusterResourceId()),
                         managedSecretTags(DB_CLUSTER_ARN_TAG, cluster.getDbClusterArn()), masterUserSecretKmsKeyId,
                         effectiveRegion);
             }
             if (rotateMasterUserPassword) {
-                secretAccess.requireCallerMayRotate(cluster.getMasterUserSecretArn());
+                secretAccess.requireCallerMayRotate(caller, cluster.getMasterUserSecretArn());
             }
         }
         boolean hasNewPassword = newPassword != null && !newPassword.isBlank();

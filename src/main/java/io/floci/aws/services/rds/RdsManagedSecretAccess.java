@@ -45,20 +45,20 @@ public class RdsManagedSecretAccess {
     }
 
     /**
-     * Refuses a caller that may not have RDS create the secret {@code name}, before RDS makes anything of the request.
+     * Refuses a {@code caller} that may not have RDS create the secret {@code name}, before RDS makes anything of the request.
      * {@link #create} checks the use of the key for the value.
      *
      * @throws AwsException {@code AccessDenied} for Secrets Manager's permissions, {@code KMSKeyNotAccessibleFault}
      *         for the key's
      */
-    void requireCallerMayCreate(String name, List<Secret.Tag> tags, String kmsKeyId, String region) {
-        callerAccess.requireMayCreate(RDS, CREATE_ACTIONS, name, tags, kmsKeyId, region);
-        requireCallerMayGiveKey(kmsKeyId, region);
+    void requireCallerMayCreate(Caller caller, String name, List<Secret.Tag> tags, String kmsKeyId, String region) {
+        callerAccess.requireMayCreate(caller, RDS, CREATE_ACTIONS, name, tags, kmsKeyId, region);
+        requireCallerMayGiveKey(caller, kmsKeyId, region);
     }
 
-    /** Refuses a caller that may not rotate the secret {@code secretArn}, with {@code AccessDenied}. */
-    void requireCallerMayRotate(String secretArn) {
-        callerAccess.requireMay(RDS, "secretsmanager:RotateSecret", secretArn);
+    /** Refuses a {@code caller} that may not rotate the secret {@code secretArn}, with {@code AccessDenied}. */
+    void requireCallerMayRotate(Caller caller, String secretArn) {
+        callerAccess.requireMay(caller, RDS, "secretsmanager:RotateSecret", secretArn);
     }
 
     /**
@@ -90,7 +90,7 @@ public class RdsManagedSecretAccess {
             secrets.updateManagedSecretKey(secretArn, kmsKeyId, region, storeOwner);
             return;
         }
-        requireCallerMayGiveKey(kmsKeyId, region);
+        requireCallerMayGiveKey(caller, kmsKeyId, region);
         try {
             secretKeys.updateManagedSecretKey(caller, secretArn, kmsKeyId, region, storeOwner);
         } catch (AwsException e) {
@@ -102,10 +102,10 @@ public class RdsManagedSecretAccess {
      * Checks what RDS itself asks of KMS for the caller: to describe the key, the default one when null, and to be
      * granted a customer managed one, which it rotates the secret with later.
      */
-    private void requireCallerMayGiveKey(String kmsKeyId, String region) {
+    private void requireCallerMayGiveKey(Caller caller, String kmsKeyId, String region) {
         String named = kmsKeyId == null ? DEFAULT_KEY : kmsKeyId;
         try {
-            callerAccess.requireMayUseKey(RDS, KEY_ACTIONS, named, region);
+            callerAccess.requireMayUseKey(caller, RDS, KEY_ACTIONS, named, region);
         } catch (AwsException e) {
             throw RdsService.kmsKeyNotAccessible(named);
         }

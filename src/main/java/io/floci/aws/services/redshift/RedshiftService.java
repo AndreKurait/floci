@@ -626,13 +626,7 @@ public class RedshiftService implements ManagedSecretRotator {
             List<String> vpcSecurityGroupIds, List<String> iamRoleArns,
             String kmsKeyId, String region, String defaultIamRoleArn, Integer automatedRetention, Caller caller) {
         requireSecretsManager();
-        if (checks(caller)) {
-            refusedAs("DependentServiceAccessDenied", 403, () -> {
-                secretAccess.requireCallerMayCreate(caller, RedshiftManagedSecretAccess.REDSHIFT,
-                        RedshiftManagedSecretAccess.secretName(identifier), kmsKeyId, region);
-                return null;
-            });
-        }
+        requireCallerMayManage(identifier, kmsKeyId, region, caller);
         String password = RandomPasswordGenerator.generate(objectMapper.createObjectNode());
         // Runs under the cluster lock taken by the caller, which also covers the event recorded below.
         Cluster cluster = createClusterLocked(identifier, nodeType, username, password,
@@ -653,6 +647,17 @@ public class RedshiftService implements ManagedSecretRotator {
     /** Whether {@code caller} is checked for the secret of a managed password. */
     private boolean checks(Caller caller) {
         return caller != null && secretAccess.checks(caller);
+    }
+
+    /** Refuses a checked {@code caller} that may not have the password of a new cluster {@code identifier} managed. */
+    private void requireCallerMayManage(String identifier, String kmsKeyId, String region, Caller caller) {
+        if (checks(caller)) {
+            refusedAs("DependentServiceAccessDenied", 403, () -> {
+                secretAccess.requireCallerMayCreate(caller, RedshiftManagedSecretAccess.REDSHIFT,
+                        RedshiftManagedSecretAccess.secretName(identifier), kmsKeyId, region);
+                return null;
+            });
+        }
     }
 
     /** What {@code request} gives, a refusal of the caller for the managed secret answered with {@code code}. */
@@ -2829,8 +2834,17 @@ public class RedshiftService implements ManagedSecretRotator {
     public Cluster restoreFromClusterSnapshot(String clusterIdentifier, String snapshotIdentifier, String nodeType,
                                              String clusterSubnetGroupName, boolean manageMasterPassword,
                                              String kmsKeyId, String region) {
+        return restoreFromClusterSnapshot(clusterIdentifier, snapshotIdentifier, nodeType, clusterSubnetGroupName,
+                manageMasterPassword, kmsKeyId, region, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public Cluster restoreFromClusterSnapshot(String clusterIdentifier, String snapshotIdentifier, String nodeType,
+                                             String clusterSubnetGroupName, boolean manageMasterPassword,
+                                             String kmsKeyId, String region, Caller caller) {
         if (manageMasterPassword) {
             requireSecretsManager();
+            requireCallerMayManage(clusterIdentifier, kmsKeyId, region, caller);
         }
         return withResourceLock(RedshiftResourceType.CLUSTER.stem(), clusterIdentifier, () -> withResourceLock(RedshiftResourceType.SNAPSHOT.stem(), snapshotIdentifier,
                 () -> {
@@ -2851,7 +2865,7 @@ public class RedshiftService implements ManagedSecretRotator {
                         if (manageMasterPassword) {
                             String password = RandomPasswordGenerator.generate(objectMapper.createObjectNode());
                             modifyCluster(clusterIdentifier, null, null, password, null, List.of());
-                            return createManagedMasterSecret(cluster, kmsKeyId, region, null);
+                            return createManagedMasterSecret(cluster, kmsKeyId, region, caller);
                         }
                         storeCluster(cluster);
                         return cluster;

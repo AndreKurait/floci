@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.redshift.model.Endpoint;
@@ -61,7 +62,9 @@ class RedshiftServerlessCfnProvisionerTest {
     private static final String ADMIN_SECRET_KEY = "arn:aws:kms:us-east-1:000000000000:key/admin-key";
 
     private final RedshiftServerlessService service = mock(RedshiftServerlessService.class);
-    private final RedshiftServerlessCfnProvisioner provisioner = new RedshiftServerlessCfnProvisioner(service);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final RedshiftServerlessCfnProvisioner provisioner =
+            new RedshiftServerlessCfnProvisioner(service, operationCaller);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx(String priorPhysicalId) {
@@ -125,7 +128,7 @@ class RedshiftServerlessCfnProvisionerTest {
     @Test
     void createNamespaceSendsPropertiesAndRecordsEveryDottedAttribute() {
         when(service.createNamespace(eq("my-ns"), eq("admin"), eq("Secret123"), eq("analytics"), isNull(),
-                isNull(), anyList(), anyList(), anyMap(), isNull(), isNull(), eq(REGION)))
+                isNull(), anyList(), anyList(), anyMap(), isNull(), isNull(), eq(REGION), isNull()))
                 .thenReturn(namespace("my-ns"));
         ObjectNode props = mapper.createObjectNode();
         props.put("NamespaceName", "my-ns");
@@ -153,7 +156,7 @@ class RedshiftServerlessCfnProvisionerTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> tags = ArgumentCaptor.forClass(Map.class);
         verify(service).createNamespace(eq("my-ns"), eq("admin"), eq("Secret123"), eq("analytics"), isNull(),
-                isNull(), anyList(), anyList(), tags.capture(), isNull(), isNull(), eq(REGION));
+                isNull(), anyList(), anyList(), tags.capture(), isNull(), isNull(), eq(REGION), isNull());
         assertEquals(Map.of("env", "dev"), tags.getValue());
     }
 
@@ -166,7 +169,7 @@ class RedshiftServerlessCfnProvisionerTest {
         when(service.getNamespace("existing-ns", REGION)).thenReturn(previous);
         when(service.snapshotNamespaceUpdate("existing-ns", REGION)).thenReturn(snapshot);
         when(service.reconcileNamespace(eq("existing-ns"), any(), any(), any(), any(), anyList(), anyList(),
-                eq(false), any(), eq(REGION))).thenReturn(namespace("existing-ns"));
+                eq(false), any(), eq(REGION), isNull())).thenReturn(namespace("existing-ns"));
         StackResource resource = resource(NAMESPACE_TYPE, "existing-ns");
         resource.getAttributes().put("Namespace.NamespaceArn", NAMESPACE_ARN);
         Map<String, String> previousAttributes = Map.copyOf(resource.getAttributes());
@@ -196,7 +199,7 @@ class RedshiftServerlessCfnProvisionerTest {
         when(service.snapshotNamespaceUpdate("existing-ns", REGION))
                 .thenReturn(new NamespaceUpdateSnapshot(previous, null));
         when(service.reconcileNamespace(eq("existing-ns"), any(), any(), any(), any(), anyList(), anyList(),
-                eq(false), any(), eq(REGION))).thenReturn(previous);
+                eq(false), any(), eq(REGION), isNull())).thenReturn(previous);
         StackResource resource = resource(NAMESPACE_TYPE, "existing-ns");
         provisioner.provision(resource, mapper.readTree("{\"NamespaceName\":\"existing-ns\"}"),
                 namedNamespaceContext("existing-ns"));
@@ -214,7 +217,7 @@ class RedshiftServerlessCfnProvisionerTest {
         namespace.setAdminPasswordSecretArn(ADMIN_SECRET_ARN);
         namespace.setAdminPasswordSecretKmsKeyId(ADMIN_SECRET_KEY);
         when(service.createNamespace(eq("managed-ns"), isNull(), isNull(), isNull(), isNull(), isNull(), anyList(),
-                anyList(), anyMap(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION))).thenReturn(namespace);
+                anyList(), anyMap(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION), isNull())).thenReturn(namespace);
         ObjectNode props = mapper.createObjectNode();
         props.put("NamespaceName", "managed-ns");
         props.put("ManageAdminPassword", true);
@@ -224,7 +227,7 @@ class RedshiftServerlessCfnProvisionerTest {
         provisioner.provision(resource, props, ctx(null));
 
         verify(service).createNamespace(eq("managed-ns"), isNull(), isNull(), isNull(), isNull(), isNull(), anyList(),
-                anyList(), anyMap(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION));
+                anyList(), anyMap(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION), isNull());
         assertFalse(resource.getAttributes().containsKey("Namespace.AdminPasswordSecretArn"));
         assertFalse(resource.getAttributes().containsKey("Namespace.AdminPasswordSecretKmsKeyId"));
     }
@@ -236,7 +239,7 @@ class RedshiftServerlessCfnProvisionerTest {
         namespace.setAdminPasswordSecretKmsKeyId(ADMIN_SECRET_KEY);
         when(service.getNamespace("managed-ns", REGION)).thenReturn(namespace);
         when(service.reconcileNamespace(eq("managed-ns"), isNull(), isNull(), isNull(), isNull(), anyList(),
-                anyList(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION))).thenReturn(namespace);
+                anyList(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION), isNull())).thenReturn(namespace);
         when(service.listTagsForResource(NAMESPACE_ARN, REGION)).thenReturn(Map.of());
         ObjectNode props = mapper.createObjectNode();
         props.put("NamespaceName", "managed-ns");
@@ -247,7 +250,7 @@ class RedshiftServerlessCfnProvisionerTest {
         provisioner.provision(resource, props, namedNamespaceContext("managed-ns"));
 
         verify(service).reconcileNamespace(eq("managed-ns"), isNull(), isNull(), isNull(), isNull(), anyList(),
-                anyList(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION));
+                anyList(), eq(true), eq(ADMIN_SECRET_KEY), eq(REGION), isNull());
         assertFalse(resource.getAttributes().containsKey("Namespace.AdminPasswordSecretArn"));
         assertFalse(resource.getAttributes().containsKey("Namespace.AdminPasswordSecretKmsKeyId"));
     }
@@ -257,7 +260,7 @@ class RedshiftServerlessCfnProvisionerTest {
         Namespace namespace = namespace("managed-ns");
         when(service.getNamespace("managed-ns", REGION)).thenReturn(namespace);
         when(service.reconcileNamespace(eq("managed-ns"), isNull(), isNull(), isNull(), isNull(), anyList(),
-                anyList(), eq(false), isNull(), eq(REGION))).thenReturn(namespace);
+                anyList(), eq(false), isNull(), eq(REGION), isNull())).thenReturn(namespace);
         when(service.listTagsForResource(NAMESPACE_ARN, REGION)).thenReturn(Map.of());
         StackResource resource = resource(NAMESPACE_TYPE, "managed-ns");
 
@@ -272,7 +275,7 @@ class RedshiftServerlessCfnProvisionerTest {
     @Test
     void anUnnamedNamespaceGetsALowercaseGeneratedNameThatIsStableAcrossUpdates() {
         when(service.createNamespace(any(), any(), any(), any(), any(), any(), anyList(), anyList(), anyMap(),
-                isNull(), isNull(), eq(REGION)))
+                isNull(), isNull(), eq(REGION), isNull()))
                 .thenAnswer(inv -> namespace(inv.getArgument(0)));
         StackResource created = resource(NAMESPACE_TYPE, null);
 
@@ -285,7 +288,7 @@ class RedshiftServerlessCfnProvisionerTest {
 
         when(service.getNamespace(generated, REGION)).thenReturn(namespace(generated));
         when(service.reconcileNamespace(eq(generated), any(), any(), eq("custom-key"), any(), anyList(), anyList(), eq(false),
-                isNull(), eq(REGION)))
+                isNull(), eq(REGION), isNull()))
                 .thenReturn(namespace(generated));
         when(service.listTagsForResource(NAMESPACE_ARN, REGION)).thenReturn(Map.of());
         StackResource updated = resource(NAMESPACE_TYPE, generated);
@@ -296,13 +299,13 @@ class RedshiftServerlessCfnProvisionerTest {
         assertEquals(generated, updated.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(updated));
         verify(service).reconcileNamespace(eq(generated), any(), any(), eq("custom-key"), any(), anyList(), anyList(), eq(false),
-                isNull(), eq(REGION));
+                isNull(), eq(REGION), isNull());
 
         provisioner.clearUpdate(updated);
         Namespace replacement = namespace("other-ns");
         replacement.setAdminUsername(null);
         when(service.createNamespace(eq("other-ns"), isNull(), any(), any(), any(), any(), anyList(), anyList(), anyMap(),
-                isNull(), isNull(), eq(REGION))).thenReturn(replacement);
+                isNull(), isNull(), eq(REGION), isNull())).thenReturn(replacement);
         ObjectNode replacementProps = mapper.createObjectNode().put("NamespaceName", "other-ns");
         assertEquals("admin", updated.getAttributes().get("Namespace.AdminUsername"));
 
@@ -316,7 +319,7 @@ class RedshiftServerlessCfnProvisionerTest {
     void updateNamespaceUpdatesInPlaceAndRemovesTagsTheTemplateDropped() {
         when(service.getNamespace("my-ns", REGION)).thenReturn(namespace("my-ns"));
         when(service.reconcileNamespace(eq("my-ns"), isNull(), isNull(), eq("custom-key"), isNull(), anyList(),
-                anyList(), eq(false), isNull(), eq(REGION))).thenReturn(namespace("my-ns"));
+                anyList(), eq(false), isNull(), eq(REGION), isNull())).thenReturn(namespace("my-ns"));
         when(service.listTagsForResource(NAMESPACE_ARN, REGION)).thenReturn(Map.of("old", "1", "keep", "2"));
         ObjectNode props = mapper.createObjectNode();
         props.put("NamespaceName", "my-ns");
@@ -327,7 +330,7 @@ class RedshiftServerlessCfnProvisionerTest {
         provisioner.provision(r, props, namedNamespaceContext("my-ns"));
 
         verify(service, never()).createNamespace(any(), any(), any(), any(), any(), any(), anyList(), anyList(),
-                anyMap(), any(), any(), any());
+                anyMap(), any(), any(), any(), isNull());
         verify(service).untagResource(NAMESPACE_ARN, List.of("old"), REGION);
         verify(service).tagResource(NAMESPACE_ARN, Map.of("keep", "2"), REGION);
         assertEquals("my-ns", r.getPhysicalId());
@@ -345,14 +348,15 @@ class RedshiftServerlessCfnProvisionerTest {
         AwsException rejected = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx("my-ns", before)));
 
         assertEquals("ValidationException", rejected.getErrorCode());
-        verify(service, never()).reconcileNamespace(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(service, never()).reconcileNamespace(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                isNull());
     }
 
     @Test
     void updateNamespaceSendsOmittedKmsKeyAndDefaultRoleAsNullSoTheServiceResetsThem() {
         when(service.getNamespace("my-ns", REGION)).thenReturn(namespace("my-ns"));
         when(service.reconcileNamespace(eq("my-ns"), isNull(), isNull(), isNull(), isNull(), anyList(), anyList(),
-                eq(false), isNull(), eq(REGION))).thenReturn(namespace("my-ns"));
+                eq(false), isNull(), eq(REGION), isNull())).thenReturn(namespace("my-ns"));
         when(service.listTagsForResource(NAMESPACE_ARN, REGION)).thenReturn(Map.of());
         ObjectNode props = mapper.createObjectNode();
         props.put("NamespaceName", "my-ns");
@@ -362,14 +366,14 @@ class RedshiftServerlessCfnProvisionerTest {
         provisioner.provision(r, props, namedNamespaceContext("my-ns"));
 
         verify(service).reconcileNamespace(eq("my-ns"), isNull(), isNull(), isNull(), isNull(), anyList(),
-                anyList(), eq(false), isNull(), eq(REGION));
+                anyList(), eq(false), isNull(), eq(REGION), isNull());
     }
 
     @Test
     void updateNamespaceDropsTheDefaultRoleAttributeWhenTheTemplateNoLongerDeclaresIt() {
         when(service.getNamespace("my-ns", REGION)).thenReturn(namespace("my-ns"));
         when(service.reconcileNamespace(eq("my-ns"), isNull(), isNull(), isNull(), isNull(), anyList(), anyList(),
-                eq(false), isNull(), eq(REGION))).thenReturn(namespace("my-ns"));
+                eq(false), isNull(), eq(REGION), isNull())).thenReturn(namespace("my-ns"));
         when(service.listTagsForResource(NAMESPACE_ARN, REGION)).thenReturn(Map.of());
         ObjectNode props = mapper.createObjectNode();
         props.put("NamespaceName", "my-ns");
@@ -554,7 +558,7 @@ class RedshiftServerlessCfnProvisionerTest {
         if (NAMESPACE_TYPE.equals(type)) {
             when(service.getNamespace(stubId, REGION)).thenThrow(new AwsException("ResourceNotFoundException", stubId, 404));
             when(service.createNamespace(any(), any(), any(), any(), any(), any(), anyList(), anyList(),
-                    anyMap(), any(), any(), eq(REGION))).thenAnswer(inv -> namespace(inv.getArgument(0)));
+                    anyMap(), any(), any(), eq(REGION), isNull())).thenAnswer(inv -> namespace(inv.getArgument(0)));
         } else {
             props.put("NamespaceName", "my-ns");
             when(service.getWorkgroup(stubId, REGION)).thenThrow(new AwsException("ResourceNotFoundException", stubId, 404));

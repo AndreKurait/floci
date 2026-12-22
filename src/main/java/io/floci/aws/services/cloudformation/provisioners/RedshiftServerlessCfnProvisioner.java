@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
@@ -61,10 +62,12 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             List.of("SnapshotArn", "SnapshotName", "SnapshotOwnerAccount", "RecoveryPointId");
 
     private final RedshiftServerlessService service;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public RedshiftServerlessCfnProvisioner(RedshiftServerlessService service) {
+    public RedshiftServerlessCfnProvisioner(RedshiftServerlessService service, CfnOperationCaller operationCaller) {
         this.service = service;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -182,12 +185,13 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             r.getAttributes().put(REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
             namespace = service.reconcileNamespace(name, adminUsername, adminUserPassword, kmsKeyId,
                     defaultIamRoleArn, iamRoles, logExports, Boolean.TRUE.equals(manageAdminPassword),
-                    adminPasswordSecretKmsKeyId, ctx.region());
+                    adminPasswordSecretKmsKeyId, ctx.region(), operationCaller.caller(ctx.region()));
             reconcileTags(namespace.getNamespaceArn(), tags, ctx);
         } else {
             namespace = service.createNamespace(name, adminUsername, adminUserPassword,
                     ctx.resolveOptional(props, "DbName"), kmsKeyId, defaultIamRoleArn, iamRoles, logExports,
-                    tags, manageAdminPassword, adminPasswordSecretKmsKeyId, ctx.region());
+                    tags, manageAdminPassword, adminPasswordSecretKmsKeyId, ctx.region(),
+                    operationCaller.caller(ctx.region()));
         }
 
         r.setPhysicalId(name);

@@ -978,6 +978,22 @@ changes. `AWS::RDS::DBCluster` sends `ManageMasterUserPassword` and `MasterUserS
 update that drops `PubliclyAccessible` sends `false` when the previous template declared it. One that drops
 `DeletionProtection` sends nothing, so the stored setting stays, as the cluster's does.
 
+### Managed passwords under IAM enforcement
+
+With [IAM enforcement](iam.md) on, a resource whose password is managed in Secrets Manager needs the permissions its
+service asks the caller of its own API for: [RDS](rds.md#managed-passwords-under-iam-enforcement),
+[Redshift](redshift.md#managed-passwords-under-iam-enforcement) and
+[Redshift Serverless](redshift-serverless.md#managed-admin-credentials-under-iam-enforcement). The stack's execution
+role needs them, or whoever runs the operation when the stack has none. The resource fails with the service's own error
+without them. An operation that names no caller is refused with "The request names no caller.", never made as the
+account's root, as for [dynamic references](#stack-output-references-fngetstackoutput).
+
+- A rollback that has RDS manage a password again needs them too, and ends as `UPDATE_ROLLBACK_FAILED` without them;
+  `ContinueUpdateRollback` tries again. A Redshift Serverless rollback puts the secret back as it was, unchecked.
+- `aws:CalledVia` names the database's service alone, not CloudFormation before it.
+- A stack set instance in another account is checked as the caller of the stack set operation, who has no access to a
+  secret of that account, so it can't have a password managed there.
+
 ## RDS Associated Roles
 
 `AWS::RDS::DBCluster` and `AWS::RDS::DBInstance` apply `AssociatedRoles` through the same checks as
@@ -1290,7 +1306,7 @@ This authorization applies to stack-role selection and output reads. Individual
 resource provisioners do not yet evaluate every downstream AWS action against the
 execution role. It is not full CloudFormation service-role IAM enforcement.
 
-The reads a template names are the exception. With IAM enforcement enabled, a dynamic reference
+The reads a template names and [managed passwords](#managed-passwords-under-iam-enforcement) are the exceptions. With IAM enforcement enabled, a dynamic reference
 (`{{resolve:secretsmanager:...}}`, `{{resolve:ssm:...}}` or `{{resolve:ssm-secure:...}}`) and the value
 of a parameter of an SSM type (`AWS::SSM::Parameter::Value<...>`) are read as the stack's execution role,
 or as the identity of the operation's caller when the stack has none, and a refusal fails the operation

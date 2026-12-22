@@ -680,7 +680,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new BatchCfnProvisioner(batchService));
             }
             if (rdsService != null) {
-                discovered.add(new RdsCfnProvisioner(rdsService, dynamicReferences));
+                discovered.add(new RdsCfnProvisioner(rdsService, dynamicReferences, mock(CfnOperationCaller.class)));
             }
             if (secretsManagerService != null) {
                 discovered.add(new SecretsManagerCfnProvisioner(secretsManagerService));
@@ -742,11 +742,12 @@ final class CfnProvisionerFixture {
                 discovered.add(new ElastiCacheServerlessCfnProvisioner(elastiCacheServerlessService));
             }
             if (redshiftService != null) {
-                discovered.add(new RedshiftClusterCfnProvisioner(redshiftService));
+                discovered.add(new RedshiftClusterCfnProvisioner(redshiftService, mock(CfnOperationCaller.class)));
                 discovered.add(new RedshiftEventSubscriptionCfnProvisioner(redshiftService));
             }
             if (redshiftServerlessService != null) {
-                discovered.add(new RedshiftServerlessCfnProvisioner(redshiftServerlessService));
+                discovered.add(new RedshiftServerlessCfnProvisioner(redshiftServerlessService,
+                        mock(CfnOperationCaller.class)));
             }
             if (cloudMapService != null) {
                 discovered.add(new CloudMapCfnProvisioner(cloudMapService));

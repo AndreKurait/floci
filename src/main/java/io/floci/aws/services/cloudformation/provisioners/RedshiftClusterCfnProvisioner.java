@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshift.RedshiftService;
@@ -47,10 +48,12 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
     private static final int METADATA_NAME_MAX_LENGTH = 255;
 
     private final RedshiftService redshiftService;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public RedshiftClusterCfnProvisioner(RedshiftService redshiftService) {
+    public RedshiftClusterCfnProvisioner(RedshiftService redshiftService, CfnOperationCaller operationCaller) {
         this.redshiftService = redshiftService;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -172,10 +175,11 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
 
             cluster = redshiftService.modifyCluster(id, nodeType, numberOfNodes(props, ctx),
                     passwordToApply, ctx.resolveOptional(props, "ClusterParameterGroupName"),
-                    securityGroups);
+                    securityGroups, null, null, null, operationCaller.caller(ctx.region()));
         } else if (snapshotIdentifier != null) {
             cluster = redshiftService.restoreFromClusterSnapshot(id, snapshotIdentifier, nodeType, subnetGroup,
-                    manageMasterPassword, ctx.resolveOptional(props, "MasterPasswordSecretKmsKeyId"), ctx.region());
+                    manageMasterPassword, ctx.resolveOptional(props, "MasterPasswordSecretKmsKeyId"), ctx.region(),
+                    operationCaller.caller(ctx.region()));
             String parameterGroup = ctx.resolveOptional(props, "ClusterParameterGroupName");
             if (parameterGroup != null || !securityGroups.isEmpty()) {
                 try {
@@ -187,9 +191,10 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         } else if (manageMasterPassword) {
-            String kmsKeyId = JsonNodes.asText(props.path("MasterPasswordSecretKmsKeyId"), null);
+            String kmsKeyId = ctx.resolveOptional(props, "MasterPasswordSecretKmsKeyId");
             cluster = redshiftService.createClusterWithManagedMasterPassword(id, nodeType, masterUsername,
-                    subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region());
+                    subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region(), null, null,
+                    operationCaller.caller(ctx.region()));
         } else {
             cluster = redshiftService.createCluster(id, nodeType, masterUsername, masterUserPassword,
                     subnetGroup, securityGroups);

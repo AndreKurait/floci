@@ -4,8 +4,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
@@ -175,11 +177,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     private final RdsService rdsService;
     private final CfnDynamicReferences dynamicReferences;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public RdsCfnProvisioner(RdsService rdsService, CfnDynamicReferences dynamicReferences) {
+    public RdsCfnProvisioner(RdsService rdsService, CfnDynamicReferences dynamicReferences,
+                             CfnOperationCaller operationCaller) {
         this.rdsService = rdsService;
         this.dynamicReferences = dynamicReferences;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -488,7 +493,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         JsonNode groups = prior.path("vpcSecurityGroups");
         boolean otherChanges = JsonNodes.asBoolean(prior.path("otherChanges"), true);
         if (JsonNodes.asBoolean(prior.path("cluster"), false) && !prior.path("httpEndpoint").isMissingNode()) {
-            if (!DbClusterInPlaceState.restore(rdsService, resource.getPhysicalId(), prior, recordPassword(prior))) {
+            if (!DbClusterInPlaceState.restore(rdsService, resource.getPhysicalId(), prior, recordPassword(prior),
+                    operationCaller.caller(JsonNodes.asText(prior.path("region"))))) {
                 return false;
             }
         } else if (groups.isArray()) {
@@ -738,7 +744,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     new DbInstanceSettings(storageEncrypted, kmsKeyId, null, null, null, null)
                             .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
                             .withCaCertificateIdentifier(caCertificate),
-                    publiclyAccessible, null, deletionProtection);
+                    publiclyAccessible, null, deletionProtection, operationCaller.caller(region));
         }
         // The roles go on before a renamed instance's predecessor is deleted, so a refused list
         // deletes only the new instance and the stack still has the old one to roll back to. A
@@ -965,8 +971,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         /**
          * Puts the settings and roles back, {@code password} being the master password the record names
          * ({@link RdsCfnProvisioner#recordPassword}); false when a role could not be, so the rollback has not completed.
+         * {@code caller} is checked for a managed password it brings back, before anything is put back.
          */
-        static boolean restore(RdsService rds, String id, JsonNode p, String password) {
+        static boolean restore(RdsService rds, String id, JsonNode p, String password, Caller caller) {
             String region = JsonNodes.asText(p.path("region"));
             Double min = p.path("min").isNull() || p.path("min").isMissingNode() ? null : JsonNodes.doubleValue(p.path("min"));
             Double max = p.path("max").isNull() || p.path("max").isMissingNode() ? null : JsonNodes.doubleValue(p.path("max"));
@@ -981,7 +988,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             rds.modifyDbCluster(id, declared(p, "MasterUserPassword") ? password : null,
                     declared(p, "EnableIAMDatabaseAuthentication") ? JsonNodes.asBoolean(p.path("iam"), false) : null,
                     scaling ? min : null, scaling ? max : null, scaling ? autoPause : null,
-                    restoredManage, restoredSecretKms, null, false, false, region, null);
+                    restoredManage, restoredSecretKms, null, false, false, region, caller);
             List<String> groups = new ArrayList<>();
             p.path("vpcSecurityGroups").forEach(g -> groups.add(JsonNodes.asText(g)));
             String backup = declared(p, "PreferredBackupWindow") ? textOrNull(p.path("backupWindow")) : null;
@@ -1145,7 +1152,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         parseServerlessV2Capacity(props, "MinCapacity", engine),
                         parseServerlessV2Capacity(props, "MaxCapacity", engine),
                         parseServerlessV2SecondsUntilAutoPause(props, engine), manageOnUpdate, secretKmsKeyId,
-                        null, false, false, region, null);
+                        null, false, false, region, operationCaller.caller(region));
             } else {
                 Double serverlessV2MinCapacity = parseServerlessV2Capacity(props, "MinCapacity", engine);
                 Double serverlessV2MaxCapacity = parseServerlessV2Capacity(props, "MaxCapacity", engine);
@@ -1168,7 +1175,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         RdsService.clusterWriterZone(null, false, zones), false, region,
                         serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
                         Boolean.TRUE.equals(requestedManage), secretKmsKeyId, engineMode, storageEncrypted, null,
-                        deletionProtection, declaredTags);
+                        deletionProtection, declaredTags, operationCaller.caller(region));
                 if (!zones.isEmpty()) {
                     cluster = rdsService.setClusterAvailabilityZones(region, cluster.getDbClusterIdentifier(), zones);
                 }
@@ -1504,7 +1511,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 roleChanges.removed());
         boolean restored;
         try {
-            restored = DbClusterInPlaceState.restore(rdsService, id, record, recordPassword(record));
+            restored = DbClusterInPlaceState.restore(rdsService, id, record, recordPassword(record),
+                    operationCaller.caller(region));
         } catch (RuntimeException restoreFailure) {
             LOG.warnv("Could not restore DB cluster {0} after a failed update: {1}", id, restoreFailure.getMessage());
             restored = false;

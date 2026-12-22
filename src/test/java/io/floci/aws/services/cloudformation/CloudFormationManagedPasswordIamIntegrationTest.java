@@ -1,0 +1,321 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
+import io.floci.aws.services.redshift.container.RedshiftContainerManager;
+import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.InjectMock;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
+import software.amazon.awssdk.services.secretsmanager.model.SecretListEntry;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
+
+/**
+ * With IAM enforcement on, a stack that has a database manage its password needs the permissions the database's own API
+ * asks its caller for: of its execution role, or of whoever runs the operation when it has none. A refused resource
+ * stores no secret.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcedServiceSettingsProfile.class)
+class CloudFormationManagedPasswordIamIntegrationTest {
+
+    private static final String REGION = "us-east-1";
+    private static final String STACKS = statement("Allow", "cloudformation:*", "*");
+    private static final List<String> SECRET_ACTIONS = Stream.of("CreateSecret", "TagResource", "RotateSecret",
+            "DescribeSecret", "UpdateSecret", "DeleteSecret", "GetRandomPassword")
+            .map("secretsmanager:"::concat).toList();
+    private static final List<String> KEY_ACTIONS = Stream.of("DescribeKey", "CreateGrant", "RetireGrant",
+            "GenerateDataKey", "Decrypt").map("kms:"::concat).toList();
+    private static final String STORE = allowEach(SECRET_ACTIONS, "*");
+    private static final String TRUST = """
+            {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+             "Principal": {"Service": "cloudformation.amazonaws.com"}, "Action": "sts:AssumeRole"}]}
+            """;
+
+    /** The resources that can have their password managed, as a template names them and the key of the secret. */
+    enum Database {
+        RDS_INSTANCE("""
+                {"Type": "AWS::RDS::DBInstance", "Properties": {"DBInstanceIdentifier": "%s", "Engine": "postgres",
+                 "DBInstanceClass": "db.t4g.small", "AllocatedStorage": "20", "MasterUsername": "dbadmin",
+                 "ManageMasterUserPassword": true, "MasterUserSecret": {"KmsKeyId": {"Ref": "Key"}}}}"""),
+        RDS_CLUSTER("""
+                {"Type": "AWS::RDS::DBCluster", "Properties": {"DBClusterIdentifier": "%s",
+                 "Engine": "aurora-postgresql", "MasterUsername": "dbadmin",
+                 "ManageMasterUserPassword": true, "MasterUserSecret": {"KmsKeyId": {"Ref": "Key"}}}}"""),
+        REDSHIFT_CLUSTER("""
+                {"Type": "AWS::Redshift::Cluster", "Properties": {"ClusterIdentifier": "%s", "NodeType": "dc2.large",
+                 "ClusterType": "single-node", "DBName": "dev", "MasterUsername": "dbadmin",
+                 "ManageMasterPassword": true, "MasterPasswordSecretKmsKeyId": {"Ref": "Key"}}}"""),
+        SERVERLESS_NAMESPACE("""
+                {"Type": "AWS::RedshiftServerless::Namespace", "Properties": {"NamespaceName": "%s",
+                 "AdminUsername": "dbadmin", "ManageAdminPassword": true,
+                 "AdminPasswordSecretKmsKeyId": {"Ref": "Key"}}}""");
+
+        private final String resource;
+
+        Database(String resource) {
+            this.resource = resource;
+        }
+
+        String template(String id) {
+            return stack(resource.formatted(id));
+        }
+    }
+
+    @InjectMock
+    RedshiftContainerManager containers;
+
+    @InjectMock
+    RedshiftProxyManager proxies;
+
+    @InjectMock
+    RedshiftServerlessRuntime runtime;
+
+    @Inject
+    KmsService kms;
+
+    @Inject
+    CfnOperationCaller operationCaller;
+
+    @Inject
+    RdsService rds;
+
+    @Inject
+    RedshiftServerlessService serverless;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    private final List<String> stacks = new ArrayList<>();
+    private CloudFormationClient root;
+    private CloudFormationClient caller;
+    private SecretsManagerClient secrets;
+    private String user;
+
+    @BeforeEach
+    void setUp() {
+        when(containers.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                .thenReturn(new RedshiftContainerHandle("mock", "warehouse", "localhost", 5432));
+        when(runtime.generatePassword()).thenReturn("Generated-1");
+        root = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+        secrets = AwsTestClients.create(SecretsManagerClient.builder(), ACCOUNT, Region.US_EAST_1);
+        user = uniqueName("cfn-");
+        EnforcementFixtures.UserCredentials credentials =
+                EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(ACCOUNT, "iam"), user);
+        caller = AwsTestClients.create(CloudFormationClient.builder(), credentials.accessKeyId(),
+                credentials.secretAccessKey(), Region.US_EAST_1);
+    }
+
+    @AfterEach
+    void tearDown() {
+        for (String stack : stacks) {
+            CfnStackWaits.deleteStack(root, stack);
+        }
+        root.close();
+        caller.close();
+        secrets.close();
+    }
+
+    @ParameterizedTest
+    @EnumSource(Database.class)
+    void withoutAnExecutionRoleWhoCreatesTheStackNeedsThePermissions(Database database) {
+        String key = key();
+        String id = uniqueName("managed-");
+
+        allow(STACKS, statement("Allow", "kms:*", "*"));
+        assertRefused(create(caller, database, id, key, null), "secretsmanager:");
+        for (String action : List.of("kms:CreateGrant", "kms:GenerateDataKey", "kms:Decrypt")) {
+            allow(STACKS, STORE, statement("Allow", "kms:*", "*"), statement("Deny", action, key));
+            assertRefused(create(caller, database, id, key, null), key);
+        }
+        assertTrue(storedSecrets(id).isEmpty());
+
+        allow(STACKS, STORE, allowEach(KEY_ACTIONS, key));
+        assertComplete(create(caller, database, id, key, null));
+        assertEquals(List.of(key), keysOfSecrets(id));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Database.class)
+    void withAnExecutionRoleTheRoleAloneNeedsThePermissions(Database database) {
+        String key = key();
+        String id = uniqueName("managed-");
+        String refused = role(statement("Allow", "rds:*", "*"));
+        String allowed = role(STORE + "," + allowEach(KEY_ACTIONS, key));
+
+        allow(statement("Allow", "*", "*"));
+        assertRefused(create(caller, database, id, key, refused), "secretsmanager:");
+        assertTrue(storedSecrets(id).isEmpty());
+
+        allow(STACKS, statement("Allow", "iam:PassRole", allowed));
+        assertComplete(create(caller, database, id, key, allowed));
+        assertEquals(List.of(key), keysOfSecrets(id));
+    }
+
+    @ParameterizedTest
+    @EnumSource(names = {"RDS_CLUSTER", "SERVERLESS_NAMESPACE"})
+    void movingTheSecretToAnotherKeyInAnUpdateNeedsThatKey(Database database) {
+        String first = key();
+        String second = key();
+        String id = uniqueName("managed-");
+        String stack = create(root, database, id, first, null);
+        assertComplete(stack);
+
+        allow(STACKS, STORE, statement("Allow", "kms:*", "*"), statement("Deny", "kms:CreateGrant", second));
+        update(caller, stack, database.template(id), second, "UPDATE_ROLLBACK_COMPLETE");
+        assertTrue(reasons(stack).contains(second), reasons(stack));
+        assertEquals(List.of(first), keysOfSecrets(id));
+
+        allow(STACKS, STORE, allowEach(KEY_ACTIONS, second));
+        update(caller, stack, database.template(id), second, "UPDATE_COMPLETE");
+        assertEquals(List.of(second), keysOfSecrets(id));
+    }
+
+    @Test
+    void aRollbackThatBringsAManagedPasswordBackNeedsThePermissionsToStoreItAgain() {
+        String key = key();
+        String id = uniqueName("managed-");
+        String stack = create(root, Database.RDS_CLUSTER, id, key, null);
+        assertComplete(stack);
+
+        // The second database cannot be made, which rolls the first back to a managed password.
+        String ownPassword = stack("""
+                {"Type": "AWS::RDS::DBCluster", "Properties": {"DBClusterIdentifier": "%s",
+                 "Engine": "aurora-postgresql", "MasterUsername": "dbadmin",
+                 "MasterUserPassword": "the-second-password"}}, "Other": %s""".formatted(id,
+                Database.RDS_INSTANCE.resource.formatted(id + "-b")
+                        .replace("\"Properties\"", "\"DependsOn\": \"Database\", \"Properties\"")));
+        allow(STACKS);
+        update(caller, stack, ownPassword, key, "UPDATE_ROLLBACK_FAILED");
+        assertTrue(storedSecrets(id).isEmpty());
+
+        root.continueUpdateRollback(request -> request.stackName(stack));
+        CfnStackWaits.awaitStatus(root, stack, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(key), keysOfSecrets(id));
+    }
+
+    @Test
+    void anOperationThatNamesNoCallerIsRefusedRatherThanMadeAsTheAccountsRoot() {
+        String id = uniqueName("managed-");
+        RequestScopes.runAs(ACCOUNT, REGION, () -> {
+            Caller unknown = operationCaller.caller(REGION);
+
+            assertNamesNoCaller(assertThrows(AwsException.class, () -> serverless.createNamespace(id, "dbadmin", null,
+                    null, null, null, List.of(), List.of(), Map.of(), true, null, REGION, unknown)));
+            assertNamesNoCaller(assertThrows(AwsException.class, () -> rds.createDbCluster(id, "aurora-postgresql",
+                    null, "dbadmin", null, null, false, null, null, null, false, REGION, null, null, null, true, null,
+                    null, false, null, false, Map.of(), unknown)));
+        });
+        assertTrue(storedSecrets(id).isEmpty());
+    }
+
+    private static void assertNamesNoCaller(AwsException refused) {
+        assertEquals("The request names no caller.", refused.getMessage());
+        assertEquals(403, refused.getHttpStatus());
+    }
+
+    private static String stack(String database) {
+        return """
+                {"Parameters": {"Key": {"Type": "String"}}, "Resources": {"Database": %s}}
+                """.formatted(database);
+    }
+
+    private String create(CloudFormationClient client, Database database, String id, String key, String role) {
+        String stack = uniqueName("managed-password-");
+        client.createStack(request -> request.stackName(stack).templateBody(database.template(id)).roleARN(role)
+                .parameters(parameter -> parameter.parameterKey("Key").parameterValue(key)));
+        stacks.add(stack);
+        return stack;
+    }
+
+    private void update(CloudFormationClient client, String stack, String template, String key, String expected) {
+        client.updateStack(request -> request.stackName(stack).templateBody(template)
+                .parameters(parameter -> parameter.parameterKey("Key").parameterValue(key)));
+        CfnStackWaits.awaitStatus(root, stack, expected);
+    }
+
+    private void assertComplete(String stack) {
+        CfnStackWaits.awaitStatus(root, stack, "CREATE_COMPLETE");
+    }
+
+    private void assertRefused(String stack, String named) {
+        CfnStackWaits.awaitStatus(root, stack, "ROLLBACK_COMPLETE");
+        assertTrue(reasons(stack).contains(named), reasons(stack));
+    }
+
+    private String reasons(String stack) {
+        return root.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
+                .map(event -> String.valueOf(event.resourceStatusReason())).collect(Collectors.joining("\n"));
+    }
+
+    private List<String> keysOfSecrets(String id) {
+        return storedSecrets(id).stream().map(SecretListEntry::kmsKeyId).toList();
+    }
+
+    /** The secrets managed for the database {@code id}, those scheduled for deletion included. */
+    private List<SecretListEntry> storedSecrets(String id) {
+        return secrets.listSecretsPaginator(request -> request.includePlannedDeletion(true)).stream()
+                .flatMap(page -> page.secretList().stream())
+                .filter(secret -> secret.description() != null && secret.description().endsWith(" " + id)).toList();
+    }
+
+    private static String allowEach(List<String> actions, String resource) {
+        return actions.stream().map(action -> statement("Allow", action,
+                        action.endsWith("GetRandomPassword") ? "*" : resource)).collect(Collectors.joining(","));
+    }
+
+    /** Gives the user who runs the stacks {@code statements}, replacing what it had. */
+    private void allow(String... statements) {
+        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), user, "stacks",
+                policyOf(String.join(",", statements)));
+    }
+
+    private String role(String statements) {
+        return EnforcementFixtures.createRole(cleanup, RestAssured.port, ACCOUNT, "/", uniqueName("cfn-role-"), TRUST,
+                policyOf(statements));
+    }
+
+    /** A customer managed key of the account, whose default policy leaves who may use it to IAM policies. */
+    private String key() {
+        return RequestScopes.callAs(ACCOUNT, REGION, () -> kms.createKey("managed", REGION).getArn());
+    }
+}

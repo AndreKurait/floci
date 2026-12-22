@@ -134,9 +134,8 @@ tags and resource policy, and for `kms:Decrypt` on its key:
 
 **Not covered.** These still read a secret without checking the role or caller for `secretsmanager:GetSecretValue` or
 for the secret's key, and still get a value whose key is disabled or deleted: CloudFormation secret resources.
-CloudFormation also stores the managed passwords of the databases it creates without checking its caller.
 [RDS](rds.md#managed-passwords-under-iam-enforcement), [Redshift](redshift.md#managed-passwords-under-iam-enforcement)
-and Redshift Serverless check the caller of their own requests.
+and Redshift Serverless check who has them manage a password, through CloudFormation too.
 [MSK](msk.md#reading-the-secret-under-iam-enforcement) reads its SCRAM secrets by their resource policy, without a check
 of their key.
 

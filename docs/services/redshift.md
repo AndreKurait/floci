@@ -717,8 +717,8 @@ next to those for Redshift itself:
 
 A missing one is refused with `DependentServiceAccessDenied` (403), and no cluster is created. A `ModifyCluster` that
 sets the password of a cluster whose password is managed needs `secretsmanager:UpdateSecret` on the secret and
-`kms:GenerateDataKey` on its key, and is refused with `UnauthorizedOperation` (400) without them. The checks do not
-cover clusters CloudFormation creates.
+`kms:GenerateDataKey` on its key, and is refused with `UnauthorizedOperation` (400) without them. A cluster of a stack is
+checked the same way, for [the stack's execution role or whoever runs the operation](cloudformation.md#managed-passwords-under-iam-enforcement).
 
 The secret's name starts with `redshift!`, as
 [AWS's own policy for these secrets](https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html)

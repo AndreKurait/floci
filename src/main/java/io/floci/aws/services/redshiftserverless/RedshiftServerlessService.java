@@ -470,10 +470,11 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                                      String adminUserPassword, String kmsKeyId,
                                                      String defaultIamRoleArn, List<String> iamRoles,
                                                      List<String> logExports, Boolean manageAdminPassword,
-                                                     String adminPasswordSecretKmsKeyId, String region) {
+                                                     String adminPasswordSecretKmsKeyId, String region,
+                                                     Caller caller) {
         return applyNamespaceUpdate(namespaceName, adminUsername, adminUserPassword, kmsKeyId,
                 defaultIamRoleArn, iamRoles, logExports, manageAdminPassword, adminPasswordSecretKmsKeyId, region, true,
-                false, null);
+                false, caller);
     }
 
     /**
