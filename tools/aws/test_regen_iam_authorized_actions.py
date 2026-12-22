@@ -3345,6 +3345,52 @@ def test_a_forwarded_context_of_pairs_holds_what_the_arn_gives_or_the_service_do
         assert not r._forwarded_context_holds({**context, **changed})
 
 
+def test_a_grants_context_is_held_in_its_constraints():
+    context = {"member": "Constraints.EncryptionContextSubset", "pairs": {"aws:ebs:id": "name"}}
+    assert r._forwarded_context_holds(context)
+    for member in ("Constraints.", ".EncryptionContextSubset", "Constraints..EncryptionContextSubset", "constraints.X"):
+        assert not r._forwarded_context_holds({**context, "member": member})
+
+
+GRANT_CALLS = [{"key": "kms:GrantIsForAWSResource", "operations": ["CreateGrant", "RevokeGrant"]}]
+
+
+def test_a_key_of_the_calls_a_service_makes_for_its_caller_is_given_to_the_actions_the_reference_lists_it_for():
+    kms = {"Name": "kms", "Actions": [
+        {"Name": name, "ActionConditionKeys": ["kms:ViaService", "kms:GrantIsForAWSResource"]}
+        for name in ("CreateGrant", "RevokeGrant")]}
+    found = r.forwarded_keys([kms], GRANT_CALLS)
+    assert found == {"kms:CreateGrant": ["kms:GrantIsForAWSResource"], "kms:RevokeGrant": ["kms:GrantIsForAWSResource"]}
+    document = anchored()
+    document["forwardedKeys"] = found
+    assert not any("forwardedKeys" in problem for problem in r.validate(document, []))
+    assert r.forwarded_keys([], GRANT_CALLS) == {}
+    del kms["Actions"][1]
+    with pytest.raises(ValueError, match="RevokeGrant the key kms:GrantIsForAWSResource"):
+        r.forwarded_keys([kms], GRANT_CALLS)
+
+
+@pytest.mark.parametrize("keys", [{"kms:CreateGrant": []}, {"kms:CreateGrant": ["s3:prefix"]},
+                                  {"CreateGrant": ["kms:GrantIsForAWSResource"]},
+                                  {"kms:CreateGrant": "kms:GrantIsForAWSResource"}])
+def test_forwarded_keys_that_are_not_an_action_s_own_are_refused(keys):
+    document = anchored()
+    document["forwardedKeys"] = keys
+    assert any("forwardedKeys" in problem for problem in r.validate(document, []))
+
+
+def test_a_forwarded_request_may_name_the_service_it_is_called_via_and_give_members_of_its_body():
+    document = anchored()
+    use = {"action": "kms:CreateGrant", "type": "key", "endpoint": "dynamodb", "calledVia": "dynamodb.amazonaws.com",
+           "request": {"GranteePrincipal": "dynamodb.<Region>.amazonaws.com", "Operations": ["Decrypt"]}}
+    document["forwarded"] = {"dynamodb": {"CreateTable": [use]}}
+    assert not any("forwarded dynamodb" in problem for problem in r.validate(document, []))
+    for changed in ({"calledVia": "dynamodb"}, {"request": {}}, {"request": {"Operations": []}},
+                    {"request": {"Operations": [1]}}, {"request": ["Decrypt"]}):
+        document["forwarded"] = {"dynamodb": {"CreateTable": [{**use, **changed}]}}
+        assert any("forwarded dynamodb:CreateTable" in problem for problem in r.validate(document, []))
+
+
 @pytest.mark.parametrize("rows, kms", [
     # A key's action needed for a key the row does not call customer managed.
     ({"PutObject": {"conditional": [{"actions": ["kms:GenerateDataKey"],

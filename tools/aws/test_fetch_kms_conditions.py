@@ -122,6 +122,10 @@ SECTIONS = (
     + section("kms:GrantConstraintSourceArn", ["CreateGrant"],
               "<p>You can use this condition key to control access to the <code>CreateGrant</code> operation based on "
               "the <code>SourceArn</code> value in the <code>Constraints</code> parameter of the request.</p>")
+    + section("kms:GrantIsForAWSResource", ["CreateGrant", "ListGrants", "RevokeGrant"],
+              "<p>Allows or denies permission for the <a>CreateGrant</a>, <a>ListGrants</a>, or\n <a>RevokeGrant</a> "
+              "operations only when an <a><span>AWS service integrated with AWS KMS</span></a>\n calls the operation on "
+              "the user's behalf. This condition key only applies for <a>Forward access sessions</a>.</p>")
     + section("kms:GrantOperations", ["CreateGrant"],
               "<p>You can use this condition key to control access to the <code>CreateGrant</code> operation based on "
               "the grant operations in the request.</p><p>If the <code>Operations</code> parameter is missing or has "
@@ -589,6 +593,22 @@ def test_an_efs_guide_giving_its_aws_managed_key_s_policy_otherwise_is_refused()
         f.build(pages(efs=EFS.replace('["kms:Encrypt", "kms:Decrypt"]', '["kms:Encrypt"]')))
     with pytest.raises(ValueError, match="a statement other than the one"):
         f.build(pages(efs=EFS.replace('"kms:CallerAccount": "111122223333"}', '"aws:SourceAccount": "111122223333"}')))
+
+
+def test_a_key_of_the_calls_a_service_makes_for_the_user_is_read_with_its_operations():
+    assert f.build(pages())["forwardedCalls"] == [{
+        "key": "kms:GrantIsForAWSResource",
+        "operations": ["CreateGrant", "ListGrants", "RevokeGrant"],
+        "sentence": "Allows or denies permission for the CreateGrant, ListGrants, or RevokeGrant operations only when an "
+                    "AWS service integrated with AWS KMS calls the operation on the user's behalf.",
+        "sessionsSentence": "This condition key only applies for Forward access sessions."}]
+
+
+def test_a_key_of_the_calls_a_service_makes_for_the_user_whose_wording_changed_is_refused():
+    for change in ((" only when an ", " when an "), ("only applies for", "applies for"),
+                   ("<a>ListGrants</a>, or", "<a>ListKeys</a>, or")):
+        with pytest.raises(ValueError, match="calls for the user"):
+            f.build(pages(sections=SECTIONS.replace(*change)))
 
 
 def test_the_file_is_stale_when_a_page_says_something_else():

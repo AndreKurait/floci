@@ -424,6 +424,8 @@ RDS_DATA_SECRET_PERMISSIONS = REPO_ROOT / "tools/aws/sources/rds-data-secret-per
 # tools/aws/fetch_ssm_kms_permissions.py copies them.
 SSM_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ssm-kms-permissions.json"
 SECRETSMANAGER_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-kms-permissions.json"
+# What the AWS KMS developer guide says each KMS condition key holds: tools/aws/fetch_kms_conditions.py copies it.
+KMS_CONDITION_KEYS = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
 # The Systems Manager user guide's and the Amazon ECS developer guide's sentences on a parameter referencing a Secrets
 # Manager secret: tools/aws/fetch_ssm_secret_references.py copies them.
 SSM_SECRET_REFERENCES = REPO_ROOT / "tools/aws/sources/ssm-secret-references.json"
@@ -1436,6 +1438,13 @@ def load_secretsmanager_kms_permissions(source: Path = SECRETSMANAGER_KMS_PERMIS
     with a customer managed key (`fetch_secretsmanager_kms_permissions`). The file is required: without it a read of
     such a secret would need nothing beside its operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_forwarded_calls(source: Path = KMS_CONDITION_KEYS) -> list[dict]:
+    """The keys the AWS KMS developer guide says are of the calls an AWS service makes for the user, with their
+    operations and the sentences saying so (`fetch_kms_conditions`, `forwardedCalls`). The file is required: without it
+    a key policy allowing kms:CreateGrant to AWS services alone would refuse them."""
+    return json.loads(source.read_text(encoding="utf-8"))["forwardedCalls"]
 
 
 def load_ssm_kms_permissions(source: Path = SSM_KMS_PERMISSIONS) -> dict:
@@ -3464,6 +3473,25 @@ def secretsmanager_forwarded(documents: list[dict], source: dict, uses: dict[str
     return {"secretsmanager": found} if found else {}
 
 
+def forwarded_keys(documents: list[dict], calls: list[dict]) -> dict[str, list[str]]:
+    """The condition keys that are true on an action's request an AWS service makes for its caller, by action, from the
+    AWS KMS developer guide (`calls`, `load_forwarded_calls`): kms:GrantIsForAWSResource "Allows or denies permission
+    for the CreateGrant, ListGrants, or RevokeGrant operations only when an AWS service integrated with AWS KMS calls
+    the operation on the user's behalf". The Service Reference must list the key for each."""
+    kms = {document.get("Name"): document for document in documents}.get("kms")
+    if kms is None:
+        return {}
+    listed = {entry.get("Name"): entry.get("ActionConditionKeys") or [] for entry in kms.get("Actions") or []}
+    found: dict[str, list[str]] = {}
+    for call in calls:
+        for operation in call["operations"]:
+            if call["key"] not in listed.get(operation, []):
+                raise ValueError(f"the AWS KMS developer guide gives {operation} the key {call['key']}, which the "
+                                 f"Service Reference does not list for it")
+            found.setdefault(f"kms:{operation}", []).append(call["key"])
+    return {action: sorted(keys) for action, keys in sorted(found.items())}
+
+
 def ssm_forwarded(documents: list[dict], source: dict, model: dict | None = None,
                   requests: dict[str, dict[str, dict[str, str | None]]] | None = None
                   ) -> dict[str, dict[str, list[dict]]]:
@@ -4936,6 +4964,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **stepfunctions_forwarded(documents, load_stepfunctions_kms_permissions()),
                       **ssm_forwarded(documents, load_ssm_kms_permissions()),
                       **secretsmanager_forwarded(documents, load_secretsmanager_kms_permissions())},
+        "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
         "neededOn": needed_on(documents),
@@ -4977,9 +5006,10 @@ def _forwarded_context_holds(context) -> bool:
     with one, and whether the pairs the request provides go beside it. A context of another shape gives `pairs`
     instead, each key with what it holds (`CONTEXT_PAIR_VALUES`): the resource's whole ARN, its name or its account
     (DynamoDB's `aws:dynamodb:tableName` and `aws:dynamodb:subscriberId`), or a value the service gives with each
-    request, as no table can (Secrets Manager's `SecretVersionId`)."""
+    request, as no table can (Secrets Manager's `SecretVersionId`). The member is a path where the request holds the
+    context in another (CreateGrant's `Constraints.EncryptionContextSubset`)."""
     if not isinstance(context, dict) or not isinstance(context.get("member"), str) \
-            or re.fullmatch(r"[A-Z][A-Za-z]+", context["member"]) is None:
+            or re.fullmatch(r"[A-Z][A-Za-z]+(?:\.[A-Z][A-Za-z]+)*", context["member"]) is None:
         return False
     if "pairs" in context:
         return set(context) == {"member", "pairs"} and isinstance(context["pairs"], dict) and bool(context["pairs"]) \
@@ -4992,6 +5022,15 @@ def _forwarded_context_holds(context) -> bool:
     return set(context) - {"provided"} == {"member", "key", "arn", "bucketKeyArn"} \
         and context["arn"] in ("object", "bucket") and context["bucketKeyArn"] in ("object", "bucket") \
         and context.get("provided", True) is True
+
+
+def _forwarded_request_holds(request) -> bool:
+    """Whether what a forwarded request's body gives beside its context is members each holding a string or a list of
+    them."""
+    return isinstance(request, dict) and bool(request) and all(
+        NAME_RE.match(str(member)) is not None and bool(value)
+        and (isinstance(value, str) or isinstance(value, list) and all(isinstance(each, str) and each for each in value))
+        for member, value in request.items())
 
 
 def _forwarded_when_holds(when) -> bool:
@@ -5190,11 +5229,12 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
             for use in (uses if isinstance(uses, list) else [None]):
                 if not isinstance(use, dict) or not {"action", "type", "endpoint"} <= set(use) \
                         or set(use) - {"action", "type", "viaService", "calledVia", "endpoint", "source", "unless",
-                                       "when", "context"} \
+                                       "when", "context", "request"} \
                         or "calledVia" in use and not CALLED_VIA_RE.fullmatch(str(use["calledVia"])) \
                         or "context" in use and not _forwarded_context_holds(use["context"]) \
                         or "unless" in use and not _forwarded_unless_holds(use["unless"]) \
                         or "when" in use and not _forwarded_when_holds(use["when"]) \
+                        or "request" in use and not _forwarded_request_holds(use["request"]) \
                         or not ACTION_RE.match(str(use.get("action"))) \
                         or str(use.get("action")).startswith(namespace + ":") \
                         or not HEADER_NAME_RE.match(str(use.get("type"))) \
@@ -5203,9 +5243,14 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         and use["viaService"] != str(use["action"]).split(":", 1)[0] + ":ViaService" \
                         or use.get("source", True) is not True:
                     problems.append(f"forwarded {namespace}:{operation} is not another namespace's action, the "
-                                    f"resource type it acts on, its ViaService key, the endpoint it names, whether "
-                                    f"it acts on a copy's source, the request it is left out for or made for alone "
-                                    f"and the context it sends")
+                                    f"resource type it acts on, its ViaService key, the service it is called via, the "
+                                    f"endpoint it names, whether it acts on a copy's source, the request it is left "
+                                    f"out for or made for alone and what it sends")
+    for action, keys in (document.get("forwardedKeys") or {}).items():
+        if not ACTION_RE.match(str(action)) or not isinstance(keys, list) or not keys \
+                or any(not str(key).startswith(action.split(":", 1)[0] + ":") for key in keys):
+            problems.append(f"forwardedKeys {action} is not an action and the keys of its namespace that are true on a "
+                            f"request a service makes for its caller")
     for operation, reference in (document.get("secretReferences") or {}).items():
         if not ACTION_RE.match(operation) or not isinstance(reference, dict) \
                 or set(reference) != {"action", "type", "path"} or not ACTION_RE.match(str(reference.get("action"))) \
@@ -6167,6 +6212,7 @@ def main(argv: list[str] | None = None) -> int:
                                   **stepfunctions_forwarded(documents, stepfunctions_permissions),
                                   **ssm_forwarded(documents, ssm_permissions),
                                   **secretsmanager_forwarded(documents, load_secretsmanager_kms_permissions())},
+                    "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
                     "withoutPermissions": without_permissions(documents),
                     "neededOn": needed_on(documents),

@@ -1033,6 +1033,57 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(table.formatted("dynamodb"))));
     }
 
+    /**
+     * The grant DynamoDB creates holds its encryption context in its constraints, and names DynamoDB in the table's
+     * Region: "The parameters include [...] the grantee principal and retiring principal (the DynamoDB service), and
+     * the operations that the grant covers".
+     */
+    @Test
+    void aGrantsBodyHoldsItsContextInItsConstraintsAndTheMembersTheFileGives() throws IOException {
+        InputStream file = json("""
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "forwarded": {"dynamodb": {"CreateTable": [{"action": "kms:CreateGrant", "type": "key",
+                   "viaService": "kms:ViaService", "calledVia": "dynamodb.amazonaws.com", "endpoint": "dynamodb",
+                   "context": {"member": "Constraints.EncryptionContextSubset",
+                     "pairs": {"aws:dynamodb:tableName": "name"}},
+                   "request": {"GranteePrincipal": "dynamodb.<Region>.amazonaws.com", "Operations": ["Decrypt"]}}]}}}
+                """);
+
+        IamAuthorizedActions.Forwarded grant = IamAuthorizedActions.parse(file).forwarded()
+                .get("dynamodb:CreateTable").get(0);
+
+        ObjectNode expected = JsonNodeFactory.instance.objectNode();
+        expected.putObject("Constraints").putObject("EncryptionContextSubset").put("aws:dynamodb:tableName", "Books");
+        expected.put("GranteePrincipal", "dynamodb.us-west-2.amazonaws.com");
+        expected.putArray("Operations").add("Decrypt");
+        assertEquals(expected, grant.request("arn:aws:dynamodb:us-west-2:111122223333:table/Books", Map.of()));
+        assertEquals("dynamodb.amazonaws.com", grant.calledVia());
+        assertNull(new IamAuthorizedActions.Forwarded("kms:DescribeKey", "key", null, "dynamodb", false, null, null, null)
+                .request("arn:aws:dynamodb:us-west-2:111122223333:table/Books", Map.of()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"calledVia\": \" \"", "\"request\": {\"GranteePrincipal\": \"\"}",
+            "\"request\": {\"Operations\": []}"})
+    void aForwardedRequestCalledViaNoServiceOrWithAnEmptyMemberIsRefused(String part) {
+        InputStream file = json("""
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "forwarded": {"dynamodb": {"CreateTable": [{"action": "kms:CreateGrant", "type": "key",
+                   "endpoint": "dynamodb", %s}]}}}
+                """.formatted(part));
+
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(file));
+    }
+
+    /** kms:GrantIsForAWSResource is of the calls an AWS service makes for the user, on the grant operations alone. */
+    @Test
+    void theGrantOperationsAServiceCallsForItsCallerCarryTheirKeyInTheGeneratedData() {
+        assertEquals(List.of("kms:GrantIsForAWSResource"), IamAuthorizedActions.forwardedKeys("kms:CreateGrant"));
+        assertEquals(List.of(), IamAuthorizedActions.forwardedKeys("kms:Decrypt"));
+    }
+
     @Test
     void aTableCreatesCompanionsUseTheResourceScopeInTheGeneratedData() {
         List<IamAuthorizedActions.Companion> companions = IamAuthorizedActions.companions("s3tables:CreateTable");

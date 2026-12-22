@@ -1744,6 +1744,44 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * The grant a service creates for its caller is decided with the encryption context its constraints hold, its
+     * grantee and operations, {@code kms:GrantIsForAWSResource}, which is true "only when an AWS service integrated
+     * with AWS KMS calls the operation on the user's behalf", and the service it is called via.
+     */
+    @Test
+    void aGrantAServiceCreatesForItsCallerCarriesItsConstraintsContextAndThatItIsForAResource() throws Exception {
+        IamConditionContextResolver reading = resolverReading();
+        String key = "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        IamAuthorizedActions.Forwarded grant = new IamAuthorizedActions.Forwarded("kms:CreateGrant", "key",
+                "kms:ViaService", "dynamodb", false, null, null, new IamAuthorizedActions.ForwardedContext(
+                        "Constraints.EncryptionContextSubset", null, null, null, false,
+                        Map.of("aws:dynamodb:tableName", "name")), "dynamodb.amazonaws.com",
+                Map.of("GranteePrincipal", List.of("dynamodb.<Region>.amazonaws.com"), "Operations",
+                        List.of("Decrypt", "RetireGrant")), Set.of("Operations"));
+        JsonNode request = grant.request("arn:aws:dynamodb:us-west-2:111122223333:table/Books", Map.of());
+
+        Map<String, List<String>> conditions = reading.forwardedConditions(grant, key, "us-west-2", "aws",
+                "111122223333", request);
+
+        assertEquals(List.of("true"), conditions.get("kms:GrantIsForAWSResource"));
+        assertEquals(List.of("Books"), conditions.get("kms:EncryptionContext:aws:dynamodb:tableName"));
+        assertEquals(List.of("aws:dynamodb:tableName"), conditions.get("kms:EncryptionContextKeys"));
+        assertEquals(List.of("dynamodb.us-west-2.amazonaws.com"), conditions.get("kms:GranteePrincipal"));
+        assertEquals(List.of("Decrypt", "RetireGrant"), conditions.get("kms:GrantOperations"));
+        assertEquals(List.of("EncryptionContextSubset"), conditions.get("kms:GrantConstraintType"));
+        assertEquals(List.of("dynamodb.us-west-2.amazonaws.com"), conditions.get("kms:ViaService"));
+        assertEquals(List.of("dynamodb.amazonaws.com"), conditions.get("aws:CalledVia"));
+        assertEquals(List.of("dynamodb.amazonaws.com"), conditions.get("aws:CalledViaFirst"));
+        assertEquals(List.of("dynamodb.amazonaws.com"), conditions.get("aws:CalledViaLast"));
+
+        Map<String, List<String>> decrypt = reading.forwardedConditions(new IamAuthorizedActions.Forwarded(
+                "kms:Decrypt", "key", "kms:ViaService", "logs", false, null, null, null), key, "us-west-2", "aws",
+                "111122223333", null);
+        assertNull(decrypt.get("kms:GrantIsForAWSResource"));
+        assertNull(decrypt.get("aws:CalledVia"));
+    }
+
+    /**
      * A key holding the ARN of a resource the request gives by its ID holds the ARN of the resource of that ID:
      * {@code emr-containers:JobTemplateArn}, "the job template arn present in the request", the ARN of the job
      * template StartJobRun's {@code jobTemplateId} gives, built from the ID without a stored lookup. A run started

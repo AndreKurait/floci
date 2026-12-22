@@ -90,6 +90,8 @@ public final class IamAuthorizedActions {
     private static final String CONTEXT_NAME = "name";
     private static final String CONTEXT_ACCOUNT = "account";
     private static final String CONTEXT_GIVEN = "given";
+    /** What stands for the resource's Region in a member of a forwarded request. */
+    private static final String REGION_PLACEHOLDER = "<Region>";
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
@@ -142,7 +144,8 @@ public final class IamAuthorizedActions {
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
                  Map<String, List<SettingHeaders>> settingHeaders,
-                 Map<String, List<Forwarded>> forwarded, Map<String, List<RoleAction>> executionRole,
+                 Map<String, List<Forwarded>> forwarded, Map<String, List<String>> forwardedKeys,
+                 Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, SubscriberDelivery subscriberDelivery,
                  Set<String> withoutPermissions, Map<String, Map<String, List<String>>> neededOn,
@@ -246,14 +249,40 @@ public final class IamAuthorizedActions {
      * carries {@code context}, where the file gives one, is not made for an operation's request {@code unless}
      * leaves it out for, and is made only for one {@code when} gives, where the file gives those. {@code calledVia} is
      * the principal {@code aws:CalledVia} names the service by, where the file gives one, as the IAM user guide does
-     * DynamoDB in its requests to AWS KMS.
+     * DynamoDB in its requests to AWS KMS. {@code members} are what the body holds beside the context, a string's
+     * {@code <Region>} standing for the Region of the resource: the grantee and the operations of the grant DynamoDB
+     * creates. {@code lists} names those of them that are lists. Both are empty where the file gives none.
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
-                            ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, String calledVia) {
+                            ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, String calledVia,
+                            Map<String, List<String>> members, Set<String> lists) {
 
+        /** A request whose service {@code aws:CalledVia} does not name and whose body holds its context alone. */
         public Forwarded(String action, String type, String viaService, String endpoint, boolean source,
                          ForwardedUnless unless, ForwardedWhen when, ForwardedContext context) {
-            this(action, type, viaService, endpoint, source, unless, when, context, null);
+            this(action, type, viaService, endpoint, source, unless, when, context, null, Map.of(), Set.of());
+        }
+
+        /**
+         * The body of this request for the resource {@code arn} names, as far as the file gives it, with
+         * {@code contextValues} for the context's pairs the service gives; null where the file gives nothing.
+         */
+        public ObjectNode request(String arn, Map<String, String> contextValues) {
+            if (context == null && members.isEmpty()) {
+                return null;
+            }
+            ObjectNode request = context == null ? JsonNodeFactory.instance.objectNode()
+                    : context.request(arn, contextValues);
+            String region = AwsArnUtils.parse(arn).region();
+            members.forEach((member, values) -> {
+                List<String> held = values.stream().map(value -> value.replace(REGION_PLACEHOLDER, region)).toList();
+                if (lists.contains(member)) {
+                    held.forEach(request.putArray(member)::add);
+                } else {
+                    request.put(member, held.getFirst());
+                }
+            });
+            return request;
         }
 
         /** Whether the operation's own request {@code request} has its service make this one. */
@@ -299,6 +328,9 @@ public final class IamAuthorizedActions {
      * request ({@code given}), which no resource's ARN holds. DynamoDB sends two, "The value is the name of the table"
      * and "The value is the account ID", Amazon EBS one, "the volume ID", and Secrets Manager the secret's ARN and
      * "the version ID". {@code key} and {@code arn} are then null.
+     *
+     * <p>{@code member} is a path where the request holds the context in another member: a {@code CreateGrant}'s
+     * {@code Constraints.EncryptionContextSubset}.
      */
     public record ForwardedContext(String member, String key, String arn, String bucketKeyArn, boolean provided,
                                    Map<String, String> pairs) {
@@ -306,6 +338,11 @@ public final class IamAuthorizedActions {
         /** A context of the one pair {@code key} holding an ARN. */
         public ForwardedContext(String member, String key, String arn, String bucketKeyArn, boolean provided) {
             this(member, key, arn, bucketKeyArn, provided, Map.of());
+        }
+
+        /** Whether the context is held in another member of the request, a grant's constraints. */
+        public boolean inConstraints() {
+            return member.indexOf('.') >= 0;
         }
 
         /** The ARN the pair holds for an object written with an S3 Bucket Key or without one. */
@@ -333,7 +370,7 @@ public final class IamAuthorizedActions {
          */
         public ObjectNode request(String arn, Map<String, String> values) {
             ObjectNode request = JsonNodeFactory.instance.objectNode();
-            ObjectNode context = request.putObject(member);
+            ObjectNode context = holding(request, member);
             if (pairs.isEmpty()) {
                 context.put(key, arn);
                 return request;
@@ -348,6 +385,15 @@ public final class IamAuthorizedActions {
                                 + name));
             }));
             return request;
+        }
+
+        /** The object {@code member}, a path, names in {@code request}, added with the ones holding it. */
+        private static ObjectNode holding(ObjectNode request, String member) {
+            ObjectNode held = request;
+            for (String step : member.split("\\.")) {
+                held = held.putObject(step);
+            }
+            return held;
         }
     }
 
@@ -1090,6 +1136,15 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The condition keys that are true on a request for {@code action} an AWS service makes for its caller, as
+     * {@code kms:GrantIsForAWSResource} is on a {@code kms:CreateGrant}: "only when an AWS service integrated with AWS
+     * KMS calls the operation on the user's behalf".
+     */
+    public static List<String> forwardedKeys(String action) {
+        return Holder.TABLE.forwardedKeys().getOrDefault(action, List.of());
+    }
+
+    /**
      * What the role of an execution of {@code namespace} needs on the key its data is encrypted with, for the kind of
      * execution or task its guide names, such as {@code Synchronous Express}; none for a kind the file does not give.
      */
@@ -1481,7 +1536,7 @@ public final class IamAuthorizedActions {
                 conditionallyRequired(document.path("conditionallyRequired")),
                 governanceBypass(document.path("governanceBypass")), missingObject(document.path("missingObject")),
                 settingHeaders(document.path("settingHeaders")),
-                forwarded(document.path("forwarded")),
+                forwarded(document.path("forwarded")), forwardedKeys(document.path("forwardedKeys")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
@@ -1755,21 +1810,48 @@ public final class IamAuthorizedActions {
                 String viaService = JsonNodes.asText(use.path("viaService"), null);
                 String endpoint = JsonNodes.asText(use.path("endpoint"), null);
                 String calledVia = JsonNodes.asText(use.path("calledVia"), null);
+                Map<String, List<String>> members = new LinkedHashMap<>();
+                Set<String> lists = new HashSet<>();
+                use.path("request").properties().forEach(member -> {
+                    boolean list = member.getValue().isArray();
+                    members.put(member.getKey(), list ? texts(member.getValue())
+                            : List.of(JsonNodes.asText(member.getValue(), "")));
+                    if (list) {
+                        lists.add(member.getKey());
+                    }
+                });
                 int colon = action.indexOf(':');
                 if (colon <= 0 || action.endsWith(":") || action.startsWith(namespace.getKey() + ":")
                         || type == null || endpoint == null
                         || calledVia != null && !calledVia.equals(ServicePrincipals.of(calledVia))
+                        || members.values().stream().anyMatch(values -> values.isEmpty() || values.contains(""))
                         || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " a forwarded request " + use + " that is not another service's"
-                            + " action on a type, sent from an endpoint");
+                            + " action on a type, sent from an endpoint with the members it gives");
                 }
                 uses.add(new Forwarded(action, type, viaService, endpoint,
                         JsonNodes.asBoolean(use.path("source"), false), forwardedUnless(use.path("unless")),
-                        forwardedWhen(use.path("when")), forwardedContext(use.path("context")), calledVia));
+                        forwardedWhen(use.path("when")), forwardedContext(use.path("context")), calledVia,
+                        Collections.unmodifiableMap(members), Set.copyOf(lists)));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(uses));
         }));
+        return Map.copyOf(found);
+    }
+
+    /** The keys true on each action's request a service makes for its caller, keys of the action's own namespace. */
+    private static Map<String, List<String>> forwardedKeys(JsonNode actions) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        actions.properties().forEach(action -> {
+            List<String> keys = texts(action.getValue());
+            String namespace = action.getKey().substring(0, action.getKey().indexOf(':') + 1);
+            if (namespace.length() < 2 || keys.isEmpty() || keys.stream().anyMatch(key -> !key.startsWith(namespace))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + action.getKey() + " the keys " + keys
+                        + " on a request a service makes for its caller, which are not its namespace's");
+            }
+            found.put(action.getKey(), keys);
+        });
         return Map.copyOf(found);
     }
 

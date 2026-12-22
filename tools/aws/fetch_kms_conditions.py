@@ -172,8 +172,19 @@ It copies the statement, the sentences saying whose it is and what every AWS man
 format, each row of the table as it stands, and the statement on the account with the sentence giving it
 (`managedKeys`).
 
+The guide's section of kms:GrantIsForAWSResource says it holds nothing of the request, but whether an AWS service makes
+it for the user:
+
+    Allows or denies permission for the CreateGrant, ListGrants, or RevokeGrant operations only when an AWS service
+    integrated with AWS KMS calls the operation on the user's behalf. This condition key only applies for Forward
+    access sessions.
+
+    https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html
+
+It copies such a key, with the operations and the sentences saying so (`forwardedCalls`).
+
 Each entry keeps the sentences it is read from. Nothing in the output is written by hand;
-regen_request_condition_keys.py reads it.
+regen_request_condition_keys.py reads it, and regen_iam_authorized_actions.py its `forwardedCalls`.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_kms_conditions.py           # rewrite the vendored file from the page
@@ -204,7 +215,7 @@ PAGES = (PAGE, GUIDE, USAGE, CREATE_PRIMARY, ABAC, CONCEPTS, EFS_KMS)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("keys", "rows", "properties", "associations", "abac", "managedKeys")
+FIELDS = ("keys", "rows", "properties", "associations", "abac", "managedKeys", "forwardedCalls")
 
 KEY_RE = re.compile(r"^kms:\S+$")
 # The section of the page holding its table of condition keys, after the tables of its actions and resource types.
@@ -265,6 +276,9 @@ TRAILING_RE = re.compile(r"\brepresents the number of trailing (?P<unit>[a-z]+)s
 ROUNDED_RE = re.compile(r"\bThe trailing [a-z]+ value is always rounded (?P<rounding>down|up)\.")
 CONTROL_RE = re.compile(r"\bto control access to the [A-Z]\w+(?: and [A-Z]\w+)* operations\b")
 # The usage page's list of the operations whose use is tracked, and its words of one recording it for two keys.
+FORWARDED_RE = re.compile(r"^Allows or denies permission for the [A-Z]\w+(?:, [A-Z]\w+)*,? (?:or|and) [A-Z]\w+ operations "
+                          r"only when an AWS service integrated with AWS KMS calls the operation on the user's behalf\.$")
+FORWARDED_SESSIONS_RE = re.compile(r"^This condition key only applies for Forward access sessions\.$")
 ABAC_SECTION_RE = re.compile(r'<h2 id="about-abac-kms">(?P<body>.*?)(?=<h2 |\Z)', re.S)
 ABAC_COLUMNS = ["ABAC condition key", "Description", "Policy type", "AWS KMS operations"]
 ABAC_KEY_RE = re.compile(r"^(?:aws|kms):\S+$")
@@ -494,6 +508,25 @@ def guide_entry(key: str, operations: list[str], said: list[str]) -> dict | None
     return entry
 
 
+def forwarded_calls(sections: list[tuple[str, list[str], list[str]]]) -> list[dict]:
+    """Each key whose section says it holds only where an AWS service calls an operation for the user, a forward access
+    session's call, with the operations that sentence names, which must be those of the key's table."""
+    found = []
+    for key, operations, said in sections:
+        sentence = next((each for each in said if FORWARDED_RE.search(each)), None)
+        if sentence is None:
+            continue
+        sessions = next((each for each in said if FORWARDED_SESSIONS_RE.search(each)), None)
+        named = sorted(name for name in operations if re.search(rf"\b{name}\b", sentence))
+        if sessions is None or named != sorted(operations):
+            raise ValueError(f"{GUIDE} says {key} is of an AWS service's calls for the user, but not that they are "
+                             f"forward access sessions' on each operation of its table: its wording changed")
+        found.append({"key": key, "operations": named, "sentence": sentence, "sessionsSentence": sessions})
+    if not found:
+        raise ValueError(f"{GUIDE} gives no key of an AWS service's calls for the user: its wording changed")
+    return sorted(found, key=lambda entry: entry["key"])
+
+
 def abac_keys(page: str) -> list[dict]:
     """Each row of the ABAC page's table of condition keys: the key, its description, the policy type it is read in
     (`policyType`) and the operations it applies to, each item of the cell, as they stand, footnote marks aside. A table
@@ -675,7 +708,8 @@ def build(fetch) -> dict:
                     "operations it applies to; and the statement the guide says is in the key policy of an AWS "
                     "managed key, what it says every one's policy holds, each row of its table of ViaService names "
                     "and the format of an AWS managed key's alias the concepts page gives; and the statement on the "
-                    "account of the policy of the AWS managed key the EFS user guide gives whole.",
+                    "account of the policy of the AWS managed key the EFS user guide gives whole; and each key the "
+                    "guide says is of the calls an AWS service makes for the user, with the operations it applies to.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
         "rows": [{"key": key, "row": row} for key, row in sorted(rows)],
@@ -683,6 +717,7 @@ def build(fetch) -> dict:
         "associations": associations,
         "abac": abac,
         "managedKeys": managed_keys(guide_page, fetch(CONCEPTS), fetch(EFS_KMS)),
+        "forwardedCalls": forwarded_calls(sections),
     }
 
 
