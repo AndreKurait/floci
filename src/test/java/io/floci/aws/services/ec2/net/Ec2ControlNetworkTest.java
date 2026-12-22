@@ -395,15 +395,36 @@ class Ec2ControlNetworkTest {
         assertEquals(1, retries.delays().size());
     }
 
-    /** The next launch tries, and until then nobody needs Floci there. */
+    /** It says nothing about the network, so the instances there keep what did open. */
+    @Test
+    void aRetryThatCannotReadDockerLeavesTheListenersAlone() {
+        Network found = inUse(network(owned(), "false", true));
+        when(inspect.exec()).thenReturn(found);
+        cannotOpen("relay");
+        startupWarnings();
+        when(inspect.exec()).thenThrow(new IllegalStateException("Docker is unreachable"));
+
+        retries.fire();
+
+        assertFlociLeft(never(), GATEWAY);
+        assertEquals(Optional.of(GATEWAY), control.gateway());
+        assertEquals(2, retries.delays().size());
+    }
+
+    /**
+     * The next launch tries, and until then nobody needs Floci there. Once the network is gone, another may be given
+     * its gateway, and with it whatever Floci had opened there.
+     */
     @ParameterizedTest
     @ValueSource(strings = {"nothing on it", "gone", "another's network"})
     void nothingIsTriedAgainWithoutInstancesOnThisFlocisNetwork(String network) {
         Network found = network(owned(), "false", true);
         Network anothers = inUse(network(Map.of(), "false", true));
+        when(anothers.getId()).thenReturn("2e1d");
         when(inspect.exec()).thenReturn(found);
         cannotOpen("relay");
         startupWarnings();
+        assertEquals(Optional.of(GATEWAY), control.gateway());
 
         switch (network) {
             case "gone" -> when(inspect.exec()).thenThrow(new NotFoundException("removed"));
@@ -415,6 +436,9 @@ class Ec2ControlNetworkTest {
         verify(relay, times(1)).relayOn(anyString(), anyCollection());
         verify(docker, never()).createNetworkCmd();
         assertEquals(1, retries.delays().size());
+        boolean there = "nothing on it".equals(network);
+        assertFlociLeft(there ? never() : times(1), GATEWAY);
+        assertEquals(there ? Optional.of(GATEWAY) : Optional.empty(), control.gateway());
     }
 
     @Test
@@ -447,7 +471,39 @@ class Ec2ControlNetworkTest {
         verify(dns, never()).resolverOnLocalAddress(anyString());
         assertEquals(List.of(), retries.delays());
         assertEquals(GATEWAY, control.locate().gateway());
+        IllegalStateException refused = assertThrows(IllegalStateException.class, control::require);
+        assertTrue(refused.getMessage().contains("FLOCI_DNS_BRIDGE_LISTENER_ENABLED"), refused.getMessage());
+        assertFlociLeft(never(), GATEWAY);
+    }
+
+    /**
+     * Nothing is tried again for the DNS listener alone, so a launch is what finds the network gone. Another may have
+     * its gateway by then, whose containers would reach what Floci opened there.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"gone", "another's network"})
+    void withoutFlocisDnsListenerARefusedLaunchStillLeavesTheGatewayOfANetworkThatIsGone(String network) {
+        Network found = inUse(network(owned(), "false", true));
+        Network anothers = network(Map.of(), "false", true);
+        when(anothers.getId()).thenReturn("2e1d");
+        when(inspect.exec()).thenReturn(found);
+        when(dns.getServerIp()).thenReturn(Optional.empty());
+        startupWarnings();
+        verify(relay).relayOn(GATEWAY, List.of(SUBNET));
+        verify(imds).listeningOn(GATEWAY);
+
+        if ("gone".equals(network)) {
+            when(inspect.exec()).thenThrow(new NotFoundException("removed"));
+        } else {
+            when(inspect.exec()).thenReturn(anothers);
+        }
         assertThrows(IllegalStateException.class, control::require);
+
+        verify(docker, never()).createNetworkCmd();
+        assertFlociLeft(times(1), GATEWAY);
+        assertEquals(Optional.empty(), control.gateway());
+        verify(relay, times(1)).relayOn(anyString(), anyCollection());
+        verify(imds, times(1)).listeningOn(anyString());
     }
 
     private static Network inUse(Network network) {

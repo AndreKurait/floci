@@ -2949,10 +2949,9 @@ holds the port, and the next try looks again. None can succeed while `FLOCI_SERV
 metadata on one other address, or `QUARKUS_HTTP_HOST` the API on one address outside loopback. Floci warns at startup
 when the network or a listener there is not ready, giving the reason for each, and those that are ready serve the
 instances still running there. While an instance is, it tries the rest again, after a second at first and at most every
-30 seconds. The network's DNS needs the listener Floci opens
-for the containers it launches, so leave `FLOCI_DNS_BRIDGE_LISTENER_ENABLED` at `true` and let Floci bind port 53
-(root, `CAP_NET_BIND_SERVICE` or
-`net.ipv4.ip_unprivileged_port_start=53`; see
+30 seconds, except DNS when Floci's own DNS server is not listening, which needs a restart of Floci. The network's DNS
+needs the listener Floci opens for the containers it launches, so leave `FLOCI_DNS_BRIDGE_LISTENER_ENABLED` at `true`
+and let Floci bind port 53 (root, `CAP_NET_BIND_SERVICE` or `net.ipv4.ip_unprivileged_port_start=53`; see
 [Floci running natively](../configuration/environment-variables.md#floci-running-natively)). Without that listener Floci
 warns once at startup and refuses to start an instance on an internal VPC network, saying what to change, rather than
 start one with no way to Floci; Floci running in a container needs neither. With security-group enforcement on, or on

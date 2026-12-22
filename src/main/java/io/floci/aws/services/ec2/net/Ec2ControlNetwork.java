@@ -182,8 +182,11 @@ public class Ec2ControlNetwork {
      *     next one tries again
      */
     public synchronized Placement require() {
-        // Before Docker is asked for anything: with no resolver for its instances, a refused launch leaves nothing.
-        requireDnsListening();
+        if (made == null) {
+            // Before Docker is asked for anything: with no resolver for its instances, a refused launch leaves nothing.
+            requireDnsListening();
+        }
+        // A known network is looked at first, even without DNS: once it is gone, Floci's listeners leave its gateway.
         Made current = materialize();
         openListeners(current);
         return current.placement();
@@ -225,15 +228,14 @@ public class Ec2ControlNetwork {
      * without the DNS server they still get what can listen there, but no network is made for new ones.
      */
     private synchronized void serve() {
-        if (dns.getServerIp().isEmpty() && !inUse()) {
+        if (dns.getServerIp().isEmpty() && !inUse(inspect(lifecycleManager.getDockerClient(), networkName()))) {
             requireDnsListening();
         }
         openListeners(materialize());
     }
 
-    /** Whether containers run on this Floci's control network. */
-    private boolean inUse() {
-        Network network = inspect(lifecycleManager.getDockerClient(), networkName());
+    /** Whether {@code network} is this Floci's control network, with containers running on it. */
+    private boolean inUse(Network network) {
         return network != null && owned(network) && network.getContainers() != null
                 && !network.getContainers().isEmpty();
     }
@@ -246,7 +248,8 @@ public class Ec2ControlNetwork {
 
     /**
      * Tries again what startup could not open, {@code waited} after the last try, while instances run on the network:
-     * no launch may come to do it for them. Without any, the next launch does.
+     * no launch may come to do it for them. Without any, the next launch does, and when the network is gone or
+     * another's, Floci's listeners leave its gateway now, as at such a launch.
      */
     private synchronized void retry(Duration waited) {
         if (stopped) {
@@ -254,10 +257,14 @@ public class Ec2ControlNetwork {
         }
         pendingRetry = null;
         try {
-            if (inUse()) {
+            Network network = inspect(lifecycleManager.getDockerClient(), networkName());
+            Made known = made;
+            if (inUse(network)) {
                 serve();
                 LOG.infov("The EC2 control network {0} is ready: the instances running on it reach Floci again",
                         networkName());
+            } else if (known != null && (network == null || !Objects.equals(known.id(), network.getId()))) {
+                leave(known);
             }
         } catch (DnsNotListening e) {
             // The rest is open, and the DNS server opens only as Floci starts.
