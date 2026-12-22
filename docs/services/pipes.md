@@ -33,9 +33,9 @@ Known limits of Kafka sources:
 
 - **The bridge of a self-managed source is open to its network.** Every container on `floci.docker.network` can
   call it, and pipes of all accounts and Regions that name the same brokers share it. With Floci on the host its
-  port is published as widely as Floci's own; see
-  [Published Port Address](../configuration/docker.md#published-port-address). AWS has no such endpoint. The bridge
-  signs in to no broker, so it gives access only to brokers that take clients without credentials.
+  port is published on the host's loopback address only, whatever Floci's own port is published on, except with
+  Docker over SSH. AWS has no such endpoint. The bridge signs in to no broker, so it gives access only to brokers
+  that take clients without credentials.
 - **A self-managed source's `Credentials`, `ServerRootCaCertificate` and `Vpc` are ignored.** The pipe is created,
   and reads the brokers without credentials or TLS, from Floci's own network. Brokers that ask for either refuse it.
 - **An MSK source's `Credentials` are ignored** too. A pipe reads a cluster that takes only SASL/SCRAM clients
