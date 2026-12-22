@@ -18,6 +18,7 @@ import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.aws.testutil.LogCapture;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.net.NetServer;
@@ -35,14 +36,20 @@ import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManagerFactory;
 import java.io.DataInputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.publishRuntime;
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.removeRuntime;
@@ -258,6 +265,85 @@ class ElbV2NetworkTlsListenerTest {
         }
     }
 
+    /**
+     * A load balancer with security groups reaches its ip targets through its own namespace, not from Floci's process,
+     * whichever protocol its listener speaks: a TLS listener that dialled from outside it found no route to a VPC
+     * address, and its client saw the connection close after the handshake.
+     */
+    @Test
+    @Timeout(40)
+    void aTlsListenerOfALoadBalancerWithSecurityGroupsReachesItsTargetThroughTheNamespaceProxy() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        GeneratedCertificate certificate = new CertificateGenerator().generateSelfSignedCertificate(
+                "router.example.test", List.of(), KeyAlgorithm.RSA_2048);
+        NetServer target = echoTarget(vertx);
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        when(networks.healthProbeProxy(any(), eq(LB))).thenReturn(ElbV2VpcNetworkManager.BackendProxy.DIRECT);
+        ElbV2DataPlane plane = plane(vertx, networks, target.actualPort());
+        when(plane.elbV2Service.originSecurityGroups(LISTENER)).thenReturn(Set.of("sg-1"));
+        try {
+            Listener listener = new Listener();
+            listener.setListenerArn(LISTENER);
+            listener.setLoadBalancerArn(LB);
+            listener.setPort(443);
+            servesTls(plane, listener, certificate);
+            publishRuntime(plane, listener, REGION, null, List.of(forwardRule()));
+
+            ArgumentCaptor<Backend> backend = ArgumentCaptor.forClass(Backend.class);
+            verify(networks, timeout(10_000)).publishFrontend(eq(LISTENER), eq(LB), eq(443), any(), backend.capture());
+            assertRelaysToTheTarget(trust(certificate), backend.getValue().port());
+
+            verify(networks).healthProbeProxy(any(), eq(LB));
+        } finally {
+            plane.shutdown();
+            target.close();
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /** A connection that cannot reach its target is closed with the reason in the log, not silently. */
+    @Test
+    @Timeout(40)
+    void aTargetThatCannotBeReachedIsNamedInAWarning() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        GeneratedCertificate certificate = new CertificateGenerator().generateSelfSignedCertificate(
+                "router.example.test", List.of(), KeyAlgorithm.RSA_2048);
+        int closedPort;
+        try (ServerSocket free = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            closedPort = free.getLocalPort();
+        }
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        ElbV2DataPlane plane = plane(vertx, networks, closedPort);
+        try {
+            Listener listener = new Listener();
+            listener.setListenerArn(LISTENER);
+            listener.setLoadBalancerArn(LB);
+            listener.setPort(443);
+            servesTls(plane, listener, certificate);
+            publishRuntime(plane, listener, REGION, null, List.of(forwardRule()));
+            ArgumentCaptor<Backend> backend = ArgumentCaptor.forClass(Backend.class);
+            verify(networks, timeout(10_000)).publishFrontend(eq(LISTENER), eq(LB), eq(443), any(), backend.capture());
+
+            List<LogRecord> records = LogCapture.capture(ElbV2DataPlane.class, () -> {
+                try (SSLSocket client = open(trust(certificate), backend.getValue().port())) {
+                    client.getOutputStream().write("ping".getBytes(StandardCharsets.US_ASCII));
+                    assertEquals(-1, client.getInputStream().read(), "the connection is closed, with no answer");
+                } catch (Exception failure) {
+                    throw new IllegalStateException(failure);
+                }
+            });
+
+            String logged = records.stream().filter(record -> record.getLevel().intValue() >= Level.WARNING.intValue())
+                    .map(record -> record.getMessage() + Arrays.toString(record.getParameters()))
+                    .collect(Collectors.joining("\n"));
+            assertTrue(logged.contains(LISTENER) && logged.contains("could not connect to its target")
+                    && logged.contains("127.0.0.1") && logged.contains(String.valueOf(closedPort)), logged);
+        } finally {
+            plane.shutdown();
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
     /** A loopback target that answers each read with "target got: " and the bytes it read. */
     private static NetServer echoTarget(Vertx vertx) throws Exception {
         NetServer target = vertx.createNetServer(new NetServerOptions().setHost("127.0.0.1").setPort(0))
@@ -325,6 +411,8 @@ class ElbV2NetworkTlsListenerTest {
 
     private static void assertRelaysToTheTarget(SSLContext trust, int port) throws Exception {
         try (SSLSocket client = open(trust, port)) {
+            // The listener has no ALPN policy, so a client offering h2 and http/1.1 is given neither: it speaks 1.1.
+            assertEquals("", client.getApplicationProtocol());
             client.getOutputStream().write("ping".getBytes(StandardCharsets.US_ASCII));
             byte[] answer = new byte["target got: ping".length()];
             new DataInputStream(client.getInputStream()).readFully(answer);
